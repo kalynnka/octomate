@@ -4,6 +4,7 @@ import asyncio
 import os
 import signal
 from collections.abc import AsyncGenerator
+from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +15,8 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat import Habitat, ManagedHabitat, NativeHabitat
+from octomate.habitat.client import ExecutorClient
+from octomate.habitat.executor import CancelRequest, ExecutionRequest
 from octomate.habitat.sbx import SbxHabitat
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
@@ -175,11 +178,30 @@ async def test_failed_executor_is_reported_without_automatic_restart(
     )
     client = habitat.executor
     assert client is not None
-    os.kill(int(result.stdout), signal.SIGTERM)
-    await client.task
-    with pytest.raises(WorkspaceUnavailableError, match="executor is unavailable"):
-        await habitat.run(["printf", "unexpected"], workdir=str(tmp_path))
-    assert habitat.executor is client
+    running = asyncio.create_task(
+        habitat.run(
+            "echo $$ > orphan.pid; exec sleep 30", shell=True, workdir=str(tmp_path)
+        )
+    )
+    try:
+        with anyio.fail_after(10):
+            while not (tmp_path / "orphan.pid").exists():  # noqa: ASYNC110 - Wait for subprocess readiness.
+                await asyncio.sleep(0.02)
+            os.kill(int(result.stdout), signal.SIGTERM)
+            await client.task
+            with pytest.raises(
+                WorkspaceUnavailableError, match="termination is unconfirmed"
+            ):
+                await running
+        with pytest.raises(WorkspaceUnavailableError, match="executor is unavailable"):
+            await habitat.run(["printf", "unexpected"], workdir=str(tmp_path))
+        assert habitat.executor is client
+    finally:
+        # Killing the executor removes supervision, not the child's process group.
+        if (tmp_path / "orphan.pid").exists():
+            with suppress(ProcessLookupError):
+                os.killpg(int((tmp_path / "orphan.pid").read_text()), signal.SIGKILL)
+        await asyncio.gather(running, return_exceptions=True)
 
 
 async def test_executor_shutdown_reaps_active_commands(
@@ -200,7 +222,56 @@ async def test_executor_shutdown_reaps_active_commands(
             await asyncio.sleep(0.02)
     pid = int((tmp_path / "active.pid").read_text())
     await habitat.stop()
-    with pytest.raises(WorkspaceUnavailableError, match="executor stopped"):
+    with pytest.raises(WorkspaceUnavailableError, match="termination is unconfirmed"):
         await running
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+async def test_repeated_cancellation_waits_for_guest_acknowledgement(
+    executable: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = SbxHabitat(
+        config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
+        user_id=uuid7(),
+        root=tmp_path,
+        config_dir=tmp_path,
+    )
+    cancelling, release = asyncio.Event(), asyncio.Event()
+    send = ExecutorClient.send
+
+    async def delayed_cancel(client: ExecutorClient, message: ExecutionRequest) -> None:
+        if isinstance(message, CancelRequest):
+            cancelling.set()
+            await release.wait()
+        await send(client, message)
+
+    monkeypatch.setattr(ExecutorClient, "send", delayed_cancel)
+    running = asyncio.create_task(
+        sandbox.run(
+            "echo $$ > command.pid; exec sleep 30", shell=True, workdir=str(tmp_path)
+        )
+    )
+    try:
+        with anyio.fail_after(10):
+            while not (tmp_path / "command.pid").exists():  # noqa: ASYNC110 - Wait for subprocess readiness.
+                await asyncio.sleep(0.02)
+            pid = int((tmp_path / "command.pid").read_text())
+            running.cancel()
+            await cancelling.wait()
+            running.cancel()
+            await asyncio.sleep(0)
+            assert not running.done(), (
+                "Cancellation returned before the guest acknowledged it"
+            )
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await running
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        result = await sandbox.run(["printf", "peer-alive"], workdir=str(tmp_path))
+        assert result.stdout == "peer-alive"
+    finally:
+        release.set()
+        await sandbox.resources.aclose()
+        await asyncio.gather(running, return_exceptions=True)
