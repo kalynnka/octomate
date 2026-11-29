@@ -302,4 +302,5 @@ def unwired() -> MemoryObjectSendStream[Impulse]:
     refuses anything sent on it."""
     send, receive = anyio.create_memory_object_stream[Impulse]()
     receive.close()
+    send.close()
     return send

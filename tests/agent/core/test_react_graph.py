@@ -365,6 +365,7 @@ async def test_suspender_event_is_forwarded_on_stream() -> None:
 
     assert isinstance(nxt, End)
     events = [event async for event in receive]
+    await receive.aclose()
     assert events == [batch_event]
 
 
@@ -663,6 +664,7 @@ async def test_run_agent_streaming_sends_every_event_and_requires_result() -> No
 
     assert isinstance(nxt, End)
     events = [event async for event in receive]
+    await receive.aclose()
     assert events, "the streaming path must forward the run's events"
     assert isinstance(events[-1], AgentRunResultEvent)
     assert events[-1].result.output == "all done!"
@@ -678,13 +680,17 @@ async def test_run_agent_streaming_sends_every_event_and_requires_result() -> No
 
             return no_events()
 
-    silent_send, _silent_receive = anyio.create_memory_object_stream[
+    silent_send, silent_receive = anyio.create_memory_object_stream[
         ReactStreamEvent[ScriptedOutput]
     ](100)
     silent_deps = _deps(agent=cast("Agent[None, ScriptedOutput]", SilentAgent()))
     silent_deps.event_send_stream = silent_send
 
-    with pytest.raises(RuntimeError, match="did not yield AgentRunResultEvent"):
+    with (
+        silent_send,
+        silent_receive,
+        pytest.raises(RuntimeError, match="did not yield AgentRunResultEvent"),
+    ):
         await RunAgent[ScriptedOutput, None](user_prompt="hi").run(
             await _ctx(silent_deps)
         )

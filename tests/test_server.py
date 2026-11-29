@@ -9,7 +9,9 @@ from unittest.mock import AsyncMock, patch
 import httpx2
 import pytest
 import uvicorn
+from fastapi import WebSocket
 from sqlalchemy.ext.asyncio import AsyncEngine
+from websockets.asyncio.client import connect
 
 from octomate.base import Octomate
 from octomate.config.base import OctomateConfig
@@ -33,6 +35,12 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
     @app.post("/test-hook")
     async def hook() -> dict[str, bool]:
         return {"ok": True}
+
+    @app.websocket("/test-stream")
+    async def stream(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text(await websocket.receive_text())
+        await websocket.close()
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -99,12 +107,19 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
         app.connect(ReadyChannel(octomate=app))
         app.connect(CallbackAgent(octomate=app, models={}))
         app.connect(CallbackIntegration(id="integration", octomate=app))
-        server = Server(uvicorn.Config(app, lifespan="on", log_config=None))
+        server = Server(
+            uvicorn.Config(app, lifespan="on", ws="websockets-sansio", log_config=None)
+        )
         serving = asyncio.create_task(server.serve(sockets=[sock]))
         try:
             await asyncio.wait_for(ready.wait(), timeout=10)
             assert set(entered[:2]) == {"agent", "integration"}
             assert entered[2:] == ["channel"]
+            async with connect(
+                f"{url.replace('http://', 'ws://')}/test-stream", proxy=None
+            ) as websocket:
+                await websocket.send("stream event")
+                assert await websocket.recv() == "stream event"
         finally:
             server.should_exit = True
             await asyncio.wait_for(serving, timeout=10)
@@ -136,7 +151,9 @@ async def test_failed_tentacle_does_not_prevent_other_starts(
 
 async def test_api_startup_failure_does_not_enter_tentacles() -> None:
     app = Octomate()
-    server = Server(uvicorn.Config(app, lifespan="on", log_config=None))
+    server = Server(
+        uvicorn.Config(app, lifespan="on", ws="websockets-sansio", log_config=None)
+    )
     with (
         patch.object(
             app.projects, "reconcile", new=AsyncMock(side_effect=RuntimeError("fail"))
@@ -163,6 +180,7 @@ async def test_bind_failure_does_not_enter_tentacles(
                 host="127.0.0.1",
                 port=sock.getsockname()[1],
                 lifespan="on",
+                ws="websockets-sansio",
                 log_config=None,
             )
         )

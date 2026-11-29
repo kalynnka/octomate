@@ -5,6 +5,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from functools import partial
 from io import StringIO
 from ipaddress import IPv4Address
@@ -465,14 +466,14 @@ def database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_backup_includes_wal_and_preserves_source(database: Path) -> None:
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("CREATE TABLE work (content TEXT)")
         connection.execute("INSERT INTO work VALUES ('irreplaceable')")
         connection.commit()
         snapshot = deployment.backup_database(database)
         assert snapshot.backup is not None
-        with sqlite3.connect(snapshot.backup) as backup:
+        with closing(sqlite3.connect(snapshot.backup)) as backup:
             assert backup.execute("SELECT content FROM work").fetchall() == [
                 ("irreplaceable",)
             ]
@@ -492,7 +493,7 @@ def test_backup_uses_the_explicit_service_root(
 ) -> None:
     root = tmp_path / "service"
     monkeypatch.setenv("OCTOMATE_DEPLOYMENT_ROOT", str(root))
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("CREATE TABLE work (content TEXT)")
     snapshot = deployment.backup_database(database)
     assert snapshot.backup is not None
@@ -506,7 +507,7 @@ def test_ready_checks_revision_without_writing_database(
     head = ScriptDirectory.from_config(
         Config(str(deployment.ALEMBIC_INI))
     ).get_current_head()
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("CREATE TABLE alembic_version (version_num TEXT)")
         connection.execute(
             "INSERT INTO alembic_version VALUES (?)", (head if current else "old",)
@@ -570,7 +571,7 @@ def test_migration_rejects_changed_target(
 
 
 def test_nonempty_unversioned_database_is_not_initialized(database: Path) -> None:
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("CREATE TABLE work (content TEXT)")
     snapshot = deployment.backup_database(database)
     with pytest.raises(ValueError, match="no Alembic revision"):
@@ -580,7 +581,7 @@ def test_nonempty_unversioned_database_is_not_initialized(database: Path) -> Non
 def test_failed_rehearsal_never_migrates_source(
     database: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("CREATE TABLE alembic_version (version_num TEXT)")
         connection.execute("INSERT INTO alembic_version VALUES ('old')")
     snapshot = deployment.backup_database(database)

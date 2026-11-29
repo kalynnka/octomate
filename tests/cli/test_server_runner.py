@@ -44,6 +44,7 @@ def test_foreground_run_passes_bind_and_reload_options(
     assert config.app == "octomate.app:create_app"
     assert config.factory is True
     assert config.lifespan == "on"
+    assert config.ws == "websockets-sansio"
     assert config.host == "127.0.0.1"
     assert config.port == 9000
     assert config.should_reload is reload

@@ -632,6 +632,7 @@ def serve(
             "octomate.app:create_app",
             factory=True,
             lifespan="on",
+            ws="websockets-sansio",
             host=str(config.host) if host is None else host,
             port=config.port if port is None else port,
             reload=reload,

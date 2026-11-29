@@ -138,6 +138,7 @@ async def test_login_callback_refresh_and_logout(
                             parts._replace(query=urlencode(forged)).geturl(), timeout=5
                         )
                     assert rejected.value.code == 400
+                    rejected.value.close()
                 with urllib.request.urlopen(redirect, timeout=5) as response:
                     assert response.status == 200
             except BaseException as error:
