@@ -98,3 +98,4 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         await ConversationManager().history(target.id)
     )[0].id
     assert target_thread.active_model == "test"
+    assert target_thread.owner_id == owner.id

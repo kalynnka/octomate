@@ -237,6 +237,7 @@ async def test_http_direct_command_before_conversation_creates_no_runtime_record
     address: ChannelAddress,
     user: User,
     behavior: Literal["direct", "raise", "stream_complete"],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent.descriptors = {
         CommandDescriptor(
@@ -247,6 +248,8 @@ async def test_http_direct_command_before_conversation_creates_no_runtime_record
         )
     }
     agent.behavior = behavior
+    user_capabilities = AsyncMock(return_value=[])
+    monkeypatch.setattr(agent, "user_capabilities", user_capabilities)
     address = replace(address, channel_thread_id=None)
     if address.channel_tentacle_id == "im":
         await app.users.ensure_profile(
@@ -287,6 +290,12 @@ async def test_http_direct_command_before_conversation_creates_no_runtime_record
     assert agent.intents == [
         CommandIntent(command_id="status", arguments="  --raw=value  ")
     ]
+    user_capabilities.assert_awaited_once()
+    profile = user_capabilities.call_args.args[0]
+    assert isinstance(profile, UserProfile)
+    assert profile.user_id == user.id
+    assert profile.channel_tentacle_id == address.channel_tentacle_id
+    assert profile.channel_user_id == address.user_id
     assert not agent.receipts
     assert not agent.turns
     assert not app.gateway.sessions

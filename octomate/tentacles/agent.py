@@ -194,6 +194,28 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
     def routers(self) -> tuple[APIRouter, ...]:
         return self.hook_router, self.transcript_router
 
+    async def authorize_native_session(
+        self, session_id: str, sender: UserProfile, *, cwd: str = ""
+    ) -> None:
+        """Authorize native hooks and streams before they alter session state."""
+        if sender.user_id is None:
+            raise HTTPException(403, "Native sessions require a registered owner")
+        holder = self.projects.resolve(Path(cwd)) if cwd else None
+        project = self.projects.get(holder) if holder is not None else None
+        try:
+            await self.threads.ensure(
+                ThreadKey(
+                    channel_tentacle_id=self.id,
+                    chat_type="thread",
+                    chat_id=session_id,
+                ),
+                project=project,
+                native=True,
+                owner_id=sender.user_id,
+            )
+        except PermissionError:
+            raise HTTPException(403, "Native session belongs to another user") from None
+
     @cached_property
     def hook_router(self) -> APIRouter:
         """Harness-specific hook routes; empty for agents without hook endpoints."""
@@ -873,13 +895,37 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
                 "Thread %s is already awake; leaving input in its ledger", thread
             )
             return None
+        if isinstance(signal, UserMessageSignal):
+            profile = signal.messages[-1].sender
+        elif isinstance(signal, CommandSignal):
+            context = signal.context
+            profile = UserProfile(
+                channel_tentacle_id=context.address.channel_tentacle_id,
+                channel_user_id=context.address.user_id,
+                user_id=context.user_id,
+            )
+        elif isinstance(
+            signal, SummonSignal | NativeGatewaySignal | DrivenGatewaySignal
+        ):
+            profile = signal.user_profile
+        elif isinstance(signal, DeferredActionBatchResponse):
+            batch = await host.deferred_actions.get_batch(signal.batch_id)
+            profile = await host.users.profile(
+                batch.source_address.channel_tentacle_id, batch.source_address.user_id
+            )
+            if profile is None:
+                raise ValueError(
+                    "The deferred run's original caller profile is missing"
+                )
+        else:
+            raise ValueError("Unsupported awake signal")
         if not continuation:
             host.awake_since[thread] = now_utc()
         async with self.nerves.events.publish(origin, retain=True) as impulses:
             return await run_reflex(
                 signal,
                 origin=origin,
-                state=ReflexState(interruption=interruption),
+                state=ReflexState(user_profile=profile, interruption=interruption),
                 deps=ReflexDeps(
                     workspaces=host.workspaces,
                     agents=host.agents,
@@ -1054,7 +1100,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
             and not await anyio.Path(project.root).is_dir()
         ):
             project = None
-        thread = await threads.ensure(destination, project=project)
+        thread = await threads.ensure(destination, project=project, owner_id=owner_id)
         if thread.id == source_thread.id:
             raise ValueError("A fork requires an independent destination thread")
         target = await self.conversations.ensure(thread.id, agent_tentacle_id=self.id)

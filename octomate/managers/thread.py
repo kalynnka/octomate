@@ -170,6 +170,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         title: str | None = None,
         new: bool = False,
         native: bool = False,
+        owner_id: UUID7 | None = None,
     ) -> Thread:
         """The thread this key names, created if it is new.
 
@@ -192,6 +193,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         provider claiming a fresh session cannot thereby attach an existing one.
         `native=True` marks a tailed thread at creation, independently of its
         configured agent's address, and refuses an existing ordinary thread.
+
+        `owner_id` records the first registered caller without replacing one.
+        Native intake additionally requires that owner; driven access is governed
+        by its existing caller authorization, independently of this attribution.
         """
         if isinstance(address_or_key, ChannelAddress):
             key = ThreadKey.model_validate(address_or_key)
@@ -223,9 +228,19 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     chat_id=key.chat_id,
                     channel_thread_id=key.channel_thread_id,
                     kind="native_thread" if native else key.chat_type,
+                    owner_id=owner_id,
                     project_id=project.id if project is not None else None,
                 )
                 session.add(thread)
+            if (
+                native
+                and owner_id is not None
+                and thread.owner_id is not None
+                and thread.owner_id != owner_id
+            ):
+                raise PermissionError("Native session belongs to another user")
+            if thread.owner_id is None and owner_id is not None:
+                thread.owner_id = owner_id
             title_changed = title is not None and thread.title != title
             if title_changed:
                 thread.title = title
@@ -245,7 +260,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             )
         return thread
 
-    async def open_sub_thread(self, parent: Thread) -> Thread:
+    async def open_sub_thread(
+        self, parent: Thread, *, owner_id: UUID7 | None = None
+    ) -> Thread:
         """The thread one kick in `parent` does its work in.
 
         A dm and a group chat have no end, so a conversation held against one would
@@ -276,6 +293,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             channel_thread_id=key.channel_thread_id,
             kind=key.chat_type,
             parent_thread_id=parent.id,
+            owner_id=owner_id,
         )
         async with async_session() as session:
             session.add(thread)
@@ -290,6 +308,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         address_or_key: ChannelAddress | ThreadKey,
         *,
         current: Thread | None = None,
+        owner_id: UUID7 | None = None,
     ) -> Thread:
         """The thread a turn arriving at this surface does its work in.
 
@@ -303,12 +322,12 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         conversation over in place is still answering the same kick, and a second
         sub-thread would split one answer across two model contexts.
         """
-        surface = await self.ensure(address_or_key)
+        surface = await self.ensure(address_or_key, owner_id=owner_id)
         if current is not None and current.parent_thread_id == surface.id:
             return current
         if surface.kind in ATTRIBUTABLE_KINDS:
             return surface
-        return await self.open_sub_thread(surface)
+        return await self.open_sub_thread(surface, owner_id=owner_id)
 
     async def surface(self, thread: Thread) -> Thread:
         """The surface this thread is on: itself, or the chat room it was opened in.

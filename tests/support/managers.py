@@ -484,6 +484,7 @@ class FakeThreadManager(ThreadManager):
         project: Project | None = None,
         title: str | None = None,
         native: bool = False,
+        owner_id: UUID7 | None = None,
     ) -> Thread:
         key = (
             ThreadKey.model_validate(address_or_key)
@@ -505,11 +506,15 @@ class FakeThreadManager(ThreadManager):
                 project=Relation(project),
             )
             self.threads_by_key[key] = thread
+        if thread.owner_id is None:
+            thread.owner_id = owner_id
         if title is not None:
             thread.title = title
         return thread
 
-    async def open_sub_thread(self, parent: Thread) -> Thread:
+    async def open_sub_thread(
+        self, parent: Thread, *, owner_id: UUID7 | None = None
+    ) -> Thread:
         key = parent.key
         thread = Thread(
             id=uuid7(),
@@ -519,6 +524,7 @@ class FakeThreadManager(ThreadManager):
             channel_thread_id=key.channel_thread_id,
             kind=key.chat_type,
             parent_thread_id=parent.id,
+            owner_id=owner_id,
             project=Relation(None),
         )
         self.sub_threads.append(thread)

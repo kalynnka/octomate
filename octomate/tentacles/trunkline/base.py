@@ -457,7 +457,9 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
         if ThreadKey.model_validate(address) in self.octomate.awake_since:
             raise StillAwake()
         thread = await self.octomate.threads.ensure(
-            address, project=self.chosen_project(directive.project)
+            address,
+            project=self.chosen_project(directive.project),
+            owner_id=directive.user.id,
         )
         await self.claim_route(thread, directive.model)
         if directive.permission_mode is not None:

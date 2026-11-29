@@ -30,17 +30,16 @@ async def open_crossing(
     """
     channel = ctx.deps.channel(destination.channel_tentacle_id)
     profile = ctx.state.user_profile
-    if profile is not None:
-        if profile.channel_tentacle_id != channel.id:
-            linked = await ctx.deps.thread_manager.users.profile(
-                channel.id, destination.user_id
+    if profile.channel_tentacle_id != channel.id:
+        linked = await ctx.deps.thread_manager.users.profile(
+            channel.id, destination.user_id
+        )
+        if linked is not None and linked.user_id == profile.user_id:
+            profile = linked
+        elif channel.thread_user_id(profile) != destination.user_id:
+            raise ValueError(
+                "The destination profile is no longer linked to this user."
             )
-            if linked is not None and linked.user_id == profile.user_id:
-                profile = linked
-            elif channel.thread_user_id(profile) != destination.user_id:
-                raise ValueError(
-                    "The destination profile is no longer linked to this user."
-                )
     try:
         opened = await channel.start_thread(destination, hint_text)
     except Exception:
@@ -52,31 +51,30 @@ async def open_crossing(
         return None
     if destination == source_address:
         return opened
-    if profile is not None:
-        if profile.channel_tentacle_id != channel.id:
-            profile = UserProfile(
-                channel_tentacle_id=channel.id,
-                channel_user_id=opened.user_id,
-                user_id=profile.user_id,
-                name=profile.name,
-                nickname=profile.nickname,
-            )
-        ctx.state.user_profile = profile
-        # Attribute the existing opener so the requesting user can find the destination.
-        # Native teleport's transcript fork already publishes its attributed fork notice.
-        native_fork = (
-            ctx.state.run_name == "teleport"
-            and ctx.state.thread is not None
-            and ctx.state.thread.kind == "native_thread"
+    if profile.channel_tentacle_id != channel.id:
+        profile = UserProfile(
+            channel_tentacle_id=channel.id,
+            channel_user_id=opened.user_id,
+            user_id=profile.user_id,
+            name=profile.name,
+            nickname=profile.nickname,
         )
-        if not native_fork:
-            await ctx.deps.thread_manager.record_outbound(
-                opened,
-                agent_tentacle_id=agent_tentacle_id,
-                sender=ctx.state.user_profile,
-                actor_kind="system",
-                segments=[MarkdownSegment(data={"text": hint_text})],
-            )
+    ctx.state.user_profile = profile
+    # Attribute the existing opener so the requesting user can find the destination.
+    # Native teleport's transcript fork already publishes its attributed fork notice.
+    native_fork = (
+        ctx.state.run_name == "teleport"
+        and ctx.state.thread is not None
+        and ctx.state.thread.kind == "native_thread"
+    )
+    if not native_fork:
+        await ctx.deps.thread_manager.record_outbound(
+            opened,
+            agent_tentacle_id=agent_tentacle_id,
+            sender=ctx.state.user_profile,
+            actor_kind="system",
+            segments=[MarkdownSegment(data={"text": hint_text})],
+        )
     return opened
 
 

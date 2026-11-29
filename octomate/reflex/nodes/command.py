@@ -41,7 +41,6 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             thread_strategy=channel.thread_strategy,
         )
         state.source_target = state.target = target
-        state.user_profile = None
         state.run_name = "command"
         state.decision = None
         state.selection = AgentRouteKey(context.agent_id, context.model)
@@ -70,15 +69,13 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 if isinstance(validated, CommandResult | CommandError):
                     await runtime.present_command(ctx, suspender, validated)
                     return End(validated)
-                profile = validated.profile
-                if profile is not None:
-                    await runtime.prepare_user(
-                        ctx,
-                        profile,
-                        session=session,
-                        suspender=suspender,
-                        capabilities=capabilities,
-                    )
+                await runtime.prepare_user(
+                    ctx,
+                    validated.profile,
+                    session=session,
+                    suspender=suspender,
+                    capabilities=capabilities,
+                )
                 state.interruption.check()
                 output = await stack.enter_async_context(
                     agent.commands.execute(

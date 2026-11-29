@@ -97,6 +97,7 @@ async def teleport_to_trunkline(case: ForkCase, client: httpx2.AsyncClient) -> T
     [landed] = [one for one in listed if one.channel_tentacle_id == "trunkline"]
     stored = await app.threads.get(landed.id)
     assert stored is not None
+    assert stored.owner_id == case.owner_id
     return stored
 
 

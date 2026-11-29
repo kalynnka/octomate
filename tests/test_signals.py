@@ -99,7 +99,7 @@ def awake(request: pytest.FixtureRequest) -> Signal:
                     hint="Continue privately", brief="The task", destination=ADDRESS
                 ),
                 agent_id="agent",
-                user_profile=None,
+                user_profile=profile,
                 source=ADDRESS,
             )
         case "driven":

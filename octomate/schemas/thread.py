@@ -294,6 +294,10 @@ class Thread(BaseTransmuter):
             "carry a project."
         ),
     )
+    owner_id: UUID7 | None = Field(
+        default=None,
+        description="The registered owner of this thread, independent of its agent or execution mode.",
+    )
 
     chat_type: ChatType
     chat_id: str

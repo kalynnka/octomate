@@ -122,9 +122,9 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     resume_batch_id=signal.resume_batch_id,
                     tool_results=signal.tool_results,
                 )
-            if signal.user_profile is None:
-                raise ValueError("An independent summon requires its requesting user")
-            ctx.state.thread = await ctx.deps.thread_manager.ensure(destination)
+            ctx.state.thread = await ctx.deps.thread_manager.ensure(
+                destination, owner_id=signal.user_profile.user_id
+            )
             await ctx.deps.thread_manager.record_outbound(
                 ctx.state.thread,
                 agent_tentacle_id=signal.agent_id,
@@ -177,8 +177,6 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 raise ValueError("a gateway handoff signal needs its source address")
             decision = self.signal.decision
             if isinstance(decision, TeleportDecision):
-                if self.signal.user_profile is None:
-                    raise ValueError("a native teleport needs its thread's owner")
                 return await self.thread_operation(
                     ctx,
                     ThreadKey.model_validate(source),
@@ -224,7 +222,9 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             mode="main",
         )
         ctx.state.source_target = source_target
-        ctx.state.thread = await ctx.deps.thread_manager.enter(address)
+        ctx.state.thread = await ctx.deps.thread_manager.enter(
+            address, owner_id=self.signal.messages[-1].sender.user_id
+        )
         ctx.state.trigger_thread_message_id = self.signal.trigger_thread_message_id
         ctx.state.user_profile = self.signal.messages[-1].sender
         user_prompt = "\n\n".join(str(event) for event in self.signal.messages).strip()

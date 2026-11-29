@@ -125,7 +125,13 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
     monkeypatch.setattr(agent, "user_capabilities", capabilities)
     save = AsyncMock(wraps=app.workspaces.save)
     monkeypatch.setattr(app.workspaces, "save", save)
-    state = ReflexState()
+    state = ReflexState(
+        user_profile=UserProfile(
+            channel_tentacle_id=signal.context.address.channel_tentacle_id,
+            channel_user_id=signal.context.address.user_id,
+            user_id=signal.context.user_id,
+        ),
+    )
     async with (
         drawing(channel),
         app.nerves.events.publish(signal.context.address) as impulses,
