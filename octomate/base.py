@@ -35,6 +35,7 @@ from octomate.managers.habitat import HabitatManager
 from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import OAuthManager
 from octomate.managers.project import ProjectManager
+from octomate.managers.skills import SkillManager
 from octomate.managers.storages import HostStorageManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
@@ -43,6 +44,7 @@ from octomate.managers.workspaces import MirrorManager, WorkspaceManager
 from octomate.mcp.base import KnownBearers
 from octomate.mcp.gateway import served_session
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
+from octomate.mcp.skills import InstalledSkillProvider
 from octomate.nerve import Nerves
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.mcp import OAuthMcp
@@ -128,6 +130,7 @@ class Octomate(FastAPI):
     artifacts: ArtifactManager = field(init=False)
     users: UserManager = field(default_factory=UserManager)
     files: FileManager = field(default_factory=FileManager)
+    skills: SkillManager = field(init=False)
 
     # Scoped API tokens, shared by MCP verification and hook guards.
     bearers: KnownBearers = field(init=False)
@@ -172,6 +175,7 @@ class Octomate(FastAPI):
             config=self.config.workspaces,
         )
         self.threads = ThreadManager(users=self.users, nerve=self.nerves.events)
+        self.skills = SkillManager(files=self.files)
         self.habitats = {
             name: HabitatManager(config, self.nerves.events, self.workspaces, name=name)
             for name, config in self.config.habitats.items()
@@ -412,6 +416,9 @@ class Octomate(FastAPI):
             bearers=self.bearers,
             manager=self.mcp,
             conversations=self.conversations,
+        )
+        octoate_mcp.add_provider(
+            InstalledSkillProvider(self.skills, self.users, served_session(self))
         )
         # Stateless: identity is per call, from the request, so there is nothing
         # for the transport to keep between calls. Mounted under the server's name
