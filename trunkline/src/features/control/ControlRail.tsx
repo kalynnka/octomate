@@ -8,6 +8,7 @@ const defs: { id: Exclude<ControlSection, ''>; label: string }[] = [
   { id: 'dash', label: 'Dashboard' },
   { id: 'agents', label: 'Agents' },
   { id: 'mcp', label: 'MCP' },
+  { id: 'skills', label: 'Skills' },
   { id: 'profile', label: 'Profile' },
   { id: 'keys', label: 'API Keys' },
   { id: 'settings', label: 'Settings' },
