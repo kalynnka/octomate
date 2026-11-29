@@ -15,9 +15,11 @@ from octomate import Octomate
 from octomate.config.mcp import OAuthMcpConfig
 from octomate.config.mcp.base import DeviceFlowConfig
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import OAuthConnector
+from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.mcp.server import LIST_MCP_TOOLS, McpToolCatalog, octomate_mcp
@@ -172,4 +174,5 @@ def core_tool_server(
         nerves=session.nerves,
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=conversations or FakeConversationManager(),
+        skills=SkillManager(files=FileManager()),
     )

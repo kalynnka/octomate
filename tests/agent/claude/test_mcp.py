@@ -95,6 +95,7 @@ async def spells(
         nerves=session.nerves,
         manager=Octomate().mcp,
         conversations=FakeConversationManager(),
+        skills=Octomate().skills,
     )
     return {tool.name: sdk_tool(tool, server) for tool in await server.list_tools()}
 
@@ -115,6 +116,7 @@ async def test_the_server_config_is_the_sdk_in_process_shape() -> None:
         FakeThreadManager(),
         manager=Octomate().mcp,
         conversations=FakeConversationManager(),
+        skills=Octomate().skills,
     )
 
     assert config["type"] == "sdk"
@@ -257,6 +259,7 @@ async def test_sdk_discovers_and_calls_provider_tools_through_fixed_helpers(
             nerves=session.nerves,
             manager=tentacle.octomate.mcp,
             conversations=tentacle.octomate.conversations,
+            skills=tentacle.octomate.skills,
         )
         tools = {
             tool.name: sdk_tool(tool, server) for tool in await server.list_tools()

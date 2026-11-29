@@ -1,7 +1,9 @@
 """Skill snapshots preserve file ownership and use storage only for requested bytes."""
 
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock
+from zipfile import ZipFile, ZipInfo
 
 import opendal
 import pytest
@@ -14,8 +16,9 @@ from octomate.database import async_session
 from octomate.managers.files import FileManager
 from octomate.managers.skills import SkillManager
 from octomate.schemas.files import File
-from octomate.schemas.skills import Skill
+from octomate.schemas.skills import Skill, SkillInstallRequest
 from octomate.schemas.user import User
+from tests.support.skills import github_skill, skill_zip
 from tests.support.users import a_user
 
 
@@ -147,3 +150,102 @@ async def test_stored_file_cannot_be_shared_between_paths_or_skills(
         with pytest.raises(IntegrityError, match="UNIQUE constraint failed"):
             await session.commit()
         await session.rollback()
+
+
+@pytest.mark.parametrize(
+    "suffix", ["tree/main/skills/review", "blob/main/skills/review/SKILL.md"]
+)
+async def test_github_install_downloads_only_the_selected_skill_at_one_commit(
+    owner: User,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
+) -> None:
+    requests = github_skill(monkeypatch, authored)
+    installed = await manager.install_from_github(
+        owner.id,
+        SkillInstallRequest.model_validate(
+            {"url": f"https://github.com/example/skills/{suffix}"}
+        ),
+    )
+    assert installed.manifest == authored.manifest
+    assert len(requests) == len(authored.files) + 2
+    for path, data in authored.files.items():
+        assert await manager.read(owner.id, installed.id, path) == data
+
+
+@pytest.mark.parametrize(
+    ("mode", "truncated"), [("120000", False), ("160000", False), ("100644", True)]
+)
+async def test_github_refuses_special_files_and_incomplete_trees_before_download(
+    owner: User,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    truncated: bool,
+) -> None:
+    requests = github_skill(monkeypatch, authored, mode=mode, truncated=truncated)
+    with pytest.raises(
+        ValueError, match=r"symlinks or submodules|incomplete repository tree"
+    ):
+        await manager.install_from_github(
+            owner.id,
+            SkillInstallRequest.model_validate(
+                {
+                    "url": "https://github.com/example/skills/tree/main/skills/review",
+                }
+            ),
+        )
+    assert len(requests) == 2
+    assert await manager.list(owner.id) == []
+
+
+@pytest.mark.parametrize("prefix", ["", "review/"])
+async def test_zip_install_preserves_standard_package_files(
+    owner: User,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    prefix: str,
+) -> None:
+    installed = await manager.install_archive(owner.id, skill_zip(authored, prefix))
+    assert installed.manifest == authored.manifest
+
+
+@pytest.mark.parametrize("bad_path", ["../outside.txt", "/outside.txt", "link"])
+async def test_zip_rejects_traversal_and_symlinks(
+    owner: User,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    bad_path: str,
+) -> None:
+    contents = BytesIO(skill_zip(authored))
+    with ZipFile(contents, "a") as archive:
+        info = ZipInfo(bad_path)
+        if bad_path == "link":
+            info.external_attr = 0o120777 << 16
+        archive.writestr(info, "outside")
+    with pytest.raises(
+        ValueError, match=r"relative POSIX|invalid segment|regular, unencrypted"
+    ):
+        await manager.install_archive(owner.id, contents.getvalue())
+    assert await manager.list(owner.id) == []
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"plugin.json": "{}"},
+        {"SKILL.md": "Missing frontmatter"},
+        {"SKILL.md": "---\nname: BAD NAME\ndescription: test\n---\n"},
+    ],
+)
+async def test_agent_prepared_files_must_be_a_standard_skill(
+    owner: User,
+    manager: SkillManager,
+    files: dict[str, str],
+) -> None:
+    with pytest.raises(ValueError, match=r"SKILL\.md|name"):
+        await manager.install_files(owner.id, files, "utf-8")
+    assert await manager.list(owner.id) == []

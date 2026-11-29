@@ -29,8 +29,10 @@ from octomate import Octomate
 from octomate.capabilities.history import HistoryCapability
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.events import MessageSentEvent
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
+from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.mcp.gateway import (
@@ -114,6 +116,7 @@ def a_turn(
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
+        skills=SkillManager(files=FileManager()),
     )
     return server, session, channel, threads
 
@@ -154,6 +157,7 @@ async def a_native_call(
         nerves=Nerves(signals=RecordingSignals(kicks)),
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
+        skills=SkillManager(files=FileManager()),
     )
     return server, session, channel, threads, kicks
 
@@ -487,6 +491,7 @@ async def test_send_here_reaches_the_console_watching_a_trunkline_thread() -> No
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
+        skills=SkillManager(files=FileManager()),
     )
     async with octomate.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(address))
@@ -757,6 +762,7 @@ async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
+        skills=SkillManager(files=FileManager()),
     )
 
 
@@ -825,6 +831,7 @@ async def test_a_native_session_reads_its_users_history(
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
+        skills=SkillManager(files=FileManager()),
     )
 
     async with Client(server) as client:

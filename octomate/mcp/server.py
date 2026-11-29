@@ -21,6 +21,7 @@ from octomate.capabilities.history import history_instructions
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager, McpUnavailable
+from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.mcp.base import OCTOMATE_MCP_PATH as OCTOMATE_MCP_PATH
 from octomate.mcp.base import OCTOMATE_SERVER_NAME, KnownBearers
@@ -28,6 +29,7 @@ from octomate.mcp.gateway import gateway_instructions, mount_gateway
 from octomate.mcp.history import HISTORY_TOOL_NAMES, mount_history
 from octomate.mcp.oauth import OAUTH_NAMESPACE, mount_oauth
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider, ToolSearch
+from octomate.mcp.skills import skills_mcp
 from octomate.mcp.todos import mount_todos, todo_instructions
 from octomate.nerve import Nerves
 from octomate.schemas.mcp import (
@@ -286,6 +288,7 @@ def octomate_mcp(
     bearers: KnownBearers | None = None,
     manager: McpManager,
     conversations: ConversationManager,
+    skills: SkillManager,
 ) -> FastMCP:
     """Compose the gateway, history, and user-scoped MCP tools over one session resolver."""
     session = Depends(resolve_session)
@@ -316,4 +319,5 @@ def octomate_mcp(
     mcp.mount(todos)
     # Installed tools and management helpers already carry their served names.
     mcp.mount(tentacles_mcp(resolve_session, manager=manager))
+    mcp.mount(skills_mcp(resolve_session, manager=skills, users=manager.users))
     return mcp

@@ -24,6 +24,7 @@ from pydantic import JsonValue, ValidationError
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
+from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
 
@@ -70,6 +71,7 @@ async def octomate_mcp_server(
     *,
     manager: McpManager,
     conversations: ConversationManager,
+    skills: SkillManager,
 ) -> McpSdkServerConfig:
     """Mount the gateway, history, and the user's MCP tools in process for this turn."""
 
@@ -82,6 +84,7 @@ async def octomate_mcp_server(
         session.nerves,
         manager=manager,
         conversations=conversations,
+        skills=skills,
     )
     return create_sdk_mcp_server(
         OCTOMATE_SERVER_NAME,

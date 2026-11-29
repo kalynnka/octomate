@@ -44,7 +44,6 @@ from octomate.managers.workspaces import MirrorManager, WorkspaceManager
 from octomate.mcp.base import KnownBearers
 from octomate.mcp.gateway import served_session
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
-from octomate.mcp.skills import InstalledSkillProvider
 from octomate.nerve import Nerves
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.mcp import OAuthMcp
@@ -416,9 +415,7 @@ class Octomate(FastAPI):
             bearers=self.bearers,
             manager=self.mcp,
             conversations=self.conversations,
-        )
-        octoate_mcp.add_provider(
-            InstalledSkillProvider(self.skills, self.users, served_session(self))
+            skills=self.skills,
         )
         # Stateless: identity is per call, from the request, so there is nothing
         # for the transport to keep between calls. Mounted under the server's name
@@ -435,6 +432,7 @@ class Octomate(FastAPI):
         from octomate.mcp.routes import mcp_router
         from octomate.oauth.design import design_router
         from octomate.oauth.routes import oauth_router
+        from octomate.skills import skill_router
         from octomate.tentacles.trunkline.base import ConsoleFiles, TrunklineTentacle
 
         self.include_router(artifact_router)
@@ -447,6 +445,7 @@ class Octomate(FastAPI):
             self.include_router(discovery_router)
         self.include_router(command_router)
         self.include_router(mcp_router)
+        self.include_router(skill_router)
         # FastAPI builds this on first serving, after tentacles have registered.
         # The OAuth router is the project's own, not a tentacle's, and it is mounted
         # only when a registered connector actually points a browser at it — the two

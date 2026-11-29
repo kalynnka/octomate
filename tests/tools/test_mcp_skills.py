@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -95,7 +96,9 @@ async def test_remote_skill_discovery_and_verified_file_reads(
         downloaded = await client.read_skill(entry.uri)
         assert downloaded.files == library.files
         assert read.await_count == 4
-        assert not any("skill" in tool.name for tool in await client.list_tools())
+        assert [
+            tool.name for tool in await client.list_tools() if "skill" in tool.name
+        ] == ["skill_install"]
 
 
 async def test_legacy_clients_can_read_skills_as_ordinary_resources(
@@ -246,3 +249,93 @@ async def test_skill_resources_cannot_escape_the_package(host: Octomate) -> None
         for path in ("../../private.txt", "%2e%2e/%2e%2e/private.txt", "missing.txt"):
             with pytest.raises(MCPError):
                 await client.read_resource(prefix + path)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "base64"])
+async def test_agent_installs_prepared_files_for_its_authenticated_owner(
+    host: Octomate,
+    owner: User,
+    encoding: str,
+) -> None:
+    skill = Skill(
+        name="prepared",
+        description="Agent prepared.",
+        instructions="Use this skill.",
+        files={"assets/binary.bin": b"\x00\xff"}
+        if encoding == "base64"
+        else {"references/check list.md": "Review.", "参考/步骤.md": "检查。"},
+    )
+    files = {
+        path: base64.b64encode(data).decode() if encoding == "base64" else data.decode()
+        for path, data in skill.files.items()
+    }
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport,
+            extensions=[SkillsClientExtension()],
+            cache=False,
+        ) as client,
+    ):
+        tool = next(
+            tool for tool in await client.list_tools() if tool.name == "skill_install"
+        )
+        assert set(tool.input_schema["properties"]) == {"files", "encoding"}
+        result = await client.call_tool(
+            "skill_install", {"files": files, "encoding": encoding}
+        )
+        assert not result.is_error
+        entry = next(
+            entry
+            for entry in await client.list_skills()
+            if entry.frontmatter.name == "prepared"
+        )
+        assert (await client.read_skill(entry.uri)).files == skill.files
+    assert len(await host.skills.list(owner.id)) == 2
+    other = await a_user("other")
+    assert await host.skills.list(other.id) == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "",
+        ".",
+        "..",
+        "../outside.txt",
+        "/absolute.txt",
+        "C:/absolute.txt",
+        "C:relative.txt",
+        "references\\check.md",
+        "references//check.md",
+        "references/./check.md",
+        "references/../check.md",
+        "references/",
+        "references/\x00check.md",
+    ],
+)
+async def test_install_rejects_unsafe_path_keys_before_calling_manager(
+    host: Octomate,
+    library: Skill,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    install = AsyncMock()
+    monkeypatch.setattr(host.skills, "install_files", install)
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "skill_install",
+            {"files": {"SKILL.md": library.files["SKILL.md"].decode(), path: "text"}},
+            raise_on_error=False,
+        )
+        assert result.is_error
+    install.assert_not_awaited()
