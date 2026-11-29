@@ -71,6 +71,7 @@ def router() -> Iterator[tuple[str, Received]]:
     ).start()
     yield f"http://127.0.0.1:{server.server_port}/hooks/codex", received
     server.shutdown()
+    server.server_close()
 
 
 def emit[T](

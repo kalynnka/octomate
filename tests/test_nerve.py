@@ -247,13 +247,12 @@ async def test_only_what_reaches_the_asking_thread_is_kept_for_it() -> None:
 
 async def test_a_supplied_fiber_cannot_replay() -> None:
     nerve = Nerve()
-    with pytest.raises(ValueError, match="cannot replay"):
-        async with nerve.subscribe(
-            ThreadTopic(ThreadKey.model_validate(HERE)),
-            fiber=MemoryFiber[Impulse](),
-            replay=0,
-        ):
-            pass
+    async with MemoryFiber[Impulse]() as fiber:
+        with pytest.raises(ValueError, match="cannot replay"):
+            async with nerve.subscribe(
+                ThreadTopic(ThreadKey.model_validate(HERE)), fiber=fiber, replay=0
+            ):
+                pass
 
 
 async def test_a_retaining_publisher_keeps_nothing_past_its_block() -> None:
@@ -541,3 +540,6 @@ async def test_a_signal_reaches_the_subscribers_of_its_topic() -> None:
     assert not signals.subscribers
     # Leaving keeps each fiber open for its owner.
     assert [first.closed, second.closed, other.closed] == [False] * 3
+    first.close()
+    second.close()
+    other.close()

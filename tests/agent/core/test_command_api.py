@@ -1354,7 +1354,7 @@ async def test_execution_uses_injected_nerves(
         return signal
 
     with supplied.signals.accept(AgentTopic(agent.id), receiver):
-        async with asyncio.TaskGroup() as tasks:
+        async with receiver, asyncio.TaskGroup() as tasks:
             received = tasks.create_task(refuse())
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=app), base_url="http://test"

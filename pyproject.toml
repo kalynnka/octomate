@@ -37,7 +37,7 @@ dependencies = [
     "cryptography>=48",
     "google-genai>=1.55.0",
     "fastapi>=0.133",
-    "uvicorn>=0.34",
+    "uvicorn>=0.35",
     "logfire[httpx,sqlalchemy]>=4.29.0",
     "rich>=13",
     "openai-codex>=0.171.0",
@@ -160,11 +160,6 @@ filterwarnings = [
     # APIs at import time. Keep the exemptions limited to their exact call sites.
     'ignore:^datetime\.datetime\.utcfromtimestamp\(\) is deprecated and scheduled for removal in a future version\.:DeprecationWarning:^lark_oapi\.ws\.pb\.google\.protobuf\.internal\.well_known_types$',
     'ignore:^There is no current event loop$:DeprecationWarning:^lark_oapi\.ws\.client$',
-    # Channel profile schemas intentionally redeclare UserProfile fields (platform
-    # aliases/defaults); the transmuter metaclass serves same-named class attributes,
-    # which pydantic reports as shadowing. Mirrors the runtime filter in octomate/__init__.py,
-    # which pytest's per-phase warning state does not preserve for late channel imports.
-    'ignore:Field name "\w+" in "\w*(UserProfile|Sender)" shadows:UserWarning',
 ]
 markers = [
     "anyio: upstream conformance tests run with this project's pytest-asyncio runner",
