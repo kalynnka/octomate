@@ -195,9 +195,10 @@ class OctomateSession:
             conversation_address=conversation_address,
             conversation_id=child.id,
         )
+        deadline = asyncio.timeout(commission_timeout)
         try:
             async with (
-                asyncio.timeout(commission_timeout),
+                deadline,
                 agent.inhabit(
                     thread=thread,
                     conversation=conversation,
@@ -207,21 +208,25 @@ class OctomateSession:
                 result = await agent.subagent_run(
                     prompt,
                     conversation_address=conversation_address,
-                    invocation=invocation,
+                    invocation=replace(
+                        invocation,
+                        parent_run_id=parent_run_id,
+                        parent_tool_call_id=parent_tool_call_id,
+                    ),
                     run_name=run_name,
                     model=model,
                     effort=effort,
                     instructions=ACCOMPLICE_INSTRUCTION,
                 )
         except TimeoutError:
+            if not deadline.expired():
+                raise
             raise GatewayRefusal(
                 f"The accomplice {child.subagent_id!r} exceeded "
                 f"{commission_timeout:.0f}s and was stopped. What it "
                 f"recorded is kept — `{GatewayTool.WHISPER}` to continue "
                 "it, or break the work into smaller briefs."
             ) from None
-        # The runner recorded its turn without knowing its place;
-        # the spawner stamps the run tree after the fact.
         await conversations.link_parent_run(
             result.run_id,
             parent_run_id=parent_run_id,

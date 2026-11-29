@@ -1078,6 +1078,8 @@ async def test_driving_covers_runtime_cleanup_before_persistence_and_workspace_e
         cwd: Path,
         external_id: str,
         native_turn_id: str | None,
+        parent_run_id: str | None,
+        parent_tool_call_id: str | None,
     ) -> None:
         assert tentacle.driven_sessions == {}
         observed.append("record")
@@ -1093,6 +1095,8 @@ async def test_driving_covers_runtime_cleanup_before_persistence_and_workspace_e
             cwd=cwd,
             external_id=external_id,
             native_turn_id=native_turn_id,
+            parent_run_id=parent_run_id,
+            parent_tool_call_id=parent_tool_call_id,
         )
 
     async def call(

@@ -10,7 +10,6 @@ from contextlib import (
     aclosing,
     asynccontextmanager,
 )
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, ClassVar, Self
 
@@ -53,10 +52,10 @@ from octomate.events import (
     ActionBatchEvent,
 )
 from octomate.habitat import Habitat, HostedHabitat
-from octomate.managers.habitat import Interruption, Invocation
+from octomate.managers.habitat import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME
-from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, DeferredActionBatch
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
@@ -503,9 +502,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 aclosing(
                     self.invoke(
                         client,
-                        conversation,
+                        invocation,
                         request,
-                        invocation.workspace.path,
                         address,
                         sender,
                         source_address,
@@ -513,7 +511,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         run_name,
                         updates,
                         selected_model,
-                        invocation.interruption,
                     )
                 ) as events,
             ):
@@ -771,9 +768,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
     async def invoke(
         self,
         client: NativeAcpClient,
-        conversation: Conversation,
+        invocation: Invocation,
         request: schema.PromptRequest,
-        cwd: Path,
         address: ChannelAddress,
         sender: UserProfile,
         source_address: ChannelAddress | None,
@@ -783,8 +779,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             StreamEvent | ActionBatchEvent | ActionBatchAnsweredEvent | None
         ],
         model: str | None,
-        interruption: Interruption,
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
+        conversation = invocation.conversation
+        interruption = invocation.interruption
         interruption.check()
         sent = asyncio.Event()
         history = AcpHistory(request)
@@ -875,10 +872,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             await handling.__aexit__(None, None, None)
             with CancelScope(shield=True):
                 await self.record(
-                    conversation,
+                    invocation,
                     history,
                     run_id,
-                    cwd,
                     address,
                     sender,
                     source_address,
@@ -903,10 +899,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     async def record(
         self,
-        conversation: Conversation,
+        invocation: Invocation,
         history: AcpHistory,
         run_id: str,
-        cwd: Path,
         address: ChannelAddress,
         sender: UserProfile,
         source_address: ChannelAddress | None,
@@ -927,15 +922,17 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     schema.SessionNotification.model_validate(pending.message["params"])
                 )
         run = await self.conversations.record_agent_run(
-            conversation,
+            invocation.conversation,
             run_id,
             history.messages,
             name=run_name,
             model_name=model,
             context_window=history.context_window,
             context_used=history.context_used,
-            cwd=cwd,
+            cwd=invocation.workspace.path,
             external_id=history.prompt.session_id,
+            parent_run_id=invocation.parent_run_id,
+            parent_tool_call_id=invocation.parent_tool_call_id,
         )
         assert run is not None
         if source_message_ids:

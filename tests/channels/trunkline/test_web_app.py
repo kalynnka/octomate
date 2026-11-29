@@ -6,6 +6,7 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx2
 import pytest
@@ -67,6 +68,7 @@ from octomate.tentacles.trunkline.base import (
     RouteLockedError,
     TrunklineDirective,
 )
+from octomate.types.deferred import DeferredResponseMode
 from octomate.types.json import JsonObject
 from octomate.types.permissions import InklingPermissionMode, PermissionMode
 from tests.managers.test_oauth import FakeDeviceFlow
@@ -78,7 +80,7 @@ from tests.support.managers import (
 )
 from tests.support.mcp import served_inkling_mcp
 from tests.support.nerve import awake_on, listening, settled
-from tests.support.users import auth_config
+from tests.support.users import a_user, auth_config
 
 # The console drives one configured reception agent through octomate.kick.
 RECEPTION_MODEL = "deepseek:deepseek-v4-pro"
@@ -2141,6 +2143,50 @@ async def test_batch_resolve_resolves_and_streams(
     resolved = await octomate.deferred_actions.get_batch(batch.id)
     assert next(iter(resolved.approvals)).status == "approved"
     assert resolved.status in {"resolved", "resuming", "completed"}
+
+
+@pytest.mark.parametrize("mode", ["live", "resume"])
+async def test_another_user_cannot_answer_a_batch(
+    in_memory_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: DeferredResponseMode,
+) -> None:
+    host = Octomate()
+    await _register(host, build_non_stream_agent())
+    thread = await host.threads.ensure(_console_address("private"))
+    conversation = await host.conversations.ensure(
+        thread.id, agent_tentacle_id="inkling"
+    )
+    batch = await host.deferred_actions.create_batch(
+        response_mode=mode,
+        conversation=conversation,
+        agent_tentacle_id="inkling",
+        run_name="react",
+        source_address=_console_address("private"),
+        target_address=_console_address("private"),
+        target_mode="main",
+        decision=None,
+        requests=DeferredToolRequests(
+            approvals=[ToolCallPart(tool_name="shell", args={}, tool_call_id="work")]
+        ),
+    )
+    other = await a_user("other")
+    host.dependency_overrides[current_user] = lambda: other
+    dispatch = Mock(side_effect=AssertionError("Unauthorized reply was dispatched"))
+    monkeypatch.setattr(host.nerves.signals, "dispatch", dispatch)
+    [approval] = batch.approvals
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=host),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        response = await client.post(
+            f"/api/trunkline/batches/{batch.id}/resolve",
+            json={"approvals": {str(approval.id): True}},
+        )
+    assert response.status_code == 404
+    assert (await host.deferred_actions.get_batch(batch.id)).status == "pending"
+    dispatch.assert_not_called()
 
 
 async def test_custom_agent_permissions_are_listed_and_validated_on_selection(

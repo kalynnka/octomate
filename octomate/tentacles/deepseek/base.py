@@ -1207,6 +1207,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     permission_mode=permission_mode,
                     cwd=Path(run_cwd),
                     external_id=session_id,
+                    parent_run_id=invocation.parent_run_id,
+                    parent_tool_call_id=invocation.parent_tool_call_id,
                     native_turn_id=(
                         f"{session_id}:{accumulator.turn_number}"
                         if accumulator.turn_number is not None

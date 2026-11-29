@@ -2035,6 +2035,8 @@ class CodexTentacle(AgentTentacle[str, None]):
             cwd=Path(run_cwd),
             external_id=codex_thread_id,
             native_turn_id=accumulator.turn_id,
+            parent_run_id=invocation.parent_run_id,
+            parent_tool_call_id=invocation.parent_tool_call_id,
         )
         if any(
             isinstance(item.root, ContextCompactionThreadItem)

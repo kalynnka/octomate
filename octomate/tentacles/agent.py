@@ -14,6 +14,7 @@ from contextlib import (
     aclosing,
     asynccontextmanager,
     nullcontext,
+    suppress,
 )
 from functools import cached_property
 from io import BytesIO
@@ -54,10 +55,10 @@ from octomate.config.agents import AgentConfig, AgentRouteModelName
 from octomate.database import async_session
 from octomate.events import RunErrorEvent
 from octomate.fibers import MemoryFiber
-from octomate.habitat import Habitat
+from octomate.habitat import Habitat, HabitatError
 from octomate.managers.conversation import ConversationNotFound
 from octomate.managers.files import FileOffsetConflict
-from octomate.managers.habitat import Interruption, Invocation
+from octomate.managers.habitat import Interruption, Invocation, RunInterrupted
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.agent import AgentInfo
 from octomate.schemas.auth import ApiKey, RuntimeApiKey
@@ -1262,20 +1263,41 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         non-interactive — every human interaction declines at once. What
         `capabilities` mounts is the runtime's to decide: inkling adds the
         spawner's set to its own, Claude resolves its registered gateway session,
-        and codex ignores it. The spawner passes its framing as `instructions`
-        and stamps the run tree after the report returns.
+        and codex ignores it. Cancelling the spawner explicitly interrupts this
+        child, rather than merely detaching its observer, and drains its cleanup.
         """
-        return await self.run(
-            user_prompt,
-            conversation_address=conversation_address,
-            invocation=invocation,
-            interactive=False,
-            run_name=run_name,
-            model=model,
-            effort=effort,
-            instructions=instructions,
-            capabilities=capabilities,
+        running = asyncio.create_task(
+            self.run(
+                user_prompt,
+                conversation_address=conversation_address,
+                invocation=invocation,
+                interactive=False,
+                run_name=run_name,
+                model=model,
+                effort=effort,
+                instructions=instructions,
+                capabilities=capabilities,
+            )
         )
+        try:
+            return await asyncio.shield(running)
+        except asyncio.CancelledError:
+
+            async def stop() -> None:
+                try:
+                    await invocation.interruption.request()
+                finally:
+                    running.cancel()
+                    with suppress(asyncio.CancelledError, RunInterrupted):
+                        await running
+
+            try:
+                await drain_task(asyncio.create_task(stop()))
+            except Exception as error:
+                raise HabitatError(
+                    "Child interruption failed; termination is unconfirmed"
+                ) from error
+            raise
 
     @overload
     def run_stream_events(
