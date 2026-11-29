@@ -1264,6 +1264,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 self.threads,
                 manager=self.mcp,
                 conversations=self.conversations,
+                skills=self.octomate.skills,
             )
         appended = "\n\n".join(
             part

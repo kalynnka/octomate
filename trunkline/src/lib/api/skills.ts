@@ -1,0 +1,53 @@
+import { apiFetch, refuse } from './auth'
+
+export type SkillMetadataValue = string | number | boolean | null | SkillMetadataValue[] | { [key: string]: SkillMetadataValue }
+
+export interface ApiSkill {
+  id: string
+  created_at: string
+  manifest: {
+    frontmatter: Record<string, SkillMetadataValue> & { name: string; description: string; license?: string; compatibility?: string }
+    files: Record<string, { size: number; digest: string }>
+  }
+}
+
+export async function fetchSkills(): Promise<ApiSkill[]> {
+  const response = await apiFetch('/api/skills')
+  if (!response.ok) return refuse(response)
+  return response.json()
+}
+
+export async function installSkill(url: string): Promise<ApiSkill> {
+  const response = await apiFetch('/api/skills', { method: 'POST', json: { url } })
+  if (!response.ok) return refuse(response)
+  return response.json()
+}
+
+export async function uploadSkill(packageFile: File): Promise<ApiSkill> {
+  const body = new FormData()
+  body.append('package', packageFile)
+  const response = await apiFetch('/api/skills/upload', { method: 'POST', form: body })
+  if (!response.ok) return refuse(response)
+  return response.json()
+}
+
+export async function deleteSkill(id: string): Promise<void> {
+  const response = await apiFetch(`/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!response.ok) return refuse(response)
+}
+
+export function skillFileUrl(id: string, path: string): string {
+  return `/api/skills/${encodeURIComponent(id)}/files/${path.split('/').map(encodeURIComponent).join('/')}`
+}
+
+export async function readSkillFile(id: string, path: string): Promise<string | null> {
+  const response = await apiFetch(skillFileUrl(id, path))
+  if (!response.ok) return refuse(response)
+  const bytes = await response.arrayBuffer()
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return text.includes('\0') ? null : text
+  } catch {
+    return null
+  }
+}

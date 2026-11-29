@@ -77,6 +77,7 @@ LISTED_TO_ALL = [
     CONFIRM_TOOL,
     LINK_PROFILE_TOOL,
     SEARCH_MCP_TOOLS,
+    "skill_install",
 ]
 
 
@@ -272,6 +273,7 @@ async def in_memory(
         nerves=session.nerves,
         manager=channel.octomate.mcp,
         conversations=channel.octomate.conversations,
+        skills=channel.octomate.skills,
     )
     async with channel.octomate.mcp.lifespan(), Client(server) as client:
         yield client

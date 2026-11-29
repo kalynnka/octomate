@@ -40,7 +40,7 @@ import { COMMAND_CONTROLS } from '@/features/chat/commands'
 import { chatRows, type LocalNotice } from '@/features/chat/ledger'
 import { withArtifact } from '@/features/artifacts/ledger'
 
-export type ControlSection = '' | 'agents' | 'mcp' | 'profile' | 'keys' | 'dash' | 'settings'
+export type ControlSection = '' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dash' | 'settings'
 export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'

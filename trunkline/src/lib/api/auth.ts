@@ -157,6 +157,7 @@ function refreshSession(): Promise<boolean> {
 export interface ApiRequest {
   method?: string
   json?: unknown
+  form?: FormData
   signal?: AbortSignal
   cache?: RequestCache
   /** whether a 401 is a session that lapsed, worth one refresh and a retry.
@@ -179,7 +180,7 @@ export async function apiFetch(path: string, request: ApiRequest = {}): Promise<
     headers,
     signal: request.signal,
     cache: request.cache,
-    body: request.json === undefined ? undefined : JSON.stringify(request.json),
+    body: request.json === undefined ? request.form : JSON.stringify(request.json),
   }
   let res = await fetch(path, init)
   if (res.status !== 401 || request.retry === false) return res

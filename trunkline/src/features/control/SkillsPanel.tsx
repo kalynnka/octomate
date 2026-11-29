@@ -1,0 +1,108 @@
+import { useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Button } from '@/components/Button'
+import { Table } from '@/components/Table'
+import type { TableColumn } from '@/components/Table'
+import { Refusal } from '@/features/auth/parts'
+import { refusalText } from '@/lib/api/auth'
+import { readSkillFile, skillFileUrl } from '@/lib/api/skills'
+import type { ApiSkill } from '@/lib/api/skills'
+import { closeDialog } from '@/lib/dialog'
+import { useDialogDrag } from '@/lib/useDialogDrag'
+import { useAuth } from '@/state/auth'
+import { SkillInstallDialog } from './SkillInstallDialog'
+import { SkillFileTree } from './SkillFileTree'
+import { SkillFilePreview } from './SkillFilePreview'
+import { SkillManifest } from './SkillManifest'
+import { SkillRemoval } from './SkillRemoval'
+import { useSkillDialogLayout } from './useSkillDialogLayout'
+
+function SkillDetails({ skill, onClose }: { skill: ApiSkill; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const drag = useDialogDrag(dialog)
+  const userId = useAuth(state => state.user?.id)
+  useSkillDialogLayout(dialog, userId)
+  const [path, setPath] = useState('SKILL.md')
+  const [view, setView] = useState<'file' | 'manifest'>('manifest')
+  const contents = useQuery({
+    queryKey: ['skill-file', skill.id, path],
+    queryFn: () => readSkillFile(skill.id, path),
+    enabled: view === 'file',
+    retry: false,
+  })
+  const { frontmatter, files } = skill.manifest
+  const close = () => void closeDialog(dialog.current, onClose)
+  const preview = contents.isPending ? <p className="trk-dialog-hint" role="status">Loading file…</p>
+    : contents.isError ? <div role="alert"><Refusal>{refusalText(contents.error) ?? 'Could not load this file.'}</Refusal></div>
+      : contents.data === null ? <p className="trk-dialog-hint">Binary file. Download it to inspect its contents.</p>
+        : <SkillFilePreview key={path} path={path} text={contents.data} />
+
+  return (
+    <dialog ref={dialog} className="trk-dialog trk-skill-dialog" aria-labelledby="skill-details-title"
+      onCancel={event => { event.preventDefault(); close() }}>
+      <div className="trk-dialog-layout">
+        <aside className="trk-dialog-panel">
+          <h2 id="skill-details-title">{frontmatter.name}</h2>
+          <p className="trk-skill-summary" title={frontmatter.description}>{frontmatter.description}</p>
+          <nav className="trk-skill-navigation" aria-label="Skill files">
+            <button type="button" className="trk-skill-manifest-link" aria-current={view === 'manifest' ? 'page' : undefined}
+              onClick={() => setView('manifest')}>Manifest</button>
+            <h3>Files <span>({Object.keys(files).length})</span></h3>
+            <SkillFileTree paths={Object.keys(files)} selected={view === 'file' ? path : null} onSelect={selected => {
+              setPath(selected)
+              setView('file')
+            }} />
+          </nav>
+          <SkillRemoval skill={skill} onRemoved={onClose} />
+        </aside>
+        <div className="trk-dialog-main">
+          <header className="trk-dialog-header" {...drag}>
+            <span className="trk-skill-current-file" title={view === 'manifest' ? 'Manifest' : path}>{view === 'manifest' ? 'Manifest' : path}</span>
+            <button type="button" className="trk-dialog-close hov-wash" aria-label="Close skill manager" onClick={close}>×</button>
+          </header>
+          {view === 'manifest' ? <SkillManifest skill={skill} /> : <>
+            <div className="trk-skill-file-controls">
+              <span>{files[path].size.toLocaleString()} bytes</span>
+              <a href={skillFileUrl(skill.id, path)} download={path.split('/').at(-1)}>Download file</a>
+            </div>
+            {preview}
+          </>}
+        </div>
+      </div>
+    </dialog>
+  )
+}
+
+export function SkillsPanel({ skills, error }: { skills: ApiSkill[] | undefined; error: Error | null }) {
+  const [installing, setInstalling] = useState(false)
+  const [installedName, setInstalledName] = useState('')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const selected = skills?.find(skill => skill.id === selectedId)
+  const columns: TableColumn<ApiSkill>[] = [
+    { key: 'name', label: 'Name', mono: true, width: '22%', render: skill => <strong style={{ color: 'var(--fg-1)' }}>{skill.manifest.frontmatter.name}</strong> },
+    { key: 'description', label: 'Description', render: skill => <span className="trk-skill-description" title={skill.manifest.frontmatter.description}>{skill.manifest.frontmatter.description}</span> },
+    { key: 'files', label: 'Files', mono: true, width: 54, render: skill => Object.keys(skill.manifest.files).length },
+    { key: 'installed', label: 'Installed', mono: true, width: 184, render: skill => <time dateTime={skill.created_at}>{new Date(skill.created_at).toLocaleString()}</time> },
+    { key: 'manage', label: 'Inspect', ariaLabel: 'Inspect', width: 80, render: skill => <div className="trk-skill-actions"><Button onClick={() => setSelectedId(skill.id)}>Manage</Button></div> },
+    { key: 'delete', label: '', ariaLabel: 'Delete', width: 110, render: skill => <SkillRemoval compact skill={skill} onRemoved={() => setSelectedId(null)} /> },
+  ]
+
+  return (
+    <>
+      <p className="trk-control-note">These skills belong to your account. Manage their instructions and supporting files.</p>
+      {installedName && <p className="trk-control-note" role="status">Installed {installedName}.</p>}
+      <button type="button" className="trk-create-button hov-accent-border-wash" onClick={() => {
+        setInstalledName('')
+        setInstalling(true)
+      }}>+ Install skill</button>
+      {skills ? <Table className="trk-skill-table" columns={columns} rows={skills} rowKey={skill => skill.id} dense empty="No skills installed yet." />
+        : error ? <div role="alert"><Refusal>{refusalText(error) ?? 'Could not load your skills.'}</Refusal></div>
+          : <p className="trk-control-note" role="status">Loading skills…</p>}
+      {installing && <SkillInstallDialog onClose={() => setInstalling(false)} onInstalled={skill => {
+        setInstalledName(skill.manifest.frontmatter.name)
+        setInstalling(false)
+      }} />}
+      {selected && <SkillDetails key={selected.id} skill={selected} onClose={() => setSelectedId(null)} />}
+    </>
+  )
+}

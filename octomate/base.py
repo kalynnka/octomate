@@ -35,6 +35,7 @@ from octomate.managers.habitat import HabitatManager
 from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import OAuthManager
 from octomate.managers.project import ProjectManager
+from octomate.managers.skills import SkillManager
 from octomate.managers.storages import HostStorageManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
@@ -128,6 +129,7 @@ class Octomate(FastAPI):
     artifacts: ArtifactManager = field(init=False)
     users: UserManager = field(default_factory=UserManager)
     files: FileManager = field(default_factory=FileManager)
+    skills: SkillManager = field(init=False)
 
     # Scoped API tokens, shared by MCP verification and hook guards.
     bearers: KnownBearers = field(init=False)
@@ -172,6 +174,7 @@ class Octomate(FastAPI):
             config=self.config.workspaces,
         )
         self.threads = ThreadManager(users=self.users, nerve=self.nerves.events)
+        self.skills = SkillManager(files=self.files)
         self.habitats = {
             name: HabitatManager(config, self.nerves.events, self.workspaces, name=name)
             for name, config in self.config.habitats.items()
@@ -412,6 +415,7 @@ class Octomate(FastAPI):
             bearers=self.bearers,
             manager=self.mcp,
             conversations=self.conversations,
+            skills=self.skills,
         )
         # Stateless: identity is per call, from the request, so there is nothing
         # for the transport to keep between calls. Mounted under the server's name
@@ -428,6 +432,7 @@ class Octomate(FastAPI):
         from octomate.mcp.routes import mcp_router
         from octomate.oauth.design import design_router
         from octomate.oauth.routes import oauth_router
+        from octomate.skills import skill_router
         from octomate.tentacles.trunkline.base import ConsoleFiles, TrunklineTentacle
 
         self.include_router(artifact_router)
@@ -440,6 +445,7 @@ class Octomate(FastAPI):
             self.include_router(discovery_router)
         self.include_router(command_router)
         self.include_router(mcp_router)
+        self.include_router(skill_router)
         # FastAPI builds this on first serving, after tentacles have registered.
         # The OAuth router is the project's own, not a tentacle's, and it is mounted
         # only when a registered connector actually points a browser at it — the two

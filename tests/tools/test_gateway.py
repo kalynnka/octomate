@@ -15,6 +15,7 @@ from uuid_utils.compat import uuid7
 from octomate.config import ChannelConfig
 from octomate.config.agents import AgentRouteModelName
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import (
     GatewayManager,
     GatewayRefusal,
@@ -22,6 +23,7 @@ from octomate.managers.gateway import (
     PrivateBlocker,
 )
 from octomate.managers.mcp import McpManager
+from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.mcp.gateway import HANDOFF_INSTRUCTION, gateway_instructions
@@ -1018,6 +1020,7 @@ async def test_summon_refuses_a_brief_over_the_cap() -> None:
         nerves=capability.nerves,
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=FakeConversationManager(),
+        skills=SkillManager(files=FileManager()),
     )
     async with Client(server) as client:
         with pytest.raises(ToolError, match="at most 8000 characters"):
@@ -1058,6 +1061,7 @@ async def test_scheme_refuses_a_brief_over_the_cap() -> None:
         nerves=capability.nerves,
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=FakeConversationManager(),
+        skills=SkillManager(files=FileManager()),
     )
     async with Client(server) as client:
         with pytest.raises(ToolError, match="at most 8000 characters"):

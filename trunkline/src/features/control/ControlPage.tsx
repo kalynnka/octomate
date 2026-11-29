@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useConsole } from '@/state/console'
 import { useAgents, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
 import { refusalText } from '@/lib/api/auth'
 import { enableMcp, uninstallMcp } from '@/lib/api/client'
+import { fetchSkills } from '@/lib/api/skills'
 import { queryClient } from '@/lib/queryClient'
 import type { ControlSection } from '@/state/console'
 import { Button } from '@/components/Button'
@@ -28,6 +30,7 @@ import type {
 } from '@/lib/api/events'
 import type { EffortStep } from '@/lib/api/types'
 import { SettingsPanel } from './SettingsPanel'
+import { SkillsPanel } from './SkillsPanel'
 import { McpInstallDialog } from './McpInstallDialog'
 import { McpAuthorizationDialog } from './McpAuthorizationDialog'
 import { controlHints } from './sections'
@@ -41,6 +44,7 @@ const pages: Record<Exclude<ControlSection, ''>, { title: string; desc: string }
     title: 'MCP',
     desc: 'Your installed MCPs and the configured tentacles you can connect to.',
   },
+  skills: { title: 'Skills', desc: 'Install standard skills and inspect the instructions and files in your account.' },
   profile: {
     title: 'Profile',
     desc: 'Your Octomate account and linked channel profiles. Select a profile to bring its card to the front.',
@@ -50,7 +54,7 @@ const pages: Record<Exclude<ControlSection, ''>, { title: string; desc: string }
   settings: { title: 'Settings', desc: 'Choose how Trunkline looks on this browser.' },
 }
 
-const order: Exclude<ControlSection, ''>[] = ['dash', 'agents', 'mcp', 'profile', 'keys', 'settings']
+const order: Exclude<ControlSection, ''>[] = ['dash', 'agents', 'mcp', 'skills', 'profile', 'keys', 'settings']
 
 function Effort({ efforts }: { efforts: EffortStep[] }) {
   const description = efforts.length
@@ -462,6 +466,7 @@ export function ControlPage() {
   const serversQuery = useMcpServers()
   const tentaclesQuery = useMcpTentacles()
   const profileQuery = useProfile()
+  const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: fetchSkills, enabled: mgmtSec === 'skills', refetchInterval: 15_000 })
   const agents = agentsQuery.data
   const servers = serversQuery.data
   const tentacles = tentaclesQuery.data
@@ -531,12 +536,13 @@ export function ControlPage() {
   const count =
     mgmtSec === 'agents' ? agents?.length
       : mgmtSec === 'mcp' ? (mcpView === 'installed' ? servers?.length : tentacles?.length)
-        : undefined
+        : mgmtSec === 'skills' ? skillsQuery.data?.length : undefined
   const menu =
     mgmtSec === 'agents' ? `${routeCount ?? '—'} Routes`
       : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
-        : mgmtSec === 'profile' && profile ? `@${profile.user.username}`
-          : mgmtSec === 'settings' ? 'This browser' : ''
+        : mgmtSec === 'skills' ? `${skillsQuery.data?.length ?? '—'} Installed`
+          : mgmtSec === 'profile' && profile ? `@${profile.user.username}`
+            : mgmtSec === 'settings' ? 'This browser' : ''
 
   return (
     <div className="trk-control-page">
@@ -658,6 +664,7 @@ export function ControlPage() {
             </div>
           )}
           {mgmtSec === 'settings' && <SettingsPanel />}
+          {mgmtSec === 'skills' && <SkillsPanel skills={skillsQuery.data} error={skillsQuery.error} />}
         </div>
 
         <footer className="trk-control-footer">

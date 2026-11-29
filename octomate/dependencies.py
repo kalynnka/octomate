@@ -13,6 +13,7 @@ from octomate.managers.gateway import GatewayManager
 from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import OAuthManager
 from octomate.managers.project import ProjectManager
+from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import MirrorManager, WorkspaceManager
@@ -49,6 +50,10 @@ def oauth_manager(app: Annotated[Octomate, Depends(application)]) -> OAuthManage
 
 def mcp_manager(app: Annotated[Octomate, Depends(application)]) -> McpManager:
     return app.mcp
+
+
+def skill_manager(app: Annotated[Octomate, Depends(application)]) -> SkillManager:
+    return app.skills
 
 
 def artifact_manager(app: Annotated[Octomate, Depends(application)]) -> ArtifactManager:
