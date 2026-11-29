@@ -191,6 +191,27 @@ async def test_entry_agent_answers_in_one_run_without_claiming_ownership() -> No
     assert thread.active_agent_tentacle_id is None
 
 
+async def test_first_registered_caller_owns_thread_but_another_can_continue() -> None:
+    alice = await a_user("alice", profiles={"im": "alice"})
+    bob = await a_user("bob", profiles={"im": "bob"})
+    app = Octomate()
+    entry = app.connect(FakeAgent(reception_output="handled"))
+    app.connect(FakeChannelTentacle(config=_entry_config(stream=False)))
+    for user in (alice, bob):
+        event = _event(
+            message_id=user.username,
+            user_id=user.username,
+            thread_id="shared-thread",
+        )
+        event.sender.user_id = user.id
+        await kicked(app, UserMessageSignal([event]))
+
+    thread = await app.threads.ensure(_key("shared-thread"))
+    assert thread.owner_id == alice.id
+    assert len(entry.turns) == 2
+    assert [turn.invocation.owner_id for turn in entry.turns] == [alice.id, bob.id]
+
+
 async def test_summon_here_transmits_current_dm_ownership() -> None:
     octomate = Octomate()
     entry = FakeAgent(
@@ -864,13 +885,15 @@ async def test_status_facts_keep_the_reflex_open_across_runs(ending: str) -> Non
     app.connect(FakeAgent(id="claude"))
     app.connect(FakeChannelTentacle(config=_summon_config(stream=False)))
 
+    message = _event()
+    message.sender = await app.users.ensure_profile("im", message.sender)
     async with (
         app.nerves.events.subscribe(
             ThreadTopic(ThreadKey.model_validate(_key()))
         ) as live,
         app.nerves.events.subscribe(ChannelTopic("im")) as channel_live,
     ):
-        await kicked(app, UserMessageSignal([_event()]))
+        await kicked(app, UserMessageSignal([message]))
         events = [impulse.event for impulse in held(live)]
         channel_events = [impulse.event for impulse in held(channel_live)]
     assert channel_events[0] == events[0]
@@ -943,6 +966,9 @@ async def test_status_facts_keep_the_reflex_open_across_runs(ending: str) -> Non
                 ),
             )
             resumed = [impulse.event for impulse in held(live)]
+        [started] = [event for event in resumed if isinstance(event, RunStartedEvent)]
+        assert started.sender is not None
+        assert started.sender.id == message.sender.id
         assert resumed[-1] == ReflexAsleepEvent(outcome="completed")
         assert [
             event.outcome for event in resumed if isinstance(event, RunEndedEvent)

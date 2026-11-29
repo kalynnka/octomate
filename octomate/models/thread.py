@@ -169,6 +169,13 @@ class Thread(Base, TransmuterProxiedMixin):
             "native_thread may carry a project_id."
         ),
     )
+    owner_id: Mapped[UUID7 | None] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", name="threads_owner_id_fkey"),
+        nullable=True,
+        comment="The registered owner of this thread, independent of its agent or execution mode.",
+    )
+
     chat_type: Mapped[str] = mapped_column(String, nullable=False, index=True)
     chat_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
     channel_tentacle_id: Mapped[str] = mapped_column(String, nullable=False, index=True)

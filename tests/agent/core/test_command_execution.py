@@ -270,7 +270,6 @@ async def test_validation_and_execution_share_guard_without_repeating_validation
         assert isinstance(validated, ValidatedCommand)
         assert context.conversation is not None
         assert validated.surface is not None
-        assert validated.profile is not None
         assert validated.surface.id == context.conversation.thread_id
         assert validated.profile.user_id == context.user_id
         assert validated.descriptor.id == intent.command_id

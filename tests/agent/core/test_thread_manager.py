@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -77,6 +78,52 @@ async def test_ensure_thread_ignores_sender_user_id() -> None:
 
     assert alice_thread.id == bob_thread.id == fresh_thread.id
     assert [message.user_id for message in fresh_thread.messages] == ["alice", "bob"]
+
+
+async def test_driven_thread_records_its_owner_without_restricting_participants() -> (
+    None
+):
+    alice = await a_user("alice", profiles={"slack": "alice"})
+    bob = await a_user("bob", profiles={"slack": "bob"})
+    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    first = await manager.record_inbound(event("m1", "alice", "alpha"))
+    unclaimed = await manager.get(first.thread_id, with_messages=False)
+    assert unclaimed is not None
+    assert unclaimed.owner_id is None
+    shared = await manager.enter(address("bob"), owner_id=bob.id)
+    second = await manager.record_inbound(event("m2", "bob", "beta"))
+    continued = await manager.enter(address("alice"), owner_id=alice.id)
+    reloaded = await a_loaded_thread(
+        ThreadManager(nerve=Nerve(), users=UserManager()), address("bob")
+    )
+
+    assert (
+        first.thread_id == second.thread_id == shared.id == continued.id == reloaded.id
+    )
+    assert reloaded.owner_id == bob.id
+    assert [message.user_id for message in reloaded.messages] == ["alice", "bob"]
+    assert await manager.get(shared.id, user_id=alice.id) is not None
+    assert await manager.get(shared.id, user_id=bob.id) is not None
+
+
+async def test_each_room_invocation_records_its_own_owner() -> None:
+    alice, bob = await a_user("alice"), await a_user("bob")
+    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    room = ChannelAddress(
+        channel_tentacle_id="slack", chat_type="group", chat_id="room", user_id="alice"
+    )
+    first = await manager.enter(room, owner_id=alice.id)
+    second = await manager.enter(replace(room, user_id="bob"), owner_id=bob.id)
+    surface = await manager.surface(second)
+    continuation = await manager.enter(room, current=second, owner_id=alice.id)
+
+    assert first.id != second.id
+    assert first.owner_id == alice.id
+    assert second.owner_id == bob.id
+    assert first.parent_thread_id == second.parent_thread_id == surface.id
+    assert surface.owner_id == alice.id
+    assert continuation.id == second.id
+    assert continuation.owner_id == bob.id
 
 
 @pytest.mark.parametrize("chat_type", ["group", "dm"])

@@ -608,6 +608,7 @@ async def test_a_native_teleport_moves_the_session_it_names(
         )
 
     attach.assert_awaited_once_with("sess-1")
+    assert session.user_profile is not None
     assert kicks == [
         NativeGatewaySignal(
             decision=decision,

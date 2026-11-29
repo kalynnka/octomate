@@ -52,7 +52,7 @@ class ValidatedCommand(NamedTuple):
     """Authorized command inputs, valid while the validation scope remains open."""
 
     surface: Thread | None
-    profile: UserProfile | None
+    profile: UserProfile
     descriptor: CommandDescriptor
 
 
@@ -205,8 +205,8 @@ class CommandManager(Manager):
 
         Refresh the catalog, then check access and current context once. Refusals
         and matching retries yield their outcome. Otherwise yield a ValidatedCommand
-        with the authorized surface, profile and descriptor. The surface and
-        profile may be absent before a conversation exists. Prepare available user
+        with the authorized surface, profile and descriptor. Before a conversation
+        exists the surface may be absent and its profile is transient. Prepare user
         capabilities and call `execute` inside this scope; validation never dispatches
         a command. The guard remains held through the caller's runtime cleanup.
         """
@@ -245,9 +245,13 @@ class CommandManager(Manager):
                 == str(context.user_id)
                 and context.address.channel_thread_id is None
             )
-            if (profile is None and not new_composer) or (
-                profile is not None and profile.user_id != context.user_id
-            ):
+            if profile is None and new_composer:
+                profile = UserProfile(
+                    channel_tentacle_id=channel.id,
+                    channel_user_id=context.address.user_id,
+                    user_id=context.user_id,
+                )
+            if profile is None or profile.user_id != context.user_id:
                 yield CommandError(
                     status="unavailable", message="The command surface is unavailable."
                 )
@@ -326,7 +330,6 @@ class CommandManager(Manager):
             if recorded is not None:
                 if (
                     not isinstance(recorded, ThreadCommand)
-                    or profile is None
                     or recorded.sender_id != profile.id
                     or recorded.conversation_id != conversation_id
                     or recorded.agent_tentacle_id != agent.id
@@ -407,10 +410,8 @@ class CommandManager(Manager):
 
         receipt = None
         if conversation is not None:
-            if surface is None or profile is None:
-                raise ValueError(
-                    "A conversation command requires a validated thread and sender profile"
-                )
+            if surface is None:
+                raise ValueError("A conversation command requires a validated thread")
             text = f"/{validated.descriptor.name}"
             if intent.arguments:
                 text += f" {intent.arguments}"

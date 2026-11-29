@@ -44,6 +44,7 @@ from claude_agent_sdk.types import Message, SystemPromptPreset
 from fastapi import (
     APIRouter,
     Depends,
+    HTTPException,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
@@ -328,8 +329,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         """The routes behind `routers()`; cached so they are built once. The guard
         covers the websocket too: FastAPI runs router dependencies at the handshake,
         so a bad bearer is denied with the same 401 before any socket opens.
-        `hook_sender` resolves the verified bearer's profile on both routes;
-        only the stream uses that profile to attribute transcript messages."""
+        Both routes check the verified profile against the native session's
+        owner before changing its state."""
         verifier = hook_guard(self.bearers)
         resolve_sender = hook_sender(self.users, self.id, verifier)
         router = APIRouter(tags=[self.type], dependencies=[Depends(verifier)])
@@ -343,6 +344,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             # FastAPI resolves this custom profile dependency per request.
             sender: UserProfile = Depends(resolve_sender),  # noqa: B008
         ) -> JSONResponse:
+            await self.authorize_native_session(event.session_id, sender, cwd=event.cwd)
             await self.session_ingest.handle(event)
             if activities := self.subagent_activities(event):
                 address = ThreadKey(
@@ -442,6 +444,15 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             chat_id=hello.session_id,
             user_id=sender.channel_user_id,
         )
+        client = websocket.client
+        local_client = client is not None and client.host in {"127.0.0.1", "::1"}
+        try:
+            await self.authorize_native_session(
+                hello.session_id, sender, cwd=hello.cwd if local_client else ""
+            )
+        except HTTPException as error:
+            await websocket.close(code=1008, reason=str(error.detail))
+            return
         try:
             async with (
                 self.driving(hello.session_id, native=True),

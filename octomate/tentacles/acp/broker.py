@@ -292,6 +292,7 @@ class AcpBroker:
             ),
             project=project,
             new=True,
+            owner_id=self.sender.user_id,
         )
         await app.workspaces.resolve(thread.id, project, self.sender.user_id)
         session = AcpSession(thread)

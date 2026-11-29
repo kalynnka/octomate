@@ -80,7 +80,6 @@ async def test_project_preparation_uses_the_sender_and_starting_ref(
     state = context.state
     assert state.target is not None
     assert state.target.address is not None
-    assert state.user_profile is not None
     assert state.decision is not None
     assert state.thread is not None
     if not registered:
@@ -171,7 +170,6 @@ async def test_react_saves_only_a_registered_senders_failed_turn(
     else:
         await react.run(context)
     if registered and outcome == "failed":
-        assert context.state.user_profile is not None
         save.assert_awaited_once_with(
             context.state.thread, context.state.user_profile.user_id
         )
@@ -186,7 +184,6 @@ async def test_workspace_operations_leave_the_other_senders_tree_untouched(
 ) -> None:
     state, deps = context.state, context.deps
     assert state.thread is not None
-    assert state.user_profile is not None
     assert state.user_profile.user_id is not None
     project = deps.workspaces.projects.get("demo")
     assert project is not None

@@ -1018,7 +1018,14 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     )
     channel = FakeChannelTentacle(config=ChannelConfig(type="fake", agents=["codex"]))
     origin = ResponseTarget(channel_id="im", address=KEY)
-    state = ReflexState(source_target=origin, target=origin, thread=thread)
+    state = ReflexState(
+        user_profile=UserProfile(
+            channel_tentacle_id=KEY.channel_tentacle_id, channel_user_id=KEY.user_id
+        ),
+        source_target=origin,
+        target=origin,
+        thread=thread,
+    )
     deps = ReflexDeps(
         agents={"codex": tentacle},
         channels={"im": channel},

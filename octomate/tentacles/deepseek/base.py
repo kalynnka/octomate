@@ -20,7 +20,7 @@ from uuid import uuid4
 
 import anyio
 from anyio.abc import ObjectSendStream
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from octomate_protocol.deepseek import (
     ErrResult,
@@ -294,9 +294,12 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         router = APIRouter(tags=[self.type], dependencies=[Depends(verifier)])
 
         @router.post("/hooks/deepseek", summary="dsh native-session hook pipe")
-        async def receive_hook(event: DeepseekHookInput) -> JSONResponse:
-            # No principal needed: dsh's hook dialect writes no ledger rows —
-            # every durable row is the stream's, attributed at its handshake.
+        async def receive_hook(
+            event: DeepseekHookInput,
+            # FastAPI resolves the authenticated profile for this request.
+            sender: UserProfile = Depends(resolve_sender),  # noqa: B008
+        ) -> JSONResponse:
+            await self.authorize_native_session(event.session_id, sender, cwd=event.cwd)
             await self.session_ingest.handle(event)
             return JSONResponse({})
 
@@ -342,6 +345,11 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             chat_id=hello.session_id,
             user_id=sender.channel_user_id,
         )
+        try:
+            await self.authorize_native_session(hello.session_id, sender, cwd=hello.cwd)
+        except HTTPException as error:
+            await websocket.close(code=1008, reason=str(error.detail))
+            return
         try:
             async with (
                 self.driving(hello.session_id, native=True),

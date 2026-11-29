@@ -200,6 +200,10 @@ def _state(
     thread: Thread | None = None,
 ) -> ReflexState:
     return ReflexState(
+        user_profile=UserProfile(
+            channel_tentacle_id=address.channel_tentacle_id,
+            channel_user_id=address.user_id,
+        ),
         source_target=_source_target(address),
         user_prompt=user_prompt,
         thread=thread or _thread(address),
@@ -271,6 +275,11 @@ def _summon_deps(
     second: FakeAgent,
     far: FakeChannelTentacle | None = None,
 ) -> ReflexDeps:
+    users = FakeUserManager()
+    if far is not None:
+        users.profiles[(far.id, "ou_alice")] = UserProfile(
+            channel_tentacle_id=far.id, channel_user_id="ou_alice"
+        )
     workspaces = RecordingWorkspaceManager()
     entry.adopt(workspaces)
     second.adopt(workspaces)
@@ -281,7 +290,7 @@ def _summon_deps(
         channels={"im": im} if far is None else {"im": im, "far": far},
         agents={entry.id: entry, second.id: second},
         conversation_manager=FakeConversationManager(),
-        thread_manager=FakeThreadManager(),
+        thread_manager=FakeThreadManager(users=users),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
     )
 
@@ -658,6 +667,9 @@ async def test_habitat_preparation_status_arrives_before_the_agent_runs(
         _run(
             React(),
             state=ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
                 source_target=target,
                 target=target,
                 decision=_summon(),
@@ -707,6 +719,7 @@ async def test_reception_registers_gateway_session() -> None:
     await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -741,6 +754,7 @@ async def test_non_stream_reception_presents_only_the_final_output() -> None:
     await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -771,7 +785,11 @@ async def test_react_mounts_a_commissioning_gate_in_a_thread() -> None:
     await _run(
         React(),
         state=ReflexState(
-            source_target=target, target=target, decision=_summon(), thread=thread
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            source_target=target,
+            target=target,
+            decision=_summon(),
+            thread=thread,
         ),
         deps=_deps(conversations=conversations, channels={"im": im}, agent=agent),
     )
@@ -885,7 +903,14 @@ async def test_a_turn_with_no_thread_saves_nothing() -> None:
     with pytest.raises(ValueError, match="requires a thread"):
         await _run(
             React(),
-            state=ReflexState(source_target=target, target=target, decision=_summon()),
+            state=ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
+                source_target=target,
+                target=target,
+                decision=_summon(),
+            ),
             deps=_deps(
                 conversations=FakeConversationManager(),
                 channels={"im": im},
@@ -913,7 +938,11 @@ async def test_react_keys_the_octomate_session_by_the_turns_conversation() -> No
     await _run(
         React(),
         state=ReflexState(
-            source_target=target, target=target, decision=_summon(), thread=thread
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            source_target=target,
+            target=target,
+            decision=_summon(),
+            thread=thread,
         ),
         deps=_deps(
             conversations=conversations,
@@ -958,7 +987,11 @@ async def test_a_second_turn_racing_a_live_conversation_fails_before_it_starts(
 
     def turn() -> ReflexState:
         return ReflexState(
-            source_target=target, target=target, decision=_summon(), thread=thread
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            source_target=target,
+            target=target,
+            decision=_summon(),
+            thread=thread,
         )
 
     deps = _deps(
@@ -993,6 +1026,7 @@ async def test_an_agent_with_gateway_off_mounts_none_on_any_channel() -> None:
     await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1020,6 +1054,7 @@ async def test_react_passes_the_decision_effort_to_the_run() -> None:
     await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(effort="high"),
@@ -1053,6 +1088,7 @@ async def test_react_resolves_conversation_and_explicit_effort(
     await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(effort=effort),
@@ -1079,7 +1115,13 @@ async def test_react_rejects_saved_effort_unsupported_by_current_model() -> None
         await _run(
             React(),
             state=ReflexState(
-                source_target=target, target=target, decision=_summon(), thread=thread
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
+                source_target=target,
+                target=target,
+                decision=_summon(),
+                thread=thread,
             ),
             deps=_deps(
                 conversations=conversations,
@@ -1116,6 +1158,7 @@ async def test_reception_allow_here_false_on_group_main() -> None:
     await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1142,6 +1185,7 @@ async def test_summon_here_takes_over_current_conversation() -> None:
     result = await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1188,7 +1232,11 @@ async def test_a_handoff_row_names_the_turn_it_came_from() -> None:
     await _run(
         React(),
         state=ReflexState(
-            source_target=target, target=target, decision=_summon(), thread=thread
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            source_target=target,
+            target=target,
+            decision=_summon(),
+            thread=thread,
         ),
         deps=ReflexDeps(
             workspaces=workspaces,
@@ -1248,6 +1296,7 @@ async def _gate_for(
     await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1320,6 +1369,7 @@ async def test_scheme_hands_the_brief_to_the_dms_own_owner() -> None:
     result = await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1373,6 +1423,7 @@ async def test_scheme_hands_to_the_channel_default_when_the_dm_is_unowned() -> N
     result = await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1465,6 +1516,7 @@ async def test_scheme_leaves_the_turn_in_place_when_no_dm_opens() -> None:
     result = await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1512,6 +1564,8 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
         gateway=GatewayManager(),
         impulses=unwired(),
     )
+    profile = await users.profile("claude", "native")
+    assert profile is not None
     signal = NativeGatewaySignal(
         decision=SchemeDecision(
             hint="Working on it",
@@ -1524,7 +1578,7 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
             ),
         ),
         agent_id="claude",
-        user_profile=await users.profile("claude", "native"),
+        user_profile=profile,
         source=ChannelAddress(
             channel_tentacle_id="claude",
             chat_type="dm",
@@ -1533,7 +1587,13 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
         ),
     )
 
-    result = await _run(Awake(signal=signal), state=ReflexState(), deps=deps)
+    result = await _run(
+        Awake(signal=signal),
+        state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        ),
+        deps=deps,
+    )
 
     assert isinstance(result, ReflexResult)
     assert far.opened_dms == ["ou_alice"]
@@ -1584,6 +1644,9 @@ async def test_teleport_carries_the_history_across_to_a_far_sub_thread(
         result = await _run(
             React(),
             state=ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
                 source_target=target,
                 target=target,
                 decision=_summon(),
@@ -1642,6 +1705,7 @@ async def test_a_crossing_leaves_a_row_in_the_chat_it_left() -> None:
     await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1692,6 +1756,9 @@ async def test_a_crossing_that_opens_no_sub_thread_refuses_the_move() -> None:
         await _run(
             React(),
             state=ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
                 source_target=target,
                 target=target,
                 decision=_summon(),
@@ -1726,6 +1793,9 @@ async def test_a_teleport_crossing_that_never_opens_refuses_the_move() -> None:
         await _run(
             React(),
             state=ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
                 source_target=target,
                 target=target,
                 decision=_summon(),
@@ -1761,6 +1831,7 @@ async def test_a_recorded_teleport_ends_the_turn_as_the_same_deferral(
     result = await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1816,6 +1887,7 @@ async def test_reception_returns_deferred_result_on_human_question() -> None:
     result = await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=decision,
@@ -1846,6 +1918,9 @@ async def test_reception_fails_fast_when_stream_produces_no_result() -> None:
         await _run(
             React(),
             state=ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
                 source_target=target,
                 target=target,
                 decision=_summon(),
@@ -1895,6 +1970,9 @@ async def test_reception_closes_agent_stream_before_releasing_gateway(
         await _run(
             React(),
             state=ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
                 source_target=target,
                 target=target,
                 decision=_summon(),
@@ -1943,7 +2021,9 @@ async def test_awake_short_circuits_on_empty_signal() -> None:
 
     result = await _run(
         Awake(signal=UserMessageSignal([])),
-        state=ReflexState(),
+        state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        ),
         deps=_deps(conversations=conversations, channels={"im": im}, agent=agent),
     )
 
@@ -1972,7 +2052,9 @@ async def test_awake_short_circuits_on_empty_prompt() -> None:
 
     result = await _run(
         Awake(signal=UserMessageSignal([event])),
-        state=ReflexState(),
+        state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        ),
         deps=_deps(conversations=conversations, channels={"im": im}, agent=agent),
     )
 
@@ -2055,7 +2137,9 @@ async def test_a_chat_room_kick_runs_in_a_sub_thread() -> None:
 
     await _run(
         Awake(signal=UserMessageSignal([_chat_message()])),
-        state=ReflexState(),
+        state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        ),
         deps=_deps(
             threads=threads,
             conversations=conversations,
@@ -2088,7 +2172,11 @@ async def test_two_kicks_in_a_chat_room_do_not_share_a_conversation() -> None:
     for _ in range(2):
         await _run(
             Awake(signal=UserMessageSignal([_chat_message()])),
-            state=ReflexState(),
+            state=ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
+            ),
             deps=deps,
         )
 
@@ -2119,7 +2207,9 @@ async def test_a_chat_rooms_owner_survives_the_next_kick() -> None:
 
     result = await _run(
         Awake(signal=UserMessageSignal([_chat_message()])),
-        state=ReflexState(),
+        state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        ),
         deps=deps,
     )
 
@@ -2150,7 +2240,9 @@ async def test_a_resumed_deferral_returns_to_the_sub_thread_it_ran_in() -> None:
 
     await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
-        state=ReflexState(),
+        state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        ),
         deps=_deps(
             threads=threads,
             conversations=conversations,
@@ -2180,7 +2272,11 @@ async def test_awake_raises_for_unknown_channel_or_agent() -> None:
     with pytest.raises(ValueError, match="unknown channel"):
         await _run(
             Awake(signal=UserMessageSignal([event])),
-            state=ReflexState(),
+            state=ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
+            ),
             deps=_deps(conversations=conversations, channels={"im": im}, agent=agent),
         )
 
@@ -2211,7 +2307,9 @@ async def test_resume_routes_reception_batch_to_run_reception() -> None:
 
     result = await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
-        state=ReflexState(),
+        state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        ),
         deps=_deps(
             threads=threads,
             conversations=conversations,
@@ -2248,9 +2346,7 @@ class ProfileRecordingAgent(FakeAgent):
 
 
 async def test_resume_rebinds_the_suspended_run_user() -> None:
-    """A resumed run serves the user the suspended run served: ResumeDeferred
-    resolves their profile from the batch's source address, so React mounts the
-    same per-user capabilities instead of silently running without them."""
+    """React retains the original caller resolved before entering the graph."""
     address = _key(thread_id="hint-thread")
     threads = FakeThreadManager()
     conversations = FakeConversationManager()
@@ -2276,11 +2372,10 @@ async def test_resume_rebinds_the_suspended_run_user() -> None:
         action_manager=FakeActionManager(batch=batch),
     )
     profile = UserProfile(channel_tentacle_id="im", channel_user_id="alice")
-    cast(FakeUserManager, deps.thread_manager.users).profiles[("im", "alice")] = profile
 
     result = await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
-        state=ReflexState(),
+        state=ReflexState(user_profile=profile),
         deps=deps,
     )
 
@@ -2315,7 +2410,9 @@ async def test_resume_returns_result_for_already_completed_batch() -> None:
 
     result = await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
-        state=ReflexState(),
+        state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        ),
         deps=_deps(
             conversations=conversations,
             channels={"im": im},
@@ -2350,7 +2447,9 @@ async def test_resume_keeps_incomplete_reception_batch_deferred() -> None:
 
     result = await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
-        state=ReflexState(),
+        state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        ),
         deps=_deps(
             conversations=conversations,
             channels={"im": im},
@@ -2391,6 +2490,7 @@ async def _run_send(
     await _run(
         React(),
         state=ReflexState(
+            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -2752,10 +2852,23 @@ async def test_a_failed_turn_is_reported_where_it_came_from() -> None:
     async with drawing(im), im.octomate.nerves.events.publish(address) as impulses:
         kicked = replace(deps, impulses=impulses)
         await kicked.report(
-            ReflexState(source_target=_source_target(address)), RuntimeError("here")
+            ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
+                source_target=_source_target(address),
+            ),
+            RuntimeError("here"),
         )
         # Failed before it knew its source: no channel to tell.
-        await kicked.report(ReflexState(), RuntimeError("nowhere"))
+        await kicked.report(
+            ReflexState(
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
+            ),
+            RuntimeError("nowhere"),
+        )
 
     assert [
         (where, event.message)
@@ -2837,7 +2950,13 @@ async def test_react_refuses_an_anonymous_project_before_dispatch(
         await _run(
             React(),
             state=ReflexState(
-                source_target=target, target=target, decision=_summon(), thread=thread
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="alice"
+                ),
+                source_target=target,
+                target=target,
+                decision=_summon(),
+                thread=thread,
             ),
             deps=deps,
         )

@@ -105,14 +105,13 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         effort = decision.effort
         if effort is None:
             effort = await agent.resolve_effort(conversation, model=model)
-        if state.user_profile is not None:
-            await runtime.prepare_user(
-                ctx,
-                state.user_profile,
-                session=session,
-                suspender=suspender,
-                capabilities=capabilities,
-            )
+        await runtime.prepare_user(
+            ctx,
+            state.user_profile,
+            session=session,
+            suspender=suspender,
+            capabilities=capabilities,
+        )
         deferred_results = (
             DeferredToolResults(calls=self.tool_results)
             if self.tool_results is not None
@@ -138,7 +137,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     thread=state.thread,
                     interruption=state.interruption,
                     conversation=conversation,
-                    owner_id=state.user_profile.user_id if state.user_profile else None,
+                    owner_id=state.user_profile.user_id,
                 ) as invocation,
                 agent.run_stream_events(
                     user_prompt,

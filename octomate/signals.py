@@ -82,8 +82,8 @@ class NativeGatewaySignal(AwakeSignal):
     decision: SchemeDecision | TeleportDecision
     # The native pseudo-channel the handoff is attributed to — its ledger `from` side.
     agent_id: str
-    # The registry profile the native id is linked to; None when nobody claims it.
-    user_profile: UserProfile | None
+    # The profile resolved from the authenticated native caller.
+    user_profile: UserProfile
     # Where the spell came from: the session's own thread for a teleport, else a
     # pseudo-address on the native id, for the crossing announce to speak to and
     # any failure to land back against.
@@ -132,7 +132,7 @@ class SummonSignal(AwakeSignal):
     decision: SummonDecision
     destination: ChannelAddress  # Where the receiver runs and replies.
     agent_id: str  # The requesting agent, kept as the handoff's source.
-    user_profile: UserProfile | None
+    user_profile: UserProfile
 
     project: str | None = None  # The validated project to bind the new thread to.
     ref: str | None = None  # The validated starting ref for that project's workspace.

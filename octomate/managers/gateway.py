@@ -673,10 +673,12 @@ class OctomateSession:
         own turn. Only a native spell leaves one, so anything else asking is a
         wiring bug, not a refusal a model could correct from."""
         decision = self.decision
-        if not self.native or not isinstance(
-            decision, SchemeDecision | TeleportDecision
+        if (
+            not self.native
+            or self.user_profile is None
+            or not isinstance(decision, SchemeDecision | TeleportDecision)
         ):
-            raise RuntimeError("only a native teleport or scheme kicks a handoff")
+            raise RuntimeError("a native handoff requires its caller and decision")
         return NativeGatewaySignal(
             decision=decision,
             agent_id=self.current_agent_id,

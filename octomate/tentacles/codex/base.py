@@ -32,7 +32,14 @@ from typing import (
 
 import anyio
 from anyio.abc import ObjectSendStream
-from fastapi import APIRouter, Depends, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import JSONResponse
 from httpx2 import URL
 from octomate_protocol.stream import (
@@ -409,19 +416,22 @@ class CodexTentacle(AgentTentacle[str, None]):
         (`octomate codex tail`) — the server never reads a rollout from disk, this
         machine's sessions included. The guard covers the websocket too: FastAPI
         runs router dependencies at the handshake, so a bad bearer is denied with
-        the same 401 before any socket opens. `hook_sender` resolves the verified
-        bearer's profile on both routes; only the stream uses it to attribute
-        transcript messages."""
+        the same 401 before any socket opens. Both routes check the verified
+        profile against the native session's owner before changing its state."""
         verifier = hook_guard(self.bearers)
         resolve_sender = hook_sender(self.users, self.id, verifier)
         router = APIRouter(tags=[self.type], dependencies=[Depends(verifier)])
 
         @router.post(
             "/hooks/codex",
-            dependencies=[Depends(resolve_sender)],
             summary="Codex native-session hook pipe",
         )
-        async def receive_hook(event: CodexHookInput) -> JSONResponse:
+        async def receive_hook(
+            event: CodexHookInput,
+            # FastAPI resolves the authenticated profile for this request.
+            sender: UserProfile = Depends(resolve_sender),  # noqa: B008
+        ) -> JSONResponse:
+            await self.authorize_native_session(event.session_id, sender, cwd=event.cwd)
             await self.session_ingest.handle(event)
             return JSONResponse({})
 
@@ -465,6 +475,15 @@ class CodexTentacle(AgentTentacle[str, None]):
             chat_id=hello.session_id,
             user_id=sender.channel_user_id,
         )
+        client = websocket.client
+        local_client = client is not None and client.host in {"127.0.0.1", "::1"}
+        try:
+            await self.authorize_native_session(
+                hello.session_id, sender, cwd=hello.cwd if local_client else ""
+            )
+        except HTTPException as error:
+            await websocket.close(code=1008, reason=str(error.detail))
+            return
         try:
             async with (
                 self.driving(hello.session_id, native=True),

@@ -45,9 +45,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         ctx: GraphRunContext[ReflexState, ReflexDeps],
     ) -> React | End[ReflexGraphResult]:
         state = ctx.state
-        owner_id = (
-            state.user_profile.user_id if state.user_profile is not None else None
-        )
+        owner_id = state.user_profile.user_id
         state.run_name = "teleport"
         origin = self.origin
         if origin.address is None or state.thread is None:
@@ -100,11 +98,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             # destination workspace is ready.
             if state.thread.kind == "native_thread":
                 source_agent_id = state.thread.active_agent_tentacle_id
-                if (
-                    state.user_profile is None
-                    or state.decision is None
-                    or source_agent_id is None
-                ):
+                if state.decision is None or source_agent_id is None:
                     raise ValueError(
                         "Native teleport requires its requesting user and agent."
                     )
@@ -139,7 +133,9 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     return await self.land(ctx)
                 return await self.carry_on(ctx, sentence)
             landed = await ctx.deps.thread_manager.enter(
-                new_address, current=state.thread
+                new_address,
+                current=state.thread,
+                owner_id=state.user_profile.user_id,
             )
             source_conversation = await ctx.deps.conversation_manager.ensure(
                 state.thread.id, agent_tentacle_id=self.agent_id
@@ -261,8 +257,6 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 state.user_prompt = f"{sentence}\nCurrent channel address: {address}"
                 return React()
             return React(tool_results={self.request.tool_call_id: sentence})
-        if state.user_profile is None:
-            raise ValueError("A prompt after a teleport needs its user")
         channel = ctx.deps.channel(address.channel_tentacle_id)
         message = await ctx.deps.thread_manager.record_inbound(
             MessageEvent(
@@ -327,7 +321,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         workspace = await ctx.deps.workspaces.resolve(
             thread.id,
             project,
-            profile.user_id if profile is not None else None,
+            profile.user_id,
             self.request.ref,
         )
         await ctx.deps.workspaces.prepare(workspace)

@@ -196,6 +196,8 @@ class ReflexState:
     read from state and carry only transition discriminators.
     """
 
+    user_profile: UserProfile  # The caller whose identity this run carries.
+
     source_target: ResponseTarget | None = None
     target: ResponseTarget | None = None
     run_name: RunName = "react"
@@ -212,7 +214,6 @@ class ReflexState:
     # none.
     handoff: PendingHandoff | None = None
     user_prompt: str | Sequence[UserContent] | None = None
-    user_profile: UserProfile | None = None
     command_request_id: UUID7 | None = (
         None  # Command whose completion this reflex owes.
     )
@@ -336,7 +337,7 @@ class ReflexDeps:
         self,
         agent: AgentTentacle,
         *,
-        user_profile: UserProfile | None,
+        user_profile: UserProfile,
         thread_id: UUID7 | None,
         conversation_address: ChannelAddress,
         conversation_id: uuid.UUID | None = None,
@@ -593,12 +594,7 @@ class ReflexRuntime:
                 )
             )
             profile = state.user_profile
-            if (
-                failed
-                and state.thread is not None
-                and profile is not None
-                and profile.user_id is not None
-            ):
+            if failed and state.thread is not None and profile.user_id is not None:
                 await ctx.deps.workspaces.save(state.thread, profile.user_id)
 
     async def resources(
@@ -781,8 +777,6 @@ class ReflexRuntime:
             sender = (
                 channel.self_profile if channel is not None else ctx.state.user_profile
             )
-            if sender is None:
-                raise ValueError("a native reply requires its session owner")
             message = await ctx.deps.thread_manager.record_outbound(
                 suspender.target_address,
                 agent_tentacle_id=suspender.agent_tentacle_id,
@@ -845,7 +839,6 @@ class ReflexRuntime:
                 session is not None
                 and session.dismissing
                 and state.thread is not None
-                and profile is not None
                 and profile.user_id is not None
             ):
                 # The agent said this thread's work is done: its tree goes now

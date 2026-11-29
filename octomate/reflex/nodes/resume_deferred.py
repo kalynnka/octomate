@@ -133,14 +133,6 @@ class ResumeDeferred(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 "which does not exist"
             )
         state.thread = thread
-        # The resumed run must serve the user the suspended run served: React
-        # mounts their per-user capabilities (and the gate's identity) from
-        # state.user_profile, and without it the run loses tools mid-conversation
-        # — which also breaks the provider prompt cache both ways.
-        state.user_profile = await ctx.deps.thread_manager.users.profile(
-            batch.source_address.channel_tentacle_id,
-            batch.source_address.user_id,
-        )
         state.user_prompt = None
         state.run_name = "resume"
         reflex_logfire.info("resume routes to React", batch_id=str(batch.id))
