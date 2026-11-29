@@ -7,17 +7,24 @@ import asyncio
 
 import pytest
 from pydantic_ai.messages import PartDeltaEvent, TextPartDelta
+from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import Message
 from starlette.websockets import WebSocket
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.channels import TrunklineChannelConfig
-from octomate.events import RunEndedEvent, wire_event_adapter
+from octomate.events import ReflexAsleepEvent, RunEndedEvent, wire_event_adapter
 from octomate.nerve import EventTopic, Impulse, ThreadTopic, UserTopic
+from octomate.schemas.events import MessageEvent
+from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
+from octomate.schemas.user import UserProfile
+from octomate.signals import UserMessageSignal
 from octomate.tentacles.trunkline import base as trunkline_base
 from octomate.tentacles.trunkline.base import TrunklineTentacle
+from tests.agent.core.test_inbound_run import WaitingAgent
+from tests.support.nerve import kick_and_wait
 
 KEY = ThreadKey(
     channel_tentacle_id="web", chat_type="thread", chat_id="lu", channel_thread_id="t1"
@@ -91,6 +98,72 @@ async def test_a_threads_events_reach_its_socket() -> None:
 
     assert socket.events == [EVENT]
     assert octomate.nerves.events.subscribers == {}
+
+
+async def test_socket_disconnect_does_not_cancel_a_running_reflex(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    host = Octomate()
+    agent = host.connect(WaitingAgent(id="first"))
+    channel = host.connect(
+        TrunklineTentacle("web", host, config=TrunklineChannelConfig(agents=[agent.id]))
+    )
+    signal = UserMessageSignal(
+        [
+            MessageEvent(
+                tentacle_id="web",
+                chat_type="thread",
+                chat_id="lu",
+                channel_thread_id="t1",
+                user_id="lu",
+                sender=UserProfile(channel_tentacle_id="web", channel_user_id="lu"),
+                segments=[TextSegment(data={"text": "work"})],
+            )
+        ]
+    )
+    async with channel:
+        running = asyncio.create_task(kick_and_wait(host, signal))
+        socket = ConsoleSocket()
+        watching = asyncio.create_task(
+            channel.siphon.watch(socket.websocket, ThreadTopic(KEY))
+        )
+        try:
+            async with asyncio.timeout(5):
+                await agent.entered.wait()
+                socket.leave()
+                await watching
+                assert not running.done()
+                assert KEY in host.awake_since
+                assert not agent.closed.is_set()
+                socket = ConsoleSocket()
+                watching = asyncio.create_task(
+                    channel.siphon.watch(socket.websocket, ThreadTopic(KEY))
+                )
+                await asyncio.sleep(0)
+                agent.release.set()
+                await running
+                socket.leave()
+                await watching
+            assert agent.closed.is_set()
+            assert [
+                event.outcome
+                for event in socket.events
+                if isinstance(event, ReflexAsleepEvent)
+            ] == ["completed"]
+            assert (
+                len(
+                    [
+                        event
+                        for event in socket.events
+                        if isinstance(event, RunEndedEvent)
+                    ]
+                )
+                == 1
+            )
+        finally:
+            agent.release.set()
+            socket.leave()
+            await asyncio.gather(running, watching, return_exceptions=True)
 
 
 async def test_console_siphon_context_does_not_subscribe_without_a_socket() -> None:

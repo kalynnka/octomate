@@ -90,6 +90,8 @@ class Invocation:
     workspace: Workspace  # Prepared volume composition, owned by core for this call.
     habitat: Habitat  # Prepared environment, owned by core for this call.
     interruption: Interruption = field(default_factory=Interruption)
+    parent_run_id: str | None = None  # The parent turn commissioning this invocation.
+    parent_tool_call_id: str | None = None  # The commission or whisper call it answers.
 
     def __post_init__(self) -> None:
         if isinstance(self.habitat, ManagedHabitat):

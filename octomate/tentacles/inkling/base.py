@@ -1020,6 +1020,8 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             suspender=deferred_suspender,
             output_type=react_output_type,
             run_name=resolved_run_name,
+            parent_run_id=invocation.parent_run_id,
+            parent_tool_call_id=invocation.parent_tool_call_id,
             cwd=Path(invocation.cwd),
             model=model,
             permission_mode=self.permission_mode,

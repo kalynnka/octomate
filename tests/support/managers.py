@@ -371,6 +371,8 @@ class FakeConversationManager(ConversationManager):
                 permission_mode=permission_mode,
                 native_session_id=external_id,
                 native_turn_id=native_turn_id,
+                parent_run_id=parent_run_id,
+                parent_tool_call_id=parent_tool_call_id,
             )
         )
         fake.messages.extend(messages)
@@ -411,6 +413,8 @@ class FakeConversationManager(ConversationManager):
         permission_mode: AgentPermissionMode | None,
         cwd: Path | None,
         returned_calls: set[str],
+        parent_run_id: str | None = None,
+        parent_tool_call_id: str | None = None,
     ) -> None:
         for index, (conversation, label, messages) in enumerate(self.runs):
             if label.endswith(f":{run_id}"):
@@ -422,6 +426,10 @@ class FakeConversationManager(ConversationManager):
                 run.context_used = context_used
                 run.permission_mode = permission_mode
                 run.cwd = cwd
+                if parent_run_id is not None:
+                    run.parent_run_id = parent_run_id
+                if parent_tool_call_id is not None:
+                    run.parent_tool_call_id = parent_tool_call_id
                 return
         raise ValueError(f"unknown run {run_id}")
 

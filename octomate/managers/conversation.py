@@ -1295,6 +1295,8 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         permission_mode: AgentPermissionMode | None,
         cwd: Path | None,
         returned_calls: set[str],
+        parent_run_id: str | None = None,
+        parent_tool_call_id: str | None = None,
     ) -> None:
         """Complete a stored run's metadata and returned child links without loading its archive."""
         async with async_session() as session:
@@ -1309,6 +1311,10 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             run.context_used = context_used
             run.permission_mode = permission_mode
             run.cwd = cwd
+            if parent_run_id is not None:
+                run.parent_run_id = parent_run_id
+            if parent_tool_call_id is not None:
+                run.parent_tool_call_id = parent_tool_call_id
             if returned_calls:
                 children = await session.list(
                     AgentRun,

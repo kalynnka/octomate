@@ -36,6 +36,8 @@ class RunStore(ConversationStore):
     cwd: Path | None
     binds_prompt_sources: bool
     permission_mode: AgentPermissionMode | None
+    parent_run_id: str | None = None
+    parent_tool_call_id: str | None = None
     context_window: int | None = None  # Capacity of the last request's model.
     checkpoint: PydanticConversation | None = (
         None  # Last saved rewrite, allocated only on compaction.
@@ -71,6 +73,8 @@ class RunStore(ConversationStore):
         await self.manager.record_run_metadata(
             run_id,
             name=self.run_name,
+            parent_run_id=self.parent_run_id,
+            parent_tool_call_id=self.parent_tool_call_id,
             model_name=model_name,
             context_window=self.context_window,
             context_used=last_usage.input_tokens

@@ -1,19 +1,122 @@
 """Explicit local VM acceptance with disposable identities and no host mounts."""
 
+import asyncio
 import os
 from contextlib import AsyncExitStack
 
+import anyio
 import pytest
 from anyio.streams.buffered import BufferedByteReceiveStream
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
+from octomate.habitat.executor import (
+    CommandEvent,
+    CommandOutput,
+    CommandRequest,
+    CommandResponse,
+)
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from tests.integration.sbx import remove_sandbox
 from tests.support.managers import a_workspace_manager
+
+
+@pytest.mark.timeout(180)
+async def test_cancelled_command_preserves_concurrent_invocation(
+    sbx_cleanup: AsyncExitStack,
+) -> None:
+    image = os.environ.get("SBX_TEST_IMAGE")
+    if not image:
+        pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    manager = HabitatManager(
+        SbxHabitatConfig(image=image), Nerve(), a_workspace_manager()
+    )
+    owner = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
+    sibling = owner.model_copy(update={"conversation_id": uuid7()})
+    state = manager.residence(owner)
+    sandbox = state.habitat
+    assert isinstance(sandbox, SbxHabitat)
+    sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
+    sbx_cleanup.push_async_callback(manager.close)
+    first_id, peer_id = uuid7(), uuid7()
+    ready = {first_id: asyncio.Event(), peer_id: asyncio.Event()}
+    output = {first_id: bytearray(), peer_id: bytearray()}
+
+    async def run(scope: InvocationScope, *, peer: bool) -> CommandResponse:
+        key = peer_id if peer else first_id
+
+        def receive(event: CommandEvent) -> None:
+            if isinstance(event, CommandOutput):
+                output[key].extend(event.data)
+                if b"\n" in output[key]:
+                    ready[key].set()
+
+        async with manager.enter(scope, key) as residence:
+            assert residence is state
+            return await sandbox.request(
+                CommandRequest(
+                    command=[
+                        "python",
+                        "-u",
+                        "-c",
+                        "import os,time; from pathlib import Path; "
+                        "print(os.getpid(), flush=True)\n"
+                        "while not Path('release-peer').exists(): time.sleep(0.02)\n"
+                        "print('peer-completed')",
+                    ],
+                ),
+                CommandResponse,
+                workdir=str(sandbox.root),
+                on_event=receive,
+            )
+
+    first = asyncio.create_task(run(owner, peer=False))
+    peer = asyncio.create_task(run(sibling, peer=True))
+    try:
+        with anyio.fail_after(120):
+            await ready[first_id].wait()
+            await ready[peer_id].wait()
+        assert state.invocations == {first_id, peer_id}
+        first_pid = int(output[first_id])
+        peer_pid = int(output[peer_id])
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert state.invocations == {peer_id}
+        assert state.status.phase == "ready"
+        assert state.idle is None
+        assert not peer.done()
+        proof = await sandbox.run(
+            [
+                "python",
+                "-c",
+                "import os,sys; from pathlib import Path; "
+                "assert not Path('/proc/' + sys.argv[1]).exists(); "
+                "os.kill(int(sys.argv[2]), 0); "
+                "Path('release-peer').write_text('retained')",
+                str(first_pid),
+                str(peer_pid),
+            ],
+            workdir=str(sandbox.root),
+        )
+        assert proof.exit_code == 0, proof.stderr
+        assert (await peer).result.exit_code == 0
+        assert output[peer_id].endswith(b"peer-completed\n")
+        assert not state.invocations
+        async with manager.enter(owner, uuid7()) as resumed:
+            assert resumed is state
+            result = await sandbox.run(
+                ["cat", "release-peer"], workdir=str(sandbox.root)
+            )
+            assert result.stdout == "retained"
+    finally:
+        for task in (first, peer):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(first, peer, return_exceptions=True)
 
 
 @pytest.mark.timeout(600)

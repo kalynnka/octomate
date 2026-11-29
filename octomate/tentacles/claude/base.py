@@ -1482,6 +1482,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     cwd=Path(run_cwd),
                     external_id=accumulator.session_id,
                     native_turn_id=prompt_id,
+                    parent_run_id=invocation.parent_run_id,
+                    parent_tool_call_id=invocation.parent_tool_call_id,
                 )
             if boundaries and accumulator.session_id:
                 await self.conversations.record_native_memberships(

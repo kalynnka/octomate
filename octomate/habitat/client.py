@@ -89,7 +89,10 @@ class ExecutorClient:
             for future in self.pending.values():
                 if not future.done():
                     future.set_exception(
-                        WorkspaceUnavailableError("Habitat executor stopped")
+                        WorkspaceUnavailableError(
+                            "Habitat executor disconnected before reporting the "
+                            "operation's outcome; termination is unconfirmed"
+                        )
                     )
 
     async def send(self, message: ExecutionRequest) -> None:
@@ -136,11 +139,21 @@ class ExecutorClient:
                 raise WorkspaceUnavailableError("Executor cancelled the operation")
             return response
         except asyncio.CancelledError:
-            with anyio.CancelScope(shield=True):
-                await sending
-                if not future.done():
-                    await self.send(CancelRequest(id=key))
-                await future
+
+            async def cancel() -> None:
+                # A separate task survives repeated Task.cancel() calls as well
+                # as cancellation from an enclosing AnyIO scope.
+                with anyio.CancelScope(shield=True):
+                    await sending
+                    if not future.done():
+                        await self.send(CancelRequest(id=key))
+                    await future
+
+            try:
+                async with anyio.create_task_group() as tasks:
+                    tasks.start_soon(cancel)
+            except ExceptionGroup as group:
+                raise group.exceptions[0] from None
             raise
         finally:
             self.pending.pop(key, None)

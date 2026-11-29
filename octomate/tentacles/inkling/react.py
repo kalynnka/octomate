@@ -88,6 +88,8 @@ class ReactDeps[ReactOutputT, ReactDepsT]:
     suspender: DeferredSuspender | None = None
     output_type: OutputSpec[ReactOutputT] | None = None
     run_name: str = "react"
+    parent_run_id: str | None = None
+    parent_tool_call_id: str | None = None
     # The run's directory inside its habitat; it need not exist on core's filesystem.
     cwd: Path | None = None
     model: Model | KnownModelName | str | None = None
@@ -208,6 +210,8 @@ class RunAgent[ReactOutputT, ReactDepsT](
                 source_thread_address=ctx.state.source_thread_address,
                 source_thread_message_ids=ctx.state.source_thread_message_ids,
                 run_name=ctx.deps.run_name,
+                parent_run_id=ctx.deps.parent_run_id,
+                parent_tool_call_id=ctx.deps.parent_tool_call_id,
                 cwd=ctx.deps.cwd,
                 binds_prompt_sources=(
                     self.user_prompt is not None or self.deferred_results is None

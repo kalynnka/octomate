@@ -158,6 +158,8 @@ async def test_commission_runs_the_accomplice_and_returns_its_report() -> None:
     assert child.parent_conversation_id == parent.id
     # The hand was only addressed at the pre-ensured child conversation…
     assert turn.conversation_id == child.id
+    assert turn.invocation.parent_run_id == "run-parent"
+    assert turn.invocation.parent_tool_call_id == "call-1"
     # …and the spawner stamped the run tree after the report came back.
     _run_id, parent_run_id, parent_tool_call_id = conversations.parent_links[-1]
     assert (parent_run_id, parent_tool_call_id) == ("run-parent", "call-1")
@@ -215,6 +217,10 @@ async def test_whisper_continues_the_same_accomplice_in_a_later_parent_turn() ->
     assert follow_up.prompt == "Now fix finding two."
     child = conversations.store[(THREAD, "claude", "repo-audit")]
     assert follow_up.conversation_id == child.id
+    assert follow_up.invocation.parent_run_id == "run-parent-2"
+    assert follow_up.invocation.parent_tool_call_id == "call-2"
+    assert claude.turns[0].invocation.parent_run_id == "run-parent"
+    assert claude.turns[0].invocation.parent_tool_call_id == "call-1"
     _run_id, parent_run_id, parent_tool_call_id = conversations.parent_links[-1]
     assert (parent_run_id, parent_tool_call_id) == ("run-parent-2", "call-2")
     # One conversation for the hand — the follow-up landed in the same context.
