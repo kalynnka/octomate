@@ -232,13 +232,14 @@ async def test_sh_attachment_preserves_duplex_bytes_and_eof(
         os.kill(info.pid, 0)
 
 
-async def test_sh_failure_keeps_stderr_in_diagnostics(
+async def test_control_failure_keeps_stderr_out_of_diagnostics(
     sandbox: SbxHabitat, caplog: pytest.LogCaptureFixture
 ) -> None:
     with pytest.raises(HabitatError, match=r"failed \(exit 7\)") as failure:
         await sandbox.control("fail")
     assert "synthetic-secret" not in str(failure.value)
-    assert "synthetic-secret" in caplog.text
+    assert "synthetic-secret" not in caplog.text
+    assert "sbx fail failed (exit 7)" in caplog.text
 
 
 async def test_command_stdout_is_not_limited_by_the_stderr_tail(
@@ -257,10 +258,11 @@ async def test_attachment_delivers_stderr_and_reports_nonzero_exit(
             pass
     assert lines == ["x" * 70000, "synthetic-secret"]
     assert "synthetic-secret" not in str(failure.value)
-    assert "synthetic-secret" in caplog.text
+    assert "synthetic-secret" not in caplog.text
+    assert "Sandbox command failed (exit 7)" in caplog.text
 
 
-async def test_attachment_logs_stderr_without_replacing_the_callers_error(
+async def test_attachment_logs_exit_without_replacing_the_callers_error(
     sandbox: SbxHabitat, caplog: pytest.LogCaptureFixture
 ) -> None:
     error = RuntimeError("SDK initialization failed")
@@ -271,7 +273,8 @@ async def test_attachment_logs_stderr_without_replacing_the_callers_error(
                 await stream.receive()
             raise error
     assert failure.value is error
-    assert "synthetic-secret" in caplog.text
+    assert "synthetic-secret" not in caplog.text
+    assert "Sandbox command failed (exit 7)" in caplog.text
 
 
 @pytest.mark.parametrize("cancel", [False, True])

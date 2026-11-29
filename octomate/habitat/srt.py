@@ -324,9 +324,8 @@ class SrtHabitat(WorkspaceHabitat):
             errors = await reader
         if process.returncode and (errors or not failed):
             logger.error(
-                "SRT process failed (exit %s): %s",
+                "SRT process failed (exit %s)",
                 process.returncode,
-                errors.decode("utf-8", "replace"),
             )
         if process.returncode and not failed:
             raise HabitatError(

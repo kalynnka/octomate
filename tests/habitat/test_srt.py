@@ -18,6 +18,36 @@ from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 
 
+@pytest.mark.parametrize("failed", [False, True])
+async def test_finish_keeps_stderr_out_of_diagnostics(
+    habitat: SrtHabitat,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failed: bool,
+) -> None:
+    process = Mock(spec=asyncio.subprocess.Process, returncode=7)
+    process.wait = AsyncMock(return_value=7)
+    stream = AsyncMock()
+    monkeypatch.setattr(SrtHabitat, "reap", AsyncMock())
+    source = asyncio.StreamReader()
+    source.feed_data(b"synthetic-secret\n")
+    source.feed_eof()
+    lines: list[str] = []
+    reader = asyncio.create_task(habitat.read_stderr(source, lines.append))
+
+    if failed:
+        await habitat.finish(stream, process, reader, failed=True)
+    else:
+        with pytest.raises(HabitatError, match=r"failed \(exit 7\)") as failure:
+            await habitat.finish(stream, process, reader, failed=False)
+        assert "synthetic-secret" not in str(failure.value)
+
+    assert lines == ["synthetic-secret"]
+    assert "synthetic-secret" not in caplog.text
+    assert "SRT process failed (exit 7)" in caplog.text
+    stream.aclose.assert_awaited_once()
+
+
 @pytest.mark.parametrize("gone", [False, True])
 async def test_reap_retries_after_waiting_for_exited_leader(
     habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch, gone: bool

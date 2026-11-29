@@ -189,11 +189,9 @@ class SbxHabitat(HostedHabitat):
                     async with asyncio.timeout(
                         PREPARE_TIMEOUT if args[0] == "create" else COMMAND_TIMEOUT
                     ):
-                        stdout, stderr = await process.communicate()
+                        stdout, _ = await process.communicate()
             if process.returncode:
-                logger.error(
-                    "sbx %s failed: %s", args[0], stderr.decode("utf-8", "replace")
-                )
+                logger.error("sbx %s failed (exit %s)", args[0], process.returncode)
                 raise HabitatError(
                     f"sbx {args[0]} failed (exit {process.returncode}); "
                     "check Docker sign-in, daemon readiness and image availability"
@@ -337,9 +335,8 @@ class SbxHabitat(HostedHabitat):
                         errors = await reader
                     if process.returncode and (errors or not failed):
                         logger.error(
-                            "Sandbox command failed (exit %s): %s",
+                            "Sandbox command failed (exit %s)",
                             process.returncode,
-                            errors.decode("utf-8", "replace"),
                         )
                     if not failed and deadline.cancel_called:
                         raise HabitatError(
