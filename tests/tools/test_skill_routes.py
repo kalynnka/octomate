@@ -127,3 +127,33 @@ async def test_browser_auth_csrf_and_standard_package_validation(
     ).status_code == 403
     client.cookies.clear()
     assert (await client.get("/api/skills")).status_code == 401
+
+
+async def test_delete_requires_owner_and_browser_protection(
+    client: httpx2.AsyncClient, package: Skill
+) -> None:
+    response = await client.post(
+        "/api/skills/upload",
+        files={"package": ("review.zip", skill_zip(package))},
+    )
+    assert response.status_code == 201
+    url = f"/api/skills/{response.json()['id']}"
+    await client.post(
+        "/api/auth/login",
+        json={"username": "bob", "password": "correct horse battery staple"},
+    )
+    assert (await client.delete(url)).status_code == 404
+    await client.post(
+        "/api/auth/login",
+        json={"username": "alice", "password": "correct horse battery staple"},
+    )
+    client.headers.pop("X-Octomate-Request")
+    assert (await client.delete(url)).status_code == 403
+    client.headers["X-Octomate-Request"] = "1"
+    assert (await client.get(f"{url}/files/SKILL.md")).status_code == 200
+    assert (await client.delete(url)).status_code == 204
+    assert (await client.get("/api/skills")).json() == []
+    assert (await client.get(f"{url}/files/SKILL.md")).status_code == 404
+    assert (await client.delete(url)).status_code == 404
+    client.cookies.clear()
+    assert (await client.delete(url)).status_code == 401

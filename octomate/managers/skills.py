@@ -1,5 +1,6 @@
 """Persist validated skills through the existing owned file store."""
 
+import asyncio
 import base64
 import hashlib
 import stat
@@ -232,3 +233,20 @@ class SkillManager(Manager):
         ):
             raise ValueError("Skill file content differs from its installed manifest")
         return data
+
+    async def delete(self, owner_id: UUID7, skill_id: UUID7) -> None:
+        """Remove an owned installation and its exclusively owned stored files."""
+        async with async_session() as session:
+            skill = await session.one_or_none(
+                Skill,
+                expressions=[Skill["id"] == skill_id, Skill["owner_id"] == owner_id],
+            )
+            if skill is None:
+                raise FileNotFoundError("Skill unavailable")
+            file_ids = [stored.id for stored in skill.files.values()]
+            await session.delete(skill)
+            # Remove the restricting file links before FileManager deletes the files.
+            await session.commit()
+        async with asyncio.TaskGroup() as tasks:
+            for file_id in file_ids:
+                tasks.create_task(self.files.delete(file_id, owner_id=owner_id))

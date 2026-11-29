@@ -100,6 +100,30 @@ async def test_failed_install_rolls_back_all_metadata_and_uploads(
     assert not [path for path in (tmp_path / "contents").rglob("*") if path.is_file()]
 
 
+async def test_delete_removes_only_the_owners_skill_and_files(
+    owner: User, manager: SkillManager, authored: AuthoredSkill, tmp_path: Path
+) -> None:
+    installed = await manager.install(owner.id, authored)
+    other = await a_user("other")
+    retained = await manager.install(other.id, authored)
+    with pytest.raises(FileNotFoundError):
+        await manager.delete(other.id, installed.id)
+    assert await manager.read(owner.id, installed.id, "SKILL.md")
+
+    await manager.delete(owner.id, installed.id)
+    assert await manager.list(owner.id) == []
+    async with async_session() as session:
+        remaining = await session.list(File, limit=None)
+        assert {file.id for file in remaining} == {
+            file.id for file in retained.files.values()
+        }
+    for file in installed.files.values():
+        assert not (tmp_path / "contents" / file.key).exists()
+    assert await manager.read(other.id, retained.id, "SKILL.md")
+    with pytest.raises(FileNotFoundError):
+        await manager.delete(owner.id, installed.id)
+
+
 async def test_changed_stored_bytes_fail_snapshot_integrity(
     owner: User, manager: SkillManager, authored: AuthoredSkill
 ) -> None:

@@ -76,3 +76,16 @@ async def read_file(
             "Content-Disposition": "attachment",
         },
     )
+
+
+@skill_router.delete("/{skill_id}", status_code=204)
+async def delete_skill(
+    skill_id: UUID7,
+    user: Annotated[User, Depends(current_user)],
+    manager: Annotated[SkillManager, Depends(skill_manager)],
+) -> Response:
+    try:
+        await manager.delete(user.id, skill_id)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return Response(status_code=204)
