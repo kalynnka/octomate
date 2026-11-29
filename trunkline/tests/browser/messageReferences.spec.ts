@@ -10,7 +10,7 @@ const browserInstructions = 'Use browser tools.\n\n## Loading tools\n\nLoad the 
 const fixture: { ide: MessageAnnotations; claude: MessageAnnotations; citation: MessageAnnotations; bodies: string[]; raw: string[]; events: WireEvent[] } = JSON.parse(execFileSync(`${root}/.venv/bin/python`, ['-c', `
 import json, sys
 from octomate.events import wire_event_adapter
-from tests.agent.test_message_annotations import IDE, CLAUDE, CITATION, citation_events, codex_prompt, claude_prompt, answer_part
+from tests.agent.core.test_message_annotations import IDE, CLAUDE, CITATION, citation_events, codex_prompt, claude_prompt, answer_part
 raw = 'Answer.\\n\\n' + CITATION
 ide_raw = IDE.replace('launch a PR.', sys.argv[1]).replace('My file.py', 'Run macOS isolation audit.command')
 claude_raw = CLAUDE.replace('Use browser tools.', sys.argv[2])

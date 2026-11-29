@@ -531,7 +531,7 @@ async def test_unrelated_batches_do_not_wait_for_an_agent_run(
     with octomate.nerves.signals.accept(
         AgentTopic(first_batch.agent_tentacle_id), signals
     ):
-        async with asyncio.TaskGroup() as tasks:
+        async with signals, asyncio.TaskGroup() as tasks:
             tasks.create_task(consume())
             await DiscordApprovalButton(first_batch.id, first_action.id, True).callback(
                 cast("discord.Interaction[discord.Client]", first_interaction)

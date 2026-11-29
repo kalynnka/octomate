@@ -2128,7 +2128,7 @@ requires-dist = [
     { name = "typer", specifier = ">=0.25.1" },
     { name = "typing-extensions", specifier = ">=4.10" },
     { name = "uuid-utils", specifier = ">=0.9" },
-    { name = "uvicorn", specifier = ">=0.34" },
+    { name = "uvicorn", specifier = ">=0.35" },
     { name = "watchfiles", specifier = ">=1.1.1" },
     { name = "websockets", specifier = ">=15" },
 ]
