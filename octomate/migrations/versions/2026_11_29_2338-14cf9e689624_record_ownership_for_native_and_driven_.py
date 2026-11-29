@@ -4,7 +4,7 @@ Existing threads belong to the first registered user who sent a message in them,
 ordered by message time and then id. Threads without such a message remain unowned.
 
 Revision ID: 14cf9e689624
-Revises: eef203f241a4
+Revises: 6be7bdf6bc41
 Create Date: 2026-11-29 23:38:48.052751
 
 """
@@ -16,7 +16,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "14cf9e689624"
-down_revision: str | Sequence[str] | None = "eef203f241a4"
+down_revision: str | Sequence[str] | None = "6be7bdf6bc41"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

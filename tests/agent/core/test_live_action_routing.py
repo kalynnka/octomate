@@ -19,6 +19,7 @@ from octomate.reflex.graph import reflex_graph
 from octomate.reflex.suspender import ReflexSuspender
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.thread import ThreadKey
+from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.claude import ClaudeTentacle
 from octomate.tentacles.codex import CodexTentacle
@@ -247,6 +248,7 @@ async def test_missing_waiter_does_not_determine_response_routing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = Octomate()
+    await app.users.ensure_profile("im", UserProfile(channel_user_id="alice"))
     agent = CodexTentacle(
         app,
         habitats=app.habitats["native"],
@@ -318,6 +320,7 @@ async def test_an_answer_that_finds_its_thread_busy_waits_out_the_turn(
     that finds its thread busy is not refused: it resumes its run once the turn
     running there ends."""
     app = Octomate()
+    await app.users.ensure_profile("im", UserProfile(channel_user_id="alice"))
     app.connect(FakeAgent(id="codex"))
     conversation = await app.conversations.ensure(
         await a_thread(), agent_tentacle_id="codex"

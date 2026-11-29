@@ -23,7 +23,7 @@ def test_thread_owner_backfill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr("logging.config.fileConfig", Mock())
     assert make_url(database_settings.db_url).database == str(database)
     config = Config(str(deployment.ALEMBIC_INI))
-    command.upgrade(config, "eef203f241a4")
+    command.upgrade(config, "6be7bdf6bc41")
 
     alice, bob = uuid7().hex, uuid7().hex
     profiles = {name: uuid7().hex for name in ("alice", "bob", "unknown")}
@@ -101,4 +101,4 @@ def test_thread_owner_backfill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
                 db.execute("SELECT * FROM thread_messages ORDER BY id").fetchall()
                 == before
             )
-        command.downgrade(config, "eef203f241a4")
+        command.downgrade(config, "6be7bdf6bc41")
