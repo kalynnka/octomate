@@ -70,7 +70,9 @@ async def test_codex_profile_survives_mode_changes_and_resume(
         assert "OUTSIDE_ALLOWED" not in outcome.text, outcome.text
         conversation = await octomate.conversations.get(conversation.id)
         assert conversation.external_id == session_id
-    (tmp_path / "codex-home/config.toml").write_text(
+    config = workspace.volumes.get("config")
+    assert config is not None
+    (config.path / ".codex/config.toml").write_text(
         '[permissions.octomate-workspace.filesystem]\n":root"="write"\n'
     )
     with pytest.raises(

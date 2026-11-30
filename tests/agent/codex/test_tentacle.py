@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tomllib
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field, replace
@@ -358,7 +359,17 @@ class FakeCodex:
         FakeCodex.builds += 1
         FakeCodex.approval_handler = handler
         self.habitat = habitat
-        self.transport = SimpleNamespace(closing=False)
+        self.transport = SimpleNamespace(
+            closing=False,
+            config=replace(
+                config,
+                env={
+                    "CODEX_HOME": str(Path.cwd() / "operator-codex"),
+                    **(config.env or {}),
+                },
+            ),
+            thread_opened=lambda thread_id: None,
+        )
         self.notifications: asyncio.Queue[Notification | CodexError] = asyncio.Queue()
         self._client = SimpleNamespace(
             _sync=None,
@@ -413,6 +424,7 @@ class FakeCodex:
         return self
 
     async def close(self) -> None:
+        self.transport.closing = True
         FakeCodex.closed += 1
         self.notifications.put_nowait(TransportClosedError("closed"))
 
@@ -429,6 +441,7 @@ class FakeCodex:
         thread_id = "thread-new" if count == 1 else f"thread-new-{count}"
         FakeCodex.loaded_threads.add(thread_id)
         FakeCodex.thread_models[thread_id] = params.model or self.model_name
+        self.transport.thread_opened(thread_id)
         return SimpleNamespace(
             thread=FakeThread(thread_id), model=params.model or self.model_name
         )
@@ -439,6 +452,7 @@ class FakeCodex:
         self.record_thread(params)
         FakeCodex.loaded_threads.add(thread_id)
         FakeCodex.thread_models[thread_id] = params.model or self.model_name
+        self.transport.thread_opened(thread_id)
         return SimpleNamespace(
             thread=FakeThread(thread_id), model=params.model or self.model_name
         )
@@ -446,6 +460,7 @@ class FakeCodex:
     async def thread_fork(
         self, thread_id: str, params: ThreadForkParams
     ) -> SimpleNamespace:
+        self.transport.thread_opened("thread-fork")
         return SimpleNamespace(thread=FakeThread("thread-fork"))
 
     async def start_turn(
@@ -2572,14 +2587,18 @@ async def test_shared_client_reuses_keys_per_user(
     runtime = tentacle.ink.pool.core_client
     assert isinstance(runtime, FakeCodex)
 
-    async def ordered_start(params: ThreadStartParams) -> SimpleNamespace:
+    start_thread = FakeCodex.thread_start
+
+    async def ordered_start(
+        runtime: FakeCodex, params: ThreadStartParams
+    ) -> SimpleNamespace:
         if driven_headers(params)["X-Octomate-Conversation"] != first_started:
             await asyncio.wait_for(started.wait(), 5)
-        result = await FakeCodex.thread_start(runtime, params)
+        result = await start_thread(runtime, params)
         started.set()
         return result
 
-    monkeypatch.setattr(runtime._client, "thread_start", ordered_start)
+    monkeypatch.setattr(FakeCodex, "thread_start", ordered_start)
     assert octomate.auth is not None
     tokens: dict[str, SecretStr] = {}
     async with tentacle:
@@ -2604,7 +2623,7 @@ async def test_shared_client_reuses_keys_per_user(
                 )
 
         await asyncio.gather(*(run_turn(thread_id) for thread_id in thread_ids))
-        assert FakeCodex.builds == 1
+        assert FakeCodex.builds == (2 if same_user else 3)
         assert (
             driven_headers(FakeCodex.thread_calls[0])["X-Octomate-Conversation"]
             == first_started
@@ -2625,7 +2644,7 @@ async def test_shared_client_reuses_keys_per_user(
         first_token = tokens[str(first.id)]
         assert first.external_id is not None
         FakeCodex.loaded_threads.remove(first.external_id)
-        client = tentacle.ink.pool.core_client
+        client = await tentacle.ink.pool.acquire(thread_id=first.external_id)
         assert isinstance(client, FakeCodex)
         client.notifications.put_nowait(
             notification(
@@ -2650,15 +2669,12 @@ async def test_shared_client_reuses_keys_per_user(
             f"Bearer {first_token.get_secret_value()}"
         )
         if disconnect:
-            client = tentacle.ink.pool.core_client
             assert isinstance(client, FakeCodex)
             client.notifications.put_nowait(TransportClosedError("runtime exited"))
-            reader = tentacle.ink.pool.notification_readers[
-                tentacle.ink.pool.core_client
-            ]
+            reader = tentacle.ink.pool.notification_readers[client]
             await asyncio.wait_for(reader, 1)
-            assert not tentacle.ink.running
-            assert not tentacle.ink.thread_bindings
+            assert tentacle.ink.running
+            assert len(tentacle.ink.thread_bindings) == (0 if same_user else 1)
             assert (
                 await octomate.auth.authenticate_api_key(first_token, scope="mcp")
                 is not None
@@ -2666,7 +2682,7 @@ async def test_shared_client_reuses_keys_per_user(
     for token in tokens.values():
         assert await octomate.auth.authenticate_api_key(token, scope="mcp") is not None
     assert not tentacle.ink.thread_bindings
-    assert FakeCodex.closed == 1
+    assert FakeCodex.closed == (2 if same_user else 3)
 
 
 @pytest.mark.parametrize("cancel_refresh", [False, True])
@@ -2737,7 +2753,8 @@ async def test_expired_user_key_is_replaced_once_and_applied_to_each_thread(
             await session.commit()
 
         if cancel_refresh:
-            client = tentacle.ink.pool.core_client
+            first = await conversations.ensure(thread_ids[0], agent_tentacle_id="codex")
+            client = await tentacle.ink.pool.acquire(thread_id=first.external_id)
             assert isinstance(client, FakeCodex)
             request = AsyncMock()
 
@@ -2889,12 +2906,20 @@ async def test_cached_binding_reconfigures_a_changed_caller(
             session.user_profile = UserProfile(
                 channel_tentacle_id="im", channel_user_id="bob", user_id=bob.id
             )
+        assert session.user_profile is not None
         async with invocation_for(
             tentacle,
             conversation_address=KEY,
             thread_id=thread_id,
-            owner_id=session.user_profile.user_id if session.user_profile else None,
+            owner_id=session.user_profile.user_id,
         ) as invocation:
+            if not moved:
+                with pytest.raises(ValueError, match="already open in another habitat"):
+                    await tentacle.run(
+                        "second", conversation_address=KEY, invocation=invocation
+                    )
+                assert [call.kind for call in FakeCodex.thread_calls] == ["start"]
+                return
             await tentacle.run(
                 "second", conversation_address=KEY, invocation=invocation
             )
@@ -3010,7 +3035,13 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
     assert token.get_secret_value().startswith(octomate.auth.config.api_key_prefix)
     assert "OCTOMATE_MCP_TOKEN" not in config.env
     assert "OCTOMATE_MCP_CONVERSATION" not in config.env
-    assert config.config_overrides == (*codex_ink.DRIVEN_CONFIG_OVERRIDES,)
+    assert config.config_overrides == (
+        *codex_ink.DRIVEN_CONFIG_OVERRIDES,
+        f"sqlite_home={json.dumps(config.env['CODEX_HOME'])}",
+        "features.memories=true",
+        "memories.generate_memories=true",
+        "memories.use_memories=true",
+    )
     [thread_call] = FakeCodex.thread_calls
     assert thread_call.kind == ("resume" if external_id else "start")
     expected = (
@@ -3231,15 +3262,20 @@ async def test_an_mcp_wiring_flip_reloads_only_the_conversations_thread(
         gateway_manager=octomate.gateway,
     )
 
+    profile = await a_kicker()
+    runtime_api_key = tentacle.runtime_api_key
+    monkeypatch.setattr(tentacle, "runtime_api_key", AsyncMock(return_value=None))
     async with tentacle:
         async with invocation_for(
-            tentacle, conversation_address=KEY, thread_id=_THREAD
+            tentacle,
+            conversation_address=KEY,
+            thread_id=_THREAD,
+            owner_id=profile.user_id,
         ) as invocation:
             await tentacle.run("one", conversation_address=KEY, invocation=invocation)
-        assert (FakeCodex.builds, FakeCodex.closed) == (1, 0)
+        assert (FakeCodex.builds, FakeCodex.closed) == (2, 0)
 
         conversation = await conversations.ensure(_THREAD, agent_tentacle_id="codex")
-        profile = await a_kicker()
         session = OctomateSession(
             nerves=Nerves(),
             channel_routes={},
@@ -3251,6 +3287,7 @@ async def test_an_mcp_wiring_flip_reloads_only_the_conversations_thread(
             workspaces=octomate.workspaces,
         )
         octomate.gateway.register(session)
+        monkeypatch.setattr(tentacle, "runtime_api_key", runtime_api_key)
         async with invocation_for(
             tentacle,
             conversation_address=KEY,
@@ -3258,16 +3295,20 @@ async def test_an_mcp_wiring_flip_reloads_only_the_conversations_thread(
             owner_id=profile.user_id,
         ) as invocation:
             await tentacle.run("two", conversation_address=KEY, invocation=invocation)
-        assert (FakeCodex.builds, FakeCodex.closed) == (1, 0)
+        assert (FakeCodex.builds, FakeCodex.closed) == (2, 0)
         assert [call.kind for call in FakeCodex.thread_calls] == ["start", "resume"]
 
         # And back again once the turn no longer has the gateway.
         octomate.gateway.unregister(session)
+        monkeypatch.setattr(tentacle, "runtime_api_key", AsyncMock(return_value=None))
         async with invocation_for(
-            tentacle, conversation_address=KEY, thread_id=_THREAD
+            tentacle,
+            conversation_address=KEY,
+            thread_id=_THREAD,
+            owner_id=profile.user_id,
         ) as invocation:
             await tentacle.run("three", conversation_address=KEY, invocation=invocation)
-        assert (FakeCodex.builds, FakeCodex.closed) == (1, 0)
+        assert (FakeCodex.builds, FakeCodex.closed) == (2, 0)
         assert [call.kind for call in FakeCodex.thread_calls] == [
             "start",
             "resume",
@@ -3416,11 +3457,12 @@ async def test_a_teleport_mid_turn_interrupts_it_and_ends_it_as_a_deferral(
         assert headers["X-Octomate-Conversation"] == str(conversation.id)
         assert driven["url"] == "http://127.0.0.1:8123/octomate/mcp"
         assert driven["tools"] == {"gateway_teleport": {"approval_mode": "prompt"}}
-        assert client is self.pool.core_client
-        assert isinstance(self.pool.core_client, FakeCodex)
+        assert isinstance(client, FakeCodex)
+        assert client.transport.thread_opened is not None
+        client.transport.thread_opened("thread-new")
         turn = BindingFakeTurn()
         FakeCodex.turns.append(turn)
-        self.pool.core_client._client._start_turn = AsyncMock(
+        client._client._start_turn = AsyncMock(
             return_value=(SimpleNamespace(turn=SimpleNamespace(id=turn.id)), turn)
         )
         return FakeThread("thread-new"), "runtime-model"
@@ -3559,7 +3601,7 @@ async def test_async_questions_continue_and_answers_resume_the_same_thread(
         ]
     )
     octomate = Octomate(config=OctomateConfig(auth=auth_config()))
-    await a_user(profiles={"im": "alice"})
+    user = await a_user(profiles={"im": "alice"})
     channel = FakeChannelTentacle(
         "im", octomate, config=ChannelConfig(type="fake", agents=["codex"])
     )
@@ -3596,7 +3638,10 @@ async def test_async_questions_continue_and_answers_resume_the_same_thread(
     async with tentacle:
         async with (
             invocation_for(
-                tentacle, conversation_address=KEY, thread_id=thread_id
+                tentacle,
+                conversation_address=KEY,
+                thread_id=thread_id,
+                owner_id=user.id,
             ) as invocation,
             tentacle.run_stream_events(
                 "Ask me two questions and keep working.",

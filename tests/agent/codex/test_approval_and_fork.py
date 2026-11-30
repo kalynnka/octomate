@@ -32,6 +32,7 @@ from octomate.tentacles.codex import CodexTentacle
 from octomate.tentacles.trunkline import TrunklineTentacle
 from octomate.types.json import JsonObject
 from tests.agent.codex.test_command_execution import execution as execution
+from tests.agent.codex.test_command_execution import request_for
 from tests.agent.codex.test_tentacle import FakeCodex, failed_script, text_script
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project
@@ -130,7 +131,7 @@ async def test_approve_preserves_late_denial_and_records_one_retry(
     FakeCodex.script = text_script("Retried", thread_id="thread-new")
     outcome = await deliver(agent, context, "approve")
     assert outcome.status == "completed"
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     approvals = [
         call
@@ -189,7 +190,7 @@ async def test_approve_refuses_unselected_or_mismatched_reviews(
     assert isinstance(outcome, CommandError)
     assert outcome.status == "unavailable"
     assert len(FakeCodex.turn_calls) == 1
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     assert not any(
         call.args[0] == "thread/approveGuardianDeniedAction"
@@ -284,7 +285,7 @@ async def test_approve_rpc_failure_does_not_start_a_retry(
     agent, context, _ = execution
     FakeCodex.script.insert(-1, review_notification())
     context = await recorded_context(agent, context)
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.side_effect = CodexError("approval rejected")
     outcome = await deliver(agent, context, "approve")

@@ -32,6 +32,7 @@ class ProviderRequest(BaseModel):
     input: list[ProviderItem] = Field(default_factory=list)
     messages: list[ProviderMessage] = Field(default_factory=list)
     system: str | list[JsonObject] | None = None
+    instructions: str | None = None
 
 
 @dataclass
