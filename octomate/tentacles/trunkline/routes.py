@@ -384,12 +384,13 @@ def build_trunkline_router(
         user: Annotated[User, Depends(current_user)],
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        query: str = "",
     ) -> Page[Project]:
         """The projects a new thread can be filed under — the enabled ones, since
         a project whose root disk has lost is nowhere to work."""
         try:
             return await projects.list(
-                user.id, cursor=cursor, limit=limit, enabled=True
+                user.id, cursor=cursor, limit=limit, enabled=True, query=query
             )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error

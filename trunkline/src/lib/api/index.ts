@@ -31,6 +31,7 @@ import { queryClient } from '../queryClient'
 import type { HealthState } from './client'
 import type {
   ApiConversation,
+  ApiPage,
   ApiPermissionModes,
   ApiProject,
   ApiRoute,
@@ -67,8 +68,8 @@ export const api = {
   },
 
   /** The projects a new thread can be filed under; empty is a normal answer. */
-  projects(): Promise<ApiProject[]> {
-    return fetchProjects()
+  projects(cursor?: string, query = ''): Promise<ApiPage<ApiProject>> {
+    return fetchProjects(cursor, query)
   },
 
   /** Each agent's approval postures, in the order the switcher steps through. */

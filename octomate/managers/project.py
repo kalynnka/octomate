@@ -57,6 +57,7 @@ class ProjectManager(Manager):
         cursor: str | None = None,
         limit: int = 20,
         enabled: bool | None = None,
+        query: str = "",
     ) -> Page[Project]:
         """An owner-scoped page in stable ID order, optionally filtered by enabled state."""
         if not 1 <= limit <= 100:
@@ -64,6 +65,11 @@ class ProjectManager(Manager):
         scope = [Project["owner_id"] == owner_id]
         if enabled is not None:
             scope.append(Project["enabled"].is_(enabled))
+        if query := query.strip():
+            scope.append(
+                Project["name"].icontains(query)
+                | Project["description"].icontains(query)
+            )
         bookmark = None if cursor is None else Cursor[Project](cursor).bookmark
         after = (
             []

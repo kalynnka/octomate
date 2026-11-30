@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchApiKeys, fetchProfileAuthorizations } from './auth'
 import { fetchAddresses, fetchCommandCatalog, threadConversations, fetchThreadOperations, modelMessagePage } from './client'
 import type { CommandContextBody } from './events'
@@ -81,8 +81,14 @@ export const useHealth = () =>
 export const useRoutes = () =>
   useQuery({ queryKey: ['routes'], queryFn: api.routes, staleTime: 60_000 })
 
-export const useProjects = () =>
-  useQuery({ queryKey: ['projects'], queryFn: api.projects, staleTime: 60_000 })
+export const useProjects = (query = '') =>
+  useInfiniteQuery({
+    queryKey: ['projects', query],
+    queryFn: ({ pageParam }) => api.projects(pageParam, query),
+    initialPageParam: '',
+    getNextPageParam: page => page.has_more ? page.next_cursor : undefined,
+    staleTime: 60_000,
+  })
 
 export const usePermissionModes = () =>
   useQuery({

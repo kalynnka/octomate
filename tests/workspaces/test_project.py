@@ -114,6 +114,48 @@ async def test_default_page_is_bounded_but_cwd_resolution_reads_all_roots(
     assert resolved.id == nested.id
 
 
+async def test_search_filters_names_and_descriptions_before_paging(
+    tmp_path: Path,
+) -> None:
+    other = await a_user("search-owner")
+    unrelated = [a_project(tmp_path / f"unrelated-{i}") for i in range(20)]
+    matches = [
+        a_project(tmp_path / "needle-first"),
+        a_project(tmp_path / "described"),
+        a_project(tmp_path / "needle-last"),
+    ]
+    matches[1].description = "Work on the Needle service"
+    manager = await a_registry(
+        *unrelated,
+        *matches,
+        a_project(tmp_path / "needle-disabled", enabled=False),
+        a_project(tmp_path / "needle-private", owner_id=other.id),
+    )
+    first = await manager.list(
+        PROJECT_OWNER_ID, query="  NEEDLE  ", enabled=True, limit=2
+    )
+    assert [project.id for project in first] == [p.id for p in matches[:2]]
+    assert first.total == 3
+    assert first.has_more
+    last = await manager.list(
+        PROJECT_OWNER_ID,
+        query="needle",
+        enabled=True,
+        limit=2,
+        cursor=first.next_cursor,
+    )
+    assert [project.id for project in last] == [matches[-1].id]
+    assert last.total == 3
+    assert not last.has_more
+    empty = await manager.list(PROJECT_OWNER_ID, query="missing", enabled=True)
+    assert not empty
+    assert empty.total == 0
+    assert not empty.has_more
+    unfiltered = await manager.list(PROJECT_OWNER_ID, query="  ", enabled=True)
+    assert len(unfiltered) == 20
+    assert unfiltered.total == 23
+
+
 @pytest.mark.parametrize("limit", [0, -1, 101])
 async def test_project_pages_reject_invalid_limits(limit: int) -> None:
     with pytest.raises(ValueError, match="between 1 and 100"):

@@ -42,6 +42,7 @@ for (const { label, readingHistory, prompt, clickSend } of [
         for (const event of events) stream!.send(JSON.stringify(event))
         return route.fulfill({ status: 202 })
       }
+      if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/trunkline/threads') return route.fulfill({ json: [thread] })
@@ -55,7 +56,7 @@ for (const { label, readingHistory, prompt, clickSend } of [
       if (path.endsWith('/thread-a/usage')) return route.fulfill({ json: {} })
       if (path === '/api/trunkline/health') return route.fulfill({ json: { ok: true } })
       if (path === '/api/trunkline/permissions') return route.fulfill({ json: {} })
-      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/projects', '/api/trunkline/agents',
+      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents',
         '/api/trunkline/threads/thread-a/conversations', '/api/trunkline/threads/thread-a/batches'].includes(path)) {
         return route.fulfill({ json: [] })
       }

@@ -1721,6 +1721,14 @@ async def test_project_pages_validate_continuation_and_limits(tmp_path: Path) ->
         ).json()
         assert [p["name"] for p in last["items"]] == ["second"]
         assert not last["has_more"]
+        searched = (
+            await client.get(
+                "/api/trunkline/projects", params={"query": " SECOND ", "limit": 1}
+            )
+        ).json()
+        assert [p["name"] for p in searched["items"]] == ["second"]
+        assert searched["total"] == 1
+        assert not searched["has_more"]
         for query in ({"limit": 0}, {"limit": 101}, {"cursor": "invalid"}):
             response = await client.get("/api/trunkline/projects", params=query)
             assert response.status_code == 422
