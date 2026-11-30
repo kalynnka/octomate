@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import ClassVar
 
 from arcanus.base import TransmuterProxiedMixin
-from pydantic import UUID7, JsonValue
-from sqlalchemy import JSON, Boolean, ForeignKey, String, UniqueConstraint, Uuid, true
+from pydantic import UUID7
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+    Uuid,
+    true,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 from uuid_utils.compat import uuid7
 
-from octomate.models.base import Base, PathString
+from octomate.models.base import Base, MapperArgs, PathString
 
 
 class Project(Base, TransmuterProxiedMixin):
@@ -22,6 +31,11 @@ class Project(Base, TransmuterProxiedMixin):
         UniqueConstraint("root", name="uq_projects_root"),
         UniqueConstraint("owner_id", "name", name="uq_projects_owner_name"),
     )
+    __mapper_args__: ClassVar[MapperArgs] = {
+        "polymorphic_on": "kind",
+        "polymorphic_identity": "project",
+        "with_polymorphic": "*",
+    }
 
     id: Mapped[UUID7] = mapped_column(Uuid, primary_key=True, default=uuid7)
     owner_id: Mapped[UUID7] = mapped_column(
@@ -53,15 +67,10 @@ class Project(Base, TransmuterProxiedMixin):
         default=list,
         comment="Further directories that are also this project, as absolute paths.",
     )
-    upstream: Mapped[JsonValue] = mapped_column(
-        JSON,
+    kind: Mapped[str] = mapped_column(
+        String,
         nullable=False,
-        comment=(
-            "Where this project's mirror comes from and how it is kept current: kind "
-            "`remote` carries a url that is cloned and fetched; kind `directory` "
-            "carries a path that is `git init`'d and synced by copying in and "
-            "committing."
-        ),
+        comment="Project source: a local directory or a GitHub repository. Both use local Git volumes.",
     )
     description: Mapped[str | None] = mapped_column(
         String,
@@ -74,8 +83,19 @@ class Project(Base, TransmuterProxiedMixin):
         default=True,
         server_default=true(),
         comment=(
-            "Whether this project is part of the working set. Reconciliation clears it "
-            "for a root that is no longer on disk, so the row survives for the runs "
-            "and threads that name it while nothing new resolves to it."
+            "Whether this project is available for new work. Disabled projects retain "
+            "their identities and existing thread bindings."
         ),
+    )
+
+
+class GithubProject(Project):
+    """A locally Git-tracked project connected to a GitHub repository."""
+
+    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "github"}
+
+    remote_url: Mapped[str] = mapped_column(
+        String,
+        nullable=True,
+        comment="The GitHub repository URL; present only for GitHub projects.",
     )

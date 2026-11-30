@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from pathlib import Path
 from types import TracebackType
 from typing import Self
 from unittest.mock import AsyncMock, patch
@@ -19,6 +20,7 @@ from octomate.server import Server, run
 from octomate.tentacles.base import Tentacle
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
+from tests.support.managers import a_project, a_registry
 from tests.support.users import a_api_key, a_user, auth_config
 
 
@@ -156,7 +158,7 @@ async def test_api_startup_failure_does_not_enter_tentacles() -> None:
     )
     with (
         patch.object(
-            app.projects, "reconcile", new=AsyncMock(side_effect=RuntimeError("fail"))
+            app.projects, "load", new=AsyncMock(side_effect=RuntimeError("fail"))
         ),
         patch.object(app, "run_tentacles") as tentacles,
     ):
@@ -223,3 +225,19 @@ def test_subprocesses_use_the_octomate_server(reload: bool, interrupted: bool) -
     supervisor_type.return_value.run.assert_called_once_with()
     server_type.return_value.run.assert_not_called()
     bind_socket.return_value.__exit__.assert_called_once()
+
+
+async def test_startup_loads_projects_without_syncing_files(
+    in_memory_engine: AsyncEngine, tmp_path: Path
+) -> None:
+    project = a_project(tmp_path / "unmounted")
+    await a_registry(project)
+    app = Octomate()
+    with patch.object(app.mirrors, "sync", new_callable=AsyncMock) as sync:
+        async with app.lifespan(app):
+            loaded = app.projects.get(project.name)
+            assert loaded is not None
+            assert loaded.id == project.id
+            assert loaded.enabled
+            await asyncio.sleep(0)
+        sync.assert_not_awaited()

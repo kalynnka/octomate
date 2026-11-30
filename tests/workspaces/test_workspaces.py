@@ -79,8 +79,7 @@ async def owner(in_memory_engine: AsyncEngine) -> User:
 
 
 def a_root(tmp_path: Path) -> Path:
-    """The project's root on disk. It must exist, or `reconcile` disables the
-    project and a thread filed under it resolves to none."""
+    """The project's root directory on disk."""
     root = tmp_path / "inky"
     root.mkdir(parents=True, exist_ok=True)
     return root

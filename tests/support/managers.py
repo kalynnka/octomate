@@ -52,7 +52,7 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.schemas.project import DirectoryUpstream, Project
+from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.thread import (
@@ -114,22 +114,18 @@ def a_project(
     extra_roots: list[Path] | None = None,
     enabled: bool = True,
 ) -> Project:
-    """A project mirrored from its own root — the upstream a test that is not about
-    upstreams means, since `Project` requires one to be named."""
+    """A local project whose root supplies its Git mirror."""
     return Project(
         owner_id=owner_id,
         root=root,
         name=name,
         extra_roots=extra_roots or [],
         enabled=enabled,
-        upstream=DirectoryUpstream(path=root),
     )
 
 
 async def a_registry(*projects: Project) -> ProjectManager:
-    """A loaded registry holding `projects` — the rows reconciling a declared block
-    would have left. A test that wants a project persists it and loads the registry
-    over it."""
+    """Persist the supplied projects and load their registry."""
     if projects:
         async with async_session() as session:
             if (

@@ -168,7 +168,7 @@ class Octomate(FastAPI):
         )
         volumes = VolumeManager(host_storage=HostStorageManager())
         self.workspaces = WorkspaceManager(
-            projects=ProjectManager(self.config.projects),
+            projects=ProjectManager(),
             volumes=volumes,
             mirrors=MirrorManager(config=self.config.mirrors, volumes=volumes),
             config=self.config.workspaces,
@@ -314,10 +314,7 @@ class Octomate(FastAPI):
     @asynccontextmanager
     async def lifespan(self, app: FastAPI) -> AsyncGenerator[dict[str, Octomate]]:
         with sqlalchemy_materia():
-            # The project registry: reconciling here is what builds
-            # the resolution index, so a declared project resolves before
-            # anything is running that could ask.
-            await self.projects.reconcile()
+            await self.projects.load()
             # A live request's waiter died with the last process, so a reply to
             # one still pending would be lost: it is refused as expired instead.
             await self.deferred_actions.expire_live()
@@ -329,12 +326,6 @@ class Octomate(FastAPI):
                 self.fastmcp.lifespan(self.fastmcp),
                 self.mcp.lifespan(),
             ):
-                # Mirrors in the background too: a first clone takes as long
-                # as the repository is big, and serving must not wait on it.
-                # `reconcile` isolates per-project failures itself.
-                mirroring = asyncio.create_task(
-                    self.mirrors.reconcile(self.projects.list())
-                )
                 # Reclaiming disk is maintenance: it runs for as long as
                 # the host does, and stops when the host stops.
                 sweeping = asyncio.create_task(self.workspaces.sweep())
@@ -342,14 +333,9 @@ class Octomate(FastAPI):
                     # The server enters tentacles only after opening its listener.
                     yield {"octomate": self}
                 finally:
-                    # Cancelled rather than awaited: a mirror sync is not
-                    # bounded the way `start` is, and creation cleans up
-                    # after a cancellation, so shutdown stays prompt.
-                    mirroring.cancel()
                     sweeping.cancel()
                     try:
                         with suppress(asyncio.CancelledError):
-                            await mirroring
                             await sweeping
                     finally:
                         results = await asyncio.gather(

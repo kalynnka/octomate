@@ -1,10 +1,4 @@
-"""The project registry: what resolves a working directory to a project, and how a
-project comes to exist at all.
-
-One way in: the operator declares a project in `projects:` and `reconcile` upserts it
-by root at startup. `load` reads every row back without reconciling — so a test that
-wants a project declares one, or persists the row a declaration would have left.
-"""
+"""Persisted user projects and native working-directory resolution."""
 
 from __future__ import annotations
 
@@ -21,19 +15,15 @@ from octomate.managers.project import ProjectManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
-from octomate.schemas.project import DirectoryUpstream, Project, RemoteUpstream
+from octomate.schemas.project import (
+    GithubProject,
+    Project,
+    ProjectAdapter,
+)
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User
 from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
 from tests.support.users import a_user
-
-# Built at import, so nothing has entered `sqlalchemy_materia` yet — the state a
-# config-declared project is really in by the time startup reconciles it.
-UNBOUND = Project.Create(
-    owner_id=PROJECT_OWNER_ID,
-    root=Path("/tmp"),
-    upstream=DirectoryUpstream(path=Path("/tmp")),
-)
 
 
 @pytest.fixture(autouse=True)
@@ -148,55 +138,33 @@ async def test_the_filesystem_root_is_refused() -> None:
         Project(
             owner_id=PROJECT_OWNER_ID,
             root=Path("/"),
-            upstream=DirectoryUpstream(path=Path("/tmp")),
         )
 
 
-async def test_a_project_without_an_upstream_is_refused(tmp_path: Path) -> None:
-    # Required on purpose: where a mirror syncs from is the declaration's to say,
-    # and a guessed root-fallback would hide a missing one.
-    with pytest.raises(ValidationError, match="upstream"):
-        Project.model_validate({"root": str(tmp_path / "inky")})
-
-
-async def test_a_remote_upstream_round_trips(tmp_path: Path) -> None:
-    upstream = RemoteUpstream(url="git@github.com:octoverse/inky.git")
+async def test_a_github_project_round_trips(tmp_path: Path) -> None:
+    remote_url = "git@github.com:octoverse/inky.git"
     await a_registry(
-        Project(
+        GithubProject(
             owner_id=PROJECT_OWNER_ID,
-            root=directory(tmp_path / "inky"),
-            upstream=upstream,
+            root=tmp_path / "inky",
+            remote_url=remote_url,
         )
     )
 
     stored = await find_project("inky")
-    assert stored is not None
-    assert stored.upstream == upstream
+    assert isinstance(stored, GithubProject)
+    assert stored.remote_url == remote_url
+    assert stored.kind == "github"
 
 
-async def test_a_directory_upstream_round_trips(tmp_path: Path) -> None:
-    upstream = DirectoryUpstream(path=directory(tmp_path / "elsewhere"))
-    await a_registry(
-        Project(
-            owner_id=PROJECT_OWNER_ID,
-            root=directory(tmp_path / "inky"),
-            upstream=upstream,
-        )
-    )
+async def test_a_local_project_round_trips_without_a_remote(tmp_path: Path) -> None:
+    await a_registry(Project(owner_id=PROJECT_OWNER_ID, root=tmp_path / "inky"))
 
     stored = await find_project("inky")
-    assert stored is not None
-    assert stored.upstream == upstream
-
-
-async def test_an_unknown_upstream_kind_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValidationError, match="does not match any of the expected"):
-        Project.model_validate(
-            {
-                "root": str(tmp_path / "inky"),
-                "upstream": {"kind": "svn", "url": "svn://elsewhere"},
-            }
-        )
+    assert type(stored) is Project
+    assert stored.kind == "project"
+    assert stored.root == tmp_path / "inky"
+    assert "remote_url" not in stored.model_dump()
 
 
 async def test_a_root_containing_a_space_is_stored_verbatim(tmp_path: Path) -> None:
@@ -290,239 +258,6 @@ async def test_an_empty_registry_resolves_nothing(tmp_path: Path) -> None:
     assert manager.list() == []
 
 
-# --- reconcile ---------------------------------------------------------------------
-
-
-async def reconciled(**declared: Project.Create) -> ProjectManager:
-    """A registry over the declared block, reconciled the way startup does it."""
-    manager = ProjectManager(declared)
-    await manager.reconcile()
-    return manager
-
-
-async def test_a_declaration_built_before_the_materia_still_persists() -> None:
-    # Production validates its config before Octomate's lifespan enters
-    # `sqlalchemy_materia`, so a declared `Project` has no row behind it to add to a
-    # session. UNBOUND is built the same way — at import, before the engine fixture —
-    # which the in-test declarations above cannot reproduce.
-    manager = ProjectManager({"scratch": UNBOUND})
-
-    await manager.reconcile()
-
-    assert manager.resolve(Path("/tmp/whatever")) == "scratch"
-    assert await find_project("scratch") is not None
-
-
-async def test_a_declared_project_is_registered_and_resolves(tmp_path: Path) -> None:
-    root = directory(tmp_path / "inky")
-
-    manager = await reconciled(
-        inky=Project.Create(
-            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
-        )
-    )
-
-    assert manager.resolve(root / "octomate") == "inky"
-    assert (await find_project("inky")) is not None
-
-
-async def test_reconcile_updates_a_declaration_in_place(tmp_path: Path) -> None:
-    root = directory(tmp_path / "inky")
-    settings = directory(tmp_path / "vscode")
-    await reconciled(
-        inky=Project.Create(
-            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
-        )
-    )
-
-    manager = await reconciled(
-        inky=Project.Create(
-            owner_id=PROJECT_OWNER_ID,
-            root=root,
-            extra_roots=[settings],
-            description="Octomate.",
-            upstream=DirectoryUpstream(path=root),
-        )
-    )
-
-    project = manager.get("inky")
-    assert project is not None
-    assert project.description == "Octomate."
-    assert manager.resolve(settings / "User") == "inky"
-
-
-async def test_reconcile_carries_a_redeclared_upstream(tmp_path: Path) -> None:
-    # The declared block is the source of truth for a declared project, so editing
-    # its upstream in YAML has to reach the row — silently keeping the old one is
-    # the failure here.
-    root = directory(tmp_path / "inky")
-    await reconciled(
-        inky=Project.Create(
-            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
-        )
-    )
-
-    upstream = RemoteUpstream(url="git@github.com:octoverse/inky.git")
-    manager = await reconciled(
-        inky=Project.Create(owner_id=PROJECT_OWNER_ID, root=root, upstream=upstream)
-    )
-
-    project = manager.get("inky")
-    assert project is not None
-    assert project.upstream == upstream
-    stored = await find_project("inky")
-    assert stored is not None
-    assert stored.upstream == upstream
-
-
-async def test_declaring_a_registered_directory_adopts_its_row(
-    tmp_path: Path,
-) -> None:
-    # The root is the identity and the unique column, so a declaration renames the row
-    # an earlier block left rather than racing it to a second row for one directory.
-    root = directory(tmp_path / "octoverse" / "inky")
-    earlier = await a_registry(a_project(root))
-    [existing] = earlier.list()
-
-    manager = await reconciled(
-        octomate=Project.Create(
-            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
-        )
-    )
-
-    assert [project.id for project in manager.list()] == [existing.id]
-    assert manager.resolve(root / "octomate") == "octomate"
-
-
-async def test_an_undeclared_project_is_left_alone(tmp_path: Path) -> None:
-    # The threads and runs recorded under a row still name it, so dropping a
-    # declaration is not a request to forget the history filed there.
-    root = directory(tmp_path / "kraken")
-    await a_registry(a_project(root))
-
-    inky = directory(tmp_path / "inky")
-    manager = await reconciled(
-        inky=Project.Create(
-            owner_id=PROJECT_OWNER_ID, root=inky, upstream=DirectoryUpstream(path=inky)
-        )
-    )
-
-    assert manager.resolve(root / "src") == "kraken"
-
-
-async def test_a_root_disk_has_lost_is_disabled(tmp_path: Path) -> None:
-    root = directory(tmp_path / "inky")
-    await reconciled(
-        inky=Project.Create(
-            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
-        )
-    )
-    root.rmdir()
-
-    manager = await reconciled(
-        inky=Project.Create(
-            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
-        )
-    )
-
-    assert manager.resolve(root / "octomate") is None
-    project = manager.get("inky")
-    # The row survives, so the threads and runs naming it still read back.
-    assert project is not None
-    assert project.enabled is False
-
-
-async def test_a_project_re_enables_when_its_directory_is_back(
-    tmp_path: Path,
-) -> None:
-    root = tmp_path / "inky"
-    await reconciled(
-        inky=Project.Create(
-            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
-        )
-    )
-    directory(root)
-
-    manager = await reconciled(
-        inky=Project.Create(
-            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
-        )
-    )
-
-    assert manager.resolve(root / "octomate") == "inky"
-
-
-async def test_an_undeclared_project_is_disabled_when_its_root_goes(
-    tmp_path: Path,
-) -> None:
-    # The block no longer declares it, and it is still swept: the flag is about disk,
-    # not YAML.
-    root = directory(tmp_path / "kraken")
-    await a_registry(a_project(root))
-    root.rmdir()
-
-    manager = await reconciled()
-
-    assert manager.resolve(root / "src") is None
-    assert set(manager.projects) == {"kraken"}
-
-
-async def test_two_declarations_at_one_root_are_refused(tmp_path: Path) -> None:
-    root = directory(tmp_path / "inky")
-
-    with pytest.raises(ValueError, match="claimed by both"):
-        await reconciled(
-            inky=Project.Create(
-                owner_id=PROJECT_OWNER_ID,
-                root=root,
-                upstream=DirectoryUpstream(path=root),
-            ),
-            octomate=Project.Create(
-                owner_id=PROJECT_OWNER_ID,
-                root=root,
-                upstream=DirectoryUpstream(path=root),
-            ),
-        )
-
-
-async def test_an_extra_root_another_project_already_holds_is_refused(
-    tmp_path: Path,
-) -> None:
-    # Nothing constrains `extra_roots`, and a directory two projects claim resolves to
-    # whichever sorted first — so the check runs over the registry, not the block.
-    kraken = directory(tmp_path / "kraken")
-    await a_registry(a_project(kraken))
-
-    inky = directory(tmp_path / "inky")
-    with pytest.raises(ValueError, match="claimed by both 'kraken' and 'inky'"):
-        await reconciled(
-            inky=Project.Create(
-                owner_id=PROJECT_OWNER_ID,
-                root=inky,
-                extra_roots=[kraken],
-                upstream=DirectoryUpstream(path=inky),
-            )
-        )
-
-
-async def test_a_declared_name_a_registered_project_already_holds_is_refused(
-    tmp_path: Path,
-) -> None:
-    # Ahead of the unique constraint, which would not say which two directories
-    # wanted the name.
-    await a_registry(a_project(directory(tmp_path / "example" / "api")))
-
-    api = directory(tmp_path / "api")
-    with pytest.raises(ValueError, match="both named 'api'"):
-        await reconciled(
-            api=Project.Create(
-                owner_id=PROJECT_OWNER_ID,
-                root=api,
-                upstream=DirectoryUpstream(path=api),
-            )
-        )
-
-
 async def a_work_thread(project: Project | None) -> Thread:
     """A thread of the one kind that carries a project, attributed or not."""
     return await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(
@@ -552,13 +287,15 @@ async def test_an_unattributed_thread_is_in_no_project() -> None:
 async def test_a_thread_filed_under_a_disabled_project_is_in_none(
     tmp_path: Path,
 ) -> None:
-    # The row is kept so the thread still says where its work was filed, but a
-    # project whose root the disk has lost has no root to run in.
+    # Disabling a project preserves its thread attribution.
     root = directory(tmp_path / "inky")
     registry = await a_registry(a_project(root))
     thread = await a_work_thread(registry.get("inky"))
-    root.rmdir()
-    await registry.reconcile()
+    async with async_session() as session:
+        project = await session.one(Project, expressions=[Project["name"] == "inky"])
+        project.enabled = False
+        await session.commit()
+    await registry.load()
 
     assert await registry.of(thread) is None
 
@@ -566,8 +303,7 @@ async def test_a_thread_filed_under_a_disabled_project_is_in_none(
 async def test_a_thread_filed_under_an_unregistered_project_is_in_none(
     tmp_path: Path,
 ) -> None:
-    # Read through the registry rather than off the row: a project the block no
-    # longer declares is not somewhere a run may be sent.
+    # Read through the loaded registry rather than off the attributed row.
     registry = await a_registry(a_project(directory(tmp_path / "inky")))
     thread = await a_work_thread(registry.get("inky"))
 
@@ -579,7 +315,6 @@ async def test_project_owner_is_required(tmp_path: Path) -> None:
         Project.model_validate(
             {
                 "root": str(tmp_path),
-                "upstream": {"kind": "directory", "path": str(tmp_path)},
             }
         )
 
@@ -606,3 +341,36 @@ async def test_project_owner_must_exist(tmp_path: Path) -> None:
         session.add(a_project(tmp_path, owner_id=uuid7()))
         with pytest.raises(IntegrityError, match="FOREIGN KEY"):
             await session.commit()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"kind": "project", "remote_url": "https://github.com/example/repo.git"},
+        {"kind": "github"},
+        {"kind": "unknown"},
+        {"kind": "github", "remote_url": "/tmp/repo"},
+        {"kind": "github", "remote_url": "https://gitlab.com/example/repo.git"},
+        {"kind": "project", "upstream": {"kind": "directory", "path": "/tmp"}},
+    ],
+)
+def test_project_variants_reject_incompatible_fields(
+    tmp_path: Path, payload: dict[str, str | dict[str, str]]
+) -> None:
+    with pytest.raises(ValidationError):
+        ProjectAdapter.validate_python(
+            payload | {"owner_id": PROJECT_OWNER_ID, "root": tmp_path}
+        )
+
+
+@pytest.mark.parametrize("kind", ["project", "github"])
+def test_project_variant_serialization_round_trips(tmp_path: Path, kind: str) -> None:
+    payload = {"kind": kind}
+    if kind == "github":
+        payload["remote_url"] = "https://github.com/example/repo.git"
+    project = ProjectAdapter.validate_python(
+        payload | {"owner_id": PROJECT_OWNER_ID, "root": tmp_path}
+    )
+    restored = ProjectAdapter.validate_json(ProjectAdapter.dump_json(project))
+    assert type(restored) is type(project)
+    assert restored.model_dump() == project.model_dump()

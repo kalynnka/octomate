@@ -6,19 +6,19 @@ from typing import Annotated, Literal, Self
 from arcanus import BaseTransmuter, Identity
 from pydantic import (
     UUID7,
-    BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    TypeAdapter,
     model_validator,
 )
 from uuid_utils.compat import uuid7
 
-from octomate.models.project import Project as ProjectModel
+from octomate.models import project as project_models
 from octomate.schemas.base import sqlalchemy_materia
 
 
-def local_path(value: str | Path) -> Path:
+def local_path(value: str | Path) -> str:
     """A project root, normalized: an absolute local path with a name to go by.
 
     `~` is expanded here for the reason `ConfigPath` exists: pydantic keeps `~/...`
@@ -33,54 +33,28 @@ def local_path(value: str | Path) -> Path:
     Having a name is the one thing a root needs that a directory does not, so that
     everything downstream gets a directory it can call the project by.
 
-    The directory is deliberately not required to exist. A row outlives the directory
-    it was declared at — reconciliation disables it rather than deleting it — and this
-    type is what rehydrates every row: refusing a dead path here would make one
-    deleted checkout enough to stop the registry loading at all.
+    The directory need not be mounted or present when its stored project is loaded.
     """
     if "://" in str(value):
         raise ValueError(f"{value!r} is a url; a root is a plain local path")
     path = Path(value).expanduser().absolute()
     if not path.name:
         raise ValueError(f"{path} is the filesystem root, not a project")
-    return path
+    return str(path)
 
 
 # Symlinks are left alone — the manager resolves both sides when it compares.
 LocalPath = Annotated[Path, BeforeValidator(local_path)]
 
 
-class RemoteUpstream(BaseModel):
-    """An upstream whose mirror is made by cloning and kept current by fetching."""
-
-    kind: Literal["remote"] = "remote"
-    url: str = Field(description="The git remote the mirror clones and fetches from.")
-
-
-class DirectoryUpstream(BaseModel):
-    """An upstream whose mirror is made by `git init` and kept current by copying
-    the directory in and committing."""
-
-    kind: Literal["directory"] = "directory"
-    path: LocalPath = Field(
-        description="The local directory the mirror is synced from."
-    )
-
-
-# Not one optional url: the two kinds carry different fields and drive different
-# sync code, so the branch lives in the type rather than in an `if url is None`.
-type UpstreamVariant = Annotated[
-    RemoteUpstream | DirectoryUpstream, Field(discriminator="kind")
-]
-
-
-@sqlalchemy_materia.bless(ProjectModel)
+@sqlalchemy_materia.bless(project_models.Project)
 class Project(BaseTransmuter):
-    """A user's project, its roots, and the source of its mirror."""
+    """A user-owned local directory whose files are tracked in Git volumes."""
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
 
     id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
+    kind: Literal["project"] = Field(default="project", frozen=True)
     owner_id: UUID7 = Field(
         frozen=True,
         description="The registered user who owns this project.",
@@ -101,14 +75,6 @@ class Project(BaseTransmuter):
             "sibling checkout — each an absolute local path."
         ),
     )
-    upstream: UpstreamVariant = Field(
-        description=(
-            "Where this project's mirror comes from and how it is kept current: a "
-            "remote is cloned and fetched, a directory is `git init`'d and synced by "
-            "copying in and committing. Required: where a mirror syncs from is the "
-            "declaration's to say, not guessed from the root."
-        ),
-    )
     description: str | None = Field(
         default=None,
         description=(
@@ -120,9 +86,8 @@ class Project(BaseTransmuter):
     enabled: bool = Field(
         default=True,
         description=(
-            "Whether this project is part of the working set. Reconciliation clears "
-            "it for a root that is no longer on disk, so the row survives for the "
-            "runs and threads that name it while nothing new resolves to it."
+            "Whether this project is available for new work. Disabled projects retain "
+            "their identities and existing thread bindings."
         ),
     )
 
@@ -130,9 +95,7 @@ class Project(BaseTransmuter):
     def name_from_root(self) -> Self:
         """A project with no name of its own is called after its root's directory.
 
-        `local_path` has already refused a root with no name, so there is always one
-        to take. A name two projects both want is refused by
-        `ProjectManager.reconcile`, which is where the names in use are known.
+        The database enforces name uniqueness within the owning user.
         """
         self.name = self.name or self.root.name
         return self
@@ -152,3 +115,18 @@ class Project(BaseTransmuter):
         """
         resolved = path.resolve()
         return any(resolved.is_relative_to(root.resolve()) for root in self.roots)
+
+
+@sqlalchemy_materia.bless(project_models.GithubProject)
+class GithubProject(Project):
+    """A locally Git-tracked project connected to a GitHub repository."""
+
+    kind: Literal["github"] = Field(default="github", frozen=True)
+    remote_url: str = Field(
+        pattern=r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[^/\s?#]+/[^/\s?#]+/?$",
+        description="The GitHub repository URL, using HTTPS or Git over SSH.",
+    )
+
+
+type ProjectVariant = Annotated[Project | GithubProject, Field(discriminator="kind")]
+ProjectAdapter = TypeAdapter(ProjectVariant)

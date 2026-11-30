@@ -24,7 +24,6 @@ CONFIG_FILES: tuple[str, ...] = (
     "octomate.yaml",
     "tentacles.yaml",
     "auth.yaml",
-    "projects.yaml",
     "providers.yaml",
     "observability.yaml",
     "oauth.yaml",
