@@ -35,11 +35,12 @@ export const useHabitats = create<HabitatState>()(set => ({
   reconnect: () => set(state => ({ attempt: state.attempt + 1 })),
 }))
 
-/** Subscribe first, read the inventory, then fold queued and live observations. */
+/** Show the inventory immediately; read again after subscribing to close the event gap. */
 export function watchHabitats(): () => void {
   let stopped = false
   let socket: WebSocket | undefined
   let snapshot: AbortController | undefined
+  let timeout: ReturnType<typeof setTimeout> | undefined
 
   const connect = () => {
     if (stopped || document.visibilityState !== 'visible' || socket) return
@@ -47,23 +48,37 @@ export function watchHabitats(): () => void {
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
     const current = new WebSocket(`${scheme}://${location.host}/api/habitats/live`)
     socket = current
-    const reading = new AbortController()
+    let reading = new AbortController()
     snapshot = reading
+    let opened = false
     let updates = Promise.resolve()
     const fail = () => {
       if (stopped || socket !== current) return
       socket = undefined
+      clearTimeout(timeout)
       reading.abort()
       useHabitats.setState({ connection: 'disconnected' })
       current.close()
     }
+    timeout = setTimeout(fail, 10_000)
+    void apiFetch('/api/habitats', { signal: reading.signal }).then(async response => {
+      if (!response.ok) throw new Error(`Habitat snapshot failed: ${response.status}`)
+      const habitats = await response.json() as HabitatStatus[]
+      if (stopped || socket !== current || opened) return
+      useHabitats.setState({ habitats })
+    }).catch(() => { if (!opened) fail() })
     current.onopen = () => {
       if (stopped || socket !== current) return
+      opened = true
+      reading.abort()
+      reading = new AbortController()
+      snapshot = reading
       updates = (async () => {
         const response = await apiFetch('/api/habitats', { signal: reading.signal })
         if (!response.ok) throw new Error(`Habitat snapshot failed: ${response.status}`)
         const habitats = await response.json() as HabitatStatus[]
         if (stopped || socket !== current) return
+        clearTimeout(timeout)
         // A fresh snapshot replaces sequences from the previous manager lifetime.
         useHabitats.setState({ habitats, connection: 'live' })
       })().catch(fail)
@@ -92,6 +107,7 @@ export function watchHabitats(): () => void {
   return () => {
     stopped = true
     unwatch()
+    clearTimeout(timeout)
     snapshot?.abort()
     socket?.close()
     document.removeEventListener('visibilitychange', connect)

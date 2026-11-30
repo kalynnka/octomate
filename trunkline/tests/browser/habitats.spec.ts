@@ -30,7 +30,6 @@ for (const width of [1280, 390]) {
       expect(route.request().method()).toBe('GET')
       const user = { id: 'owner', username: 'owner', name: 'Owner', nickname: null }
       if (path === '/api/habitats') {
-        expect(sockets.length).toBeGreaterThan(0)
         await snapshotRead
         return route.fulfill({ json: snapshot })
       }
@@ -97,7 +96,7 @@ for (const width of [1280, 390]) {
     await expect(workspace).toContainText('Preparing workspace')
     await expect(sandbox).toContainText('Not observed')
     await expect(panel.getByRole('status')).toHaveCount(0)
-    expect(requests.filter(path => path === '/api/habitats').length).toBeLessThanOrEqual(sockets.length)
+    expect(requests.filter(path => path === '/api/habitats').length).toBeLessThanOrEqual(sockets.length * 2)
     expect(errors).toEqual([])
     await workspace.scrollIntoViewIfNeeded()
     await expect(workspace).toBeVisible()

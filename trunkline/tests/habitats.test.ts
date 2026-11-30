@@ -40,11 +40,11 @@ beforeEach(() => {
     assert.equal(path, '/api/habitats')
     reads++
     signal = init.signal
-    return response
+    return (await response).clone()
   })
   stop = habitats.watchHabitats()
 })
-afterEach(() => { stop?.(); mock.restoreAll() })
+afterEach(() => { stop?.(); mock.timers.reset(); mock.restoreAll() })
 after(async () => {
   await server?.close()
   for (const [key, descriptor] of globals) {
@@ -56,9 +56,9 @@ after(async () => {
 test('subscribe before reading; events during the snapshot read are folded afterwards', async () => {
   let finish!: (response: Response) => void
   response = new Promise(resolve => { finish = resolve })
-  assert.equal(reads, 0)
-  LiveSocket.last().onopen?.()
   assert.equal(reads, 1)
+  LiveSocket.last().onopen?.()
+  assert.equal(reads, 2)
   LiveSocket.last().deliver(workspace[2])
   assert.equal(habitats.useHabitats.getState().connection, 'connecting')
   finish(Response.json(snapshot))
@@ -69,6 +69,59 @@ test('subscribe before reading; events during the snapshot read are folded after
   assert.equal(state.habitats.find(row => row.name === 'workspace')?.event?.phase, 'ready')
   assert.equal(state.habitats.find(row => row.name === 'sandbox')?.event, null)
   assert.equal(state.habitats.find(row => row.name === 'research')?.event, null)
+})
+
+test('reload shows the inventory even when the live socket never opens', async () => {
+  await tick()
+  assert.deepEqual(habitats.useHabitats.getState().habitats, snapshot)
+  assert.equal(habitats.useHabitats.getState().connection, 'connecting')
+})
+
+test('a stalled handshake times out and a manual retry can become live', async () => {
+  stop?.()
+  mock.timers.enable({ apis: ['setTimeout'] })
+  stop = habitats.watchHabitats()
+  const stalled = LiveSocket.last()
+  await tick()
+  mock.timers.tick(10_000)
+  assert.equal(habitats.useHabitats.getState().connection, 'disconnected')
+  assert.equal(stalled.closed, true)
+  assert.deepEqual(habitats.useHabitats.getState().habitats, snapshot)
+  habitats.useHabitats.getState().reconnect()
+  LiveSocket.last().onopen?.()
+  await tick()
+  assert.equal(habitats.useHabitats.getState().connection, 'live')
+  mock.timers.tick(10_000)
+  assert.equal(habitats.useHabitats.getState().connection, 'live')
+})
+
+test('a stalled snapshot also times out and aborts its request', async () => {
+  stop?.()
+  response = new Promise<Response>(() => {})
+  mock.timers.enable({ apis: ['setTimeout'] })
+  stop = habitats.watchHabitats()
+  LiveSocket.last().onopen?.()
+  mock.timers.tick(10_000)
+  assert.equal(habitats.useHabitats.getState().connection, 'disconnected')
+  assert.equal(signal?.aborted, true)
+  assert.equal(LiveSocket.last().closed, true)
+})
+
+test('a late initial snapshot cannot replace the subscribed snapshot or live events', async () => {
+  stop?.()
+  let finish!: (response: Response) => void
+  response = new Promise(resolve => { finish = resolve })
+  stop = habitats.watchHabitats()
+  const initialSignal = signal
+  response = Promise.resolve(Response.json(snapshot))
+  LiveSocket.last().onopen?.()
+  assert.equal(initialSignal?.aborted, true)
+  LiveSocket.last().deliver(workspace[2])
+  await tick()
+  finish(Response.json(snapshot))
+  await tick()
+  assert.equal(habitats.useHabitats.getState().habitats.find(row => row.name === 'workspace')?.event?.phase, 'ready')
+  assert.equal(habitats.useHabitats.getState().connection, 'live')
 })
 
 test('older and duplicate observations cannot overwrite a newer snapshot or live state', async () => {
@@ -100,7 +153,7 @@ test('reconnect replaces sequences from the previous manager lifetime', async ()
   await tick()
   assert.equal(habitats.useHabitats.getState().habitats.find(row => row.name === 'workspace')?.event?.phase, 'preparing')
   assert.equal(habitats.useHabitats.getState().connection, 'live')
-  assert.equal(reads, 2)
+  assert.equal(reads, 4)
 })
 
 test('healthy focus does not reconnect and disconnected hidden tabs wait until visible', () => {
@@ -131,7 +184,9 @@ test('unmount aborts the snapshot read and prevents late responses from restorin
 })
 
 test('a failed snapshot closes its subscription without announcing live state', async () => {
+  stop?.()
   response = Promise.resolve(new Response(null, { status: 503 }))
+  stop = habitats.watchHabitats()
   LiveSocket.last().onopen?.()
   LiveSocket.last().deliver(workspace[0])
   await tick()
