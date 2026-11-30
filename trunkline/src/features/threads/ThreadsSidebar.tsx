@@ -174,7 +174,7 @@ export function ThreadsSidebar() {
     toggleChannel,
     selectThread,
     startNewThread,
-    toggleControl,
+    toggleSettings,
   } = useConsole((s) => s.actions)
   const dragStart = useRailDrag('sb', 'trk-sb-panel', 170, 420)
   // Per channel, how many rows are on show. Local because it is a property of
@@ -620,7 +620,7 @@ export function ThreadsSidebar() {
           flexShrink: 0,
           borderTop: '1px solid var(--line-divider)',
           borderBottom: '1px solid var(--info)',
-          height: 'var(--trk-control-h, 30px)',
+          height: 'var(--trk-settings-h, 30px)',
           boxSizing: 'border-box',
           padding: '0 16px',
           display: 'flex',
@@ -648,9 +648,9 @@ export function ThreadsSidebar() {
       </div>
       <button
         type="button"
-        onClick={toggleControl}
-        title="Control"
-        aria-label="Control"
+        onClick={toggleSettings}
+        title="Settings"
+        aria-label="Settings"
         aria-pressed={mgmtOpen}
         className="hov-wash"
         style={{
@@ -658,7 +658,7 @@ export function ThreadsSidebar() {
           bottom: 0,
           left: 0,
           width: 'var(--trk-rail-w, 26px)',
-          height: 'var(--trk-control-h, 30px)',
+          height: 'var(--trk-settings-h, 30px)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'flex-start',
@@ -677,7 +677,7 @@ export function ThreadsSidebar() {
         <span style={{ width: 'var(--trk-rail-base-w, 26px)', flexShrink: 0, display: 'inline-flex', justifyContent: 'center' }}>
           <Icon name="gear" size={13} />
         </span>
-        <span className="trk-control-label" aria-hidden="true" style={label(9, '.12em')}>Control</span>
+        <span className="trk-settings-label" aria-hidden="true" style={label(9, '.12em')}>Settings</span>
       </button>
       {!sbFold && (
         <span

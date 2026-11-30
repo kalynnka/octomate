@@ -291,7 +291,11 @@ async def test_bad_peer_disconnects_only_its_fiber(fault: str) -> None:
     fiber = StdioFiber(wire_impulse_adapter, input=incoming)
     frame = Impulse(
         HabitatFailedEvent(
-            user_id=topic.user_id, habitat="local", sequence=1, message="failed"
+            user_id=topic.user_id,
+            habitat="local",
+            name="local",
+            sequence=1,
+            message="failed",
         )
     )
     payload = json.loads(wire_impulse_adapter.dump_json(frame))
@@ -388,7 +392,11 @@ async def test_clean_eof_drains_events_before_detaching_publisher() -> None:
     impulses = [
         Impulse(
             HabitatFailedEvent(
-                user_id=topic.user_id, habitat="local", sequence=i, message="failed"
+                user_id=topic.user_id,
+                habitat="local",
+                name="local",
+                sequence=i,
+                message="failed",
             )
         )
         for i in range(3)

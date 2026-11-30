@@ -10,7 +10,7 @@ import { ChatLog } from './ChatLog'
 import { Composer } from './Composer'
 import { SessionBar } from './SessionBar'
 
-const ControlPage = lazy(() => import('@/features/control/ControlPage').then(module => ({ default: module.ControlPage })))
+const SettingsPage = lazy(() => import('@/features/settings/SettingsPage').then(module => ({ default: module.SettingsPage })))
 
 export function ChatMain() {
   const runtime = useTrunklineRuntime()
@@ -42,7 +42,7 @@ export function ChatMain() {
         }}
       >
         {mgmtSec ? (
-          <Suspense fallback={<div role="status" style={{ padding: 24 }}>Loading Control…</div>}><ControlPage /></Suspense>
+          <Suspense fallback={<div role="status" style={{ padding: 24 }}>Loading Settings…</div>}><SettingsPage /></Suspense>
         ) : (
           <>
             <ChatHeader />

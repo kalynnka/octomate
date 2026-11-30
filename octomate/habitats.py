@@ -1,0 +1,83 @@
+"""Authorized habitat observations, independent of channel connections."""
+
+import asyncio
+from contextlib import suppress
+from typing import Annotated, Literal, Self
+
+from fastapi import APIRouter, Depends, Response, WebSocket, WebSocketDisconnect
+from octomate_protocol.config import HabitatType
+from pydantic import UUID7, BaseModel, Field
+
+from octomate.auth import current_user
+from octomate.dependencies import habitat_managers
+from octomate.dependencies import nerves as nervous_system
+from octomate.events import HabitatEvent, HabitatFailedEvent, HabitatProgressEvent
+from octomate.managers.habitat import HabitatManager
+from octomate.nerve import HabitatTopic, Nerves
+from octomate.schemas.user import User
+
+habitat_router = APIRouter(prefix="/api/habitats", tags=["habitats"])
+
+
+class HabitatStatus(BaseModel):
+    name: str
+    type: HabitatType
+    provider: Literal["native", "srt", "sbx"]
+    event: HabitatEvent | None = Field(
+        description="Latest observation for this user; null before observation or "
+        "for native execution, which has no shared runtime lifecycle."
+    )
+
+    @classmethod
+    def of(cls, manager: HabitatManager, user_id: UUID7) -> Self:
+        """Read without creating a residence, touching storage or starting a runtime."""
+        residence = manager.residences.get(user_id)
+        return cls(
+            name=manager.name,
+            type=manager.config.type,
+            provider=manager.config.provider,
+            event=residence.status if residence is not None else None,
+        )
+
+
+@habitat_router.get("", response_model=list[HabitatStatus])
+async def list_habitats(
+    user: Annotated[User, Depends(current_user)],
+    managers: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
+    response: Response,
+) -> list[HabitatStatus]:
+    response.headers["Cache-Control"] = "no-store"
+    return [HabitatStatus.of(manager, user.id) for manager in managers.values()]
+
+
+@habitat_router.websocket("/live")
+async def watch_habitats(
+    websocket: WebSocket,
+    user: Annotated[User, Depends(current_user)],
+    nerves: Annotated[Nerves, Depends(nervous_system)],
+) -> None:
+    """Subscribe before accepting; the client then reads `/api/habitats`.
+
+    Send plain lifecycle events without replay. The client folds events received
+    during the snapshot read by sequence. Slow readers reconnect and read again;
+    disconnecting has no effect on invocations or habitat references.
+    """
+    async with nerves.events.subscribe(HabitatTopic(user.id), backlog=256) as events:
+        await websocket.accept()
+
+        async def send() -> None:
+            async for impulse in events:
+                event = impulse.event
+                if not isinstance(event, (HabitatProgressEvent, HabitatFailedEvent)):
+                    continue
+                await websocket.send_text(event.model_dump_json())
+            await websocket.close(code=1013, reason="habitat reader fell behind")
+
+        sending = asyncio.create_task(send())
+        try:
+            while (await websocket.receive())["type"] != "websocket.disconnect":
+                pass
+        finally:
+            sending.cancel()
+            with suppress(asyncio.CancelledError, WebSocketDisconnect):
+                await sending

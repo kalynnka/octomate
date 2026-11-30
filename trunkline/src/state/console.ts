@@ -41,7 +41,7 @@ import { COMMAND_CONTROLS } from '@/features/chat/commands'
 import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/ledger'
 import { withArtifact } from '@/features/artifacts/ledger'
 
-export type ControlSection = '' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dash' | 'settings'
+export type SettingsSection = '' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance'
 export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'
@@ -317,15 +317,15 @@ export interface ConsoleActions {
   toggleChannelPin(id: string): void
   focusChannel(id: string): void
   toggleChannel(id: string): void
-  toggleControl(): void
-  setControlSection(sec: ControlSection): void
-  /** show a control page, whatever was open: the address names it */
-  openControl(sec: Exclude<ControlSection, ''>): void
+  toggleSettings(): void
+  setSettingsSection(sec: SettingsSection): void
+  /** show a settings page, whatever was open: the address names it */
+  openSettings(sec: Exclude<SettingsSection, ''>): void
   goChat(): void
   toggleTrace(): void
   /** fold/unfold panels when the window crosses width breakpoints */
   applyViewport(width: number): void
-  /** dismiss the touch layout's overlays; an open control page keeps its rail */
+  /** dismiss the touch layout's overlays; an open settings page keeps its rail */
   closeOverlays(): void
   setRailWidth(key: RailKey, w: number): void
   setRailDrag(key: RailKey | null): void
@@ -406,7 +406,7 @@ interface ConsoleState {
   channelFocusHistory: string[]
   chPins: string[]
   mgmtOpen: boolean
-  mgmtSec: ControlSection
+  mgmtSec: SettingsSection
   traceOn: boolean | null
   widths: Partial<Record<RailKey, number>>
   railDrag: RailKey | null
@@ -481,7 +481,7 @@ const LEDGER_PAGE = 40
 
 /* Width lines the shell folds at: below TRACE_BREAK the timeline gives its
    column to the chat, below SIDEBAR_BREAK the thread tree collapses to the
-   letter-rail, below PANEL_BREAK the dossier and control close outright. */
+   letter-rail, below PANEL_BREAK the dossier and settings rail fold. */
 const TRACE_BREAK = 1360
 const SIDEBAR_BREAK = 1120
 const PANEL_BREAK = 880
@@ -1332,23 +1332,23 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }))
       saveChannelPrefs()
     },
-    toggleControl() {
+    toggleSettings() {
       set((s) => {
         const opening = !s.mgmtOpen
         const narrow = window.innerWidth < 1200
         return {
           mgmtOpen: opening,
-          mgmtSec: opening ? s.mgmtSec || 'dash' : '',
+          mgmtSec: opening ? s.mgmtSec || 'dashboard' : '',
           traceOn: opening && narrow ? false : s.traceOn,
         }
       })
     },
-    setControlSection(sec: ControlSection) {
+    setSettingsSection(sec: SettingsSection) {
       set((s) => ({ mgmtSec: s.mgmtSec === sec ? '' : sec }))
       replayView()
     },
-    openControl(sec: Exclude<ControlSection, ''>) {
-      set({ mgmtOpen: true, mgmtSec: sec })
+    openSettings(sec: Exclude<SettingsSection, ''>) {
+      set({ mgmtOpen: window.innerWidth >= PANEL_BREAK, mgmtSec: sec })
       replayView()
     },
     goChat() {
@@ -1368,7 +1368,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         // First measurement: fold whatever the initial window cannot fit.
         if (width < TRACE_BREAK) set({ traceOn: false })
         if (width < SIDEBAR_BREAK) set({ sbFold: true })
-        if (width < PANEL_BREAK) set({ pvOpen: false, mgmtOpen: false, mgmtSec: '' })
+        if (width < PANEL_BREAK) set({ pvOpen: false, mgmtOpen: false })
         return
       }
       const crossedDown = (line: number) => before >= line && width < line
@@ -1377,9 +1377,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       if (crossedUp(TRACE_BREAK)) set({ traceOn: null })
       if (crossedDown(SIDEBAR_BREAK)) set({ sbFold: true })
       if (crossedUp(SIDEBAR_BREAK)) set({ sbFold: false })
-      // Dossier and control are explicit opens; a wider window does not
+      // Dossier and settings rails are explicit opens; a wider window does not
       // reopen them on the user's behalf.
-      if (crossedDown(PANEL_BREAK)) set({ pvOpen: false, mgmtOpen: false, mgmtSec: '' })
+      if (crossedDown(PANEL_BREAK)) set({ pvOpen: false, mgmtOpen: false })
     },
     closeOverlays() {
       set((s) => ({

@@ -447,12 +447,20 @@ async def test_habitat_lifecycle_events_share_the_same_subscribers() -> None:
     sent: list[Impulse] = [
         Impulse(
             HabitatProgressEvent(
-                user_id=topic.user_id, habitat="local", sequence=1, phase="preparing"
+                user_id=topic.user_id,
+                habitat="local",
+                name="local",
+                sequence=1,
+                phase="preparing",
             )
         ),
         Impulse(
             HabitatFailedEvent(
-                user_id=topic.user_id, habitat="local", sequence=2, message="failed"
+                user_id=topic.user_id,
+                habitat="local",
+                name="local",
+                sequence=2,
+                message="failed",
             )
         ),
     ]

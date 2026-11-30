@@ -529,8 +529,8 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
   }
 
   return (
-    <div className="trk-control-scroll">
-      {notice && <p className="trk-control-note" role="status">{notice}</p>}
+    <div className="trk-settings-scroll">
+      {notice && <p className="trk-settings-note" role="status">{notice}</p>}
       <div className="trk-profile-workspace">
         <div ref={pickerRef} className="trk-profile-picker" role="group" aria-label="Choose a profile">
           <div className="trk-profile-picker-heading">
@@ -570,9 +570,9 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
             )
           })}
           {profiles === undefined ? (
-            <p className="trk-control-note" role="status">{profilesError ? 'Could not load channels.' : 'Loading channels…'}</p>
+            <p className="trk-settings-note" role="status">{profilesError ? 'Could not load channels.' : 'Loading channels…'}</p>
           ) : profiles.length === 0 && (
-            <p className="trk-control-note">No channel identities are linked to your account.</p>
+            <p className="trk-settings-note">No channel identities are linked to your account.</p>
           )}
           {!allChannelsLinked && <div style={{ marginTop: 16, marginLeft: 18, paddingTop: 12, borderTop: '1px solid var(--line-divider)' }}>
             <p style={{ ...label(9), color: 'var(--fg-3)', margin: '0 10px 8px' }}>Link a channel</p>
@@ -589,9 +589,9 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
                 </button>
               )
             })}
-            {authorizations.isPending && <p className="trk-control-note" role="status">Loading sign-in options…</p>}
+            {authorizations.isPending && <p className="trk-settings-note" role="status">Loading sign-in options…</p>}
             {authorizations.isError && <div role="alert"><Refusal>Could not load sign-in options. <button type="button" onClick={() => { void authorizations.refetch() }}>Retry</button></Refusal></div>}
-            {authorizations.data?.length === 0 && <p className="trk-control-note">No channel OAuth is configured. You can still ask the bot to link your profile in a DM.</p>}
+            {authorizations.data?.length === 0 && <p className="trk-settings-note">No channel OAuth is configured. You can still ask the bot to link your profile in a DM.</p>}
             {connectError && <div role="alert"><Refusal>{connectError}</Refusal></div>}
           </div>}
         </div>
@@ -658,7 +658,7 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
                 {'channel_tentacle_id' in card && (
                   <footer className="trk-account-actions">
                     {card.channel_tentacle_id === 'trunkline' ? (
-                      <p className="trk-control-note">Uses your signed-in Octomate account directly.</p>
+                      <p className="trk-settings-note">Uses your signed-in Octomate account directly.</p>
                     ) : confirmingId === card.id ? (
                       <div ref={confirmationRef} className="trk-profile-disconnect" role="group" aria-label="Confirm profile disconnect" aria-busy={disconnecting}>
                         <p>Disconnect {name} on {channel?.label} from your Octomate account? This profile will no longer identify you on that channel. Its history will not be deleted.</p>
@@ -696,7 +696,7 @@ export function ApiKeysPanel() {
 
   return (
     <>
-      <div className="trk-control-scroll" style={{ flexShrink: 0, maxHeight: '60%' }}>
+      <div className="trk-settings-scroll" style={{ flexShrink: 0, maxHeight: '60%' }}>
         <p style={{ margin: '0 0 8px', ...serif(12), lineHeight: 1.6, color: 'var(--fg-2)' }}>
           A key lets a client machine speak for this account: <b>hooks</b> for native session
           hooks and transcript streams, <b>mcp</b> for installed MCP clients, and <b>acp</b> to

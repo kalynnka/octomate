@@ -7,7 +7,7 @@ import { refusalText } from '@/lib/api/auth'
 import { enableMcp, uninstallMcp } from '@/lib/api/client'
 import { fetchSkills } from '@/lib/api/skills'
 import { queryClient } from '@/lib/queryClient'
-import type { ControlSection } from '@/state/console'
+import type { SettingsSection } from '@/state/console'
 import { Button } from '@/components/Button'
 import { BracketTabs } from '@/components/BracketTabs'
 import { Table } from '@/components/Table'
@@ -29,13 +29,14 @@ import type {
   ApiMcpTentacle,
 } from '@/lib/api/events'
 import type { EffortStep } from '@/lib/api/types'
-import { SettingsPanel } from './SettingsPanel'
+import { AppearancePanel } from './AppearancePanel'
 import { SkillsPanel } from './SkillsPanel'
 import { McpInstallDialog } from './McpInstallDialog'
 import { McpAuthorizationDialog } from './McpAuthorizationDialog'
-import { controlHints } from './sections'
+import { settingsHints } from './sections'
+import { HabitatsPanel } from './HabitatsPanel'
 
-const pages: Record<Exclude<ControlSection, ''>, { title: string; desc: string }> = {
+const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string }> = {
   agents: {
     title: 'Agents',
     desc: 'Routed agents, the models each answers on, and the effort each route takes.',
@@ -50,11 +51,12 @@ const pages: Record<Exclude<ControlSection, ''>, { title: string; desc: string }
     desc: 'Your Octomate account and linked channel profiles. Select a profile to bring its card to the front.',
   },
   keys: { title: 'API Keys', desc: 'Manage access for clients and native session hooks.' },
-  dash: { title: 'Dashboard', desc: 'Agents, routes and your connected services at a glance.' },
-  settings: { title: 'Settings', desc: 'Choose how Trunkline looks on this browser.' },
+  dashboard: { title: 'Dashboard', desc: 'Agents, routes and your connected services at a glance.' },
+  habitats: { title: 'Habitats', desc: 'Your named execution environments and their current states.' },
+  appearance: { title: 'Appearance', desc: 'Choose how Trunkline looks on this browser.' },
 }
 
-const order: Exclude<ControlSection, ''>[] = ['dash', 'agents', 'mcp', 'skills', 'profile', 'keys', 'settings']
+const order: Exclude<SettingsSection, ''>[] = ['dashboard', 'habitats', 'agents', 'mcp', 'skills', 'profile', 'keys', 'appearance']
 
 function Effort({ efforts }: { efforts: EffortStep[] }) {
   const description = efforts.length
@@ -454,8 +456,8 @@ function Awaiting({ note }: { note: string }) {
 
 type McpView = 'installed' | 'tentacles'
 
-/** Full-column Control page shown in the main column when a section is picked. */
-export function ControlPage() {
+/** Full-column Settings page shown in the main column when a section is picked. */
+export function SettingsPage() {
   const mgmtSec = useConsole((s) => s.mgmtSec)
   const { goChat } = useConsole((s) => s.actions)
   const [mcpView, setMcpView] = useState<McpView>('tentacles')
@@ -542,26 +544,26 @@ export function ControlPage() {
       : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
         : mgmtSec === 'skills' ? `${skillsQuery.data?.length ?? '—'} Installed`
           : mgmtSec === 'profile' && profile ? `@${profile.user.username}`
-            : mgmtSec === 'settings' ? 'This browser' : ''
+            : mgmtSec === 'appearance' ? 'This browser' : ''
 
   return (
-    <div className="trk-control-page">
-      <div id="trk-page" className="lt-entry trk-control-card">
-        <header className="trk-control-header">
+    <div className="trk-settings-page">
+      <div id="trk-page" className="lt-entry trk-settings-card">
+        <header className="trk-settings-header">
           <Button onClick={goChat} style={{ padding: '4px 9px', fontSize: 9 }}>
             ← Back to chat
           </Button>
           <Masthead
             num={num}
             title={page.title}
-            side={`Control / ${page.title}`}
+            side={`Settings / ${page.title}`}
             menu={menu}
             desc={page.desc}
-            meta={controlHints[mgmtSec]}
+            meta={settingsHints[mgmtSec]}
           />
         </header>
 
-        <div className="trk-control-content" key={mgmtSec}>
+        <div className="trk-settings-content" key={mgmtSec}>
           {mgmtSec === 'agents' && (agents ? (
             <Table
               className="trk-quiet-scroll trk-agent-table"
@@ -587,13 +589,13 @@ export function ControlPage() {
                   onPick={setMcpView}
                 />
               </div>
-              <p className="trk-control-note">
+              <p className="trk-settings-note">
                 {mcpView === 'installed'
                   ? 'These MCPs belong to you. Each namespace identifies a separate installation, including multiple workspaces from the same service.'
                   : 'Connect integrated apps to your account and use their tools in your conversations.'}
               </p>
               {installed && (
-                <p className="trk-control-note" role="status">
+                <p className="trk-settings-note" role="status">
                   Installed {installed.name} as <strong>{installed.namespace}</strong>.
                 </p>
               )}
@@ -645,8 +647,8 @@ export function ControlPage() {
           {mgmtSec === 'profile' && <AccountPanel profiles={profile?.profiles} profilesError={profileQuery.isError} />}
           {mgmtSec === 'keys' && <ApiKeysPanel />}
 
-          {mgmtSec === 'dash' && (
-            <div className="trk-control-scroll">
+          {mgmtSec === 'dashboard' && (
+            <div className="trk-settings-scroll">
               <div className="trk-dashboard-stats">
                 {[
                   { label: 'Agents', value: agents?.length, detail: 'Registered tentacles', error: agentsQuery.isError },
@@ -663,11 +665,12 @@ export function ControlPage() {
               </div>
             </div>
           )}
-          {mgmtSec === 'settings' && <SettingsPanel />}
+          {mgmtSec === 'habitats' && <div className="trk-settings-scroll"><HabitatsPanel /></div>}
+          {mgmtSec === 'appearance' && <AppearancePanel />}
           {mgmtSec === 'skills' && <SkillsPanel skills={skillsQuery.data} error={skillsQuery.error} />}
         </div>
 
-        <footer className="trk-control-footer">
+        <footer className="trk-settings-footer">
           <span>{count === undefined ? page.title : `${count} records`}</span>
           <span>Trunkline</span>
         </footer>
