@@ -44,6 +44,9 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.project import Project
 from octomate.schemas.segments import (
     ImageSegment,
+    MessageSegment,
+    ReplyData,
+    ReplySegment,
     TextSegment,
 )
 from octomate.schemas.thread import Thread, ThreadKey
@@ -76,6 +79,7 @@ class TrunklineDirective(BaseModel):
     user: User
     text: str
     message_id: str | None = None
+    reply: ReplyData | None = None
     model: str | None = None
     project: str | None = None
     permission_mode: AgentPermissionMode | None = None
@@ -159,13 +163,17 @@ class TrunklineChromo(Chromo[TrunklineDirective, WireEvent]):
     async def sip(self, raw: TrunklineDirective) -> MessageEvent | None:
         if not raw.text.strip():
             return None
+        segments: list[MessageSegment] = [TextSegment(data={"text": raw.text})]
+        if raw.reply is not None:
+            segments.insert(0, ReplySegment(data=raw.reply))
         return MessageEvent(
+            reply_id=raw.reply["id"] if raw.reply else "",
             message_id=raw.message_id or uuid7().hex,
             channel_thread_id=raw.thread_id,
             user_id=str(raw.user.id),
             chat_id=str(raw.user.id),
             chat_type="thread",
-            segments=[TextSegment(data={"text": raw.text})],
+            segments=segments,
             raw=raw.text,
         )
 

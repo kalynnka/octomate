@@ -48,9 +48,13 @@ export function ChatMain() {
             <ChatHeader />
             {!ntOn && hasWorkspace && <ProjectStrip />}
             {ntOn && <NewThreadStrip />}
-            <ChatLog />
-            <ActivityLine />
-            <Composer />
+            <div className="trk-chat-workspace">
+              <div className="trk-chat-history">
+                <ChatLog />
+                <ActivityLine />
+              </div>
+              <Composer />
+            </div>
             <SessionBar />
           </>
         )}

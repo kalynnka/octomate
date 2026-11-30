@@ -1,6 +1,6 @@
-import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SyntheticEvent } from 'react'
-import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react'
+import { ComposerPrimitive, useAui, useAuiEvent, useAuiState } from '@assistant-ui/react'
 import { useAuth } from '@/state/auth'
 import { useConsole } from '@/state/console'
 import { TextSwap } from '@/components/TextSwap'
@@ -10,6 +10,8 @@ import { channelMeta } from '@/lib/api/live'
 import { Icon } from '@/components/Icon'
 import { ellipsis, fieldLabel, label, microSection, mono } from '@/components/text'
 import { CommandPanel } from './CommandPanel'
+import { ReplyPreview } from './cards'
+import { messageQuote } from './ledger'
 import { DraftMarkdown } from './DraftMarkdown'
 import { DestinationPicker } from './GatewayDestination'
 import { EffortSlider, SummonRoute } from './GatewayRoute'
@@ -428,6 +430,8 @@ export function Composer() {
   const aui = useAui()
   const canSend = useAuiState((s) => s.composer.canSend)
   const composerText = useAuiState((s) => s.composer.text)
+  const attachments = useAuiState(s => s.composer.attachments)
+  const pastes = attachments.filter(attachment => attachment.type === 'pasted-text')
   // The comp's terminal cursor: an accent block at the caret, drawn in a
   // mirror overlay (a real textarea cannot style its caret as a block).
   const [caretAt, setCaretAt] = useState<number | null>(null)
@@ -438,6 +442,8 @@ export function Composer() {
   const thread = useThreadSummary(selThreadId)
   const selChannel = useConsole((s) => s.selChannel)
   const detail = useConsole((s) => s.detail)
+  const quote = useConsole(s => s.quote)
+  const pasteVersion = useRef(0)
   const queue = useConsole((s) => s.queue)
   const ntOn = useConsole((s) => s.ntOn)
   const ntAgent = useConsole((s) => s.ntAgent)
@@ -462,7 +468,10 @@ export function Composer() {
   const [sesAgent, sesModel] = (lastSes?.route ?? '').split(' · ')
 
   useEffect(() => {
-    aui.composer.setText('')
+    void aui.composer.reset()
+    setExpanded(false)
+    setComposerHeight(null)
+    setInputRows(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selThreadId])
 
@@ -477,8 +486,36 @@ export function Composer() {
   const [form, patchForm, seedForm] = useGatewayForm(selThreadId, mode)
   const commandInput = mode !== null && isGatewayCommand(composerText, mode)
   const draftInput = useRef<HTMLTextAreaElement>(null)
+  const writtenCaret = useRef<{ text: string; at: number } | null>(null)
+  useLayoutEffect(() => {
+    const cursor = writtenCaret.current
+    if (!cursor || cursor.text !== composerText) return
+    writtenCaret.current = null
+    draftInput.current?.focus()
+    draftInput.current?.setSelectionRange(cursor.at, cursor.at)
+    setCaretAt(cursor.at)
+  }, [composerText, attachments])
   const [inputRows, setInputRows] = useState<number | null>(null)
-  const inputDrag = useRef<{ pointer: number; y: number; rows: number; lineHeight: number; max: number } | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [composerHeight, setComposerHeight] = useState<number | null>(null)
+  const sized = expanded || composerHeight !== null
+  const composerFrame = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!sized) return
+    const input = draftInput.current!
+    const editor = input.parentElement!
+    const resize = () => setInputRows(Math.max(2, Math.floor(editor.clientHeight / parseFloat(getComputedStyle(input).lineHeight))))
+    resize()
+    const observer = new ResizeObserver(resize)
+    observer.observe(editor)
+    return () => observer.disconnect()
+  }, [sized])
+  useAuiEvent('composer.send', () => {
+    setExpanded(false)
+    setComposerHeight(null)
+    setInputRows(null)
+  })
+  const inputDrag = useRef<{ pointer: number; y: number; height: number; zoom: number; min: number; max: number } | null>(null)
   // Summon hands this conversation over where it is, to an agent its channel runs.
   const summonRoutes = Object.values(operations?.summon.routes ?? {}).flat()
   const route = pickRoute(summonRoutes, form.agent, form.model)
@@ -508,11 +545,19 @@ export function Composer() {
       return
     }
     aui.composer.setText('')
+    setExpanded(false)
+    setComposerHeight(null)
+    setInputRows(null)
     void gateway(selThreadId, request)
   }
 
   const enterGateway = useEffectEvent(() => {
     if (!mode) return
+    if (pastes.length) {
+      const text = pastes.flatMap(attachment => attachment.content ?? []).filter(part => part.type === 'text').map(part => part.text)
+      aui.composer.setText([aui.composer.getState().text, ...text].filter(Boolean).join('\n\n'))
+      void aui.composer.clearAttachments()
+    }
     if (commandInput) patchForm({ menu: mode === 'teleport' ? 'destination' : 'route' })
     else if (form.menu === null) draftInput.current?.focus()
   })
@@ -566,7 +611,7 @@ export function Composer() {
         : !sessionRoute ? 'The runtime model is not available in the model catalog.'
           : sessionRoute.claim.efforts.length ? undefined : `${agentName} takes no effort levels.`,
   }
-  const line = !mode && (ntOn || detail) && !running && !hidden ? readCommand(composerText, commands, closed) : null
+  const line = !mode && !quote && !pastes.length && (ntOn || detail) && !running && !hidden ? readCommand(composerText, commands, closed) : null
   const pickedCommand = line?.phase === 'name' ? line.matches[0]?.command : line?.command
   const commandReason = pickedCommand?.unavailable ?? (pickedCommand && !pickedCommand.native ? closed[pickedCommand.name] : undefined)
   const canSubmit = canSend && !commandReason && (!nativeReadOnly || Boolean(pickedCommand && !pickedCommand.native))
@@ -634,10 +679,10 @@ export function Composer() {
         : { destination: null, crumbs: surface.open ? [surface.open] : [], menu: 'destination' })
     }
   }
-  const write = (next: string) => {
+  const write = (next: string, at = next.length) => {
+    writtenCaret.current = { text: next, at }
     aui.composer.setText(next)
     changeDraft(next)
-    setCaretAt(next.length)
   }
   const openGateway = (action: GatewayAction, change: Partial<GatewayForm> = {}) => {
     const missing = action === 'teleport' ? !change.destination : !change.agent
@@ -734,8 +779,8 @@ export function Composer() {
   )
 
   return (
-    <div className="lt-fade-in" style={{ flexShrink: 0 }}>
-      <div className="trk-composer-frame" style={{ position: 'relative', borderTop: `2px solid ${mode || line ? 'var(--color-teal)' : 'var(--trk-bracket)'}` }}>
+    <div className="lt-fade-in trk-composer" style={{ flexShrink: 0, height: expanded ? '100%' : composerHeight ?? undefined, maxHeight: '100%' }}>
+      <div ref={composerFrame} className="trk-composer-frame" data-expanded={sized || undefined} style={{ position: 'relative', borderTop: `2px solid ${mode || line ? 'var(--color-teal)' : 'var(--trk-bracket)'}` }}>
         <button
           type="button"
           className="trk-composer-resize"
@@ -745,11 +790,12 @@ export function Composer() {
             const input = draftInput.current
             if (!input || !event.isPrimary || event.button !== 0) return
             const zoom = Number(getComputedStyle(document.documentElement).zoom) || 1
-            const lineHeight = parseFloat(getComputedStyle(input).lineHeight) * zoom
+            const frame = composerFrame.current!
+            const height = frame.getBoundingClientRect().height / zoom
             inputDrag.current = {
-              pointer: event.pointerId, y: event.clientY,
-              rows: input.getBoundingClientRect().height / lineHeight,
-              lineHeight, max: Math.max(2, window.innerHeight * 0.4 / lineHeight),
+              pointer: event.pointerId, y: event.clientY, height, zoom,
+              min: height - input.getBoundingClientRect().height / zoom + 2 * parseFloat(getComputedStyle(input).lineHeight),
+              max: frame.parentElement!.parentElement!.clientHeight,
             }
             event.preventDefault()
             event.currentTarget.setPointerCapture(event.pointerId)
@@ -757,19 +803,23 @@ export function Composer() {
           onPointerMove={(event) => {
             const drag = inputDrag.current
             if (!drag || drag.pointer !== event.pointerId) return
-            setInputRows(Math.max(2, Math.min(drag.max, drag.rows + (drag.y - event.clientY) / drag.lineHeight)))
+            setExpanded(false)
+            setComposerHeight(Math.max(drag.min, Math.min(drag.max, drag.height + (drag.y - event.clientY) / drag.zoom)))
           }}
           onLostPointerCapture={() => { inputDrag.current = null }}
-          onDoubleClick={() => setInputRows(null)}
+          onDoubleClick={() => { setExpanded(false); setComposerHeight(null); setInputRows(null) }}
           onKeyDown={(event) => {
             if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
             const input = draftInput.current
             if (!input) return
             event.preventDefault()
             const zoom = Number(getComputedStyle(document.documentElement).zoom) || 1
-            const lineHeight = parseFloat(getComputedStyle(input).lineHeight) * zoom
-            const rows = input.getBoundingClientRect().height / lineHeight
-            setInputRows(Math.max(2, Math.min(window.innerHeight * 0.4 / lineHeight, rows + (event.key === 'ArrowUp' ? 1 : -1))))
+            const frame = composerFrame.current!
+            const height = frame.getBoundingClientRect().height / zoom
+            const lineHeight = parseFloat(getComputedStyle(input).lineHeight)
+            const min = height - input.getBoundingClientRect().height / zoom + 2 * lineHeight
+            setExpanded(false)
+            setComposerHeight(Math.max(min, Math.min(frame.parentElement!.parentElement!.clientHeight, height + (event.key === 'ArrowUp' ? lineHeight : -lineHeight))))
           }}
         />
         {line && (
@@ -808,7 +858,7 @@ export function Composer() {
             key={mode}
             className="lt-fade-in"
             style={{
-              display: 'flex', alignItems: 'center', gap: 9, padding: 'var(--trk-comp-head-pad, 7px 24px 6px)',
+              display: 'flex', alignItems: 'center', gap: 9, padding: 'var(--trk-comp-head-pad, 7px 8px 6px 24px)',
               borderBottom: '1px solid var(--trk-vline)', color: 'var(--color-teal)',
               background: 'color-mix(in srgb, var(--color-teal) 7%, transparent)',
             }}
@@ -850,7 +900,7 @@ export function Composer() {
             onEffort={(level) => patchForm({ effort: level })}
           />
         )}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: 'var(--trk-comp-head-pad, 7px 24px 6px)', borderBottom: '1px solid var(--trk-vline)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: 'var(--trk-comp-head-pad, 7px 8px 6px 24px)', borderBottom: '1px solid var(--trk-vline)' }}>
           <span style={{ ...mono(13, 700), color: 'var(--color-accent)', lineHeight: 1 }}>{mode || line ? '^' : '>_'}</span>
           <span style={{ ...mono(10.5), ...ellipsis, minWidth: 0 }}>
             <span style={{ fontWeight: 700, color: 'var(--color-accent)' }}>{username}@trunkline</span>
@@ -864,8 +914,15 @@ export function Composer() {
           >
             MD·Live
           </span>
+          <button type="button" className="trk-copy-button trk-composer-expand" aria-label={expanded ? 'Collapse composer' : 'Expand composer'}
+            title={expanded ? 'Collapse composer' : 'Expand composer'} aria-expanded={expanded} onClick={() => {
+              setExpanded(!expanded)
+              setComposerHeight(null)
+              setInputRows(null)
+              draftInput.current?.focus()
+            }}><Icon name={expanded ? 'collapse' : 'expand'} size={14} /></button>
         </div>
-        <div style={{ padding: 'var(--trk-comp-pad, 9px 24px 11px)' }}>
+        <div className="trk-composer-body" style={{ padding: 'var(--trk-comp-pad, 9px 24px 11px)' }}>
           {queue.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '0 0 8px' }}>
               {queue.map((q) => (
@@ -914,12 +971,42 @@ export function Composer() {
               ))}
             </div>
           )}
-          <ComposerPrimitive.Root style={{ display: 'block' }}>
-            <span style={{ position: 'relative', display: 'block', overflow: 'hidden' }}>
+          {!mode && quote && <div className="trk-composer-quote">
+            <ReplyPreview reply={quote} />
+            <button type="button" className="trk-copy-button trk-quote-close" aria-label="Remove quote" title="Remove quote" onClick={() => {
+              useConsole.setState({ quote: null })
+              draftInput.current?.focus()
+            }}><Icon name="close" size={18} /></button>
+          </div>}
+          {pastes.length > 0 && <div className="trk-pasted-texts">
+            {pastes.map(attachment => {
+              const text = (attachment.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n')
+              return <div key={attachment.id} className="trk-pasted-text" role="group" aria-label="Pasted text">
+                <Icon name="file" size={20} />
+                <div className="trk-pasted-text-copy">
+                  <div className="trk-pasted-text-title" title={attachment.name}>{attachment.name}</div>
+                  <button type="button" className="trk-pasted-text-show" onClick={() => {
+                    const input = draftInput.current!
+                    const start = input.selectionStart
+                    const end = input.selectionEnd
+                    const draft = aui.composer.getState().text
+                    write(draft.slice(0, start) + text + draft.slice(end), start + text.length)
+                    void aui.composer.attachment({ id: attachment.id }).remove()
+                    setExpanded(true)
+                  }}>Show in text field</button>
+                </div>
+                <button type="button" className="trk-copy-button" aria-label="Remove pasted text" onClick={() => {
+                  void aui.composer.attachment({ id: attachment.id }).remove()
+                  draftInput.current?.focus()
+                }}><Icon name="close" size={14} /></button>
+              </div>
+            })}
+          </div>}
+          <ComposerPrimitive.Root className="trk-composer-editor" style={{ display: 'block' }}>
+            <span style={{ position: sized ? 'absolute' : 'relative', inset: sized ? 0 : undefined, display: 'block', overflow: 'hidden' }}>
               <ComposerPrimitive.Input
                 ref={draftInput}
                 className="trk-composer-input"
-                data-resized={inputRows !== null ? '' : undefined}
                 role={commandChoices ? 'combobox' : undefined}
                 aria-expanded={commandChoices ? true : undefined}
                 aria-autocomplete={commandChoices ? 'list' : undefined}
@@ -928,14 +1015,58 @@ export function Composer() {
                 aria-label={copy?.field ?? 'Directive'}
                 rows={copy?.rows ?? 2}
                 minRows={inputRows ?? copy?.rows ?? 2}
-                maxRows={inputRows ?? undefined}
+                maxRows={inputRows ?? 8}
                 maxLength={copy?.max}
                 placeholder={copy?.placeholder ?? placeholder}
-                submitMode={mode || line || nativeReadOnly ? 'none' : 'enter'}
+                submitMode={mode || line || nativeReadOnly ? 'none' : sized ? 'ctrlEnter' : 'enter'}
                 cancelOnEscape={false}
+                unstable_focusOnScrollToBottom={false}
+                onPaste={async event => {
+                  const version = ++pasteVersion.current
+                  const pasted = event.clipboardData.getData('text/plain')
+                  if (!mode && !nativeReadOnly && (ntOn || detail?.sendKey) && (pasted.length >= 1000 || pasted.split('\n').length >= 10)) {
+                    event.preventDefault()
+                    const input = event.currentTarget
+                    const start = input.selectionStart
+                    const end = input.selectionEnd
+                    const draft = input.value
+                    void aui.composer.addAttachment({ type: 'pasted-text', name: pasted.trim().replace(/\s+/g, ' ').slice(0, 80) || 'Pasted text',
+                      contentType: 'text/plain', content: [{ type: 'text', text: pasted }] })
+                    write(draft.slice(0, start) + draft.slice(end), start)
+                    return
+                  }
+                  if (mode || !detail?.sendKey || !URL.canParse(pasted)) return
+                  const url = new URL(pasted)
+                  const id = url.searchParams.get('message')
+                  if (!id || url.origin !== location.origin || url.pathname !== `/threads/${selThreadId}`) return
+                  const input = event.currentTarget
+                  const start = input.selectionStart
+                  const end = input.selectionEnd
+                  const original = input.value
+                  event.preventDefault()
+                  // Leave the URL editable while an older history page is requested.
+                  write(original.slice(0, start) + pasted + original.slice(end))
+                  const item = await useConsole.getState().actions.findMessage(id)
+                  const state = useConsole.getState()
+                  if (!item || version !== pasteVersion.current || state.selThreadId !== selThreadId || state.gatewayMode || state.quote !== quote || !input.isConnected) return
+                  const draft = aui.composer.getState().text
+                  if (draft.slice(start, start + pasted.length) !== pasted) return
+                  const caret = input.selectionStart
+                  const nextCaret = caret <= start ? caret : Math.max(start, caret - pasted.length)
+                  write(draft.slice(0, start) + draft.slice(start + pasted.length), nextCaret)
+                  useConsole.setState({ quote: messageQuote(item) })
+                }}
                 onChange={(event) => changeDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing) return
+                  if (!mode && event.key === 'Backspace' && event.currentTarget.value === '' && (attachments.length || quote || queue.length)) {
+                    event.preventDefault()
+                    const lastAttachment = attachments.at(-1)
+                    if (lastAttachment) void aui.composer.attachment({ id: lastAttachment.id }).remove()
+                    else if (quote) useConsole.setState({ quote: null })
+                    else removeQueued(queue[queue.length - 1].qid)
+                    return
+                  }
                   if (mode) {
                     if (event.key === 'Escape') setGatewayMode(null)
                     else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) submitGateway()
@@ -993,19 +1124,21 @@ export function Composer() {
           </ComposerPrimitive.Root>
         </div>
         {!line && (
-          <div className="trk-comp-hint" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 12, padding: '0 24px 5px', minWidth: 0 }}>
+          <div className="trk-comp-hint" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 12, padding: '0 8px 5px 24px', minWidth: 0 }}>
             <span
               role={copy && !blocked && exposed ? 'alert' : undefined}
               style={{ ...mono(8), color: copy && !blocked && exposed ? 'var(--color-gold)' : 'var(--fg-3)', letterSpacing: '.08em', textTransform: 'uppercase', ...ellipsis, minWidth: 0 }}
             >
               <TextSwap style={{ ...ellipsis }}>{copy ? (blocked ?? (exposed ? `▲ ${exposed}` : copy.hint))
+                : sized ? '⌘/Ctrl+↵ send · ↵ newline'
                 : '↵ send · ⇧↵ newline · / commands · ⇧⇥ posture · **b** _i_ `code` ``` fence'}</TextSwap>
             </span>
           </div>
         )}
         <div
           // The destination picker rises from this row so it stays inside it at any width.
-          style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 4, padding: 'var(--trk-comp-bar-pad, 3px 24px 4px 18px)', borderTop: '1px solid var(--trk-vline)' }}
+          className="trk-composer-toolbar"
+          style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 4, padding: 'var(--trk-comp-bar-pad, 3px 8px 4px 18px)', borderTop: '1px solid var(--trk-vline)' }}
         >
           <span className="trk-comp-tools" style={{ display: 'contents' }}>
             <span style={{ padding: 6, display: 'inline-flex', color: 'var(--fg-3)' }}>
@@ -1081,7 +1214,7 @@ export function Composer() {
                 className={ready ? 'hov-teal-ghost' : undefined}
                 style={{
                   marginLeft: 8, flexShrink: 0, display: 'inline-flex', alignItems: 'center', ...label(8.5, '.16em'),
-                  padding: '5px 10px', border: '1px solid var(--color-teal)', borderRadius: 0, background: 'var(--color-teal)',
+                  height: 20, boxSizing: 'border-box', padding: '0 10px', border: '1px solid var(--color-teal)', borderRadius: 0, background: 'var(--color-teal)',
                   color: 'var(--trk-on-fill)', cursor: ready ? 'pointer' : 'not-allowed', opacity: ready ? 1 : 0.45,
                   whiteSpace: 'nowrap', transition: 'background var(--motion-fast) linear, color var(--motion-fast) linear',
                 }}
@@ -1125,7 +1258,7 @@ export function Composer() {
               {lastSes?.effort && <span style={{ color: 'var(--fg-3)' }}><TextSwap>{`[${lastSes.effort}]`}</TextSwap></span>}
             </span>
           )}
-          <span style={{ marginLeft: 8, flexShrink: 0 }}>
+          <span style={{ marginLeft: 8, flexShrink: 0, display: 'inline-flex' }}>
             <button
               type="button"
               onClick={() => line ? runCommand() : aui.composer.send()}
@@ -1137,7 +1270,7 @@ export function Composer() {
                 alignItems: 'center',
                 gap: 5,
                 ...label(8.5, '.16em'),
-                padding: '5px 10px',
+                height: 20, boxSizing: 'border-box', padding: '0 10px',
                 border: '1px solid var(--color-accent)',
                 background: 'var(--color-accent)',
                 color: '#fff',
