@@ -110,6 +110,35 @@ async def test_peer_files_and_symlink_escapes_are_denied(
     assert not (peer / "new").exists()
 
 
+async def test_configured_runtime_symlink_is_readable_but_not_writable(
+    habitat: SrtHabitat, tmp_path: Path
+) -> None:
+    runtime = tmp_path.parent / f"runtime-{uuid7()}"
+    runtime.mkdir()
+    library = runtime / "library"
+    library.write_text("runtime-data")
+    alias = tmp_path.parent / f"runtime-link-{uuid7()}"
+    alias.symlink_to(runtime, target_is_directory=True)
+    await habitat.stop()
+    habitat.config = habitat.config.model_copy(update={"read_paths": [alias]})
+    await habitat.prepare()
+
+    result = await habitat.run(
+        [
+            "python",
+            "-c",
+            "from pathlib import Path; import sys; "
+            "p=Path(sys.argv[1]); print(p.read_text()); "
+            "\ntry: p.write_text('changed')\nexcept PermissionError: print('denied')",
+            str(alias / "library"),
+        ],
+        workdir=str(tmp_path),
+    )
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.splitlines() == ["runtime-data", "denied"]
+    assert library.read_text() == "runtime-data"
+
+
 async def test_core_files_and_policy_are_unreadable(
     habitat: SrtHabitat, tmp_path: Path
 ) -> None:

@@ -14,7 +14,7 @@ from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -1305,6 +1305,10 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             )
             settings = json.dumps(
                 {
+                    "autoMemoryDirectory": str(
+                        PurePosixPath(env["CLAUDE_CONFIG_DIR"]) / "memory"
+                    ),
+                    "autoMemoryEnabled": True,
                     "hooks": {
                         event: [
                             {
@@ -1319,7 +1323,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                             }
                         ]
                         for event in ("SubagentStop", "Stop", "SessionEnd")
-                    }
+                    },
                 }
             )
         if self.config.instrument:
