@@ -45,7 +45,7 @@ from octomate.schemas.triage import (
     Claim,
     SummonDecision,
 )
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import User, UserProfile
 from octomate.signals import DeferredActionBatchResponse, UserMessageSignal
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.inkling import InklingTentacle
@@ -69,12 +69,14 @@ from tests.support.nerve import (
     settled,
 )
 from tests.support.scenarios import mid_run_notice
-from tests.support.users import a_user
+from tests.support.users import GATEWAY_OWNER, a_user
 
 
 @pytest.fixture(autouse=True)
 async def _db(in_memory_engine: AsyncEngine) -> None:
-    return
+    async with async_session() as session:
+        session.add(User(id=GATEWAY_OWNER.id, username=GATEWAY_OWNER.username))
+        await session.commit()
 
 
 def _entry_config(*, stream: bool, entry: str = "inkling") -> ChannelConfig:
@@ -114,7 +116,11 @@ def _event(
         chat_type="thread" if thread_id else chat_type,
         chat_id="team" if chat_type == "group" else "alice",
         user_id=user_id,
-        sender=UserProfile(channel_tentacle_id=tentacle_id, channel_user_id=user_id),
+        sender=UserProfile(
+            channel_tentacle_id=tentacle_id,
+            channel_user_id=user_id,
+            user_id=GATEWAY_OWNER.id,
+        ),
         channel_thread_id=thread_id,
         segments=[TextSegment(data={"text": text})],
     )
@@ -623,9 +629,9 @@ async def test_kick_builds_prompt_from_pending_thread_messages() -> None:
     )
 
     assert entry.turns[0].prompt == (
-        "anonymous (alice) #msg:m1:\nfirst detail\n\n"
-        "anonymous (bob) #msg:m2:\nsecond detail\n\n"
-        "anonymous (alice) #msg:m3:\nwake now"
+        "anonymous (alice, user:gateway-owner) #msg:m1:\nfirst detail\n\n"
+        "anonymous (bob, user:gateway-owner) #msg:m2:\nsecond detail\n\n"
+        "anonymous (alice, user:gateway-owner) #msg:m3:\nwake now"
     )
     assert entry.turns[0].source_thread_message_ids == [m.id for m in stored]
 
@@ -676,7 +682,9 @@ async def test_a_chat_room_kick_sees_the_chat_before_it() -> None:
     assert "the auth bug is in login" in prompt
     # What a person wrote is the body, outside the marking — and it is all that is
     # left once a render takes the system's own additions back out.
-    assert untagged(prompt) == "anonymous (alice) #msg:m2:\nwhat did we decide"
+    assert untagged(prompt) == (
+        "anonymous (alice, user:gateway-owner) #msg:m2:\nwhat did we decide"
+    )
     # Context, not the ask: only what the turn must answer is bound as a source.
     assert len(entry.turns[-1].source_thread_message_ids) == 1
 
@@ -759,6 +767,7 @@ def _inkling(octomate: Octomate, stream_text: str) -> InklingTentacle:
         ),
         models={"test": model},
         conversation_manager=octomate.conversations,
+        gateway=False,
     )
 
 

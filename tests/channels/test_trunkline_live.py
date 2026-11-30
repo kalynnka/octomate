@@ -19,12 +19,12 @@ from octomate.nerve import EventTopic, Impulse, ThreadTopic, UserTopic
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
-from octomate.schemas.user import UserProfile
 from octomate.signals import UserMessageSignal
 from octomate.tentacles.trunkline import base as trunkline_base
 from octomate.tentacles.trunkline.base import TrunklineTentacle
 from tests.agent.core.test_inbound_run import WaitingAgent
 from tests.support.nerve import kick_and_wait
+from tests.support.users import a_user, an_owned_profile
 
 KEY = ThreadKey(
     channel_tentacle_id="web", chat_type="thread", chat_id="lu", channel_thread_id="t1"
@@ -103,6 +103,7 @@ async def test_a_threads_events_reach_its_socket() -> None:
 async def test_socket_disconnect_does_not_cancel_a_running_reflex(
     in_memory_engine: AsyncEngine,
 ) -> None:
+    user = await a_user("lu")
     host = Octomate()
     agent = host.connect(WaitingAgent(id="first"))
     channel = host.connect(
@@ -116,7 +117,7 @@ async def test_socket_disconnect_does_not_cancel_a_running_reflex(
                 chat_id="lu",
                 channel_thread_id="t1",
                 user_id="lu",
-                sender=UserProfile(channel_tentacle_id="web", channel_user_id="lu"),
+                sender=an_owned_profile("web", "lu", user=user),
                 segments=[TextSegment(data={"text": "work"})],
             )
         ]
