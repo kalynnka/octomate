@@ -4,7 +4,7 @@ Claude and Codex each discover `AGENTS.md`/`CLAUDE.md` natively, from the direct
 they dispatch into. Inkling has no directory at all, so which repo it is answering
 about is its thread's project and nothing else: the run mounts that project's own
 instructions, the tools to act in it, and records the root it ran in. With no project,
-the run is a conversation — no instructions, no tools, and no directory claimed.
+the run is a conversation with user memory but no project instructions or tools.
 """
 
 from __future__ import annotations
@@ -153,7 +153,11 @@ async def test_a_run_in_a_project_can_act_in_it(tmp_path: Path) -> None:
 
     await inkling_run(octomate, await a_thread(octomate, "chat", "inky"), scripted)
 
-    assert scripted.tools[-1] == [
+    assert set(scripted.tools[-1]) == {
+        "write_memory",
+        "read_memory",
+        "delete_memory",
+        "search_memory",
         "read_file",
         "write_file",
         "edit_file",
@@ -166,7 +170,7 @@ async def test_a_run_in_a_project_can_act_in_it(tmp_path: Path) -> None:
         "start_command",
         "check_command",
         "stop_command",
-    ]
+    }
 
 
 async def test_project_file_calls_defer_for_user_approval(tmp_path: Path) -> None:
@@ -224,7 +228,12 @@ async def test_a_chat_run_keeps_project_tools_unavailable(
 
     await inkling_run(octomate, await a_thread(octomate, "chat"), scripted)
 
-    assert scripted.tools[-1] == []
+    assert set(scripted.tools[-1]) == {
+        "write_memory",
+        "read_memory",
+        "delete_memory",
+        "search_memory",
+    }
 
 
 def test_every_capability_is_rooted_at_the_workspace(tmp_path: Path) -> None:

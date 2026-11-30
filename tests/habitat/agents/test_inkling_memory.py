@@ -24,6 +24,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.habitat import SbxHabitatConfig
+from octomate.habitat import NativeHabitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import Invocation
 from octomate.managers.storages import HostStorageManager
@@ -42,8 +43,13 @@ from tests.support.managers import a_project
 
 
 @pytest.mark.parametrize("project", [False, True])
+@pytest.mark.parametrize("native", [False, True])
 async def test_memory_survives_threads_habitats_and_fresh_stores(
-    in_memory_engine: AsyncEngine, executable: Path, tmp_path: Path, project: bool
+    in_memory_engine: AsyncEngine,
+    executable: Path,
+    tmp_path: Path,
+    project: bool,
+    native: bool,
 ) -> None:
     app = Octomate()
     alice, bob = uuid7(), uuid7()
@@ -84,12 +90,16 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
         config = root / "config"
         work.mkdir(parents=True)
         config.mkdir(exist_ok=True)
-        habitat = SbxHabitat(
-            config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
-            user_id=owner,
-            root=root,
-            config_dir=config,
-            name=f"habitat-{index}",
+        habitat = (
+            NativeHabitat()
+            if native
+            else SbxHabitat(
+                config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
+                user_id=owner,
+                root=root,
+                config_dir=config,
+                name=f"habitat-{index}",
+            )
         )
         thread = await app.threads.ensure(
             ThreadKey(

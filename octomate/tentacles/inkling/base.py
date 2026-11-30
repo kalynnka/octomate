@@ -44,6 +44,7 @@ from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings, ThinkingEffort, merge_model_settings
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset, ApprovalRequiredToolset
+from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.compaction import compact_now
 from pydantic_ai_harness.filesystem import FileSystem
 from pydantic_ai_harness.memory import Memory
@@ -974,15 +975,20 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         )
 
         capabilities = list(capabilities or [])
-        if isinstance(invocation.habitat, ManagedHabitat):
-            config = invocation.workspace.volumes.get("config")
-            if config is None:
-                raise ValueError("Managed memory requires a config volume")
+        config = invocation.workspace.volumes.get("config")
+        if config is None and isinstance(invocation.habitat, ManagedHabitat):
+            raise ValueError("Managed memory requires a config volume")
+        if config is not None:
             capabilities.append(
                 Memory(
                     HabitatMemoryStore(
                         str(invocation.habitat.path(config) / ".inkling/memory"),
-                        HabitatWorkspaceBackend(invocation),
+                        HabitatWorkspaceBackend(invocation)
+                        if isinstance(invocation.habitat, ManagedHabitat)
+                        else LocalWorkspaceBackend(
+                            str(invocation.habitat.path(config)),
+                            env=invocation.environment,
+                        ),
                         config.storage.lock,
                     ),
                     injection_errors="raise",
