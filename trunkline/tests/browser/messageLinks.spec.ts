@@ -3,6 +3,7 @@ import type { ApiThreadMessage, WireEvent } from '../../src/lib/api/events'
 
 for (const width of [1280, 390]) {
   test(`message links, quotes and a scrolling run at ${width}px`, async ({ page }) => {
+    test.setTimeout(60_000)
     await page.setViewportSize({ width, height: 900 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     const errors: string[] = []
@@ -35,6 +36,12 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
       if (path.endsWith('/threads')) return route.fulfill({ json: [thread] })
       if (path.endsWith('/thread-a')) return route.fulfill({ json: thread })
+      if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [{
+        id: 'conversation', external_id: null, thread_id: thread.id, agent_tentacle_id: 'codex', subagent_id: '',
+        parent_conversation_id: null, name: null, status: 'active', permission_mode: null, effort: null, allowed_tools: [],
+        runs: [{ id: 'run', kind: 'octomate', conversation_id: 'conversation', name: null, model_name: null,
+          permission_mode: null, cwd: '/work/chat', parent_run_id: null, parent_tool_call_id: null, started_at: timestamp }],
+      }] })
       if (path.endsWith('/project')) return route.fulfill({ json: null })
       if (path.endsWith('/thread-a/messages')) {
         const end = Number(url.searchParams.get('cursor') ?? rows.length)
@@ -140,14 +147,105 @@ for (const width of [1280, 390]) {
     const tool = (i: number) => send({ event_kind: 'function_tool_call', part: {
       part_kind: 'tool-call', tool_name: 'Read', tool_call_id: `call-${i}`, args: { file_path: `file-${i}` },
     } })
-    for (let i = 0; i < 18; i++) tool(i)
+    tool(0)
+    tool(1)
     const pane = page.locator('.trk-trace-viewport').last()
+    await expect(pane.locator('.trk-tool-toggle')).toHaveCount(2)
+    const group = page.locator('.trk-trace-group').last()
+    await group.locator(':scope > summary').click()
+    await expect(pane).not.toBeVisible()
+    await group.locator(':scope > summary').click()
+    const shortOverflow = await pane.evaluate(el => new Promise<number>(resolve => {
+      const until = performance.now() + 600
+      let overflow = 0
+      const sample = () => {
+        overflow = Math.max(overflow, el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth)
+        if (performance.now() < until) requestAnimationFrame(sample)
+        else resolve(overflow)
+      }
+      sample()
+    }))
+    expect(shortOverflow).toBe(0)
+    for (let i = 2; i < 18; i++) tool(i)
     const gap = () => pane.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
     await expect(pane.locator('.trk-tool-toggle')).toHaveCount(18)
     await expect.poll(gap).toBeLessThan(2)
+    const visibleRows = () => pane.evaluate(el => {
+      const bounds = el.getBoundingClientRect()
+      return Array.from(el.querySelector('.trk-trace-items')!.children).filter(row => {
+        const rect = row.getBoundingClientRect()
+        return rect.bottom > bounds.top + 1 && rect.top < bounds.bottom - 1
+      }).map(row => {
+        const rect = row.getBoundingClientRect()
+        return rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1
+      })
+    })
+    await expect.poll(visibleRows).toEqual(Array(8).fill(true))
     const height = await pane.evaluate(el => el.clientHeight)
-    expect(height).toBeLessThanOrEqual(168)
+    await pane.locator('.trk-trace-items > :last-child').evaluate(el => { (el as HTMLElement).style.minHeight = '60px' })
+    await expect.poll(() => pane.evaluate(el => el.clientHeight)).toBeGreaterThan(height)
+    await expect.poll(visibleRows).toEqual(Array(8).fill(true))
+    await pane.locator('.trk-trace-items > :last-child').evaluate(el => { (el as HTMLElement).style.minHeight = '' })
+    await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
+    const rowStep = await pane.evaluate(el => {
+      const rows = el.querySelector('.trk-trace-items')!.children
+      return rows[rows.length - 1].getBoundingClientRect().top - rows[rows.length - 2].getBoundingClientRect().top
+    })
+    const chat = page.locator('#trk-chatlog')
+    await chat.evaluate(async el => {
+      el.scrollTop = el.scrollHeight
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      el.dispatchEvent(new Event('scroll'))
+    })
+    const dragHandle = group.getByRole('button', { name: 'Resize activity group', exact: true })
+    const startHandle = (await dragHandle.boundingBox())!
+    const startHeader = (await group.locator(':scope > summary').boundingBox())!
+    const chatBox = (await chat.boundingBox())!
+    const startScroll = await chat.evaluate(el => el.scrollTop)
+    const dragX = startHandle.x + startHandle.width / 2
+    const dragY = startHandle.y + startHandle.height / 2
+    await page.mouse.move(dragX, dragY)
+    await page.mouse.down()
+    await page.mouse.move(dragX, dragY + 5)
+    expect((await dragHandle.boundingBox())!.y).toBeCloseTo(startHandle.y + 5, 0)
+    await page.mouse.move(dragX, dragY + rowStep, { steps: 4 })
+    await expect.poll(visibleRows).toEqual(Array(9).fill(true))
+    await expect.poll(async () => (await dragHandle.boundingBox())!.y).toBeCloseTo(startHandle.y + rowStep, 0)
+    expect((await group.locator(':scope > summary').boundingBox())!.y).toBeCloseTo(startHeader.y, 0)
+    await page.mouse.move(dragX, chatBox.y + chatBox.height + 40, { steps: 8 })
+    await expect.poll(() => chat.evaluate(el => el.scrollTop)).toBeGreaterThan(startScroll + 20)
+    expect((await dragHandle.boundingBox())!.y + startHandle.height).toBeLessThanOrEqual(chatBox.y + chatBox.height + 1)
+    await page.mouse.up()
+    await expect(chat).not.toHaveAttribute('data-resizing-trace')
+    const releasedScroll = await chat.evaluate(el => el.scrollTop)
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)))
+    expect(await chat.evaluate(el => el.scrollTop)).toBeCloseTo(releasedScroll, 0)
+    const beforeShrinkRows = (await visibleRows()).length
     await pane.evaluate(el => { el.scrollTop = 0 })
+    const shrinkHandle = (await dragHandle.boundingBox())!
+    const beforeShrinkHeight = (await pane.boundingBox())!.height
+    await page.mouse.move(shrinkHandle.x + shrinkHandle.width / 2, shrinkHandle.y + shrinkHandle.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(shrinkHandle.x + shrinkHandle.width / 2, shrinkHandle.y + shrinkHandle.height / 2 - rowStep * 1.7, { steps: 6 })
+    await expect.poll(async () => (await pane.boundingBox())!.height).toBeCloseTo(beforeShrinkHeight - rowStep * 1.7, 0)
+    await expect.poll(gap).toBeLessThan(2)
+    await page.mouse.up()
+    await expect(chat).not.toHaveAttribute('data-resizing-trace')
+    await expect.poll(visibleRows).toEqual(Array(beforeShrinkRows - 2).fill(true))
+    const shrunkenHeight = (await pane.boundingBox())!.height
+    const shrinkingScroll = await chat.evaluate(el => el.scrollTop)
+    const shrinkingTop = (await group.boundingBox())!.y
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)))
+    expect((await pane.boundingBox())!.height).toBeCloseTo(shrunkenHeight, 0)
+    expect((await group.boundingBox())!.y).toBeCloseTo(shrinkingTop, 0)
+    expect(await chat.evaluate(el => el.scrollTop)).toBeCloseTo(shrinkingScroll, 0)
+    await expect.poll(gap).toBeLessThan(2)
+    await dragHandle.dblclick()
+    await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
+    await pane.evaluate(el => new Promise<void>(resolve => {
+      el.addEventListener('scroll', () => resolve(), { once: true })
+      el.scrollTop = 0
+    }))
     await expect.poll(gap).toBeGreaterThan(height)
     tool(18)
     await expect(pane.locator('.trk-tool-toggle')).toHaveCount(19)
@@ -160,9 +258,105 @@ for (const width of [1280, 390]) {
     tool(19)
     await expect(pane.locator('.trk-tool-toggle')).toHaveCount(20)
     await expect.poll(gap).toBeLessThan(2)
-    expect(await pane.evaluate(el => el.clientHeight)).toBe(height)
+    expect(Math.abs(await pane.evaluate(el => el.clientHeight) - height)).toBeLessThanOrEqual(1)
     await pane.screenshot({ path: `/private/tmp/trunkline-tool-scroll-${width}.png` })
+    await pane.evaluate(el => { el.scrollTop = 0 })
+    await group.locator(':scope > summary').click()
+    await expect(pane).not.toBeVisible()
+    await group.locator(':scope > summary').click()
+    await expect.poll(gap).toBeLessThan(2)
+
+    send({ event_kind: 'function_tool_result', part: {
+      part_kind: 'tool-return', tool_name: 'Read', tool_call_id: 'call-5',
+      content: Array.from({ length: 16 }, (_, i) => `Result line ${i}`).join('\n'),
+    } })
+    const selected = pane.locator('.trk-trace-row').nth(5)
+    const selectedId = (await selected.getAttribute('id'))!.slice(3)
+    await page.getByRole('button', { name: 'Timeline panel', exact: true }).click()
+    const smaller = pane.locator('.trk-trace-row').nth(1)
+    const smallerId = (await smaller.getAttribute('id'))!.slice(3)
+    await page.locator(`#trk-timeline [data-uid="${smallerId}"]`).press('Enter')
+    await expect(smaller).toBeFocused()
+    await expect.poll(() => smaller.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      const pane = el.closest('.trk-trace-viewport')!.getBoundingClientRect()
+      return Math.max(pane.top - box.top, box.bottom - pane.bottom)
+    })).toBeLessThanOrEqual(1)
+    await group.locator(':scope > summary').click()
+    await expect(pane).not.toBeVisible()
+    if (width === 390) await page.getByRole('button', { name: 'Timeline panel', exact: true }).click()
+    await page.locator(`#trk-timeline [data-uid="${selectedId}"]`).press('Enter')
+    await expect(selected).toBeFocused()
+    await expect(selected.locator(':scope > button')).toHaveAttribute('aria-expanded', 'true')
+    await expect.poll(() => selected.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      const pane = el.closest('.trk-trace-viewport')!.getBoundingClientRect()
+      return Math.max(pane.top - box.top, box.bottom - pane.bottom)
+    })).toBeLessThanOrEqual(1)
+    expect(await pane.evaluate(el => el.clientHeight)).toBeGreaterThan(height)
+    await group.screenshot({ path: `/private/tmp/trunkline-tool-reveal-${width}.png` })
+    await selected.locator(':scope > button').click()
+    await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
+    if (width === 1280) await page.getByRole('button', { name: 'Timeline panel', exact: true }).click()
+
+    const grip = group.getByRole('button', { name: 'Resize activity group', exact: true })
+    await grip.scrollIntoViewIfNeeded()
+    const handle = (await grip.boundingBox())!
+    const scrollArea = (await pane.boundingBox())!
+    await expect(pane).toHaveCSS('scrollbar-width', 'none')
+    await expect(grip).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    expect(handle.width).toBeCloseTo(scrollArea.width, 0)
+    expect(await grip.evaluate(el => getComputedStyle(el, '::after').width)).toBe('32px')
+    expect(handle.y + handle.height).toBeCloseTo(scrollArea.y + scrollArea.height, 0)
+    const beforeDrag = scrollArea.height
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 + rowStep * 1.3, { steps: 4 })
+    await expect.poll(async () => (await pane.boundingBox())!.height).toBeCloseTo(beforeDrag + rowStep * 1.3, 0)
+    await page.mouse.up()
+    expect((await pane.boundingBox())!.height).toBeCloseTo(beforeDrag + rowStep, 0)
+    await expect.poll(visibleRows).toEqual(Array(9).fill(true))
+    await grip.press('ArrowDown')
+    await expect.poll(visibleRows).toEqual(Array(10).fill(true))
+    await grip.press('ArrowUp')
+    await expect.poll(visibleRows).toEqual(Array(9).fill(true))
+    await pane.locator('.trk-trace-items > :last-child').evaluate(el => { (el as HTMLElement).style.minHeight = '60px' })
+    await expect.poll(visibleRows).toEqual(Array(9).fill(true))
+    await pane.locator('.trk-trace-items > :last-child').evaluate(el => { (el as HTMLElement).style.minHeight = '' })
+    await expect.poll(async () => (await pane.boundingBox())!.height).toBeCloseTo(beforeDrag + rowStep, 0)
+    const resizedHeight = await pane.evaluate(el => el.clientHeight)
+    await group.locator(':scope > summary').click()
+    await expect(pane).not.toBeVisible()
+    await group.locator(':scope > summary').click()
+    await expect.poll(gap).toBeLessThan(2)
+    expect(await pane.evaluate(el => el.clientHeight)).toBe(resizedHeight)
+    await page.getByRole('button', { name: 'Timeline panel', exact: true }).click()
+    await page.locator(`#trk-timeline [data-uid="${selectedId}"]`).press('Enter')
+    await expect(selected).toBeFocused()
+    await expect.poll(() => pane.evaluate(el => el.clientHeight)).toBeGreaterThan(resizedHeight)
+    await group.locator(':scope > summary').click()
+    await expect(pane).not.toBeVisible()
+    await group.locator(':scope > summary').click()
+    await expect.poll(() => pane.evaluate(el => el.clientHeight)).toBe(resizedHeight)
+    await expect.poll(gap).toBeLessThan(2)
+    if (width === 1280) await page.getByRole('button', { name: 'Timeline panel', exact: true }).click()
+    await grip.dblclick()
+    await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
+    await page.evaluate(async () => {
+      const path = '/src/state/console.ts'
+      const { useConsole } = await import(path)
+      useConsole.setState({ open: {} })
+    })
     send({ event_kind: 'part_start', index: 0, part: { part_kind: 'text', content: 'Finished reading.' } })
+    await expect(pane).not.toBeVisible()
+    await group.locator(':scope > summary').click()
+    await expect.poll(gap).toBeLessThan(2)
+    await pane.evaluate(el => { el.scrollTop = 0 })
+    await group.locator(':scope > summary').click()
+    await expect(pane).not.toBeVisible()
+    await group.locator(':scope > summary').click()
+    await expect.poll(gap).toBeLessThan(2)
+    await group.locator(':scope > summary').click()
     send({ event_kind: 'run_result', output: 'Finished reading.', usage: { requests: 1, tool_calls: 20, input_tokens: 100, output_tokens: 3, cache_read_tokens: 0, cache_write_tokens: 0 } })
     answered = true
     send({ event_kind: 'run_ended', thread_message_id: 'answer', outcome: 'completed' })

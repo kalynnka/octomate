@@ -170,7 +170,7 @@ export function ChatLog() {
       onScroll={(e) => {
         const log = e.currentTarget
         // Layout can fire a scroll before ResizeObserver updates the anchor.
-        if (log.scrollHeight === dimensions.current.height && log.clientHeight === dimensions.current.viewport) {
+        if (!log.hasAttribute('data-resizing-trace') && log.scrollHeight === dimensions.current.height && log.clientHeight === dimensions.current.viewport) {
           following.current = nearChatBottom()
         }
         onChatScroll(e.currentTarget.scrollTop)

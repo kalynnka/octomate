@@ -232,7 +232,7 @@ export const goLedgerTarget = async (tgt?: string) => {
   const group = el.closest<HTMLDetailsElement>('details.trk-trace-group')
   const openingGroup = group !== null && !group.open
   const openingCard = el.querySelector(':scope > :is(.trk-tool-toggle, .trk-thinking-toggle)[aria-expanded="false"]') !== null
-  if (openingGroup) group.open = true
+  if (openingGroup) flushSync(() => useConsole.getState().actions.toggleCardOpen(group.dataset.traceKey!, false))
   if (openingCard) useConsole.getState().actions.toggleCardOpen(el.id.slice(3))
   const started = await new Promise<number>(resolve => requestAnimationFrame(resolve))
   if (!el.isConnected || motion.signal.aborted) {
@@ -240,10 +240,7 @@ export const goLedgerTarget = async (tgt?: string) => {
     return
   }
   const pane = el.closest<HTMLElement>('.trk-trace-viewport')
-  if (pane && pane.scrollHeight > pane.clientHeight) {
-    const bounds = pane.getBoundingClientRect()
-    pane.scrollTop += (el.getBoundingClientRect().top - bounds.top) / (bounds.height / pane.clientHeight)
-  }
+  pane?.dispatchEvent(new CustomEvent('trace-reveal', { detail: el }))
   const folds = [previous?.querySelector(':scope > .lt-fold'), group?.querySelector(':scope > summary > .lt-disclose'), el.querySelector(':scope > .lt-fold')]
   const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : Math.max(
     parseFloat(getComputedStyle(log).getPropertyValue('--motion-entry')),
@@ -265,6 +262,13 @@ export const goLedgerTarget = async (tgt?: string) => {
   await new Promise<void>(resolve => {
     const locate = (now: number) => {
       if (motion.signal.aborted || !el.isConnected || !log.isConnected) return resolve()
+      if (pane) {
+        const bounds = pane.getBoundingClientRect()
+        const row = el.getBoundingClientRect()
+        const zoom = bounds.height / pane.clientHeight
+        if (row.top < bounds.top) pane.scrollTop += (row.top - bounds.top) / zoom
+        else if (row.bottom > bounds.bottom) pane.scrollTop += (row.bottom - bounds.bottom) / zoom
+      }
       const viewport = log.getBoundingClientRect()
       const target = log.scrollTop + (el.getBoundingClientRect().top - viewport.top) / (viewport.height / log.clientHeight) - RAIL_LEAD
       const progress = duration ? Math.min((now - started) / duration, 1) : 1

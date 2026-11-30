@@ -86,10 +86,11 @@ for (const width of [1280, 390]) {
     // room from it: the ledger and its scrollbar still reach the composer.
     const docked = () => activity.evaluate(el => {
       const dock = el.closest('.trk-activity-dock')!
-      const composer = dock.nextElementSibling!.getBoundingClientRect()
+      const composerPanel = dock.closest('.trk-chat-history')!.nextElementSibling!
+      const composer = composerPanel.getBoundingClientRect()
       const above = composer.top - el.getBoundingClientRect().bottom
       return {
-        scrolls: dock.closest('#trk-chatlog') !== null, composer: dock.nextElementSibling!.querySelector('.trk-composer-frame') !== null,
+        scrolls: dock.closest('#trk-chatlog') !== null, composer: composerPanel.querySelector('.trk-composer-frame') !== null,
         gap: Math.round(composer.top - document.querySelector('#trk-chatlog')!.getBoundingClientRect().bottom) + Number(above < 0 || above > 8),
       }
     })
