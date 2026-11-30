@@ -1084,7 +1084,7 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        offered = (await client.get("/api/trunkline/projects")).json()
+        offered = (await client.get("/api/trunkline/projects")).json()["items"]
         await _send(
             client,
             octomate,
@@ -1687,10 +1687,43 @@ async def test_the_projects_endpoint_offers_only_the_owners_enabled_ones(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        offered = (await client.get("/api/trunkline/projects")).json()
+        offered = (await client.get("/api/trunkline/projects")).json()["items"]
 
     assert [project["name"] for project in offered] == ["inky"]
     assert offered[0]["root"] == str(inky)
+
+
+async def test_project_pages_validate_continuation_and_limits(tmp_path: Path) -> None:
+    octomate = Octomate()
+    other = await a_user("other-page-owner")
+    await a_registry(
+        a_project(tmp_path / "disabled", owner_id=CONSOLE_USER_ID, enabled=False),
+        a_project(tmp_path / "first", owner_id=CONSOLE_USER_ID),
+        a_project(tmp_path / "private", owner_id=other.id),
+        a_project(tmp_path / "second", owner_id=CONSOLE_USER_ID),
+    )
+    agent, _ = build_scripted_agent(["done"])
+    await _register(octomate, agent)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate), base_url="http://testserver"
+    ) as client:
+        first = (
+            await client.get("/api/trunkline/projects", params={"limit": 1})
+        ).json()
+        assert [p["name"] for p in first["items"]] == ["first"]
+        assert first["total"] == 2
+        assert first["has_more"]
+        last = (
+            await client.get(
+                "/api/trunkline/projects",
+                params={"limit": 1, "cursor": first["next_cursor"]},
+            )
+        ).json()
+        assert [p["name"] for p in last["items"]] == ["second"]
+        assert not last["has_more"]
+        for query in ({"limit": 0}, {"limit": 101}, {"cursor": "invalid"}):
+            response = await client.get("/api/trunkline/projects", params=query)
+            assert response.status_code == 422
 
 
 async def test_threads_and_detail_endpoints(

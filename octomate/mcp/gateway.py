@@ -404,6 +404,8 @@ def mount_gateway(
         reveal: InspectFacet,
         channel: str | None = None,
         inside: str | None = None,
+        cursor: str | None = None,
+        limit: Annotated[int | None, Field(ge=1, le=100)] = None,
         # Depends declares injection; FastMCP resolves it separately for each call.
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
@@ -425,9 +427,24 @@ def mount_gateway(
             inside: For `destinations` with `channel`, the `metadata.inside` of a
                 listed address, to list what that place holds. Omit it for the
                 channel's top level.
+            cursor: For `projects`, the continuation returned by the previous page.
+            limit: For `projects`, page size from 1 to 100; defaults to 20.
         """
+        if reveal == "projects":
+            page = await session.inspect(
+                "projects", channel, inside, cursor=cursor, limit=limit
+            )
+            content = "\n".join(map(str, page.items)) or "- (none)"
+            if page.has_more:
+                content += (
+                    f"\nNext page: call inspect with reveal='projects', "
+                    f"cursor={page.next_cursor!r}."
+                )
+            return content
         if reveal == "destinations":
-            addresses = await session.inspect("destinations", channel, inside)
+            addresses = await session.inspect(
+                "destinations", channel, inside, cursor=cursor, limit=limit
+            )
             return (
                 TypeAdapter(list[ChannelAddress]).dump_json(addresses).decode()
                 if addresses
@@ -436,7 +453,10 @@ def mount_gateway(
         # Lines, never the list: FastMCP renders an empty list as no content at all.
         return (
             "\n".join(
-                str(one) for one in await session.inspect(reveal, channel, inside)
+                str(one)
+                for one in await session.inspect(
+                    reveal, channel, inside, cursor=cursor, limit=limit
+                )
             )
             or "- (none)"
         )

@@ -56,6 +56,75 @@ async def test_a_cwd_under_no_registered_root_resolves_to_nothing(
     assert await manager.resolve(PROJECT_OWNER_ID, tmp_path / "elsewhere") is None
 
 
+async def test_pages_filter_before_limiting_and_keep_stable_order(
+    tmp_path: Path,
+) -> None:
+    other = await a_user("other")
+    projects = [a_project(tmp_path / f"project-{i}") for i in range(5)]
+    await a_registry(
+        *projects,
+        a_project(tmp_path / "disabled", enabled=False),
+        a_project(tmp_path / "foreign", owner_id=other.id),
+    )
+    manager = ProjectManager()
+    first = await manager.list(PROJECT_OWNER_ID, enabled=True, limit=2)
+    assert [project.id for project in first] == [p.id for p in projects[:2]]
+    assert first.total == 5
+    assert first.has_more
+    async with async_session() as session:
+        saved = await session.get(Project, projects[0].id)
+        assert saved is not None
+        saved.name = "renamed"
+        await session.commit()
+    second = await manager.list(
+        PROJECT_OWNER_ID, enabled=True, limit=2, cursor=first.next_cursor
+    )
+    last = await manager.list(
+        PROJECT_OWNER_ID, enabled=True, limit=2, cursor=second.next_cursor
+    )
+    assert [project.id for project in (*first, *second, *last)] == [
+        p.id for p in projects
+    ]
+    assert not last.has_more
+    assert last.total == 5
+    foreign = await manager.list(other.id, enabled=True, cursor=first.next_cursor)
+    assert all(project.owner_id == other.id for project in foreign)
+    disabled = await manager.list(PROJECT_OWNER_ID, enabled=False)
+    assert [project.name for project in disabled] == ["disabled"]
+    empty = await manager.list(PROJECT_OWNER_ID, cursor=last.next_cursor, enabled=True)
+    assert not empty
+    assert not empty.has_more
+
+
+async def test_default_page_is_bounded_but_cwd_resolution_reads_all_roots(
+    tmp_path: Path,
+) -> None:
+    projects = [a_project(tmp_path / f"project-{i}") for i in range(20)]
+    nested = a_project(projects[0].root / "nested")
+    manager = await a_registry(*projects, nested)
+    first = await manager.list(PROJECT_OWNER_ID)
+    assert len(first) == 20
+    assert first.total == 21
+    assert first.has_more
+    last = await manager.list(PROJECT_OWNER_ID, cursor=first.next_cursor)
+    assert [project.id for project in last] == [nested.id]
+    assert not last.has_more
+    resolved = await manager.resolve(PROJECT_OWNER_ID, nested.root / "src")
+    assert resolved is not None
+    assert resolved.id == nested.id
+
+
+@pytest.mark.parametrize("limit", [0, -1, 101])
+async def test_project_pages_reject_invalid_limits(limit: int) -> None:
+    with pytest.raises(ValueError, match="between 1 and 100"):
+        await ProjectManager().list(PROJECT_OWNER_ID, limit=limit)
+
+
+async def test_project_pages_reject_invalid_cursors() -> None:
+    with pytest.raises(ValueError, match="cursor"):
+        await ProjectManager().list(PROJECT_OWNER_ID, cursor="not-a-cursor")
+
+
 async def test_a_cwd_under_a_registered_root_resolves_to_that_project(
     tmp_path: Path,
 ) -> None:
@@ -289,7 +358,7 @@ async def test_existing_managers_see_new_projects_without_reloading(
 ) -> None:
     manager = ProjectManager()
     assert await manager.get(PROJECT_OWNER_ID, name="inky") is None
-    assert await manager.list(PROJECT_OWNER_ID) == []
+    assert not await manager.list(PROJECT_OWNER_ID)
     assert await manager.resolve(PROJECT_OWNER_ID, tmp_path / "inky") is None
 
     project = a_project(tmp_path / "inky")
@@ -349,7 +418,7 @@ async def test_project_reads_hide_another_owners_projects(tmp_path: Path) -> Non
     assert await manager.get(other.id, project_id=project.id) is None
     assert await manager.get(other.id, project_id=uuid7()) is None
     assert await manager.get(other.id, name=project.name) is None
-    assert await manager.list(other.id) == []
+    assert not await manager.list(other.id)
     assert await manager.resolve(other.id, project.root / "src") is None
     with pytest.raises(FileNotFoundError, match="Project not found"):
         await manager.get(other.id, thread=await a_work_thread(project))
@@ -375,7 +444,7 @@ async def test_an_empty_registry_resolves_nothing(tmp_path: Path) -> None:
     manager = await a_registry()
 
     assert await manager.resolve(PROJECT_OWNER_ID, tmp_path) is None
-    assert await manager.list(PROJECT_OWNER_ID) == []
+    assert not await manager.list(PROJECT_OWNER_ID)
 
 
 async def a_work_thread(project: Project | None) -> Thread:

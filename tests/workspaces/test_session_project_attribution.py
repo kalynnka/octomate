@@ -422,4 +422,4 @@ async def test_workspace_roots_register_nothing(tmp_path: Path) -> None:
 
     await tail_rollout(octomate, rollout)
 
-    assert await octomate.projects.list(PROJECT_OWNER_ID) == []
+    assert not await octomate.projects.list(PROJECT_OWNER_ID)

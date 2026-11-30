@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, overload
 
 from anyio.abc import ObjectSendStream
+from arcanus import Page
 from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
 from pydantic_ai.models import Model
@@ -584,13 +585,25 @@ class OctomateSession:
             )
         return route
 
-    async def projects(self) -> list[ProjectSummary]:
-        """The registered caller's enabled projects; a visitor is refused."""
-        return [
-            ProjectSummary(name=project.name, description=project.description)
-            for project in await self.workspaces.projects.list(self.owner_id)
-            if project.enabled
-        ]
+    async def projects(
+        self, *, cursor: str | None = None, limit: int = 20
+    ) -> Page[ProjectSummary]:
+        """A page of the caller's enabled projects, without filesystem paths."""
+        try:
+            page = await self.workspaces.projects.list(
+                self.owner_id, cursor=cursor, limit=limit, enabled=True
+            )
+        except ValueError as error:
+            raise GatewayRefusal(str(error)) from error
+        return Page(
+            items=tuple(
+                ProjectSummary(name=project.name, description=project.description)
+                for project in page.items
+            ),
+            total=page.total,
+            next_cursor=page.next_cursor,
+            has_more=page.has_more,
+        )
 
     async def resolve_send(self, destination: SendTarget) -> ChannelAddress | None:
         """The address a send delivers to, or None for this conversation itself.
@@ -685,6 +698,9 @@ class OctomateSession:
         reveal: Literal["routes"],
         channel: str | None = None,
         inside: str | None = None,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
     ) -> list[AgentRoute]: ...
 
     @overload
@@ -693,6 +709,9 @@ class OctomateSession:
         reveal: Literal["destinations"],
         channel: str | None = None,
         inside: str | None = None,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
     ) -> list[ChannelAddress]: ...
 
     @overload
@@ -701,14 +720,20 @@ class OctomateSession:
         reveal: Literal["projects"],
         channel: str | None = None,
         inside: str | None = None,
-    ) -> list[ProjectSummary]: ...
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> Page[ProjectSummary]: ...
 
     async def inspect(
         self,
         reveal: InspectFacet,
         channel: str | None = None,
         inside: str | None = None,
-    ) -> list[AgentRoute] | list[ChannelAddress] | list[ProjectSummary]:
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> list[AgentRoute] | list[ChannelAddress] | Page[ProjectSummary]:
         """Reveal current or selected-channel routes, addresses, or projects.
 
         Only the requested facet is computed. Destinations with no channel are the
@@ -716,6 +741,8 @@ class OctomateSession:
         or what `inside` holds, as `list_addresses` lists it. Neither limits which
         addresses execution can validate.
         """
+        if reveal != "projects" and (cursor is not None or limit is not None):
+            raise GatewayRefusal("Pagination is only available for projects.")
         if reveal == "destinations" and channel is not None:
             return await self.list_addresses(channel, inside)
         if inside is not None:
@@ -743,7 +770,9 @@ class OctomateSession:
             case "destinations":
                 return await self.destinations()
             case "projects":
-                return await self.projects()
+                return await self.projects(
+                    cursor=cursor, limit=20 if limit is None else limit
+                )
 
     async def summon(
         self,
@@ -813,10 +842,9 @@ class OctomateSession:
         if project is not None:
             registered = await self.workspaces.projects.get(self.owner_id, name=project)
             if registered is None or not registered.enabled:
-                available = await self.projects()
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "
-                    f"Available: {', '.join(sorted(p.name for p in available)) or 'none'}."
+                    f"Use `{GatewayTool.INSPECT}` with reveal='projects' to discover available projects."
                 )
             mirror = await self.workspaces.mirrors.sync(registered)
             if ref is not None and not await run_git(
@@ -954,14 +982,9 @@ class OctomateSession:
         if project is not None:
             registered = await self.workspaces.projects.get(self.owner_id, name=project)
             if registered is None or not registered.enabled:
-                available = sorted(
-                    other.name
-                    for other in await self.workspaces.projects.list(self.owner_id)
-                    if other.enabled
-                )
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "
-                    f"Available: {', '.join(available) or 'none'}."
+                    f"Use `{GatewayTool.INSPECT}` with reveal='projects' to discover available projects."
                 )
             # Ahead of the move, because a thread binds once: a ref that turns out
             # not to resolve would otherwise leave the thread committed to the

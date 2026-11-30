@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from anyio import Path as AsyncPath
+from arcanus import Cursor, Page
 from pydantic import UUID7
 
 from octomate.database import async_session
@@ -49,14 +50,48 @@ class ProjectManager(Manager):
             raise FileNotFoundError("Project not found")
         return project if project.enabled else None
 
-    async def list(self, owner_id: UUID7) -> list[Project]:
-        """The owner's persisted projects, including disabled ones."""
+    async def list(
+        self,
+        owner_id: UUID7,
+        *,
+        cursor: str | None = None,
+        limit: int = 20,
+        enabled: bool | None = None,
+    ) -> Page[Project]:
+        """An owner-scoped page in stable ID order, optionally filtered by enabled state."""
+        if not 1 <= limit <= 100:
+            raise ValueError("Project page size must be between 1 and 100")
+        scope = [Project["owner_id"] == owner_id]
+        if enabled is not None:
+            scope.append(Project["enabled"].is_(enabled))
+        bookmark = None if cursor is None else Cursor[Project](cursor).bookmark
+        after = (
+            []
+            if bookmark is None or bookmark.expression is None
+            else [bookmark.expression]
+        )
+        ordering = (Project["id"].asc(),)
         async with async_session() as session:
-            return list(
-                await session.list(
-                    Project, expressions=[Project["owner_id"] == owner_id], limit=None
-                )
+            rows = await session.list(
+                Project,
+                expressions=[*scope, *after],
+                order_bys=ordering,
+                limit=limit + 1,
             )
+            total = await session.count(Project, expressions=scope)
+        items = tuple(rows[:limit])
+        return Page(
+            items=items,
+            total=total,
+            next_cursor=str(
+                Cursor[Project].from_expressions(
+                    bookmark=Project["id"] > items[-1].id if items else None,
+                    order_bys=ordering,
+                    limit=limit,
+                )
+            ),
+            has_more=len(rows) > limit,
+        )
 
     async def resolve(self, owner_id: UUID7, cwd: Path) -> Project | None:
         """The owner's enabled project whose root most closely contains ``cwd``.
