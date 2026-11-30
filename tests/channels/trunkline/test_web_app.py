@@ -48,7 +48,12 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.mcp import NoAuthMcp, OAuthMcp
 from octomate.schemas.messages import ModelRequest
 from octomate.schemas.oauth import OAuthConnection
-from octomate.schemas.segments import MessageSegment, TextSegment
+from octomate.schemas.segments import (
+    MessageSegment,
+    ReplyData,
+    ReplySegment,
+    TextSegment,
+)
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.channel import ChannelTentacle
@@ -169,7 +174,7 @@ async def _send(
     client: httpx2.AsyncClient,
     octomate: Octomate,
     thread_key: str,
-    body: dict[str, str | None],
+    body: dict[str, str | ReplyData | None],
 ) -> httpx2.Response:
     """Post a directive over HTTP and wait for its turn to settle, as the console
     does on the thread's socket."""
@@ -818,6 +823,32 @@ async def test_directive_records_chat_ledger(
     assert [message.message_text for message in inbound] == ["hi there"]
     assert [message.message_text for message in outbound] == ["all done!"]
     assert thread.active_agent_tentacle_id == "inkling"
+
+
+async def test_directive_quotes_an_earlier_message(octomate: Octomate) -> None:
+    agent, _ = build_scripted_agent(["first answer", "second answer"])
+    channel = await _register(octomate, agent)
+    await _post(channel, "first question")
+    thread = await a_loaded_thread(octomate.threads, _console_address())
+    target = next(row for row in thread.messages if row.direction == "outbound")
+    reply: ReplyData = {"id": str(target.id), "content": "first answer"}
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        response = await _send(
+            client, octomate, "thread-1", {"text": "why?", "reply": reply}
+        )
+    assert response.status_code == 202
+    thread = await a_loaded_thread(octomate.threads, _console_address())
+    followup = next(row for row in thread.messages if row.message_text == "why?")
+    assert followup.reply_id == reply["id"]
+    assert followup.segments == [
+        ReplySegment(data=reply),
+        TextSegment(data={"text": "why?"}),
+    ]
 
 
 async def _register_routes(

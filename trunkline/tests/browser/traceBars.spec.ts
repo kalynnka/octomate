@@ -85,8 +85,8 @@ for (const width of [1280, 390]) {
     await expect(log.locator('[data-agent-label]')).toHaveText('Octomate')
     await expect(log.getByRole('img', { name: 'Octomate(Codex)' })).toBeVisible()
     expect(await log.locator('[id="pm-050.0"]').evaluate(el => el.previousElementSibling?.hasAttribute('data-agent-label'))).toBe(true)
-    await expect(log.locator('.trk-agent-message .trk-message-copy')).toHaveCount(1)
-    await expect(log.locator('[id="pm-300.0"] .trk-message-actions')).toHaveCount(0)
+    await expect(log.getByRole('button', { name: 'Copy message', exact: true })).toHaveCount(1)
+    await expect(log.locator('[id="pm-300.0"]').getByRole('button', { name: 'Copy message link' })).toHaveCount(1)
     const answer = log.locator('[id="pm-310.0"]')
     const bounds = await answer.locator('.trk-md').boundingBox()
     const copy = await answer.getByRole('button', { name: 'Copy message', exact: true }).boundingBox()
@@ -318,7 +318,7 @@ for (const width of [1280, 390]) {
     send({ event_kind: 'part_start', index: 1, part: { part_kind: 'text', content: 'Now I’ll inspect menu bar visibility.' } })
     await expect(log.getByText('Now I’ll inspect menu bar visibility.', { exact: true })).toBeVisible()
     await expect(log.locator('.trk-agent-message').filter({ hasText: 'Now I’ll inspect menu bar visibility.' }).locator('.trk-message-actions')).toHaveCount(0)
-    await expect(log.locator('[id="pm-310.0"] .trk-message-copy')).toHaveCount(1)
+    await expect(log.locator('[id="pm-310.0"]').getByRole('button', { name: 'Copy message', exact: true })).toHaveCount(1)
     await expect(log.locator('[data-agent-label]')).toHaveCount(1)
     await expect(liveGroup).toHaveAttribute('open', '')
     await expect(liveThought.locator('strong').last()).toBeVisible()
@@ -342,11 +342,11 @@ for (const width of [1280, 390]) {
       { event_kind: 'part_start', index: 6, part: { part_kind: 'text', content: 'Inspection finished.' } },
     )
     await expect(log.getByText('Inspection finished.', { exact: true })).toBeVisible()
-    await expect(log.locator('.trk-agent-message .trk-message-copy')).toHaveCount(1)
+    await expect(log.getByRole('button', { name: 'Copy message', exact: true })).toHaveCount(1)
     send(
       { event_kind: 'run_result', output: 'The inspection could not finish.', usage: { requests: 1, tool_calls: 2, input_tokens: 12, output_tokens: 4, cache_read_tokens: 0, cache_write_tokens: 0 } },
     )
-    await expect(log.locator('.trk-agent-message .trk-message-copy')).toHaveCount(2)
+    await expect(log.getByRole('button', { name: 'Copy message', exact: true })).toHaveCount(2)
     await expect(log.locator('.trk-agent-message').filter({ hasText: 'Inspection finished.' }).getByRole('button', { name: 'Copy message', exact: true })).toHaveCount(1)
     await expect(log.locator('.trk-agent-message').filter({ hasText: 'Finishing the inspection.' }).locator('.trk-message-actions')).toHaveCount(0)
     const failedTool = log.locator('.trk-trace-row:has(.trk-tool-toggle)').last()

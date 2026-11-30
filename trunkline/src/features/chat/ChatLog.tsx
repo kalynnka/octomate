@@ -90,17 +90,15 @@ export function ChatLog() {
       if (collapsed > 2) swapped[0].animate([{ offset: 0, marginBottom: `${parseFloat(getComputedStyle(swapped[0]).marginBottom) + collapsed}px`, opacity: 0 }], timing)
     })
     arrivals.observe(ledgerRef.current!, { childList: true, subtree: true })
-    const selectHistory = (event: MouseEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest('#trk-timeline [data-uid]')) return
+    const selectHistory = () => {
       following.current = false
       revealing.current = null
     }
-    // Release the tail before a timeline selection opens a card and resizes it.
-    document.addEventListener('click', selectHistory, true)
+    log.addEventListener('ledger-jump', selectHistory)
     return () => {
       observer.disconnect()
       arrivals.disconnect()
-      document.removeEventListener('click', selectHistory, true)
+      log.removeEventListener('ledger-jump', selectHistory)
     }
   }, [threadId])
 
@@ -117,17 +115,6 @@ export function ChatLog() {
     .filter(notice => notice.position >= hidden)
     .map(notice => ({ ...notice, position: notice.position - hidden })))
   const renderedRows = traceRows(items, running)
-  const firstLive = live.find(item => item.kind !== 'dots' && !saved.has(item.uid))
-  const copyable = new Set<string>()
-  let lastOutput: string | undefined
-  for (const item of items) {
-    if (item === firstLive || item.kind === 'user' || item.kind === 'end' || item.kind === 'session-open') {
-      if (lastOutput) copyable.add(lastOutput)
-      lastOutput = undefined
-    }
-    if (item.kind === 'agent' || item.kind === 'stream') lastOutput = item.uid
-  }
-  if (!running && lastOutput) copyable.add(lastOutput)
   const earlier = visible.length < ledger.length || detail?.earlier === true
   const blank = ntOn && live.length === 0
   let assistantLabel: string | undefined
@@ -255,7 +242,7 @@ export function ChatLog() {
           return <Fragment key={item.uid}>{heading}{item.kind === 'trace'
             ? <TraceGroupRow group={item} cardMax={CARD_MAX} />
             : item.kind === 'context' ? <MessageContext item={item} cardMax={CARD_MAX} />
-            : <LedgerRow item={item.kind === 'annotated' ? item.item : item} cardMax={CARD_MAX} showAgentLabel={false} showCopy={copyable.has(item.uid)} i={Math.min(renderedRows.length - 1 - i, 7)}>
+            : <LedgerRow item={item.kind === 'annotated' ? item.item : item} cardMax={CARD_MAX} showAgentLabel={false} i={Math.min(renderedRows.length - 1 - i, 7)}>
               {item.kind === 'annotated' && item.after.map(context => <MessageContext key={context.uid} item={context} cardMax={CARD_MAX} />)}
             </LedgerRow>}</Fragment>
         })}

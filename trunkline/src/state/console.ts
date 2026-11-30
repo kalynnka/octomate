@@ -12,6 +12,7 @@ import type {
   DocLine,
   EffortStep,
   LedgerItem,
+  MessageReply,
   QueueChip,
   ReviewComment,
   ReviewDoc,
@@ -37,7 +38,7 @@ import { batchFeelers, TurnFold } from '@/lib/api/fold'
 import { holdingBack, liveThreadDetail, withOlderPage } from '@/lib/api/live'
 import { useAuth } from '@/state/auth'
 import { COMMAND_CONTROLS } from '@/features/chat/commands'
-import { chatRows, type LocalNotice } from '@/features/chat/ledger'
+import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/ledger'
 import { withArtifact } from '@/features/artifacts/ledger'
 
 export type ControlSection = '' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dash' | 'settings'
@@ -148,7 +149,8 @@ export const syncRails = (source: 'chat' | 'timeline') => {
       const target = document.getElementById(`pm-${row.dataset.uid}`)
       if (target === null) continue
       const group = target.closest<HTMLDetailsElement>('details.trk-trace-group')
-      const card = group && !group.open ? group : target
+      const pane = group?.querySelector('.trk-trace-viewport')
+      const card = group && (!group.open || (pane && pane.scrollHeight > pane.clientHeight)) ? group : target
       if (source === 'chat' && card === previousCard) continue
       previousCard = card
       const [fromRow, toRow] = source === 'chat' ? [card, row] : [row, card]
@@ -215,6 +217,7 @@ export const goLedgerTarget = async (tgt?: string) => {
     scrollChatBottom(true)
     return
   }
+  log.dispatchEvent(new Event('ledger-jump'))
   const motion = new AbortController()
   jumpMotion = motion
   if (window.matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) {
@@ -235,6 +238,11 @@ export const goLedgerTarget = async (tgt?: string) => {
   if (!el.isConnected || motion.signal.aborted) {
     motion.abort()
     return
+  }
+  const pane = el.closest<HTMLElement>('.trk-trace-viewport')
+  if (pane && pane.scrollHeight > pane.clientHeight) {
+    const bounds = pane.getBoundingClientRect()
+    pane.scrollTop += (el.getBoundingClientRect().top - bounds.top) / (bounds.height / pane.clientHeight)
   }
   const folds = [previous?.querySelector(':scope > .lt-fold'), group?.querySelector(':scope > summary > .lt-disclose'), el.querySelector(':scope > .lt-fold')]
   const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : Math.max(
@@ -293,6 +301,7 @@ export interface ConsoleActions {
   selectThread(chId: string, thId: string, direction?: 'up' | 'down', conversationId?: string): Promise<void>
   resumeLiveUpdates(): Promise<void>
   refreshThreadProject(thId: string): Promise<void>
+  findMessage(id: string, reveal?: boolean): Promise<ChatMessage | undefined>
   loadOlder(): void
   onChatScroll(scrollTop: number): void
   setSysDark(dark: boolean): void
@@ -416,6 +425,7 @@ interface ConsoleState {
   selMoved: boolean
   draft: { text: string } | null
   queue: QueueChip[]
+  quote: (MessageReply & { id: string }) | null
   composer: string
 
   // fold state for chat cards, keyed by uid
@@ -460,6 +470,7 @@ let timers: ReturnType<typeof setTimeout>[] = []
 let streamInterval: ReturnType<typeof setInterval> | undefined
 let uidN = 0
 const nextUid = () => `v${++uidN}`
+const deliveryId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
 
 /** Ledger items rendered per page — the latest page first, earlier pages on scroll-top. */
 const LEDGER_PAGE = 40
@@ -548,19 +559,19 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // Threads with a ledger page in flight; one page at a time for each.
   const detailKey = (threadId: string, conversationId?: string) => conversationId
     ? ['thread-detail', threadId, conversationId] : ['thread-detail', threadId]
-  const paging = new Set<string>()
+  const paging = new Map<string, Promise<void>>()
   let olderFrame: number | undefined
 
   /** Fold one more page onto the open thread — of the read holding the other back. */
-  const pageBack = async (thId: string) => {
+  const pageBack = (thId: string) => {
     const conversationId = get().selConversationId
     const reads = get().detail?.reads
     const read = reads === undefined ? null : holdingBack(reads)
     const cursor = read === null ? null : reads?.cursors[read]
-    if (paging.has(thId) || get().selThreadId !== thId || read === null || !cursor) return
-    paging.add(thId)
-    try {
-      const older = await api.olderPage(thId, read, cursor, conversationId)
+    const key = conversationId ?? thId
+    if (paging.has(key)) return paging.get(key)
+    if (get().selThreadId !== thId || read === null || !cursor) return
+    const pending = api.olderPage(thId, read, cursor, conversationId).then(older => {
       const current = get().detail
       // A reader who moved on, or a refresh that replaced the pages, has no use for it.
       if (get().selThreadId !== thId || get().selConversationId !== conversationId || !current?.reads || current.reads.cursors[read] !== cursor) return
@@ -574,12 +585,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       // Reveal the page before the reader reaches the scroll boundary.
       const log = document.getElementById('trk-chatlog')
       if (log !== null && log.scrollTop < log.clientHeight * 2) actions.loadOlder()
-    } catch (error) {
+    }).catch((error: unknown) => {
       const reason = error instanceof Error ? error.message : String(error)
       actions.reportThreadError(thId, `earlier messages did not load — ${reason}`)
-    } finally {
-      paging.delete(thId)
-    }
+    }).finally(() => paging.delete(key))
+    paging.set(key, pending)
+    return pending
   }
 
   /**
@@ -1053,10 +1064,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     // No route on the wire: an owned thread's route is fixed (a mid-thread
     // model switch busts the KV cache); the pick only rides a thread's first
     // directive, in sendNewThread.
-    set({ running: true, composer: '' })
-    push({ kind: 'user', t: nowClock(), who: operator(), text } as LedgerItem)
+    const { quote } = get()
+    const messageId = deliveryId()
+    set({ running: true, composer: '', quote: null })
+    push({ kind: 'user', t: nowClock(), who: operator(), text, messageId, reply: quote ?? undefined } as LedgerItem)
     scrollChatBottom()
-    void runLive(selId, { key: sendKey }, () => sendDirective(sendKey, { text }))
+    void runLive(selId, { key: sendKey }, () => sendDirective(sendKey, { text, message_id: messageId, ...(quote && { reply: { id: quote.id, content: quote.text } }) }))
   }
 
   /** Resolve a deferred batch and fold the resumed run into the ledger. An
@@ -1150,6 +1163,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
           open: { ...defaultOpen },
           tlFold: {},
           composer: '',
+          quote: null,
         }))
         scrollChatBottom()
         if (!animate) replayView()
@@ -1187,6 +1201,29 @@ export const useConsole = create<ConsoleState>()((set, get) => {
           threadTransition = undefined
           panel.style.removeProperty('view-transition-name')
         }
+      }
+    },
+
+    async findMessage(id, reveal = false) {
+      const selection = threadSelection
+      const thread = get().selThreadId
+      while (selection === threadSelection && get().selThreadId === thread) {
+        const { detail, live, ledgerN } = get()
+        if (!detail) return
+        const matches = (item: LedgerItem): item is ChatMessage =>
+          (item.kind === 'user' || item.kind === 'agent' || item.kind === 'stream') && item.messageId === id
+        const index = detail.ledger.findIndex(matches)
+        const item = index < 0 ? live.find(matches) : detail.ledger[index]
+        if (item && matches(item)) {
+          if (reveal) {
+            if (index >= 0 && ledgerN < detail.ledger.length - index) flushSync(() => set({ ledgerN: detail.ledger.length - index }))
+            await goLedgerTarget(item.uid)
+          }
+          return item
+        }
+        if (!detail.earlier) return
+        await pageBack(thread)
+        if (detail.reads === get().detail?.reads) return
       }
     },
 
@@ -1855,6 +1892,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         draft: null,
         queue: [],
         detail: null,
+        quote: null,
         composer: '',
       })
       seedRoutePicker()
@@ -2003,7 +2041,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         command_id: command.id,
         // Opaque to the relay, which only dedupes on it; getRandomValues, unlike
         // randomUUID, is there on a plain-http origin too.
-        delivery_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join(''),
+        delivery_id: deliveryId(),
         arguments: args,
       }
       // A command on the composer, before its thread has a row, answers on the
@@ -2036,7 +2074,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         selThreadId: threadId,
         selConversationId: undefined,
       })
-      push({ kind: 'user', t: nowClock(), who: operator(), text: body } as LedgerItem)
+      const messageId = deliveryId()
+      push({ kind: 'user', t: nowClock(), who: operator(), text: body, messageId } as LedgerItem)
       scrollChatBottom()
       // The pick is honored only on the first directive; after that the
       // thread's route is fixed.
@@ -2050,7 +2089,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const posture = s.ntPermissionMode ?? undefined
       const effort = !started && s.ntEffort !== 'auto' ? s.ntEffort : undefined
       void runLive(threadId, { key: threadId }, () =>
-        sendDirective(threadId, { text: body, model: routeId, project, permission_mode: posture, effort }),
+        sendDirective(threadId, { text: body, message_id: messageId, model: routeId, project, permission_mode: posture, effort }),
       )
 
     },
@@ -2071,6 +2110,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         mgmtSec: '',
         pvOpen: false,
         queue: [],
+        quote: null,
         composer: '',
       })
     },
@@ -2112,6 +2152,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     selMoved: false,
     draft: null,
     queue: [],
+    quote: null,
     composer: '',
     open: { ...defaultOpen },
     tlFold: {},

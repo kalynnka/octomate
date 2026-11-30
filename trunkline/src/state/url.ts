@@ -38,7 +38,7 @@ async function openNewest() {
  * the newest one; the root, or a thread this account cannot open, opens the
  * newest thread.
  */
-export async function openPath(path: string) {
+export async function openPath(path: string, messageId?: string | null, signal?: AbortSignal) {
   const { selectThread, startNewThread, openControl } = useConsole.getState().actions
   const [, head = '', tail = '', section, conversationId] = path.split('/')
   if (head === 'threads' && tail === 'new') return startNewThread()
@@ -47,7 +47,16 @@ export async function openPath(path: string) {
     return openControl(tail)
   }
   const thread = head === 'threads' && tail ? await fetchThread(tail).catch(() => null) : null
-  if (thread) return selectThread(thread.channel_tentacle_id, thread.id, 'down', section === 'conversations' ? conversationId : undefined)
+  if (signal?.aborted) return
+  if (thread) {
+    await selectThread(thread.channel_tentacle_id, thread.id, 'down', section === 'conversations' ? conversationId : undefined)
+    if (messageId && !signal?.aborted && window.location.pathname === path) {
+      const { findMessage, reportThreadError } = useConsole.getState().actions
+      const found = await findMessage(messageId, true)
+      if (!found && !signal?.aborted && window.location.pathname === path) reportThreadError(thread.id, 'The linked message is unavailable.')
+    }
+    return
+  }
   await openNewest()
 }
 
@@ -58,11 +67,14 @@ export async function openPath(path: string) {
  * its way somewhere — the root, or a new thread now saved — is replaced instead.
  */
 export function followAddress(): () => void {
-  let reading = false
+  let reading: AbortController | undefined
   const read = () => {
-    reading = true
-    void openPath(window.location.pathname).finally(() => {
-      reading = false
+    reading?.abort()
+    const request = new AbortController()
+    reading = request
+    void openPath(window.location.pathname, new URLSearchParams(window.location.search).get('message'), request.signal).finally(() => {
+      if (request.signal.aborted) return
+      reading = undefined
       const path = pathOf(useConsole.getState())
       if (path !== null && path !== window.location.pathname) window.history.replaceState(null, '', path)
     })
@@ -79,6 +91,7 @@ export function followAddress(): () => void {
   window.addEventListener('popstate', read)
   read()
   return () => {
+    reading?.abort()
     unsubscribe()
     window.removeEventListener('popstate', read)
   }

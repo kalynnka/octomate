@@ -299,7 +299,7 @@ test("another agent's message reads back under that agent's name", () => {
   }
   const detail = liveThreadDetail(reads([], [handback], { model: null, unbound: null }))
   assert.deepEqual(detail.ledger.filter((item) => item.kind === 'agent' || item.kind === 'user'), [
-    { kind: 'agent', uid: '045', subagentId: 'a1', label: 'general-purpose', blocks: [{ type: 'p', text: 'two findings' }] },
+    { kind: 'agent', uid: '045', messageId: '045', subagentId: 'a1', label: 'general-purpose', blocks: [{ type: 'p', text: 'two findings' }] },
   ])
 })
 

@@ -75,6 +75,26 @@ test('the draft renders headings and bullets while leaving code and HTML literal
   assert.ok(html.includes('&lt;script&gt;literal&lt;/script&gt;'))
 })
 
+test('draft blockquotes preserve source columns and exclude fenced code and escapes', () => {
+  const text = '> Quote\n> > Nested\n> # Heading\n> - item\n\n```\n> code\n```\n\\> escaped'
+  const html = renderToStaticMarkup(createElement(DraftMarkdown, { text }))
+  assert.equal((html.match(/class="trk-draft-quote-marker"/g) ?? []).length, 5)
+  assert.ok(html.includes('font-weight:700'))
+  assert.ok(html.includes('•'))
+  assert.ok(html.includes('&gt; code'))
+  assert.ok(html.includes('\\&gt; escaped'))
+  assert.equal(html.replace(/<[^>]*>/g, '').replace(/&gt;/g, '>').replace('•', '-'), text)
+})
+
+test('reply previews render Markdown including blockquotes', () => {
+  const item: LedgerItem = { kind: 'user', uid: 'markdown-reply', t: '12:00', who: 'Bob', text: 'Answer',
+    reply: { who: 'Ada', text: '**Backlog** and *details*\n\n> quoted `code`' } }
+  const html = renderToStaticMarkup(createElement(LedgerRow, { item, cardMax: '100%' }))
+  assert.ok(html.includes('<strong>Backlog</strong>'))
+  assert.ok(html.includes('<em>details</em>'))
+  assert.ok(html.includes('<blockquote>\n<p>quoted <code>code</code></p>'))
+})
+
 test('group participants keep bubbles on the left while linked self messages stay right', () => {
   const state = useConsole.getInitialState()
   const auth = useAuth.getInitialState()
@@ -161,7 +181,7 @@ for (const kind of ['user', 'agent'] as const) {
     const html = renderToStaticMarkup(createElement(LedgerRow, { item, cardMax: '100%' }))
     assert.ok(html.includes('<blockquote aria-label="Reply to"'))
     assert.ok(html.includes('Ada'))
-    assert.ok(html.includes('&lt;script&gt;quoted&lt;/script&gt;\nSecond line'))
+    assert.ok(html.includes('&lt;script&gt;quoted&lt;/script&gt;<br>\nSecond line'))
     assert.ok(!html.includes('<script>'))
     assert.ok(html.indexOf('</blockquote>') < html.indexOf('Answer'))
   })

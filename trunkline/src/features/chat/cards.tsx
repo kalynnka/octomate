@@ -17,6 +17,8 @@ import { Disclose, Fold } from '@/components/Fold'
 import { Markdown } from '@/components/Markdown'
 import { CopyButton } from '@/components/CopyButton'
 import { toolHeader, toolSummary, type TraceGroup } from './trace'
+import { messageText, messageQuote, type ChatMessage } from './ledger'
+import { pathOf } from '@/state/url'
 import { MessageReferences } from './MessageReferences'
 import { cardKind, display, ellipsis, fieldLabel, label, metaLine, microMeta, microSection, mono, sectionLabel, serif, statusNote } from '@/components/text'
 
@@ -106,13 +108,56 @@ function UserChips({ chips, width }: { chips: QueueChip[]; width: string }) {
   )
 }
 
-function ReplyPreview({ reply }: { reply: MessageReply }) {
+export function ReplyPreview({ reply }: { reply: MessageReply }) {
   return (
     <blockquote aria-label="Reply to" style={{ margin: '0 0 10px', padding: '4px 10px', borderLeft: '2px solid var(--fg-3)', color: 'var(--fg-2)', ...serif(12), lineHeight: 1.5, whiteSpace: 'normal' }}>
       {reply.who && <div style={{ ...mono(10, 700), marginBottom: 4 }}>{reply.who}</div>}
-      <div style={{ display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, overflow: 'hidden', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{reply.text}</div>
+      <div className="trk-reply-text"><Markdown text={reply.text} /></div>
     </blockquote>
   )
+}
+
+function MessageActions({ item }: { item: ChatMessage }) {
+  const path = useConsole(pathOf)
+  const canQuote = useConsole(s => !!s.detail?.sendKey && !s.ntOn && !s.gatewayMode)
+  const [menu, setMenu] = useState(false)
+  const menuPanel = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!menu) return
+    const popup = menuPanel.current!
+    const bounds = trigger.current!.getBoundingClientRect()
+    popup.showPopover()
+    const width = popup.getBoundingClientRect().width
+    popup.style.left = `calc(${Math.max(8, Math.min(bounds.left, innerWidth - width - 8))}px / var(--trk-zoom, 1))`
+    popup.style.top = `calc(${bounds.bottom + 4}px / var(--trk-zoom, 1))`
+    const close = () => setMenu(false)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [menu])
+  const trigger = useRef<HTMLButtonElement>(null)
+  const link = path && item.messageId && path.startsWith('/threads/') && path !== '/threads/new'
+    ? new URL(`${path}?message=${encodeURIComponent(item.messageId)}`, window.location.origin).href : null
+  return <div className="trk-message-actions" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false)
+  }} onKeyDown={event => {
+    if (menu && event.key === 'Escape') { setMenu(false); trigger.current?.focus() }
+  }}>
+    <CopyButton text={messageText(item, true)} label="Copy message" className="trk-message-copy" />
+    {link && <CopyButton text={link} label="Copy message link" icon="link" className="trk-message-copy" />}
+    {link && canQuote && <button type="button" className="trk-copy-button trk-message-copy" ref={trigger}
+      title="More message actions" aria-label="More message actions" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="moreHorizontal" size={12} /></button>}
+    {menu && <div popover="manual" ref={menuPanel} role="group" aria-label="Message actions" className="lt-menu trk-message-menu" data-open="">
+      <button type="button" className="hov-wash trk-quote-action" onClick={() => {
+        useConsole.setState({ quote: messageQuote(item) })
+        setMenu(false)
+        document.querySelector<HTMLTextAreaElement>('.trk-composer-input')?.focus()
+      }}>Quote message</button>
+    </div>}
+  </div>
 }
 
 function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' }>; children?: ReactNode }) {
@@ -143,9 +188,7 @@ function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' 
       </div>
       <MessageReferences annotations={item.annotations} workspace={item.workspace} position="after" />
       {children}
-      <div className="trk-message-actions">
-        <CopyButton text={item.annotations?.raw ?? item.text} label="Copy message" className="trk-message-copy" />
-      </div>
+      <MessageActions item={item} />
     </div>
   )
 }
@@ -203,7 +246,7 @@ function DiffBlock({ uid, index, diff }: { uid: string; index: number; diff: Ext
   )
 }
 
-function AgentRow({ item, cardMax, showAgentLabel, showCopy, children }: { item: Extract<LedgerItem, { kind: 'agent' }>; cardMax: string; showAgentLabel: boolean; showCopy: boolean; children?: ReactNode }) {
+function AgentRow({ item, cardMax, showAgentLabel, children }: { item: Extract<LedgerItem, { kind: 'agent' }>; cardMax: string; showAgentLabel: boolean; children?: ReactNode }) {
   return (
     <div id={`pm-${item.uid}`} className="lt-entry lt-message-entry trk-agent-message" style={{ maxWidth: children ? '100%' : cardMax }}>
       {showAgentLabel && <AgentLabel label={item.label} subagent={!!item.subagentId} />}
@@ -232,12 +275,7 @@ function AgentRow({ item, cardMax, showAgentLabel, showCopy, children }: { item:
         })}
       </div>
       {children}
-      {showCopy && <div className="trk-message-actions">
-        <CopyButton text={item.blocks.map(block => block.type === 'p' ? block.annotations?.raw ?? block.text : block.type === 'ul'
-          ? block.items.map(line => `- ${line}`).join('\n')
-          : `\`\`\`diff\n${block.diff.lines.map(line => line.text).join('\n')}\n\`\`\``).join('\n\n')}
-          label="Copy message" className="trk-message-copy" />
-      </div>}
+      <MessageActions item={item} />
     </div>
   )
 }
@@ -291,6 +329,24 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
   const key = `trace-${group.uid}`
   const open = useConsole(s => s.open[key] ?? group.active)
   const { toggleCardOpen } = useConsole(s => s.actions)
+  const viewport = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const follow = useRef(true)
+  const pinnedTop = useRef(0)
+  useLayoutEffect(() => {
+    if (!open || !group.active) return
+    const pane = viewport.current!
+    const track = () => {
+      if (!follow.current) return
+      pane.scrollTop = pane.scrollHeight
+      pinnedTop.current = pane.scrollTop
+    }
+    track()
+    const observer = new ResizeObserver(track)
+    observer.observe(list.current!)
+    observer.observe(pane)
+    return () => observer.disconnect()
+  }, [open, group.active])
   const content = group.items.map(item => <LedgerRow key={item.uid} item={item} cardMax="100%" />)
   const style = { '--trk-trace-max': cardMax } as CSSProperties
   const tools = group.items.filter(item => item.kind === 'tool')
@@ -310,7 +366,14 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
         <span className="trk-trace-title trk-trace-label" data-running={thinking || tools.some(item => item.status === 'run') ? '' : undefined}>{summary}</span>
         <Disclose />
       </summary>
-      <div className="trk-trace-items">{content}</div>
+      <div className="trk-trace-viewport" ref={viewport} onScroll={event => {
+        const pane = event.currentTarget
+        // A scroll event from our last pin can arrive after another row has joined.
+        if (follow.current && Math.abs(pane.scrollTop - pinnedTop.current) < 1) return
+        follow.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 2
+      }}>
+        <div className="trk-trace-items" ref={list}>{content}</div>
+      </div>
     </details>
   )
 }
@@ -1191,7 +1254,7 @@ function Rule({ children }: { children?: ReactNode }) {
   )
 }
 
-function StreamRow({ item, cardMax, showAgentLabel, showCopy, children }: { item: Extract<LedgerItem, { kind: 'stream' }>; cardMax: string; showAgentLabel: boolean; showCopy: boolean; children?: ReactNode }) {
+function StreamRow({ item, cardMax, showAgentLabel, children }: { item: Extract<LedgerItem, { kind: 'stream' }>; cardMax: string; showAgentLabel: boolean; children?: ReactNode }) {
   const running = useConsole((s) => s.running)
   const streaming = item.streaming && running
   const target = useRef(item.text)
@@ -1226,15 +1289,13 @@ function StreamRow({ item, cardMax, showAgentLabel, showCopy, children }: { item
       <Markdown text={streaming ? text : item.text} cursor={streaming} />
       <MessageReferences annotations={item.annotations} workspace={item.workspace} position="after" />
       {children}
-      {showCopy && <div className="trk-message-actions">
-        <CopyButton text={item.annotations?.raw ?? item.text} label="Copy message" className="trk-message-copy" />
-      </div>}
+      <MessageActions item={item} />
     </div>
   )
 }
 
 /** Dispatch a ledger item to its card. `i` staggers entry animations. */
-export function LedgerRow({ item, cardMax, i, showAgentLabel = true, showCopy = false, children }: { item: LedgerItem; cardMax: string; i?: number; showAgentLabel?: boolean; showCopy?: boolean; children?: ReactNode }) {
+export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }: { item: LedgerItem; cardMax: string; i?: number; showAgentLabel?: boolean; children?: ReactNode }) {
   const threadId = useConsole((s) => s.selThreadId)
   switch (item.kind) {
     case 'artifact':
@@ -1274,7 +1335,7 @@ export function LedgerRow({ item, cardMax, i, showAgentLabel = true, showCopy = 
     case 'user':
       return <UserRow item={item}>{children}</UserRow>
     case 'agent':
-      return <AgentRow item={item} cardMax={cardMax} showAgentLabel={showAgentLabel} showCopy={showCopy}>{children}</AgentRow>
+      return <AgentRow item={item} cardMax={cardMax} showAgentLabel={showAgentLabel}>{children}</AgentRow>
     case 'code':
       return <CodeRow item={item} cardMax={cardMax} />
     case 'think':
@@ -1305,7 +1366,7 @@ export function LedgerRow({ item, cardMax, i, showAgentLabel = true, showCopy = 
         </div>
       )
     case 'stream':
-      return <StreamRow item={item} cardMax={cardMax} showAgentLabel={showAgentLabel} showCopy={showCopy}>{children}</StreamRow>
+      return <StreamRow item={item} cardMax={cardMax} showAgentLabel={showAgentLabel}>{children}</StreamRow>
     case 'end':
       return (
         <div id={`pm-${item.uid}`} style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 2 }}>
