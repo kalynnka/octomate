@@ -271,6 +271,7 @@ class HabitatManager:
                 status=HabitatProgressEvent(
                     user_id=scope.user_id,
                     habitat=habitat.id,
+                    name=self.name,
                     sequence=0,
                     phase="unknown",
                 ),
@@ -297,6 +298,7 @@ class HabitatManager:
             residence.status = HabitatFailedEvent(
                 user_id=residence.user_id,
                 habitat=residence.habitat.id,
+                name=self.name,
                 sequence=residence.status.sequence + 1,
                 invocation_id=invocation_id,
                 thread_id=scope.thread_id if scope else None,
@@ -308,6 +310,7 @@ class HabitatManager:
             residence.status = HabitatProgressEvent(
                 user_id=residence.user_id,
                 habitat=residence.habitat.id,
+                name=self.name,
                 sequence=residence.status.sequence + 1,
                 invocation_id=invocation_id,
                 thread_id=scope.thread_id if scope else None,

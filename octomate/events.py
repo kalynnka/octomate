@@ -241,6 +241,7 @@ class HabitatObservation(BaseModel):
 
     user_id: UUID7
     habitat: str
+    name: str = Field(description="Configured habitat name.")
     sequence: int = Field(ge=0, description="Monotonic within this manager lifetime.")
     updated_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
     invocation_id: UUID7 | None = None
