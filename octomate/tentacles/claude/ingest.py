@@ -20,7 +20,6 @@ from octomate.tentacles.locks import SessionLocks
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
-    from octomate.managers.project import ProjectManager
     from octomate.managers.thread import ThreadManager
 
     # The injected instance only needs its type here.
@@ -40,7 +39,6 @@ class ClaudeHookIngest:
     """
 
     conversations: ConversationManager
-    projects: ProjectManager
     threads: ThreadManager
     tailer: ClaudeTranscriptTailer
     locks: SessionLocks
@@ -51,11 +49,9 @@ class ClaudeHookIngest:
         locks: SessionLocks | None = None,
         *,
         conversations: ConversationManager,
-        projects: ProjectManager,
         threads: ThreadManager,
     ) -> None:
         self.conversations = conversations
-        self.projects = projects
         self.threads = threads
         self.tailer = tailer
         # Serialize a session's events so the existence check and the write can't race
@@ -206,24 +202,7 @@ class ClaudeHookIngest:
         )
 
     async def session_thread(self, event: ClaudeHookInput) -> Thread:
-        """This session's thread, filed under the project already holding the directory
-        it is running in — and under none when no project holds it.
-
-        The session's own directory is what says which project this is, not the
-        transcript path, which lives in Claude's tree whatever the code does. Nothing is
-        registered from here: Claude's own `projects` are a context store keyed by
-        directory, not a claim that a tree is worked in, so a Claude session is not
-        evidence of a project the way a Codex workspace is. The directory is recorded on
-        the run regardless, which is what a later promotion would read.
-
-        The project lands only when the thread is created, so resolving it on every
-        later hook costs a path comparison and rewrites nothing.
-        """
-        # Only a cwd the hook actually carried: `Path("")` is the process's own
-        # directory, which would attribute every session to whatever project
-        # Octomate itself was started in.
-        holder = self.projects.resolve(Path(event.cwd)) if event.cwd else None
-        project = self.projects.get(holder) if holder is not None else None
+        """Reuse the session thread attributed at authenticated entry."""
         return await self.threads.ensure(
             ThreadKey(
                 channel_tentacle_id=self.tailer.agent_tentacle_id,
@@ -231,7 +210,6 @@ class ClaudeHookIngest:
                 chat_id=event.session_id,
                 channel_thread_id=None,
             ),
-            project=project,
             native=True,
         )
 

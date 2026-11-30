@@ -69,7 +69,6 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
         ingest = ClaudeHookIngest(
             tailer,
             conversations=octomate.conversations,
-            projects=octomate.projects,
             threads=octomate.threads,
         )
         await ingest.handle(
@@ -90,7 +89,6 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
         codex_ingest = CodexHookIngest(
             codex_tailer,
             conversations=octomate.conversations,
-            projects=octomate.projects,
             threads=octomate.threads,
         )
         await codex_ingest.handle(

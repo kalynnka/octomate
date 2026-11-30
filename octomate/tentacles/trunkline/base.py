@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, ClassVar, Self
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import UUID7, BaseModel, Field
 from rich.style import Style
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
@@ -330,7 +330,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
                     routes.append(AgentModelConfig(agent=agent_id, model=model))
         return routes
 
-    def chosen_project(self, name: str | None) -> Project | None:
+    async def chosen_project(self, owner_id: UUID7, name: str | None) -> Project | None:
         """The registered project a directive named, or None when it named none.
 
         The console is where a project is chosen, since a console thread has no
@@ -341,7 +341,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
         """
         if name is None:
             return None
-        project = self.octomate.projects.get(name)
+        project = await self.octomate.projects.get(owner_id, name=name)
         if project is None or not project.enabled:
             raise ValueError(f"no enabled project is registered as {name!r}")
         return project
@@ -466,7 +466,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
             raise StillAwake()
         thread = await self.octomate.threads.ensure(
             address,
-            project=self.chosen_project(directive.project),
+            project=await self.chosen_project(directive.user.id, directive.project),
             owner_id=directive.user.id,
         )
         await self.claim_route(thread, directive.model)

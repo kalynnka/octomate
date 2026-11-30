@@ -20,6 +20,7 @@ from octomate.schemas.todos import Todo
 from tests.support.managers import FakeThreadManager, a_thread, a_workspace_manager
 from tests.support.mcp import core_tool_server
 from tests.support.nerve import held
+from tests.support.users import an_owned_profile
 
 
 async def a_session() -> OctomateSession:
@@ -28,6 +29,7 @@ async def a_session() -> OctomateSession:
         await a_thread(), agent_tentacle_id="agent"
     )
     return OctomateSession(
+        user_profile=an_owned_profile(),
         channel_routes={},
         current_agent_id="agent",
         conversation_id=conversation.id,

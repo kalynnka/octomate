@@ -266,15 +266,19 @@ async def test_install_rejects_invalid_auth_endpoints_and_tentacle_overrides(
     assert await host.mcp.list(user.id) == []
 
 
-@pytest.mark.parametrize("profile", [None, UserProfile(), UserProfile(user_id=uuid7())])
+@pytest.mark.parametrize("profile", [UserProfile(), UserProfile(user_id=uuid7())])
 async def test_management_requires_a_registered_owner(
     deployment: tuple[Octomate, User, FastMCP],
-    profile: UserProfile | None,
+    profile: UserProfile,
 ) -> None:
     host, user, _ = deployment
+    if profile.user_id is None:
+        with pytest.raises(ValueError, match="registered owner"):
+            a_turn(profile)
+        return
     server = tentacles_mcp(fixed_session(a_turn(profile)), manager=host.mcp)
     calls: list[tuple[str, JsonObject]] = [
-        (LIST_MCP_TENTACLES, {}),
+        (LIST_MCPS, {}),
         (
             INSTALL_MCP,
             {"name": "Remote", "namespace": "remote", "url": "https://mcp.example/mcp"},

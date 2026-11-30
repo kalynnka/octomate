@@ -23,7 +23,8 @@ from tests.support.users import a_user
 
 @pytest.fixture
 async def project(in_memory_engine: AsyncEngine, tmp_path: Path) -> Project:
-    project = a_project(tmp_path / "repo")
+    owner = await a_user("project-owner")
+    project = a_project(tmp_path / "repo", owner_id=owner.id)
     async with async_session() as session:
         session.add(project)
         await session.commit()
@@ -153,7 +154,7 @@ async def test_one_memory_and_one_cache_per_owner(
 async def test_one_tree_per_owner_thread_and_project(project: Project) -> None:
     alice, bob = await a_user("alice"), await a_user("bob")
     thread_id = await a_thread()
-    other = a_project(project.root.with_name("other"))
+    other = a_project(project.root.with_name("other"), owner_id=project.owner_id)
     async with async_session() as session:
         session.add(other)
         await session.commit()

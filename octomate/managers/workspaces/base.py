@@ -118,6 +118,8 @@ class WorkspaceManager(Manager):
             raise UnregisteredProjectError(
                 f"project {project.name!r} needs a registered user"
             )
+        if project is not None and project.owner_id != owner_id:
+            raise FileNotFoundError("Project not found")
         if owner_id is None:
             volumes: WorkspaceVolumes = {
                 "work": Volume(
@@ -204,7 +206,7 @@ class WorkspaceManager(Manager):
         already answered; failing it now would report a delivered answer as an
         error, and the next turn saves the same work again.
         """
-        project = await self.projects.of(thread)
+        project = await self.projects.get(owner_id, thread=thread)
         if project is None:
             return
         volume = await self.volumes.find(owner_id, thread.id, project.id)
@@ -220,14 +222,9 @@ class WorkspaceManager(Manager):
         Workspace markers are writable by the harness and cannot authorize
         reclamation. Invalid or unreadable captures leave the tree unsaved.
         """
-        project = next(
-            (
-                project
-                for project in self.projects.list()
-                if project.id == volume.project_id
-            ),
-            None,
-        )
+        if volume.project_id is None or volume.owner_id is None:
+            return False
+        project = await self.projects.get(volume.owner_id, project_id=volume.project_id)
         if project is None:
             return False
         mirror = (await self.mirrors.resolve(project)).path
@@ -361,7 +358,7 @@ class WorkspaceManager(Manager):
         never holds them. Ignored directories are not: they are dependencies and
         build output, which whatever runs in the landed tree makes again.
         """
-        project = await self.projects.of(source)
+        project = await self.projects.get(owner_id, thread=source)
         if project is None:
             return
         await self.save(source, owner_id)
@@ -417,7 +414,7 @@ class WorkspaceManager(Manager):
             "workspace.dismiss", thread_id=str(thread.id), released=False
         ) as span:
             await self.save(thread, owner_id)
-            project = await self.projects.of(thread)
+            project = await self.projects.get(owner_id, thread=thread)
             if project is None:
                 return False
             volume = await self.volumes.find(owner_id, thread.id, project.id)

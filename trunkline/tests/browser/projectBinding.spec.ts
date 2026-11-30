@@ -47,6 +47,7 @@ for (const streaming of [false, true]) {
         for (const event of events) stream!.send(JSON.stringify(event))
         return route.fulfill({ status: 202 })
       }
+      if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/trunkline/threads') return route.fulfill({ json: [thread] })
@@ -60,7 +61,7 @@ for (const streaming of [false, true]) {
       if (path.endsWith('/thread-a/project')) return route.fulfill({ json: assigned ? project : null })
       if (path.endsWith('/thread-a/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
-      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/projects', '/api/trunkline/agents',
+      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents',
         '/api/trunkline/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
       return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
     })

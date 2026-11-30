@@ -176,6 +176,8 @@ async def a_driven_deployment() -> Octomate:
 async def a_driven_turn(octomate: Octomate) -> OctomateSession:
     """A turn at the gateway, as React registers one: the session a served call
     naming its conversation runs against, kicked by `lu`'s linked account."""
+    profile = await octomate.users.profile("im", "alice")
+    assert profile is not None
     session = OctomateSession(
         nerves=Nerves(),
         channel_routes={"im": []},
@@ -190,7 +192,7 @@ async def a_driven_turn(octomate: Octomate) -> OctomateSession:
             shared=True,
         ),
         users=octomate.users,
-        user_profile=await octomate.users.profile("im", "alice"),
+        user_profile=profile,
         threads=octomate.threads,
         workspaces=octomate.workspaces,
     )

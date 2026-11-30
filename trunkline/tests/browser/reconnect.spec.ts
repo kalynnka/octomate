@@ -38,6 +38,7 @@ for (const width of [1280, 390]) {
       const path = new URL(route.request().url()).pathname
       requests.push(path)
       if (route.request().method() !== 'GET') writes.push(path)
+      if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/trunkline/threads') {
@@ -56,7 +57,7 @@ for (const width of [1280, 390]) {
         teleport: { destinations: [], here: null, routes: {}, reason: 'No destinations' },
         summon: { destinations: [], here: null, routes: {}, reason: 'No agents' },
       } satisfies ThreadOperations })
-      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/projects', '/api/trunkline/agents',
+      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents',
         '/api/trunkline/threads/thread-a/conversations', '/api/trunkline/threads/thread-a/batches'].includes(path)) {
         return route.fulfill({ json: [] })
       }

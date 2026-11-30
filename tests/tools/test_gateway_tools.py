@@ -63,12 +63,13 @@ from tests.support.channels import FakeChannelTentacle, RecordingSignals
 from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,
+    RecordingWorkspaceManager,
     a_workspace_manager,
     fixed_session,
 )
 from tests.support.mcp import core_tool_server
 from tests.support.nerve import drawing, held
-from tests.support.users import a_user
+from tests.support.users import a_user, an_owned_profile
 
 CLAUDE_ROUTE = AgentRoute(
     agent_id="claude",
@@ -94,6 +95,7 @@ def a_turn(
     channel = FakeChannelTentacle()
     threads = FakeThreadManager()
     session = OctomateSession(
+        user_profile=an_owned_profile(),
         channel_routes={"im": [CLAUDE_ROUTE]},
         current_agent_id="inkling",
         channels={"im": channel},
@@ -139,13 +141,15 @@ async def a_native_call(
     users = UserManager()
     channel = FakeChannelTentacle()
     threads = FakeThreadManager()
+    profile = await users.native_profile("coding", "luhui")
+    assert profile is not None
     session = OctomateSession(
         channel_routes={"im": [CLAUDE_ROUTE]},
         current_agent_id="coding",
         channels={"im": channel},
         nerves=channel.octomate.nerves,
         users=users,
-        user_profile=await users.native_profile("coding", "luhui"),
+        user_profile=profile,
         native=True,
         threads=threads,
         workspaces=a_workspace_manager(),
@@ -202,7 +206,10 @@ async def test_accomplices_run_and_resume_without_harness_specific_metadata(
         thread_id, agent_tentacle_id=session.current_agent_id
     )
     agent = FakeAgent(
-        id="research", models={model: "selected-model"}, conversations=conversations
+        id="research",
+        models={model: "selected-model"},
+        conversations=conversations,
+        workspaces=RecordingWorkspaceManager(),
     )
     agent.reception_output = "Three findings"
     session = replace(
@@ -476,6 +483,7 @@ async def test_send_here_reaches_the_console_watching_a_trunkline_thread() -> No
         channel_thread_id="t-1",
     )
     session = OctomateSession(
+        user_profile=an_owned_profile(),
         channel_routes={"trunkline": []},
         current_agent_id="claude",
         channels={"trunkline": console},
@@ -614,6 +622,7 @@ async def test_a_native_teleport_moves_the_session_it_names(
             decision=decision,
             agent_id="coding",
             user_profile=session.user_profile,
+            owner_id=session.owner_id,
             source=thread,
         )
     ]
@@ -724,6 +733,7 @@ async def test_a_native_scheme_kicks_its_handoff_at_once(
 async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
     """A driven turn answering alice in a sub-thread. Her history is the chat she
     spoke in, bob's replies there included; bob's own direct messages are not."""
+    await a_user("alice", profiles={"im": "alice"})
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
 
     def said(message_id: str, chat_id: str, user_id: str, text: str) -> MessageEvent:
@@ -815,13 +825,15 @@ async def test_a_native_session_reads_its_users_history(
             segments=[TextSegment(data={"text": "remember the auth bug"})],
         )
     )
+    profile = await users.native_profile("coding", "luhui")
+    assert profile is not None
     session = OctomateSession(
         nerves=Nerves(),
         channel_routes={"im": []},
         current_agent_id="coding",
         channels={"im": FakeChannelTentacle()},
         users=users,
-        user_profile=await users.native_profile("coding", "luhui"),
+        user_profile=profile,
         native=True,
         threads=threads,
         workspaces=a_workspace_manager(),

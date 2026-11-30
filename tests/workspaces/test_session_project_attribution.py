@@ -1,7 +1,7 @@
 """A native session's thread carries the project it ran in.
 
-Both ingests resolve the hook's own `cwd` through the registry when they create the
-session's thread, so sessions started in several repos stop being anonymous siblings.
+Native authorization resolves the hook's `cwd` among the owner's projects before
+ingest runs, so sessions started in several repos stop being anonymous siblings.
 
 Neither runtime registers what it finds: every project is declared, so a
 session running where no project claims is filed under none — where it ran is recorded
@@ -22,8 +22,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
+from octomate.database import async_session
 from octomate.schemas.thread import ThreadKey
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.claude.hooks import ClaudeHookInput
 from octomate.tentacles.claude.ingest import ClaudeHookIngest
 from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer
@@ -31,14 +32,26 @@ from octomate.tentacles.codex.hooks import CodexHookInput
 from octomate.tentacles.codex.ingest import CodexHookIngest
 from octomate.tentacles.codex.tailer import CodexTranscriptTailer
 from tests.agent.codex.test_native_ingest import stream_rollout
-from tests.support.managers import a_project, a_registry
+from tests.support.agents import FakeAgent
+from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
+from tests.support.users import a_user
 
-SENDER = UserProfile(channel_user_id="lu", name="lu")
+SENDER = UserProfile(channel_user_id="lu", name="lu", user_id=PROJECT_OWNER_ID)
 
 
 @pytest.fixture(autouse=True)
 async def _db(in_memory_engine: AsyncEngine) -> None:
-    return
+    async with async_session() as session:
+        session.add(User(id=PROJECT_OWNER_ID, username="project-owner"))
+        await session.commit()
+
+
+async def authorize(
+    octomate: Octomate, agent_id: str, session_id: str, cwd: Path | str
+) -> None:
+    agent = FakeAgent(id=agent_id, projects=octomate.projects)
+    agent.threads = octomate.threads
+    await agent.authorize_native_session(session_id, SENDER, cwd=str(cwd))
 
 
 def repo(path: Path) -> Path:
@@ -50,13 +63,13 @@ def repo(path: Path) -> Path:
 
 async def claude_session(octomate: Octomate, session_id: str, cwd: Path | str) -> str:
     """Ingest one native Claude turn, and answer with its thread's project."""
+    await authorize(octomate, "claude", session_id, cwd)
     tailer = ClaudeTranscriptTailer(
         octomate.conversations, octomate.threads, agent_tentacle_id="claude"
     )
     ingest = ClaudeHookIngest(
         tailer,
         conversations=octomate.conversations,
-        projects=octomate.projects,
         threads=octomate.threads,
     )
     await ingest.handle(
@@ -79,6 +92,7 @@ async def claude_session(octomate: Octomate, session_id: str, cwd: Path | str) -
 
 async def codex_session(octomate: Octomate, session_id: str, cwd: Path | str) -> str:
     """Ingest one native Codex turn, and answer with its thread's project."""
+    await authorize(octomate, "codex", session_id, cwd)
     tailer = CodexTranscriptTailer(
         octomate.conversations,
         octomate.threads,
@@ -88,7 +102,6 @@ async def codex_session(octomate: Octomate, session_id: str, cwd: Path | str) ->
     ingest = CodexHookIngest(
         tailer,
         conversations=octomate.conversations,
-        projects=octomate.projects,
         threads=octomate.threads,
     )
     await ingest.handle(
@@ -122,6 +135,16 @@ async def test_two_sessions_in_two_repos_carry_different_projects(
     assert await claude_session(octomate, "sess-kraken", kraken) == "kraken"
 
 
+async def test_native_sessions_do_not_bind_another_owners_root(tmp_path: Path) -> None:
+    root = repo(tmp_path / "private")
+    other = await a_user("other")
+    octomate = Octomate()
+    octomate.workspaces.projects = await a_registry(a_project(root, owner_id=other.id))
+
+    assert await claude_session(octomate, "claude-private", root) == ""
+    assert await codex_session(octomate, "codex-private", root) == ""
+
+
 async def test_a_claude_session_outside_every_project_registers_nothing(
     tmp_path: Path,
 ) -> None:
@@ -133,7 +156,9 @@ async def test_a_claude_session_outside_every_project_registers_nothing(
     octomate.workspaces.projects = await a_registry(a_project(repo(tmp_path / "inky")))
 
     assert await claude_session(octomate, "sess-elsewhere", elsewhere) == ""
-    assert [project.name for project in octomate.projects.list()] == ["inky"]
+    assert [
+        project.name for project in await octomate.projects.list(PROJECT_OWNER_ID)
+    ] == ["inky"]
 
 
 async def test_a_codex_session_outside_every_project_registers_nothing(
@@ -146,7 +171,9 @@ async def test_a_codex_session_outside_every_project_registers_nothing(
     octomate.workspaces.projects = await a_registry(a_project(repo(tmp_path / "inky")))
 
     assert await codex_session(octomate, "sess-elsewhere", elsewhere) == ""
-    assert [project.name for project in octomate.projects.list()] == ["inky"]
+    assert [
+        project.name for project in await octomate.projects.list(PROJECT_OWNER_ID)
+    ] == ["inky"]
 
 
 async def test_a_session_below_a_declared_root_does_not_register_a_second_project(
@@ -159,7 +186,9 @@ async def test_a_session_below_a_declared_root_does_not_register_a_second_projec
     octomate.workspaces.projects = await a_registry(a_project(inky))
 
     assert await claude_session(octomate, "sess-deep", inky / "octomate") == "inky"
-    assert [project.name for project in octomate.projects.list()] == ["inky"]
+    assert [
+        project.name for project in await octomate.projects.list(PROJECT_OWNER_ID)
+    ] == ["inky"]
 
 
 async def test_a_hook_carrying_no_cwd_is_unattributed(tmp_path: Path) -> None:
@@ -203,7 +232,9 @@ async def test_a_codex_session_is_attributed_the_same_way(tmp_path: Path) -> Non
 
     assert await codex_session(octomate, "codex-inky", inky / "app") == "inky"
     assert await codex_session(octomate, "codex-out", repo(tmp_path / "out")) == ""
-    assert [project.name for project in octomate.projects.list()] == ["inky"]
+    assert [
+        project.name for project in await octomate.projects.list(PROJECT_OWNER_ID)
+    ] == ["inky"]
 
 
 async def test_a_thread_cannot_be_re_attributed(tmp_path: Path) -> None:
@@ -224,9 +255,9 @@ async def test_a_thread_cannot_be_re_attributed(tmp_path: Path) -> None:
             chat_id="chat",
             channel_thread_id="t1",
         ),
-        project=octomate.projects.get("inky"),
+        project=await octomate.projects.get(PROJECT_OWNER_ID, name="inky"),
     )
-    kraken_project = octomate.projects.get("kraken")
+    kraken_project = await octomate.projects.get(PROJECT_OWNER_ID, name="kraken")
     assert kraken_project is not None
 
     with pytest.raises(ValueError, match="binds once"):
@@ -281,13 +312,13 @@ async def end_session(octomate: Octomate, session_id: str, cwd: Path | str) -> N
     session, so the per-turn hooks that would have filed its thread never reached
     it. The hook still creates the thread: it is the last event carrying a cwd, and
     a backfill tail attaching later would otherwise create it unfiled."""
+    await authorize(octomate, "claude", session_id, cwd)
     tailer = ClaudeTranscriptTailer(
         octomate.conversations, octomate.threads, agent_tentacle_id="claude"
     )
     ingest = ClaudeHookIngest(
         tailer,
         conversations=octomate.conversations,
-        projects=octomate.projects,
         threads=octomate.threads,
     )
     await ingest.handle(
@@ -337,7 +368,9 @@ async def test_a_session_ending_outside_every_project_is_filed_nowhere(
     await end_session(octomate, "sess-elsewhere", repo(tmp_path / "elsewhere"))
 
     assert await filed_under(octomate, "sess-elsewhere") == ""
-    assert [project.name for project in octomate.projects.list()] == ["inky"]
+    assert [
+        project.name for project in await octomate.projects.list(PROJECT_OWNER_ID)
+    ] == ["inky"]
 
 
 def codex_rollout(path: Path, cwd: Path, workspace_roots: Sequence[Path]) -> None:
@@ -389,4 +422,4 @@ async def test_workspace_roots_register_nothing(tmp_path: Path) -> None:
 
     await tail_rollout(octomate, rollout)
 
-    assert octomate.projects.list() == []
+    assert not await octomate.projects.list(PROJECT_OWNER_ID)

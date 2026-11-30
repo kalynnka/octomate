@@ -30,6 +30,7 @@ from octomate.signals import (
     AsleepSignal,
     AwakeSignal,
     CommandSignal,
+    ContinueSignal,
     DeferredActionBatchResponse,
     DrivenGatewaySignal,
     NativeGatewaySignal,
@@ -178,7 +179,7 @@ async def publish_signal(octomate: Octomate, signal: Signal) -> None:
         case DeferredActionBatchResponse():
             batch = await octomate.deferred_actions.get_batch(signal.batch_id)
             agent_id = batch.agent_tentacle_id
-        case SummonSignal():
+        case SummonSignal() | ContinueSignal():
             agent_id = signal.decision.agent_id
         case NativeGatewaySignal() | DrivenGatewaySignal():
             agent_id = signal.agent_id
@@ -255,7 +256,9 @@ async def kick_and_wait(
             case CommandSignal():
                 origin = signal.context.address
             case SummonSignal():
-                origin = signal.origin or signal.destination
+                origin = signal.destination
+            case ContinueSignal():
+                origin = signal.origin
             case NativeGatewaySignal() | DrivenGatewaySignal():
                 origin = signal.source
             case DeferredActionBatchResponse():

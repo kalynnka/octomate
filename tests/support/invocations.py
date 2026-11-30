@@ -51,7 +51,7 @@ async def invocation_for(
         )
     thread = (
         await agent.threads.get(thread_id, with_messages=False)
-        if owner_id is not None or agent.workspaces.projects.roots
+        if owner_id is not None
         else None
     )
     if thread is None:
@@ -80,7 +80,7 @@ async def volume_for(
     async with async_session() as session:
         thread = await session.get(Thread, thread_id)
         assert thread is not None
-        project = await workspaces.projects.of(thread)
+        project = await workspaces.projects.get(owner_id, thread=thread)
     volume = await workspaces.volumes.find(
         owner_id, thread_id, project.id if project else None
     )

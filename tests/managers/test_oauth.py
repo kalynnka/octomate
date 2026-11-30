@@ -11,7 +11,6 @@ from inspect import Parameter, signature
 import httpx2
 import pytest
 from fastmcp import Client
-from fastmcp.exceptions import ToolError
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import UUID7, AnyHttpUrl, SecretStr, TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -27,7 +26,7 @@ from octomate.managers.artifacts import ArtifactManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.mcp import McpManager, McpUnavailable
+from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import (
     OAuthCallback,
     OAuthConnector,
@@ -370,12 +369,11 @@ async def test_visitor_cannot_start_oauth() -> None:
         connectors=[OAuthConnector(id="github", flows=[flow])],
     )
 
-    async with linking(manager, visitor, "github") as (client, feeler, _installed):
-        with pytest.raises(ToolError, match="registered user"):
-            await client.call_tool(CONNECT_TOOL, {"provider": "personal/github"})
+    with pytest.raises(ValueError, match="registered owner"):
+        async with linking(manager, visitor, "github"):
+            pytest.fail("A visitor reached the Gateway's OAuth tools")
 
     assert flow.context is None
-    assert feeler.presented == []
 
 
 async def test_authorization_code_flow_uses_the_selected_transport() -> None:
@@ -917,7 +915,7 @@ def provider(manager: OAuthManager, connector_id: str) -> Provider:
 
 
 def a_session(
-    profile: UserProfile | None, channel: FakeChannelTentacle | None = None
+    profile: UserProfile, channel: FakeChannelTentacle | None = None
 ) -> OctomateSession:
     """A turn by `profile`, on `channel`'s private surface when there is one."""
     threads = FakeThreadManager()
@@ -1280,7 +1278,7 @@ async def test_a_visitor_has_no_credential_to_speak_with() -> None:
     )
 
     tentacle = provider(manager, LINEAR_CONNECTOR_ID)
-    with pytest.raises(McpUnavailable):
+    with pytest.raises(ValueError, match="registered owner"):
         async with tentacle.octomate.mcp.acquire(a_session(visitor), "personal/linear"):
             pytest.fail("A visitor acquired an MCP")
 

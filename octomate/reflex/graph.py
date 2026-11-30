@@ -48,7 +48,7 @@ from octomate.schemas.commands import (
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import ResponseTargetMode, SummonDecision
-from octomate.signals import AwakeSignal, CommandSignal, SummonSignal
+from octomate.signals import AwakeSignal, CommandSignal, ContinueSignal
 from octomate.types.threads import KickOutcome
 
 __all__ = [
@@ -120,10 +120,10 @@ async def run_reflex(
     """Wake the reflex with `signal`, and say so on the nerve before anything
     else. A failure is reported where the kick came from, and the reflex falls
     asleep last whatever happened."""
-    continuation = isinstance(signal, SummonSignal) and signal.thread_id is not None
+    continuation = isinstance(signal, ContinueSignal)
     woke_at = (
         signal.woke_at
-        if isinstance(signal, SummonSignal) and signal.woke_at is not None
+        if isinstance(signal, ContinueSignal) and signal.woke_at is not None
         else now_utc()
     )
     if isinstance(signal, CommandSignal):

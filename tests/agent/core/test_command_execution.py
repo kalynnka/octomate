@@ -46,6 +46,7 @@ from octomate.types.permissions import PermissionMode
 from tests.agent.core.test_command_manager import DiscoveringAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import RecordingSuspender, a_project, a_registry
+from tests.support.users import an_owned_profile
 
 
 @dataclass
@@ -448,6 +449,7 @@ async def test_active_chat_turn_prevents_command_execution(
 ) -> None:
     assert context.conversation is not None
     session = OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={},
         current_agent_id=agent.id,
@@ -517,6 +519,7 @@ async def test_stream_owns_guard_until_cleanup_and_forwards_run_hooks(
     agent.behavior = "stream"
     assert context.conversation is not None
     session = OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={},
         current_agent_id=agent.id,
@@ -552,6 +555,7 @@ async def test_stream_owns_guard_until_cleanup_and_forwards_run_hooks(
             assert not agent.stream_closed
             assert app.gateway.get(context.conversation.id) is session
             other = OctomateSession(
+                user_profile=an_owned_profile(),
                 nerves=Nerves(),
                 channel_routes={},
                 current_agent_id=agent.id,

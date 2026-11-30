@@ -49,7 +49,6 @@ def wired(octomate: Octomate) -> tuple[DeepseekHookIngest, DeepseekEventTailer]:
     tailer = DeepseekEventTailer(
         octomate.conversations,
         octomate.threads,
-        octomate.projects,
         agent_tentacle_id="deepseek",
     )
     return DeepseekHookIngest(octomate, tailer), tailer

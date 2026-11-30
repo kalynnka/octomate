@@ -41,6 +41,7 @@ for (const width of [1280, 390]) {
     // Every API request stays in the fixture, away from the developer's backend.
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
+      if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/trunkline/agents') return route.fulfill({ json: [{
@@ -58,7 +59,7 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/thread-a/project')) return route.fulfill({ json: null })
       if (path.endsWith('/thread-a/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
-      if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/projects',
+      if (['/api/trunkline/channels', '/api/trunkline/routes',
         '/api/trunkline/threads/thread-a/batches'].includes(path)) return route.fulfill({ json: [] })
       return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
     })

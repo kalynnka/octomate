@@ -76,8 +76,11 @@ export function fetchRoutes(): Promise<ApiRoute[]> {
 }
 
 /** The projects a new thread can be filed under — enabled ones only. */
-export function fetchProjects(): Promise<ApiProject[]> {
-  return getJson<ApiProject[]>('/api/trunkline/projects')
+export function fetchProjects(cursor?: string, query = ''): Promise<ApiPage<ApiProject>> {
+  const params = new URLSearchParams()
+  if (cursor) params.set('cursor', cursor)
+  if (query) params.set('query', query)
+  return getJson<ApiPage<ApiProject>>(`/api/trunkline/projects?${params}`)
 }
 
 /** Each registered agent's approval vocabulary, in cycling order. */

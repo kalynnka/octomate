@@ -261,7 +261,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.session_tailer = DeepseekEventTailer(
             self.conversations,
             self.threads,
-            self.projects,
             self.session_locks,
             agent_tentacle_id=self.id,
         )

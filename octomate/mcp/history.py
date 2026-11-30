@@ -10,8 +10,10 @@ of the spill bands that catch an oversized return for Inkling.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 
 from fastmcp import FastMCP
+from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
 
 from octomate.capabilities.history import HistoryCapability
@@ -19,7 +21,6 @@ from octomate.managers.gateway import OctomateSession
 from octomate.managers.thread import ThreadManager
 from octomate.mcp.base import capability_contract
 from octomate.schemas.thread import ChannelActorKind, ThreadMessage
-from octomate.schemas.user import UserProfile
 
 # Characters of one message's line a page shows; the rest is a `before`/`after`
 # call away, and a model can always search for the part it wants.
@@ -39,23 +40,17 @@ HISTORY_TOOL_NAMES: dict[str, str] = {
 
 
 def mount_history(
-    mcp: FastMCP, octomate_session: OctomateSession, thread_manager: ThreadManager
+    mcp: FastMCP,
+    resolve_session: Callable[[], Awaitable[OctomateSession]],
+    thread_manager: ThreadManager,
 ) -> None:
     """Register the history tools on `mcp`, every call reading as the person the
-    session `octomate_session` resolves to speaks for — a driven turn's user, or the
+    session `resolve_session` returns speaks for — a driven turn's user, or the
     registered person a native session's bearer named."""
-
-    def reader(session: OctomateSession) -> UserProfile:
-        if session.user_profile is None:
-            raise ToolError(
-                "This session speaks for nobody, and history is a person's: there "
-                "is no one whose threads to read."
-            )
-        return session.user_profile
 
     async def anchor(session: OctomateSession, handle: str) -> ThreadMessage:
         try:
-            return await thread_manager.chat_message(reader(session), handle)
+            return await thread_manager.chat_message(session.user_profile, handle)
         except ValueError as refusal:
             raise ToolError(str(refusal), log_level=logging.INFO) from refusal
 
@@ -76,11 +71,12 @@ def mount_history(
         query: str,
         actor_kind: ChannelActorKind | None = None,
         limit: int = 10,
-        session: OctomateSession = octomate_session,
+        # Depends declares injection; FastMCP resolves it separately for each call.
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         try:
             rows = await thread_manager.search_chat_messages(
-                reader(session), query, actor_kind=actor_kind, limit=page(limit)
+                session.user_profile, query, actor_kind=actor_kind, limit=page(limit)
             )
         except ValueError as refusal:
             raise ToolError(str(refusal), log_level=logging.INFO) from refusal
@@ -100,7 +96,9 @@ def mount_history(
         annotations={"readOnlyHint": True},
     )
     async def read_thread_history_before(
-        message_id: str, limit: int = 10, session: OctomateSession = octomate_session
+        message_id: str,
+        limit: int = 10,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         found = await anchor(session, message_id)
         rows = await thread_manager.chat_messages_before(
@@ -122,7 +120,9 @@ def mount_history(
         annotations={"readOnlyHint": True},
     )
     async def read_thread_history_after(
-        message_id: str, limit: int = 10, session: OctomateSession = octomate_session
+        message_id: str,
+        limit: int = 10,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         found = await anchor(session, message_id)
         rows = await thread_manager.chat_messages_after(

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, overload
 
 from anyio.abc import ObjectSendStream
+from arcanus import Page
 from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
 from pydantic_ai.models import Model
@@ -44,7 +45,7 @@ from octomate.schemas.triage import (
     SummonDecision,
     TeleportDecision,
 )
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import User, UserProfile
 from octomate.schemas.volumes.git import run_git
 from octomate.signals import DrivenGatewaySignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.agent import AgentTentacle
@@ -105,11 +106,12 @@ class OctomateSession:
     threads: ThreadManager
     workspaces: WorkspaceManager
     nerves: Nerves  # Inbound signals and outbound events.
+    user_profile: UserProfile  # The verified profile driving this session.
+    owner_id: UUID7 = field(init=False)  # The profile's registered owner.
+
     # Every connected channel, so `surfaces` can be read for any of them and not
     # just this run's own — what a cross-channel move needs.
     channels: dict[str, ChannelTentacle] = field(default_factory=dict)
-    # The sender may be unregistered even though the identity registry is present.
-    user_profile: UserProfile | None = None
     # Which agents are live, narrowing destinations to channels somebody
     # actually serves; also what the accomplice spells run with.
     agents: dict[str, AgentTentacle] | None = None
@@ -120,8 +122,8 @@ class OctomateSession:
     # runtime's tool call presents to `GatewayManager`. None on a gateway built
     # outside a driven turn, which is then never registered.
     conversation_id: UUID7 | None = None
-    # An anonymous native session — a terminal run reaching the served gateway with
-    # a runtime attribution and nothing else. Policy, never schema: there is no
+    # An independent native session — a terminal run authenticated to the served
+    # gateway with a runtime attribution. Policy, never schema: there is no
     # here or sub-thread to land on, every destination is a crossing, nothing here
     # can be summoned, and a teleport or scheme is kicked as its own turn instead of
     # being read after this one.
@@ -144,6 +146,10 @@ class OctomateSession:
     )
 
     def __post_init__(self) -> None:
+        owner_id = self.user_profile.user_id
+        if owner_id is None:
+            raise ValueError("Gateway requires a profile with a registered owner")
+        self.owner_id = owner_id
         address = self.conversation_address
         here = (
             self.channel_routes.get(address.channel_tentacle_id, [])
@@ -171,6 +177,13 @@ class OctomateSession:
             self.thread_id,
             self.conversation_address,
         )
+
+    async def owner(self) -> User:
+        """Load the authenticated account when an operation needs its details."""
+        user = await self.users.get(self.owner_id)
+        if user is None:
+            raise ValueError(f"unknown user {self.owner_id}")
+        return user
 
     async def run_accomplice(
         self,
@@ -202,7 +215,7 @@ class OctomateSession:
                 agent.inhabit(
                     thread=thread,
                     conversation=conversation,
-                    owner_id=self.user_profile.user_id if self.user_profile else None,
+                    owner_id=self.owner_id,
                 ) as invocation,
             ):
                 result = await agent.subagent_run(
@@ -307,14 +320,9 @@ class OctomateSession:
         """Cache optional address suggestions; execution validates its address independently."""
         if self.destination_cache is not None:
             return self.destination_cache
-        linked = (
-            await self.users.linked_profiles(self.user_profile)
-            if self.user_profile is not None
-            else []
-        )
+        linked = await self.users.linked_profiles(self.user_profile)
         profiles = {profile.channel_tentacle_id: profile for profile in linked}
-        if self.user_profile is not None:
-            profiles[self.user_profile.channel_tentacle_id] = self.user_profile
+        profiles[self.user_profile.channel_tentacle_id] = self.user_profile
         source = self.conversation_address
         if source is not None and source.channel_tentacle_id not in profiles:
             profiles[source.channel_tentacle_id] = UserProfile(
@@ -328,8 +336,6 @@ class OctomateSession:
             )
         for channel in self.channels.values():
             profile = profiles.get(channel.id, self.user_profile)
-            if profile is None:
-                continue
             user_id = channel.thread_user_id(profile)
             if (
                 user_id is not None
@@ -481,24 +487,14 @@ class OctomateSession:
     async def channel_profile(self, channel: ChannelTentacle) -> UserProfile:
         """The requester's identity usable by this channel, never supplied by a tool."""
         profile = self.user_profile
-        source = self.conversation_address
-        if (
-            profile is None
-            and source is not None
-            and source.channel_tentacle_id == channel.id
-        ):
-            profile = UserProfile(
-                channel_tentacle_id=channel.id, channel_user_id=source.user_id
-            )
-        if profile is not None and channel.thread_user_id(profile) is not None:
+        if channel.thread_user_id(profile) is not None:
             return profile
-        if profile is not None:
-            linked = await self.users.linked_profiles(profile)
-            found = next(
-                (one for one in linked if one.channel_tentacle_id == channel.id), None
-            )
-            if found is not None:
-                return found
+        linked = await self.users.linked_profiles(profile)
+        found = next(
+            (one for one in linked if one.channel_tentacle_id == channel.id), None
+        )
+        if found is not None:
+            return found
         raise GatewayRefusal("Link your profile on the destination channel first.")
 
     async def prepare_address(self, destination: ChannelAddress) -> ChannelAddress:
@@ -589,22 +585,25 @@ class OctomateSession:
             )
         return route
 
-    async def projects(self) -> list[ProjectSummary]:
-        """The projects this deployment can work on — a registered user's to see,
-        being theirs to bind; a visitor is refused rather than shown nothing."""
-        if (
-            self.user_profile is None
-            or await self.users.owner(self.user_profile) is None
-        ):
-            raise GatewayRefusal(
-                "This session speaks for no registered user, and the projects are a "
-                "registered user's to see."
+    async def projects(
+        self, *, cursor: str | None = None, limit: int = 20
+    ) -> Page[ProjectSummary]:
+        """A page of the caller's enabled projects, without filesystem paths."""
+        try:
+            page = await self.workspaces.projects.list(
+                self.owner_id, cursor=cursor, limit=limit, enabled=True
             )
-        return [
-            ProjectSummary(name=project.name, description=project.description)
-            for project in self.workspaces.projects.list()
-            if project.enabled
-        ]
+        except ValueError as error:
+            raise GatewayRefusal(str(error)) from error
+        return Page(
+            items=tuple(
+                ProjectSummary(name=project.name, description=project.description)
+                for project in page.items
+            ),
+            total=page.total,
+            next_cursor=page.next_cursor,
+            has_more=page.has_more,
+        )
 
     async def resolve_send(self, destination: SendTarget) -> ChannelAddress | None:
         """The address a send delivers to, or None for this conversation itself.
@@ -628,7 +627,7 @@ class OctomateSession:
         history. Only a thread the caller has written to is found: naming another
         session, theirs or anyone's, finds nothing."""
         profile = self.user_profile
-        if not self.native or profile is None:
+        if not self.native:
             raise RuntimeError("only a native session with a sender binds a thread")
         thread = await self.threads.get(
             ThreadKey(
@@ -637,7 +636,7 @@ class OctomateSession:
                 chat_id=session_id,
             ),
             with_messages=False,
-            user_id=profile.user_id,
+            user_id=self.owner_id,
         )
         if thread is None or thread.kind != "native_thread":
             raise GatewayRefusal(
@@ -654,7 +653,6 @@ class OctomateSession:
         if (
             self.thread_id is None
             or self.conversation_address is None
-            or self.user_profile is None
             or not isinstance(self.decision, SummonDecision | TeleportDecision)
         ):
             raise ValueError(
@@ -666,6 +664,7 @@ class OctomateSession:
             agent_id=self.current_agent_id,
             user_profile=self.user_profile,
             decision=self.decision,
+            owner_id=self.owner_id,
         )
 
     def native_handoff(self) -> NativeGatewaySignal:
@@ -673,16 +672,15 @@ class OctomateSession:
         own turn. Only a native spell leaves one, so anything else asking is a
         wiring bug, not a refusal a model could correct from."""
         decision = self.decision
-        if (
-            not self.native
-            or self.user_profile is None
-            or not isinstance(decision, SchemeDecision | TeleportDecision)
+        if not self.native or not isinstance(
+            decision, SchemeDecision | TeleportDecision
         ):
             raise RuntimeError("a native handoff requires its caller and decision")
         return NativeGatewaySignal(
             decision=decision,
             agent_id=self.current_agent_id,
             user_profile=self.user_profile,
+            owner_id=self.owner_id,
             # A teleport carries the thread it attached; the rest come from nowhere.
             source=self.conversation_address
             if isinstance(decision, TeleportDecision)
@@ -700,6 +698,9 @@ class OctomateSession:
         reveal: Literal["routes"],
         channel: str | None = None,
         inside: str | None = None,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
     ) -> list[AgentRoute]: ...
 
     @overload
@@ -708,6 +709,9 @@ class OctomateSession:
         reveal: Literal["destinations"],
         channel: str | None = None,
         inside: str | None = None,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
     ) -> list[ChannelAddress]: ...
 
     @overload
@@ -716,14 +720,20 @@ class OctomateSession:
         reveal: Literal["projects"],
         channel: str | None = None,
         inside: str | None = None,
-    ) -> list[ProjectSummary]: ...
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> Page[ProjectSummary]: ...
 
     async def inspect(
         self,
         reveal: InspectFacet,
         channel: str | None = None,
         inside: str | None = None,
-    ) -> list[AgentRoute] | list[ChannelAddress] | list[ProjectSummary]:
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> list[AgentRoute] | list[ChannelAddress] | Page[ProjectSummary]:
         """Reveal current or selected-channel routes, addresses, or projects.
 
         Only the requested facet is computed. Destinations with no channel are the
@@ -731,6 +741,8 @@ class OctomateSession:
         or what `inside` holds, as `list_addresses` lists it. Neither limits which
         addresses execution can validate.
         """
+        if reveal != "projects" and (cursor is not None or limit is not None):
+            raise GatewayRefusal("Pagination is only available for projects.")
         if reveal == "destinations" and channel is not None:
             return await self.list_addresses(channel, inside)
         if inside is not None:
@@ -758,7 +770,9 @@ class OctomateSession:
             case "destinations":
                 return await self.destinations()
             case "projects":
-                return await self.projects()
+                return await self.projects(
+                    cursor=cursor, limit=20 if limit is None else limit
+                )
 
     async def summon(
         self,
@@ -826,12 +840,11 @@ class OctomateSession:
         if ref is not None and project is None:
             raise GatewayRefusal("A starting ref requires a project.")
         if project is not None:
-            available = await self.projects()
-            registered = self.workspaces.projects.get(project)
+            registered = await self.workspaces.projects.get(self.owner_id, name=project)
             if registered is None or not registered.enabled:
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "
-                    f"Available: {', '.join(sorted(p.name for p in available)) or 'none'}."
+                    f"Use `{GatewayTool.INSPECT}` with reveal='projects' to discover available projects."
                 )
             mirror = await self.workspaces.mirrors.sync(registered)
             if ref is not None and not await run_git(
@@ -853,6 +866,7 @@ class OctomateSession:
                 destination=opened,
                 agent_id=self.current_agent_id,
                 user_profile=profile,
+                owner_id=self.owner_id,
                 source_conversation_id=self.conversation_id,
                 project=project,
                 ref=ref,
@@ -888,7 +902,7 @@ class OctomateSession:
         before a mirror is synced for nothing.
 
         Native history requires a stored thread and a runtime that can import its
-        uploaded transcript. Anonymous native tool sessions still cannot teleport."""
+        uploaded transcript."""
         agent_id = self.current_agent_id
         if self.native and (reason := self.teleport_unavailable):
             raise GatewayRefusal(reason)
@@ -901,14 +915,6 @@ class OctomateSession:
             raise GatewayRefusal(
                 "A native teleport keeps the project its session is about."
             )
-        if project is not None and (
-            self.user_profile is None
-            or await self.users.owner(self.user_profile) is None
-        ):
-            raise GatewayRefusal(
-                "This session speaks for no registered user, and binding a thread to "
-                "a project is a registered user's act."
-            )
         if project is not None:
             if self.thread_id is None:
                 raise RuntimeError(
@@ -917,8 +923,12 @@ class OctomateSession:
             thread = await self.threads.get(self.thread_id)
             if thread is None:
                 raise RuntimeError(f"thread {self.thread_id} vanished")
-            current = await thread.project
-            if current is not None:
+            if thread.project_id is not None:
+                current = await self.workspaces.projects.get(
+                    self.owner_id, project_id=thread.project_id
+                )
+                if current is None:
+                    raise GatewayRefusal("Project not found")
                 raise GatewayRefusal(
                     f"This thread is about {current.name!r}, and a teleport carries "
                     "it: the thread you land in is about the same project, with the "
@@ -970,16 +980,11 @@ class OctomateSession:
         if reason := self.teleport_unavailable:
             raise GatewayRefusal(reason)
         if project is not None:
-            registered = self.workspaces.projects.get(project)
+            registered = await self.workspaces.projects.get(self.owner_id, name=project)
             if registered is None or not registered.enabled:
-                available = sorted(
-                    other.name
-                    for other in self.workspaces.projects.list()
-                    if other.enabled
-                )
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "
-                    f"Available: {', '.join(available) or 'none'}."
+                    f"Use `{GatewayTool.INSPECT}` with reveal='projects' to discover available projects."
                 )
             # Ahead of the move, because a thread binds once: a ref that turns out
             # not to resolve would otherwise leave the thread committed to the
@@ -1029,10 +1034,6 @@ class OctomateSession:
             raise GatewayRefusal(
                 "This thread is about no project, and its tree is thrown away when "
                 "this turn ends — there is nothing to release."
-            )
-        if self.user_profile is None or self.user_profile.user_id is None:
-            raise GatewayRefusal(
-                "This turn has no registered user whose workspace can be released."
             )
         self.dismissing = True
         return (

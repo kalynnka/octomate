@@ -612,7 +612,7 @@ async def test_workspace_and_session_are_resolved_again_before_cache_lookup(
         conversation_id=conversation.id,
     )
     assert first.context.cwd == chat.path
-    project = a_project(tmp_path / "project")
+    project = a_project(tmp_path / "project", owner_id=user.id)
     app.workspaces.projects = await a_registry(project)
     await app.threads.bind(conversation.thread_id, project)
     workspace = await app.workspaces.resolve(conversation.thread_id, project, user.id)

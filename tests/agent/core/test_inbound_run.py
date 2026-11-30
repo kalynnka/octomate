@@ -27,12 +27,11 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Kick, ThreadKey
 from octomate.schemas.triage import SummonDecision
-from octomate.schemas.user import UserProfile
 from octomate.signals import (
     AsleepSignal,
     AwakeSignal,
+    ContinueSignal,
     Signal,
-    SummonSignal,
     UserMessageSignal,
     signal_adapter,
 )
@@ -42,6 +41,7 @@ from octomate.tentacles.stream import ReactStreamEvent
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.nerve import kick_and_wait, listening, publish_signal
+from tests.support.users import a_user
 
 ADDRESS = ChannelAddress("im", "dm", "alice", "alice")
 
@@ -103,6 +103,7 @@ class WaitingAgent(FakeAgent):
 @pytest.fixture
 async def host(in_memory_engine) -> Octomate:
     app = Octomate()
+    await a_user("alice", profiles={"im": "alice"})
     app.connect(
         FakeAgent(
             id="first",
@@ -129,7 +130,9 @@ async def host(in_memory_engine) -> Octomate:
 
 
 @pytest.fixture
-def signal() -> UserMessageSignal:
+async def signal(host: Octomate) -> UserMessageSignal:
+    profile = await host.users.profile("im", "alice")
+    assert profile is not None
     return UserMessageSignal(
         [
             MessageEvent(
@@ -137,7 +140,7 @@ def signal() -> UserMessageSignal:
                 chat_type="dm",
                 chat_id="alice",
                 user_id="alice",
-                sender=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+                sender=profile,
                 segments=[TextSegment(data={"text": "Start"})],
             )
         ]
@@ -218,7 +221,7 @@ async def test_handoff_can_return_to_first_receiver(
     def transmit(topic: Topic, sent: Signal) -> None:
         if (
             isinstance(topic, AgentTopic)
-            and isinstance(sent, SummonSignal)
+            and isinstance(sent, ContinueSignal)
             and topic.agent_id == "first"
         ):
             first.reception_summon = None

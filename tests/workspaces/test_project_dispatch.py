@@ -88,7 +88,9 @@ async def a_thread(octomate: Octomate, chat_id: str, project: str = "") -> Threa
             chat_id=chat_id,
             channel_thread_id="t1",
         ),
-        project=octomate.projects.get(project) if project else None,
+        project=await octomate.projects.get(OWNER_ID, name=project)
+        if project
+        else None,
     )
 
 
@@ -268,7 +270,9 @@ async def test_codex_scopes_writes_to_the_workspace_in_every_thread(
     # its own to be scoped to — so the chat exception that made a shared directory
     # safe has nothing left to protect.
     octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(a_project(repo(tmp_path / "inky")))
+    octomate.workspaces.projects = await a_registry(
+        a_project(repo(tmp_path / "inky"), owner_id=OWNER_ID)
+    )
 
     await codex_run(octomate, await a_thread(octomate, "chat"))
     assert FakeCodex.thread_calls[-1].sandbox == Sandbox.workspace_write
@@ -283,7 +287,7 @@ async def test_a_thread_in_a_project_runs_claude_in_its_workspace(
     inky = repo(tmp_path / "inky")
     (inky / "readme.md").write_text("hello")
     octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(a_project(inky))
+    octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     thread = await a_thread(octomate, "chat", "inky")
 
     options = await claude_run(octomate, thread)
@@ -299,7 +303,7 @@ async def test_a_thread_in_a_project_runs_codex_in_its_workspace(
 ) -> None:
     inky = repo(tmp_path / "inky")
     octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(a_project(inky))
+    octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
 
     thread = await a_thread(octomate, "chat", "inky")
 
@@ -315,7 +319,7 @@ async def test_two_threads_on_one_project_never_share_a_directory(
     # agents in one checkout, where one run's uncommitted work is the other's to lose.
     inky = repo(tmp_path / "inky")
     octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(a_project(inky))
+    octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     one = await a_thread(octomate, "first", "inky")
     other = await a_thread(octomate, "second", "inky")
 
@@ -335,7 +339,7 @@ async def test_a_project_extra_root_is_reachable(tmp_path: Path) -> None:
     inky, settings = repo(tmp_path / "inky"), repo(tmp_path / "settings")
     octomate = Octomate(conversations=FakeConversationManager())
     octomate.workspaces.projects = await a_registry(
-        a_project(inky, extra_roots=[settings])
+        a_project(inky, extra_roots=[settings], owner_id=OWNER_ID)
     )
 
     options = await claude_run(octomate, await a_thread(octomate, "chat", "inky"))
@@ -351,7 +355,7 @@ async def test_a_second_run_in_the_same_conversation_stays_in_the_workspace(
     # turn lands in the tree the first one left, work in progress included.
     inky = repo(tmp_path / "inky")
     octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(a_project(inky))
+    octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     thread = await a_thread(octomate, "chat", "inky")
 
     first = await claude_run(octomate, thread)
@@ -372,14 +376,14 @@ async def test_resuming_a_thread_syncs_nothing_and_forks_nothing(
     inky = repo(tmp_path / "inky")
     (inky / "readme.md").write_text("hello")
     octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(a_project(inky))
+    octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     thread = await a_thread(octomate, "chat", "inky")
     await claude_run(octomate, thread)
 
     (inky / "late.md").write_text("after the first turn")
     await claude_run(octomate, thread)
 
-    project = octomate.projects.get("inky")
+    project = await octomate.projects.get(OWNER_ID, name="inky")
     assert project is not None
     assert not (octomate.mirrors.path(project) / "late.md").exists()
 
@@ -388,7 +392,9 @@ async def test_a_thread_naming_an_undeclared_project_falls_back(
     tmp_path: Path,
 ) -> None:
     octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(a_project(repo(tmp_path / "inky")))
+    octomate.workspaces.projects = await a_registry(
+        a_project(repo(tmp_path / "inky"), owner_id=OWNER_ID)
+    )
 
     # A thread's project is a reference into the registry; a name the registry does
     # not carry has no root to run in, so the thread is a chat thread.
@@ -406,12 +412,12 @@ async def a_project_thread(tmp_path: Path) -> tuple[Octomate, Thread, Path]:
     inky = repo(tmp_path / "inky")
     (inky / "readme.md").write_text("hello")
     octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(a_project(inky))
+    octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     return octomate, await a_thread(octomate, "chat", "inky"), inky
 
 
-def mirror_of(octomate: Octomate, name: str) -> Path:
-    project = octomate.projects.get(name)
+async def mirror_of(octomate: Octomate, name: str) -> Path:
+    project = await octomate.projects.get(OWNER_ID, name=name)
     assert project is not None
     return octomate.mirrors.path(project)
 
@@ -444,7 +450,7 @@ async def test_a_finished_turn_leaves_its_work_on_the_threads_ref(
 
     await octomate.workspaces.save(thread, OWNER_ID)
 
-    mirror = mirror_of(octomate, "inky")
+    mirror = await mirror_of(octomate, "inky")
     ref = (await volume_for(octomate.workspaces, thread.id, OWNER_ID)).snapshot_ref
     assert await run_git("show", f"{ref}:work.md", cwd=mirror) == "done"
 
@@ -484,7 +490,9 @@ async def test_a_thread_pruned_between_turns_picks_up_where_it_left_off(
 async def test_a_thread_in_no_project_has_no_work_to_leave(tmp_path: Path) -> None:
     # No project is no workspace, and nowhere to push it to either.
     octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(a_project(repo(tmp_path / "inky")))
+    octomate.workspaces.projects = await a_registry(
+        a_project(repo(tmp_path / "inky"), owner_id=OWNER_ID)
+    )
     thread = await a_thread(octomate, "chat")
 
     await octomate.workspaces.save(thread, OWNER_ID)
@@ -499,7 +507,7 @@ async def test_a_turn_whose_work_cannot_be_saved_says_so_and_carries_on(
     # delivered answer as an error, so the loss of the backup is reported instead.
     octomate, thread, _inky = await a_project_thread(tmp_path)
     await claude_run(octomate, thread)
-    shutil.rmtree(mirror_of(octomate, "inky"))
+    shutil.rmtree(await mirror_of(octomate, "inky"))
     volume = await volume_for(octomate.workspaces, thread.id, OWNER_ID)
     (volume.path / "new-work.txt").write_text("unsaved")
 

@@ -1023,7 +1023,11 @@ async def test_a_first_directive_files_the_thread_under_a_project(
     inky = tmp_path / "inky"
     inky.mkdir()
     octomate = Octomate()
-    octomate.workspaces.projects = await a_registry(a_project(inky))
+    other = await a_user("other")
+    octomate.workspaces.projects = await a_registry(
+        a_project(tmp_path / "other", name="inky", owner_id=other.id),
+        a_project(inky, owner_id=CONSOLE_USER_ID),
+    )
     agent, _ = build_scripted_agent(["done"])
     channel = await _register(octomate, agent)
 
@@ -1044,7 +1048,9 @@ async def test_a_directive_naming_no_project_leaves_the_thread_a_chat(
     inky = tmp_path / "inky"
     inky.mkdir()
     octomate = Octomate()
-    octomate.workspaces.projects = await a_registry(a_project(inky))
+    octomate.workspaces.projects = await a_registry(
+        a_project(inky, owner_id=CONSOLE_USER_ID)
+    )
     agent, _ = build_scripted_agent(["done"])
     channel = await _register(octomate, agent)
 
@@ -1066,6 +1072,25 @@ async def test_a_directive_naming_an_unregistered_project_is_refused(
         await _post(channel, "hello", project="ghost")
 
 
+async def test_a_directive_cannot_bind_another_owners_project(
+    tmp_path: Path,
+) -> None:
+    octomate = Octomate()
+    other = await a_user("other")
+    octomate.workspaces.projects = await a_registry(
+        a_project(tmp_path / "private", owner_id=other.id)
+    )
+    agent, _ = build_scripted_agent(["done"])
+    channel = await _register(octomate, agent)
+
+    with pytest.raises(ValueError, match="no enabled project is registered"):
+        await _post(channel, "hello", project="private")
+
+    assert (
+        await octomate.threads.get(ThreadKey.model_validate(_console_address())) is None
+    )
+
+
 async def test_a_new_thread_posted_by_the_console_carries_its_project(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
@@ -1075,7 +1100,9 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
     inky = tmp_path / "inky"
     inky.mkdir()
     octomate = Octomate()
-    octomate.workspaces.projects = await a_registry(a_project(inky))
+    octomate.workspaces.projects = await a_registry(
+        a_project(inky, owner_id=CONSOLE_USER_ID)
+    )
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
 
@@ -1088,7 +1115,7 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        offered = (await client.get("/api/trunkline/projects")).json()
+        offered = (await client.get("/api/trunkline/projects")).json()["items"]
         await _send(
             client,
             octomate,
@@ -1665,16 +1692,19 @@ async def test_profile_oauth_status_belongs_to_each_users_installation(
     assert "password_hash" not in response.text
 
 
-async def test_the_projects_endpoint_offers_only_enabled_ones(
+async def test_the_projects_endpoint_offers_only_the_owners_enabled_ones(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
 ) -> None:
     inky = tmp_path / "inky"
     inky.mkdir()
     octomate = Octomate()
+    other = await a_user("other")
     octomate.workspaces.projects = await a_registry(
-        a_project(inky),
-        a_project(tmp_path / "deleted", enabled=False),
+        a_project(inky, owner_id=CONSOLE_USER_ID),
+        a_project(tmp_path / "deleted", owner_id=CONSOLE_USER_ID, enabled=False),
+        a_project(tmp_path / "private", owner_id=other.id),
+        a_project(tmp_path / "other", name="inky", owner_id=other.id),
     )
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
@@ -1688,10 +1718,51 @@ async def test_the_projects_endpoint_offers_only_enabled_ones(
             headers={"X-Octomate-Request": "1"},
         ) as client,
     ):
-        offered = (await client.get("/api/trunkline/projects")).json()
+        offered = (await client.get("/api/trunkline/projects")).json()["items"]
 
     assert [project["name"] for project in offered] == ["inky"]
     assert offered[0]["root"] == str(inky)
+
+
+async def test_project_pages_validate_continuation_and_limits(tmp_path: Path) -> None:
+    octomate = Octomate()
+    other = await a_user("other-page-owner")
+    await a_registry(
+        a_project(tmp_path / "disabled", owner_id=CONSOLE_USER_ID, enabled=False),
+        a_project(tmp_path / "first", owner_id=CONSOLE_USER_ID),
+        a_project(tmp_path / "private", owner_id=other.id),
+        a_project(tmp_path / "second", owner_id=CONSOLE_USER_ID),
+    )
+    agent, _ = build_scripted_agent(["done"])
+    await _register(octomate, agent)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate), base_url="http://testserver"
+    ) as client:
+        first = (
+            await client.get("/api/trunkline/projects", params={"limit": 1})
+        ).json()
+        assert [p["name"] for p in first["items"]] == ["first"]
+        assert first["total"] == 2
+        assert first["has_more"]
+        last = (
+            await client.get(
+                "/api/trunkline/projects",
+                params={"limit": 1, "cursor": first["next_cursor"]},
+            )
+        ).json()
+        assert [p["name"] for p in last["items"]] == ["second"]
+        assert not last["has_more"]
+        searched = (
+            await client.get(
+                "/api/trunkline/projects", params={"query": " SECOND ", "limit": 1}
+            )
+        ).json()
+        assert [p["name"] for p in searched["items"]] == ["second"]
+        assert searched["total"] == 1
+        assert not searched["has_more"]
+        for query in ({"limit": 0}, {"limit": 101}, {"cursor": "invalid"}):
+            response = await client.get("/api/trunkline/projects", params=query)
+            assert response.status_code == 422
 
 
 async def test_threads_and_detail_endpoints(
@@ -1990,7 +2061,7 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
             config=TrunklineChannelConfig(agents=["inkling"]),
         )
     )
-    project = a_project(Path("/srv/inky"))
+    project = a_project(Path("/srv/inky"), owner_id=CONSOLE_USER_ID)
     octomate.workspaces.projects = await a_registry(project)
     thread = await octomate.threads.ensure(
         ThreadKey(

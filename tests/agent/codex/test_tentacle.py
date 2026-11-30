@@ -999,6 +999,7 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     fork = AsyncMock(return_value=SimpleNamespace(thread=FakeThread("thread-fork")))
     monkeypatch.setattr(FakeCodex, "thread_fork", fork, raising=False)
     octomate = Octomate()
+    owner = await a_user("alice")
     thread = await octomate.threads.ensure(KEY)
     tentacle = CodexTentacle(
         octomate,
@@ -1020,12 +1021,15 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     origin = ResponseTarget(channel_id="im", address=KEY)
     state = ReflexState(
         user_profile=UserProfile(
-            channel_tentacle_id=KEY.channel_tentacle_id, channel_user_id=KEY.user_id
+            channel_tentacle_id=KEY.channel_tentacle_id,
+            channel_user_id=KEY.user_id,
+            user_id=owner.id,
         ),
         source_target=origin,
         target=origin,
         thread=thread,
     )
+    state.owner_id = owner.id
     deps = ReflexDeps(
         agents={"codex": tentacle},
         channels={"im": channel},
@@ -1038,7 +1042,10 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     )
     async with tentacle:
         async with invocation_for(
-            tentacle, conversation_address=KEY, thread_id=thread.id
+            tentacle,
+            conversation_address=KEY,
+            thread_id=thread.id,
+            owner_id=owner.id,
         ) as invocation:
             await tentacle.run(
                 "before", conversation_address=KEY, invocation=invocation
@@ -1081,7 +1088,9 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
                 thread_id="thread-new",
                 cwd=str(
                     (
-                        await octomate.workspaces.resolve(state.thread.id, None, None)
+                        await octomate.workspaces.resolve(
+                            state.thread.id, None, owner.id
+                        )
                     ).path
                 ),
                 config={"mcp_servers": {}},
@@ -3146,8 +3155,7 @@ async def test_driven_isolation_overrides_local_feature_settings(
 async def test_a_turn_kicked_by_an_unregistered_user_launches_clean(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The session is registered, but its kicker is a visitor: no credential to
-    # speak with, so the spells are withheld rather than borrowed.
+    # A visitor cannot create a Gateway; the runtime still launches without it.
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     reset_fake_codex(text_script("done"))
     conversations = FakeConversationManager()
@@ -3156,20 +3164,22 @@ async def test_a_turn_kicked_by_an_unregistered_user_launches_clean(
         config=OctomateConfig(port=8123),
     )
     conversation = await conversations.ensure(_THREAD, agent_tentacle_id="codex")
-    octomate.gateway.register(
-        OctomateSession(
-            nerves=Nerves(),
-            channel_routes={},
-            current_agent_id="codex",
-            conversation_id=conversation.id,
-            user_profile=UserProfile(
-                channel_tentacle_id="im", channel_user_id="visitor"
-            ),
-            users=octomate.users,
-            threads=octomate.threads,
-            workspaces=octomate.workspaces,
+    with pytest.raises(ValueError, match="registered owner"):
+        octomate.gateway.register(
+            OctomateSession(
+                nerves=Nerves(),
+                channel_routes={},
+                current_agent_id="codex",
+                conversation_id=conversation.id,
+                user_profile=UserProfile(
+                    channel_tentacle_id="im", channel_user_id="visitor"
+                ),
+                users=octomate.users,
+                threads=octomate.threads,
+                workspaces=octomate.workspaces,
+            )
         )
-    )
+
     tentacle = CodexTentacle(
         octomate,
         habitats=octomate.habitats["native"],

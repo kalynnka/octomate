@@ -52,7 +52,13 @@ from octomate.schemas.volumes import (
 from octomate.schemas.volumes.git import GitCommandError, run_git
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
-from tests.support.managers import a_project, a_registry, a_thread, a_workspace_manager
+from tests.support.managers import (
+    PROJECT_OWNER_ID,
+    a_project,
+    a_registry,
+    a_thread,
+    a_workspace_manager,
+)
 from tests.support.users import a_user
 
 # For commits the tests make in their mirrors — nothing in this unit commits, so
@@ -75,12 +81,15 @@ async def _db(in_memory_engine: AsyncEngine) -> None:
 @pytest.fixture
 async def owner(in_memory_engine: AsyncEngine) -> User:
     """The registered user whose root the trees land in."""
-    return await a_user()
+    user = User(id=PROJECT_OWNER_ID, username="workspace-owner")
+    async with async_session() as session:
+        session.add(user)
+        await session.commit()
+    return user
 
 
 def a_root(tmp_path: Path) -> Path:
-    """The project's root on disk. It must exist, or `reconcile` disables the
-    project and a thread filed under it resolves to none."""
+    """The project's root directory on disk."""
     root = tmp_path / "inky"
     root.mkdir(parents=True, exist_ok=True)
     return root
@@ -112,7 +121,7 @@ async def a_bound_thread(manager: WorkspaceManager) -> Thread:
             chat_id="chat",
             channel_thread_id=str(uuid7()),
         ),
-        project=manager.projects.get("inky"),
+        project=await manager.projects.get(PROJECT_OWNER_ID, name="inky"),
     )
 
 
@@ -133,7 +142,7 @@ async def a_workspace(
 ) -> Workspace:
     """The handle a run is given before anything is forked: its row is written,
     its folder is not."""
-    project = manager.projects.get("inky")
+    project = await manager.projects.get(PROJECT_OWNER_ID, name="inky")
     assert project is not None
     return await manager.resolve(thread.id, project, owner.id, ref)
 
@@ -177,7 +186,7 @@ async def a_tree(manager: WorkspaceManager, owner: User, mirror: Path) -> Path:
 async def a_project_mirror(manager: WorkspaceManager, files: dict[str, str]) -> Path:
     """The mirror `MirrorManager.sync` would leave for the registered project,
     built here directly so this unit turns on nothing but git."""
-    project = manager.projects.get("inky")
+    project = await manager.projects.get(PROJECT_OWNER_ID, name="inky")
     assert project is not None
     return await a_mirror(manager.mirrors.path(project), files)
 
@@ -194,7 +203,7 @@ async def age(volume: GitVolume, seconds: float) -> None:
 
 
 @pytest.fixture
-async def manager(tmp_path: Path) -> WorkspaceManager:
+async def manager(tmp_path: Path, owner: User) -> WorkspaceManager:
     return await a_manager(tmp_path)
 
 
@@ -292,34 +301,16 @@ async def test_two_threads_on_one_project_fork_into_separate_directories(
     assert await branch(second) == f"octomate/thread-{other.id}"
 
 
-async def test_two_users_in_one_thread_get_their_own_trees_and_refs(
+async def test_another_owner_cannot_open_or_save_the_project(
     manager: WorkspaceManager, owner: User
 ) -> None:
-    # A shared thread is one conversation and two people's work: neither may see
-    # the other's uncommitted files, and neither's save may land on the other's ref.
-    mirror = await a_project_mirror(manager, {"readme.md": "hello"})
     other = await a_user("bob")
     thread = await a_bound_thread(manager)
-    mine = await a_workspace(manager, thread, owner)
-    theirs = await a_workspace(manager, thread, other)
-    await a_turn(await materialize(manager, mine, mirror), {"work.md": "mine"})
-    await materialize(manager, theirs, mirror)
-
-    await manager.save(thread, owner.id)
-
-    assert git_volume(mine).id != git_volume(theirs).id
-    assert mine.path != theirs.path
-    assert not (theirs.path / "work.md").exists()
-    assert await saved(mirror, git_volume(mine))
-    assert not await saved(mirror, git_volume(theirs))
-
-    await a_turn(theirs.path, {"work.md": "theirs"})
-    await manager.save(thread, other.id)
-
-    show = ("show", f"{git_volume(mine).snapshot_ref}:work.md")
-    assert await run_git(*show, cwd=mirror) == "mine"
-    show = ("show", f"{git_volume(theirs).snapshot_ref}:work.md")
-    assert await run_git(*show, cwd=mirror) == "theirs"
+    with pytest.raises(FileNotFoundError, match="Project not found"):
+        await a_workspace(manager, thread, other)
+    with pytest.raises(FileNotFoundError, match="Project not found"):
+        await manager.save(thread, other.id)
+    assert await manager.volumes.find(other.id, thread.id, thread.project_id) is None
 
 
 async def test_materializing_again_answers_the_live_tree(
@@ -466,7 +457,7 @@ async def test_the_sweep_works_from_the_default_relative_directory(
         projects=await a_registry(a_project(a_root(tmp_path))),
     )
     thread = await a_bound_thread(manager)
-    project = manager.projects.get("inky")
+    project = await manager.projects.get(PROJECT_OWNER_ID, name="inky")
     assert project is not None
     mirror = await a_mirror(manager.mirrors.path(project), {"readme.md": "hello"})
     opened = await a_workspace(manager, thread, owner)
@@ -735,7 +726,8 @@ async def test_peer_snapshot_objects_are_absent_even_by_hash(
     if packed:
         await run_git("repack", "-ad", cwd=mirror)
 
-    peer = await a_workspace(manager, thread, await a_user("bob"))
+    peer_thread = await a_bound_thread(manager)
+    peer = await a_workspace(manager, peer_thread, owner)
     path = await materialize(manager, peer, mirror)
 
     for oid in (private, blob):
@@ -750,7 +742,7 @@ async def test_peer_snapshot_objects_are_absent_even_by_hash(
     await a_turn(path, {"bob.md": "bob's private work"})
     peer_owner = git_volume(peer).owner_id
     assert peer_owner is not None
-    await manager.save(thread, peer_owner)
+    await manager.save(peer_thread, peer_owner)
     peer_snapshot = (
         await run_git("rev-parse", git_volume(peer).snapshot_ref, cwd=mirror)
     ).strip()
@@ -797,7 +789,7 @@ async def test_mirror_replace_refs_cannot_export_private_history(
     ).strip()
     await run_git("replace", "HEAD", private, cwd=mirror)
 
-    peer = await a_workspace(manager, thread, await a_user("bob"))
+    peer = await a_workspace(manager, await a_bound_thread(manager), owner)
     path = await materialize(manager, peer, mirror)
 
     assert not (path / "secret.md").exists()
@@ -847,7 +839,7 @@ async def test_base_ref_cannot_request_a_peer_snapshot(
     ref = git_volume(mine).snapshot_ref
     if by_hash:
         ref = (await run_git("rev-parse", ref, cwd=mirror)).strip()
-    peer = await a_workspace(manager, thread, await a_user("bob"), ref)
+    peer = await a_workspace(manager, await a_bound_thread(manager), owner, ref)
 
     with pytest.raises(GitCommandError):
         await materialize(manager, peer, mirror)
@@ -1073,7 +1065,9 @@ async def test_carry_preserves_the_owners_uncommitted_work_on_a_new_thread_branc
         manager.mirrors,
         "sync",
         AsyncMock(
-            return_value=await manager.mirrors.resolve(manager.projects.get("inky"))
+            return_value=await manager.mirrors.resolve(
+                await manager.projects.get(PROJECT_OWNER_ID, name="inky")
+            )
         ),
     )
     source = await a_bound_thread(manager)
@@ -1083,9 +1077,9 @@ async def test_carry_preserves_the_owners_uncommitted_work_on_a_new_thread_branc
     original_head = await head(path)
     (path / "readme.md").write_text("unfinished")
     (path / ".env").write_text("owner secret")
-    peer = await a_user("peer")
+    peer_thread = await a_bound_thread(manager)
     peer_path = await materialize(
-        manager, await a_workspace(manager, source, peer), mirror
+        manager, await a_workspace(manager, peer_thread, owner), mirror
     )
     (peer_path / ".env").write_text("peer secret")
 
@@ -1186,7 +1180,7 @@ async def test_nothing_a_turn_saves_reaches_the_upstream(
     # through whatever remote the fork is pointing at. What a thread did reaches
     # GitHub when someone asks for it, never as a side effect.
     upstream = await a_mirror(tmp_path / "upstream", {"readme.md": "hello"})
-    project = manager.projects.get("inky")
+    project = await manager.projects.get(PROJECT_OWNER_ID, name="inky")
     assert project is not None
     mirror = manager.mirrors.path(project)
     await run_git("clone", str(upstream), str(mirror))
@@ -1382,7 +1376,11 @@ async def test_a_fork_points_at_the_projects_upstream(
     # the mirror it happens to have been forked from — and not something that
     # differs by host, which is what inheriting the fork mechanism's answer gives.
     upstream = await a_mirror(tmp_path / "upstream", {"readme.md": "hello"})
-    mirror = (await manager.mirrors.resolve(manager.projects.get("inky"))).storage.path
+    mirror = (
+        await manager.mirrors.resolve(
+            await manager.projects.get(PROJECT_OWNER_ID, name="inky")
+        )
+    ).storage.path
     mirror.parent.mkdir(parents=True, exist_ok=True)
     await run_git("clone", str(upstream), str(mirror))
 
@@ -1691,7 +1689,7 @@ async def test_an_unregistered_chat_runs_in_a_temporary_directory(
 async def test_an_unregistered_sender_is_refused_a_project(
     manager: WorkspaceManager,
 ) -> None:
-    project = manager.projects.get("inky")
+    project = await manager.projects.get(PROJECT_OWNER_ID, name="inky")
     assert project is not None
     thread = await a_bound_thread(manager)
 

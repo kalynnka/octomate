@@ -120,19 +120,16 @@ def tentacles_mcp(
     )
     mcp.add_provider(InstalledMcpProvider(manager, resolve_session))
     mcp.add_transform(ToolSearch())
-    oauth = FastMCP(OAUTH_NAMESPACE)
-    session = Depends(resolve_session)
-    mount_oauth(oauth, session, manager=manager)
-    mcp.mount(oauth, namespace=OAUTH_NAMESPACE)
 
-    async def require_user(
-        scope: OctomateSession = session,
+    async def resolve_owner(
+        # Depends declares injection; FastMCP resolves it separately for each call.
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> User:
-        if scope.user_profile is not None:
-            user = await manager.users.owner(scope.user_profile)
-            if user is not None:
-                return user
-        raise ToolError("MCP management requires a registered user")
+        return await scope.owner()
+
+    oauth = FastMCP(OAUTH_NAMESPACE)
+    mount_oauth(oauth, resolve_session, manager=manager, resolve_owner=resolve_owner)
+    mcp.mount(oauth, namespace=OAUTH_NAMESPACE)
 
     @mcp.tool(
         name=LIST_MCP_TENTACLES,
@@ -140,8 +137,7 @@ def tentacles_mcp(
         annotations={"readOnlyHint": True},
     )
     async def list_tentacles(
-        # Depends declares injection; FastMCP resolves it separately for each call.
-        user: User = Depends(require_user),  # noqa: B008
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> list[McpTentacleInfo]:
         return manager.available()
 
@@ -153,12 +149,9 @@ def tentacles_mcp(
         ),
         annotations={"readOnlyHint": True},
     )
-    async def list_servers(scope: OctomateSession = session) -> list[McpServerSummary]:
-        if scope.user_profile is None:
-            return []
-        owner = await manager.users.owner(scope.user_profile)
-        if owner is None:
-            return []
+    async def list_servers(
+        owner: User = Depends(resolve_owner),  # noqa: B008
+    ) -> list[McpServerSummary]:
         return [
             await manager.summary(owner, instance)
             for instance in await manager.list(user_id=owner.id)
@@ -181,7 +174,7 @@ def tentacles_mcp(
         *,
         tentacle_id: str | None = None,
         auth: Literal["none", "oauth"] | None = None,
-        user: User = Depends(require_user),  # noqa: B008
+        user: User = Depends(resolve_owner),  # noqa: B008
     ) -> McpServerSummary:
         match auth:
             case "none":
@@ -214,7 +207,7 @@ def tentacles_mcp(
     async def enable(
         # OpenAI strict mode needs the standard format; UUID7 still validates values.
         mcp_id: Annotated[UUID7, WithJsonSchema({"type": "string", "format": "uuid"})],
-        user: User = Depends(require_user),  # noqa: B008
+        user: User = Depends(resolve_owner),  # noqa: B008
     ) -> McpServerSummary:
         try:
             instance = await manager.enable(user_id=user.id, mcp_id=mcp_id)
@@ -233,7 +226,7 @@ def tentacles_mcp(
     )
     async def disable(
         mcp_id: Annotated[UUID7, WithJsonSchema({"type": "string", "format": "uuid"})],
-        user: User = Depends(require_user),  # noqa: B008
+        user: User = Depends(resolve_owner),  # noqa: B008
     ) -> McpServerSummary:
         try:
             instance = await manager.disable(user_id=user.id, mcp_id=mcp_id)
@@ -253,10 +246,10 @@ def tentacles_mcp(
     )
     async def uninstall(
         mcp_id: Annotated[UUID7, WithJsonSchema({"type": "string", "format": "uuid"})],
-        user: User = Depends(require_user),  # noqa: B008
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         try:
-            await manager.uninstall(user_id=user.id, mcp_id=mcp_id)
+            await manager.uninstall(user_id=scope.owner_id, mcp_id=mcp_id)
         except McpUnavailable as error:
             raise ToolError(str(error)) from error
         await notify_tools_changed()
@@ -268,10 +261,11 @@ def tentacles_mcp(
         annotations={"readOnlyHint": True},
     )
     async def list_tools(
-        namespace: str, scope: OctomateSession = session
+        namespace: str,
+        user: User = Depends(resolve_owner),  # noqa: B008
     ) -> McpToolCatalog:
         try:
-            return await manager.catalog(scope, namespace, refresh=True)
+            return await manager.catalog(user, namespace, refresh=True)
         except McpUnavailable as error:
             raise ToolError(str(error)) from error
         except (httpx2.HTTPError, MCPError, TimeoutError) as error:
@@ -291,7 +285,6 @@ def octomate_mcp(
     skills: SkillManager,
 ) -> FastMCP:
     """Compose the gateway, history, and user-scoped MCP tools over one session resolver."""
-    session = Depends(resolve_session)
     auth: AuthProvider | None = bearers
     if bearers is not None and bearers.auth is not None:
         issuer = bearers.auth.config.oauth_issuer_url
@@ -309,15 +302,17 @@ def octomate_mcp(
         auth=auth,
     )
     gateway = FastMCP(GATEWAY_NAMESPACE)
-    mount_gateway(gateway, session, thread_manager, nerves, conversations=conversations)
+    mount_gateway(
+        gateway, resolve_session, thread_manager, nerves, conversations=conversations
+    )
     mcp.mount(gateway, namespace=GATEWAY_NAMESPACE)
     history = FastMCP(HISTORY_NAMESPACE)
-    mount_history(history, session, thread_manager)
+    mount_history(history, resolve_session, thread_manager)
     mcp.mount(history, namespace=HISTORY_NAMESPACE)
     todos = FastMCP("todos")
-    mount_todos(todos, session)
+    mount_todos(todos, resolve_session)
     mcp.mount(todos)
     # Installed tools and management helpers already carry their served names.
     mcp.mount(tentacles_mcp(resolve_session, manager=manager))
-    mcp.mount(skills_mcp(resolve_session, manager=skills, users=manager.users))
+    mcp.mount(skills_mcp(resolve_session, manager=skills))
     return mcp

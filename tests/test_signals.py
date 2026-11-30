@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from octomate.signals import (
     AwakeSignal,
     BaseSignal,
     CommandSignal,
+    ContinueSignal,
     DeferredActionBatchResponse,
     DrivenGatewaySignal,
     NativeGatewaySignal,
@@ -41,11 +43,16 @@ ADDRESS = ChannelAddress("web", "dm", "user", "user")
         "native",
         "driven",
         "summon",
+        "continue",
     ]
 )
 def awake(request: pytest.FixtureRequest) -> Signal:
+    owner_id = uuid7()
     profile = UserProfile(
-        channel_tentacle_id="web", channel_user_id="user", name="Caller"
+        channel_tentacle_id="web",
+        channel_user_id="user",
+        name="Caller",
+        user_id=owner_id,
     )
     decision = SummonDecision(
         agent_id="agent",
@@ -100,6 +107,7 @@ def awake(request: pytest.FixtureRequest) -> Signal:
                 ),
                 agent_id="agent",
                 user_profile=profile,
+                owner_id=owner_id,
                 source=ADDRESS,
             )
         case "driven":
@@ -110,6 +118,7 @@ def awake(request: pytest.FixtureRequest) -> Signal:
                 ),
                 agent_id="agent",
                 user_profile=profile,
+                owner_id=owner_id,
                 source=ADDRESS,
             )
         case "summon":
@@ -118,9 +127,22 @@ def awake(request: pytest.FixtureRequest) -> Signal:
                 destination=ADDRESS,
                 agent_id="requester",
                 user_profile=profile,
+                owner_id=owner_id,
                 source_conversation_id=uuid7(),
                 project="project",
                 ref="main",
+            )
+        case "continue":
+            return ContinueSignal(
+                decision=decision,
+                destination=ADDRESS,
+                agent_id="requester",
+                user_profile=UserProfile(
+                    channel_tentacle_id="web", channel_user_id="user"
+                ),
+                thread_id=uuid7(),
+                origin=ADDRESS,
+                source_address=ADDRESS,
             )
         case _:
             raise ValueError(f"Unknown test variant: {request.param}")
@@ -139,6 +161,42 @@ def test_existing_awakes_round_trip_without_translation(awake: Signal) -> None:
     if isinstance(received, CommandSignal):
         assert received.context.cwd == Path("/habitat/workspace")
         assert received.intent.arguments == "keep this"
+    if isinstance(received, NativeGatewaySignal | DrivenGatewaySignal | SummonSignal):
+        assert received.owner_id == received.user_profile.user_id
+    if isinstance(received, ContinueSignal):
+        assert received.user_profile.user_id is None
+
+
+@pytest.mark.parametrize("awake", ["native", "driven", "summon"], indirect=True)
+def test_gateway_signals_reject_a_missing_owner_at_construction(awake: Signal) -> None:
+    assert isinstance(awake, NativeGatewaySignal | DrivenGatewaySignal | SummonSignal)
+    with pytest.raises(ValidationError, match="owner_id"):
+        replace(awake, owner_id=None)
+
+
+@pytest.mark.parametrize("awake", ["native", "driven", "summon"], indirect=True)
+@pytest.mark.parametrize("registered", [False, True])
+def test_gateway_signals_require_the_profiles_own_owner(
+    awake: Signal, registered: bool
+) -> None:
+    assert isinstance(awake, NativeGatewaySignal | DrivenGatewaySignal | SummonSignal)
+    profile = UserProfile(user_id=uuid7() if registered else None)
+    with pytest.raises(ValidationError, match="owner does not match"):
+        replace(awake, user_profile=profile)
+
+
+@pytest.mark.parametrize("awake", ["native", "driven", "summon"], indirect=True)
+@pytest.mark.parametrize("missing", [False, True])
+def test_gateway_signals_reject_ownerless_serialized_input(
+    awake: Signal, missing: bool
+) -> None:
+    payload = signal_adapter.dump_python(awake, mode="json")
+    if missing:
+        del payload["owner_id"]
+    else:
+        payload["owner_id"] = None
+    with pytest.raises(ValidationError, match="owner_id"):
+        signal_adapter.validate_python(payload)
 
 
 async def test_awakes_use_the_same_signal_nerve(awake: Signal) -> None:
