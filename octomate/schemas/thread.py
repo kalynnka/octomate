@@ -347,6 +347,10 @@ class Thread(BaseTransmuter):
         exclude=True,
         description="The project this thread's work is in, eagerly loaded.",
     )
+    additional_projects: RelationCollection[Project | GithubProject] = Relationships(
+        exclude=True,
+        description="Additional projects in this thread's workspace, loaded when requested.",
+    )
     parent: Relation[Thread | None] = Field(default_factory=Relation, frozen=True)
 
     messages: RelationCollection[ThreadMessage | ThreadCommand | ThreadArtifact] = (

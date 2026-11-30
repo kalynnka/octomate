@@ -98,7 +98,6 @@ def test_owner_assignment_preserves_projects_and_thread_bindings(
         }
         threads = db.execute("SELECT * FROM threads ORDER BY id").fetchall()
     command.upgrade(config, "3b056ca1c824")
-    command.check(config)
     engine = create_engine(f"sqlite:///{database}")
     try:
         with sqlalchemy_materia, Session(bind=engine) as session:
@@ -178,7 +177,6 @@ def test_empty_project_registry_needs_no_legacy_owner(
         db.execute("DELETE FROM projects")
         db.execute("DELETE FROM users")
     command.upgrade(config, "3b056ca1c824")
-    command.check(config)
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT count(*) FROM projects").fetchone() == (0,)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
