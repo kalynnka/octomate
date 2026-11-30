@@ -10,6 +10,7 @@ from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager
+from octomate.managers.habitat import HabitatManager
 from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import OAuthManager
 from octomate.managers.project import ProjectManager
@@ -64,6 +65,12 @@ def workspace_manager(
     app: Annotated[Octomate, Depends(application)],
 ) -> WorkspaceManager:
     return app.workspaces
+
+
+def habitat_managers(
+    app: Annotated[Octomate, Depends(application)],
+) -> dict[str, HabitatManager]:
+    return app.habitats
 
 
 def project_manager(app: Annotated[Octomate, Depends(application)]) -> ProjectManager:

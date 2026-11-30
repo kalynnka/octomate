@@ -102,14 +102,14 @@ test('folding an earlier channel leaves the current focus and skips it when rest
   assert.equal(useConsole.getState().channelFocusHistory.at(-1), undefined)
 })
 
-test('the collapsed sidebar retains channel shortcuts and Control without hidden thread actions', () => {
+test('the collapsed sidebar retains channel shortcuts and Settings without hidden thread actions', () => {
   queryClient.setQueryData(['channels'], channels)
   queryClient.setQueryData(['threads'], threads)
   useConsole.getInitialState().sbFold = true
   const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ThreadsSidebar)))
   assert.ok(html.includes('aria-label="Focus Discord"'))
   assert.ok(html.includes('aria-label="Focus Trunkline"'))
-  assert.ok(html.includes('aria-label="Control"'))
+  assert.ok(html.includes('aria-label="Settings"'))
   assert.ok(!html.includes('Discord conversation'))
   assert.ok(!html.includes('Web conversation'))
   assert.ok(!html.includes('New trunkline thread'))

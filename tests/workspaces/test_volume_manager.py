@@ -170,6 +170,45 @@ async def test_an_owner_keeps_one_volume_of_a_kind_apart_from_other_owners(
         assert await session.count(Volume) == 2
 
 
+@pytest.mark.parametrize(
+    "directory", [".claude/memory", ".codex/memories", ".codex/memories_v2"]
+)
+async def test_harness_memory_survives_chat_cleanup_and_manager_recreation(
+    in_memory_engine: AsyncEngine, tmp_path: Path, directory: str
+) -> None:
+    alice, bob = await a_user("alice"), await a_user("bob")
+    first = a_workspace_manager(root=tmp_path)
+    thread_id = await a_thread()
+
+    async with first.open(thread_id, None, alice.id) as workspace:
+        config = workspace.volumes.get("config")
+        assert config is not None
+        assert "memory" not in workspace.volumes
+        memory = config.path / directory
+        memory.mkdir(parents=True)
+        (memory / "MEMORY.md").write_text("Alice's notes")
+
+    assert not workspace.path.exists()
+    assert config.storage.uses == 0
+    second = a_workspace_manager(root=tmp_path)
+    async with second.open(await a_thread("later"), None, alice.id) as resumed:
+        kept = resumed.volumes.get("config")
+        assert kept is not None
+        assert kept.id == config.id
+        assert kept.path == config.path
+        assert (kept.path / directory / "MEMORY.md").read_text() == "Alice's notes"
+
+    async with second.open(thread_id, None, bob.id) as peer:
+        other = peer.volumes.get("config")
+        assert other is not None
+        assert other.id != config.id
+        assert other.path != config.path
+        assert list(other.path.iterdir()) == []
+
+    async with second.open(await a_thread("visitor"), None, None) as anonymous:
+        assert "memory" not in anonymous.volumes
+
+
 async def test_scopes_and_retention_queries_preserve_volume_identity(
     in_memory_engine: AsyncEngine, tmp_path: Path
 ) -> None:

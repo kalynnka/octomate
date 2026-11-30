@@ -2,6 +2,9 @@ import type { CSSProperties, ReactNode } from 'react'
 
 /** Lucide-style outline icons — the exact paths the design comp uses. */
 const PATHS: Record<string, ReactNode> = {
+  expand: <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />,
+  collapse: <path d="M3 8h5V3m8 0v5h5M8 21v-5H3m18 0h-5v5" />,
+  moreHorizontal: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
   wrench: <path d="M16.7 4.3a5.5 5.5 0 0 0-7 7l-5 5a2.1 2.1 0 0 0 3 3l5-5a5.5 5.5 0 0 0 7-7l-3.5 3.5-3-3z" />,
   panelLeft: (
     <>
@@ -143,6 +146,7 @@ const PATHS: Record<string, ReactNode> = {
     </>
   ),
   close: <path d="m18 6-12 12M6 6l12 12" />,
+  link: <path d="m10 14 4-4m-6 3-2 2a3.5 3.5 0 0 0 5 5l4-4a3.5 3.5 0 0 0 0-5m1 0 2-2a3.5 3.5 0 0 0-5-5l-4 4a3.5 3.5 0 0 0 0 5" />,
   copy: (
     <>
       <rect x="9" y="9" width="13" height="13" rx="1" />

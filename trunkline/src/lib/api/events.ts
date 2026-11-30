@@ -281,6 +281,7 @@ export interface TodoEvent {
 }
 
 export interface MessageSentEvent {
+  thread_message_id?: string | null
   event_kind: 'message_sent'
   segments: WireSegment[]
   destination?: Record<string, unknown> | null
@@ -403,6 +404,7 @@ export interface RunActivityChangedEvent {
 }
 
 export interface RunEndedEvent {
+  thread_message_id?: string | null
   event_kind: 'run_ended'
   outcome?: 'completed' | 'failed' | 'cancelled' | 'deferred' | null
 }
@@ -842,6 +844,7 @@ export interface ApiAgentPostures {
 export type ApiPermissionModes = Record<string, ApiAgentPostures>
 
 export interface DirectiveBody {
+  reply?: { id: string; content: string }
   text: string
   /** Native effort selection for the first run; omission leaves the runtime default. */
   effort?: string

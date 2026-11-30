@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Icon } from './Icon'
+import { Icon, type IconName } from './Icon'
 import { TextSwap } from './TextSwap'
 
-export function CopyButton({ text, label, className = '', children, showIcon = true }: { text: string; label: string; className?: string; children?: ReactNode; showIcon?: boolean }) {
+export function CopyButton({ text, label, className = '', children, showIcon = true, icon = 'copy' }: { text: string; label: string; className?: string; children?: ReactNode; showIcon?: boolean; icon?: IconName }) {
   const [pressed, setPressed] = useState(false)
   const [result, setResult] = useState<{ status: 'copied' | 'failed' } | null>(null)
   useEffect(() => {
@@ -31,7 +31,7 @@ export function CopyButton({ text, label, className = '', children, showIcon = t
     }}
   >
     {children}
-    {showIcon && <Icon name={status === 'copied' ? 'check' : 'copy'} size={12} />}
+    {showIcon && <Icon name={status === 'copied' ? 'check' : icon} size={12} />}
     <span role="status"><TextSwap>{status === 'copied' ? 'Copied' : status === 'failed' ? 'Copy failed' : ''}</TextSwap></span>
   </button>
 }

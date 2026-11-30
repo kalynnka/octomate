@@ -208,6 +208,7 @@ def test_impulse_adapter_accepts_lifecycle_and_run_events_and_rejects_extra_fiel
             HabitatProgressEvent(
                 user_id=uuid7(),
                 habitat="local",
+                name="local",
                 sequence=1,
                 phase="ready",
                 invocation_id=uuid7(),

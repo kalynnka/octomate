@@ -243,6 +243,12 @@ for (const width of [1280, 390]) {
       const viewport = log.getBoundingClientRect()
       return Math.abs((el.getBoundingClientRect().top - viewport.top) / (viewport.height / log.clientHeight) - 46)
     })).toBeLessThan(2)
+    await expect.poll(() => tool.evaluate(el => {
+      const row = el.getBoundingClientRect()
+      const log = document.getElementById('trk-chatlog')!.getBoundingClientRect()
+      const pane = el.closest('.trk-trace-viewport')!.getBoundingClientRect()
+      return Math.max(log.top - row.top, row.bottom - log.bottom, pane.top - row.top, row.bottom - pane.bottom)
+    })).toBeLessThanOrEqual(1)
     if (width === 390) await toggle.press('Enter')
     await timeline.locator('[data-uid="reply.5"]').press('Enter')
     await expect(tool).toBeFocused()

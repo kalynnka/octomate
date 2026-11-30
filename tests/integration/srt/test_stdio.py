@@ -8,17 +8,47 @@ import anyio
 import pytest
 from claude_agent_sdk import (
     ClaudeAgentOptions,
+    PermissionMode,
     PermissionResultAllow,
     ToolPermissionContext,
 )
 
 from octomate.habitat.srt import SrtHabitat
 from octomate.tentacles.claude.adapter import ClaudeRunAccumulator
-from octomate.tentacles.claude.transport import HabitatTransport
+from octomate.tentacles.claude.transport import HabitatTransport, workspace
 from octomate.types.json import JsonObject
 from tests.habitat.agents.test_claude import options as options
 
 pytestmark = pytest.mark.timeout(60)
+
+
+@pytest.mark.parametrize("mode", ["default", "plan"])
+async def test_claude_memory_reads_and_writes_inside_srt(
+    habitat: SrtHabitat, mode: PermissionMode
+) -> None:
+    work = habitat.root / "work"
+    config = habitat.root / "config" / ".claude"
+    memory = config / "memory"
+    work.mkdir()
+    memory.mkdir(parents=True)
+    note = memory / "MEMORY.md"
+    note.write_text("Persistent notes")
+    options = ClaudeAgentOptions(
+        cwd=str(work),
+        cli_path="/usr/bin/true",
+        env={"CLAUDE_CONFIG_DIR": str(config)},
+        permission_mode=mode,
+    )
+    async with workspace(habitat, options) as (scoped, _):
+        read = await scoped.run(["/bin/cat", str(note)], workdir=str(work))
+        assert read.exit_code == 0
+        assert read.stdout == "Persistent notes"
+        write = await scoped.run(
+            ["/usr/bin/touch", str(memory / "new-note.md")], workdir=str(work)
+        )
+        assert write.exit_code == 0
+    assert note.read_text() == "Persistent notes"
+    assert (memory / "new-note.md").exists()
 
 
 async def test_claude_controls_approval_and_turn_cleanup(

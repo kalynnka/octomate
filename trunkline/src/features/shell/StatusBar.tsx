@@ -54,7 +54,7 @@ function Dot({ tone }: { tone: NonNullable<StatusChip['dot']> }) {
 }
 
 export function StatusBar() {
-  const { toggleControl, setControlSection } = useConsole((s) => s.actions)
+  const { toggleSettings, setSettingsSection, openSettings } = useConsole((s) => s.actions)
   const onAccount = useConsole((s) => s.mgmtSec === 'profile')
   const selChannel = useConsole((s) => s.selChannel)
   const user = useAuth((s) => s.user)
@@ -108,8 +108,8 @@ export function StatusBar() {
       }}
     >
       <span
-        onClick={toggleControl}
-        title="Toggle control rail"
+        onClick={toggleSettings}
+        title="Toggle settings rail"
         className="hov-bright"
         style={{
           display: 'inline-flex',
@@ -162,6 +162,9 @@ export function StatusBar() {
           </Chip>
         ))}
       </span>
+      <button className="trk-habitat-chip hov-wash" onClick={() => openSettings('habitats')} title="View your habitat states">
+        habitats
+      </button>
       <span
         className="trk-sbar-meta"
         style={{
@@ -231,7 +234,7 @@ export function StatusBar() {
             <div
               onClick={() => {
                 setMenuOpen(false)
-                setControlSection('profile')
+                setSettingsSection('profile')
               }}
               className="hov-wash"
               style={{

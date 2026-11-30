@@ -90,6 +90,7 @@ from octomate.schemas.deferred import DeferredActionBatch
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.operations import ThreadOperations
 from octomate.schemas.project import Project
+from octomate.schemas.segments import ReplyData
 from octomate.schemas.thread import (
     Thread,
     ThreadArtifact,
@@ -133,6 +134,9 @@ class DirectiveBody(BaseModel):
 
     text: str
     message_id: str | None = None
+    reply: ReplyData | None = Field(
+        default=None, description="The earlier message quoted by this directive."
+    )
     model: str | None = Field(
         default=None,
         description="A route id from GET /routes ('agent:model'). Honored only "
@@ -619,6 +623,7 @@ def build_trunkline_router(
             user=user,
             text=body.text,
             message_id=body.message_id,
+            reply=body.reply,
             model=body.model,
             project=body.project,
             permission_mode=body.permission_mode,

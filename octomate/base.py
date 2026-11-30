@@ -414,6 +414,7 @@ class Octomate(FastAPI):
         from octomate.authorization import discovery_router
         from octomate.authorization import router as authorization_router
         from octomate.commands import command_router
+        from octomate.habitats import habitat_router
         from octomate.mcp.routes import mcp_router
         from octomate.oauth.design import design_router
         from octomate.oauth.routes import oauth_router
@@ -429,6 +430,7 @@ class Octomate(FastAPI):
             self.include_router(authorization_router)
             self.include_router(discovery_router)
         self.include_router(command_router)
+        self.include_router(habitat_router)
         self.include_router(mcp_router)
         self.include_router(skill_router)
         # FastAPI builds this on first serving, after tentacles have registered.

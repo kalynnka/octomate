@@ -12,3 +12,16 @@ export function chatRows(ledger: LedgerItem[], live: LedgerItem[], notices: Loca
   for (const [index, notice] of notices.entries()) rows.splice(notice.position + index, 0, notice)
   return rows
 }
+
+export type ChatMessage = Extract<LedgerItem, { kind: 'user' | 'agent' | 'stream' }>
+
+export function messageText(item: ChatMessage, raw = false): string {
+  if (item.kind !== 'agent') return raw ? item.annotations?.raw ?? item.text : item.text
+  return item.blocks.map(block => block.type === 'p' ? (raw ? block.annotations?.raw ?? block.text : block.text)
+    : block.type === 'ul' ? block.items.map(line => `- ${line}`).join('\n')
+    : `\`\`\`diff\n${block.diff.lines.map(line => line.text).join('\n')}\n\`\`\``).join('\n\n')
+}
+
+export function messageQuote(item: ChatMessage) {
+  return item.messageId ? { id: item.messageId, text: messageText(item), who: item.kind === 'user' ? item.who : item.label } : null
+}

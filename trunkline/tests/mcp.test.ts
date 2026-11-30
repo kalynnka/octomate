@@ -15,8 +15,8 @@ let cancelMcpAuthorization: typeof import('../src/lib/api/client.ts').cancelMcpA
 let uninstallMcp: typeof import('../src/lib/api/client.ts').uninstallMcp
 let queryClient: typeof import('../src/lib/queryClient.ts').queryClient
 let useConsole: typeof import('../src/state/console.ts').useConsole
-let ControlPage: typeof import('../src/features/control/ControlPage.tsx').ControlPage
-let McpAuthorizationDialog: typeof import('../src/features/control/McpAuthorizationDialog.tsx').McpAuthorizationDialog
+let SettingsPage: typeof import('../src/features/settings/SettingsPage.tsx').SettingsPage
+let McpAuthorizationDialog: typeof import('../src/features/settings/McpAuthorizationDialog.tsx').McpAuthorizationDialog
 
 const mcp: ApiMcp = {
   id: 'work-id', name: 'Work', namespace: 'personal/work', url: 'https://mcp.example/mcp',
@@ -35,8 +35,8 @@ before(async () => {
   ;({ connectMcp, confirmMcp, fetchMcpAuthorization, cancelMcpAuthorization, uninstallMcp } = await server.ssrLoadModule('/src/lib/api/client.ts'))
   ;({ queryClient } = await server.ssrLoadModule('/src/lib/queryClient.ts'))
   ;({ useConsole } = await server.ssrLoadModule('/src/state/console.ts'))
-  ;({ ControlPage } = await server.ssrLoadModule('/src/features/control/ControlPage.tsx'))
-  ;({ McpAuthorizationDialog } = await server.ssrLoadModule('/src/features/control/McpAuthorizationDialog.tsx'))
+  ;({ SettingsPage } = await server.ssrLoadModule('/src/features/settings/SettingsPage.tsx'))
+  ;({ McpAuthorizationDialog } = await server.ssrLoadModule('/src/features/settings/McpAuthorizationDialog.tsx'))
 })
 after(async () => { await server?.close() })
 afterEach(() => { mock.restoreAll(); queryClient.clear(); useConsole.getInitialState().mgmtSec = '' })
@@ -141,7 +141,7 @@ for (const item of cases) {
     queryClient.setQueryData(['profile'], { ...profile, mcps: [{ ...mcp,
       oauth: item.auth !== 'oauth' || item.status === 'unavailable' ? null : { status: item.status, flows: ['device', 'authorization_code'] },
     }] })
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
     assert.match(html, new RegExp(`>${item.text}<`))
     assert.doesNotMatch(html, />(Not connected|Pending)</)
     if (item.action) assert.match(html, new RegExp(`>${item.action}(?:</span>)*</button>`))

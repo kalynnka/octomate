@@ -12,6 +12,7 @@ import type {
   DocLine,
   EffortStep,
   LedgerItem,
+  MessageReply,
   QueueChip,
   ReviewComment,
   ReviewDoc,
@@ -37,10 +38,10 @@ import { batchFeelers, TurnFold } from '@/lib/api/fold'
 import { holdingBack, liveThreadDetail, withOlderPage } from '@/lib/api/live'
 import { useAuth } from '@/state/auth'
 import { COMMAND_CONTROLS } from '@/features/chat/commands'
-import { chatRows, type LocalNotice } from '@/features/chat/ledger'
+import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/ledger'
 import { withArtifact } from '@/features/artifacts/ledger'
 
-export type ControlSection = '' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dash' | 'settings'
+export type SettingsSection = '' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance'
 export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'
@@ -148,7 +149,8 @@ export const syncRails = (source: 'chat' | 'timeline') => {
       const target = document.getElementById(`pm-${row.dataset.uid}`)
       if (target === null) continue
       const group = target.closest<HTMLDetailsElement>('details.trk-trace-group')
-      const card = group && !group.open ? group : target
+      const pane = group?.querySelector('.trk-trace-viewport')
+      const card = group && (!group.open || (pane && pane.scrollHeight > pane.clientHeight)) ? group : target
       if (source === 'chat' && card === previousCard) continue
       previousCard = card
       const [fromRow, toRow] = source === 'chat' ? [card, row] : [row, card]
@@ -215,6 +217,7 @@ export const goLedgerTarget = async (tgt?: string) => {
     scrollChatBottom(true)
     return
   }
+  log.dispatchEvent(new Event('ledger-jump'))
   const motion = new AbortController()
   jumpMotion = motion
   if (window.matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) {
@@ -229,13 +232,15 @@ export const goLedgerTarget = async (tgt?: string) => {
   const group = el.closest<HTMLDetailsElement>('details.trk-trace-group')
   const openingGroup = group !== null && !group.open
   const openingCard = el.querySelector(':scope > :is(.trk-tool-toggle, .trk-thinking-toggle)[aria-expanded="false"]') !== null
-  if (openingGroup) group.open = true
+  if (openingGroup) flushSync(() => useConsole.getState().actions.toggleCardOpen(group.dataset.traceKey!, false))
   if (openingCard) useConsole.getState().actions.toggleCardOpen(el.id.slice(3))
   const started = await new Promise<number>(resolve => requestAnimationFrame(resolve))
   if (!el.isConnected || motion.signal.aborted) {
     motion.abort()
     return
   }
+  const pane = el.closest<HTMLElement>('.trk-trace-viewport')
+  pane?.dispatchEvent(new CustomEvent('trace-reveal', { detail: el }))
   const folds = [previous?.querySelector(':scope > .lt-fold'), group?.querySelector(':scope > summary > .lt-disclose'), el.querySelector(':scope > .lt-fold')]
   const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : Math.max(
     parseFloat(getComputedStyle(log).getPropertyValue('--motion-entry')),
@@ -257,6 +262,13 @@ export const goLedgerTarget = async (tgt?: string) => {
   await new Promise<void>(resolve => {
     const locate = (now: number) => {
       if (motion.signal.aborted || !el.isConnected || !log.isConnected) return resolve()
+      if (pane) {
+        const bounds = pane.getBoundingClientRect()
+        const row = el.getBoundingClientRect()
+        const zoom = bounds.height / pane.clientHeight
+        if (row.top < bounds.top) pane.scrollTop += (row.top - bounds.top) / zoom
+        else if (row.bottom > bounds.bottom) pane.scrollTop += (row.bottom - bounds.bottom) / zoom
+      }
       const viewport = log.getBoundingClientRect()
       const target = log.scrollTop + (el.getBoundingClientRect().top - viewport.top) / (viewport.height / log.clientHeight) - RAIL_LEAD
       const progress = duration ? Math.min((now - started) / duration, 1) : 1
@@ -293,6 +305,7 @@ export interface ConsoleActions {
   selectThread(chId: string, thId: string, direction?: 'up' | 'down', conversationId?: string): Promise<void>
   resumeLiveUpdates(): Promise<void>
   refreshThreadProject(thId: string): Promise<void>
+  findMessage(id: string, reveal?: boolean): Promise<ChatMessage | undefined>
   loadOlder(): void
   onChatScroll(scrollTop: number): void
   setSysDark(dark: boolean): void
@@ -304,15 +317,15 @@ export interface ConsoleActions {
   toggleChannelPin(id: string): void
   focusChannel(id: string): void
   toggleChannel(id: string): void
-  toggleControl(): void
-  setControlSection(sec: ControlSection): void
-  /** show a control page, whatever was open: the address names it */
-  openControl(sec: Exclude<ControlSection, ''>): void
+  toggleSettings(): void
+  setSettingsSection(sec: SettingsSection): void
+  /** show a settings page, whatever was open: the address names it */
+  openSettings(sec: Exclude<SettingsSection, ''>): void
   goChat(): void
   toggleTrace(): void
   /** fold/unfold panels when the window crosses width breakpoints */
   applyViewport(width: number): void
-  /** dismiss the touch layout's overlays; an open control page keeps its rail */
+  /** dismiss the touch layout's overlays; an open settings page keeps its rail */
   closeOverlays(): void
   setRailWidth(key: RailKey, w: number): void
   setRailDrag(key: RailKey | null): void
@@ -393,7 +406,7 @@ interface ConsoleState {
   channelFocusHistory: string[]
   chPins: string[]
   mgmtOpen: boolean
-  mgmtSec: ControlSection
+  mgmtSec: SettingsSection
   traceOn: boolean | null
   widths: Partial<Record<RailKey, number>>
   railDrag: RailKey | null
@@ -416,6 +429,7 @@ interface ConsoleState {
   selMoved: boolean
   draft: { text: string } | null
   queue: QueueChip[]
+  quote: (MessageReply & { id: string }) | null
   composer: string
 
   // fold state for chat cards, keyed by uid
@@ -460,13 +474,14 @@ let timers: ReturnType<typeof setTimeout>[] = []
 let streamInterval: ReturnType<typeof setInterval> | undefined
 let uidN = 0
 const nextUid = () => `v${++uidN}`
+const deliveryId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
 
 /** Ledger items rendered per page — the latest page first, earlier pages on scroll-top. */
 const LEDGER_PAGE = 40
 
 /* Width lines the shell folds at: below TRACE_BREAK the timeline gives its
    column to the chat, below SIDEBAR_BREAK the thread tree collapses to the
-   letter-rail, below PANEL_BREAK the dossier and control close outright. */
+   letter-rail, below PANEL_BREAK the dossier and settings rail fold. */
 const TRACE_BREAK = 1360
 const SIDEBAR_BREAK = 1120
 const PANEL_BREAK = 880
@@ -548,19 +563,19 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // Threads with a ledger page in flight; one page at a time for each.
   const detailKey = (threadId: string, conversationId?: string) => conversationId
     ? ['thread-detail', threadId, conversationId] : ['thread-detail', threadId]
-  const paging = new Set<string>()
+  const paging = new Map<string, Promise<void>>()
   let olderFrame: number | undefined
 
   /** Fold one more page onto the open thread — of the read holding the other back. */
-  const pageBack = async (thId: string) => {
+  const pageBack = (thId: string) => {
     const conversationId = get().selConversationId
     const reads = get().detail?.reads
     const read = reads === undefined ? null : holdingBack(reads)
     const cursor = read === null ? null : reads?.cursors[read]
-    if (paging.has(thId) || get().selThreadId !== thId || read === null || !cursor) return
-    paging.add(thId)
-    try {
-      const older = await api.olderPage(thId, read, cursor, conversationId)
+    const key = conversationId ?? thId
+    if (paging.has(key)) return paging.get(key)
+    if (get().selThreadId !== thId || read === null || !cursor) return
+    const pending = api.olderPage(thId, read, cursor, conversationId).then(older => {
       const current = get().detail
       // A reader who moved on, or a refresh that replaced the pages, has no use for it.
       if (get().selThreadId !== thId || get().selConversationId !== conversationId || !current?.reads || current.reads.cursors[read] !== cursor) return
@@ -574,12 +589,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       // Reveal the page before the reader reaches the scroll boundary.
       const log = document.getElementById('trk-chatlog')
       if (log !== null && log.scrollTop < log.clientHeight * 2) actions.loadOlder()
-    } catch (error) {
+    }).catch((error: unknown) => {
       const reason = error instanceof Error ? error.message : String(error)
       actions.reportThreadError(thId, `earlier messages did not load — ${reason}`)
-    } finally {
-      paging.delete(thId)
-    }
+    }).finally(() => paging.delete(key))
+    paging.set(key, pending)
+    return pending
   }
 
   /**
@@ -1053,10 +1068,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     // No route on the wire: an owned thread's route is fixed (a mid-thread
     // model switch busts the KV cache); the pick only rides a thread's first
     // directive, in sendNewThread.
-    set({ running: true, composer: '' })
-    push({ kind: 'user', t: nowClock(), who: operator(), text } as LedgerItem)
+    const { quote } = get()
+    const messageId = deliveryId()
+    set({ running: true, composer: '', quote: null })
+    push({ kind: 'user', t: nowClock(), who: operator(), text, messageId, reply: quote ?? undefined } as LedgerItem)
     scrollChatBottom()
-    void runLive(selId, { key: sendKey }, () => sendDirective(sendKey, { text }))
+    void runLive(selId, { key: sendKey }, () => sendDirective(sendKey, { text, message_id: messageId, ...(quote && { reply: { id: quote.id, content: quote.text } }) }))
   }
 
   /** Resolve a deferred batch and fold the resumed run into the ledger. An
@@ -1150,6 +1167,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
           open: { ...defaultOpen },
           tlFold: {},
           composer: '',
+          quote: null,
         }))
         scrollChatBottom()
         if (!animate) replayView()
@@ -1187,6 +1205,29 @@ export const useConsole = create<ConsoleState>()((set, get) => {
           threadTransition = undefined
           panel.style.removeProperty('view-transition-name')
         }
+      }
+    },
+
+    async findMessage(id, reveal = false) {
+      const selection = threadSelection
+      const thread = get().selThreadId
+      while (selection === threadSelection && get().selThreadId === thread) {
+        const { detail, live, ledgerN } = get()
+        if (!detail) return
+        const matches = (item: LedgerItem): item is ChatMessage =>
+          (item.kind === 'user' || item.kind === 'agent' || item.kind === 'stream') && item.messageId === id
+        const index = detail.ledger.findIndex(matches)
+        const item = index < 0 ? live.find(matches) : detail.ledger[index]
+        if (item && matches(item)) {
+          if (reveal) {
+            if (index >= 0 && ledgerN < detail.ledger.length - index) flushSync(() => set({ ledgerN: detail.ledger.length - index }))
+            await goLedgerTarget(item.uid)
+          }
+          return item
+        }
+        if (!detail.earlier) return
+        await pageBack(thread)
+        if (detail.reads === get().detail?.reads) return
       }
     },
 
@@ -1291,23 +1332,23 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }))
       saveChannelPrefs()
     },
-    toggleControl() {
+    toggleSettings() {
       set((s) => {
         const opening = !s.mgmtOpen
         const narrow = window.innerWidth < 1200
         return {
           mgmtOpen: opening,
-          mgmtSec: opening ? s.mgmtSec || 'dash' : '',
+          mgmtSec: opening ? s.mgmtSec || 'dashboard' : '',
           traceOn: opening && narrow ? false : s.traceOn,
         }
       })
     },
-    setControlSection(sec: ControlSection) {
+    setSettingsSection(sec: SettingsSection) {
       set((s) => ({ mgmtSec: s.mgmtSec === sec ? '' : sec }))
       replayView()
     },
-    openControl(sec: Exclude<ControlSection, ''>) {
-      set({ mgmtOpen: true, mgmtSec: sec })
+    openSettings(sec: Exclude<SettingsSection, ''>) {
+      set({ mgmtOpen: window.innerWidth >= PANEL_BREAK, mgmtSec: sec })
       replayView()
     },
     goChat() {
@@ -1327,7 +1368,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         // First measurement: fold whatever the initial window cannot fit.
         if (width < TRACE_BREAK) set({ traceOn: false })
         if (width < SIDEBAR_BREAK) set({ sbFold: true })
-        if (width < PANEL_BREAK) set({ pvOpen: false, mgmtOpen: false, mgmtSec: '' })
+        if (width < PANEL_BREAK) set({ pvOpen: false, mgmtOpen: false })
         return
       }
       const crossedDown = (line: number) => before >= line && width < line
@@ -1336,9 +1377,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       if (crossedUp(TRACE_BREAK)) set({ traceOn: null })
       if (crossedDown(SIDEBAR_BREAK)) set({ sbFold: true })
       if (crossedUp(SIDEBAR_BREAK)) set({ sbFold: false })
-      // Dossier and control are explicit opens; a wider window does not
+      // Dossier and settings rails are explicit opens; a wider window does not
       // reopen them on the user's behalf.
-      if (crossedDown(PANEL_BREAK)) set({ pvOpen: false, mgmtOpen: false, mgmtSec: '' })
+      if (crossedDown(PANEL_BREAK)) set({ pvOpen: false, mgmtOpen: false })
     },
     closeOverlays() {
       set((s) => ({
@@ -1855,6 +1896,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         draft: null,
         queue: [],
         detail: null,
+        quote: null,
         composer: '',
       })
       seedRoutePicker()
@@ -2003,7 +2045,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         command_id: command.id,
         // Opaque to the relay, which only dedupes on it; getRandomValues, unlike
         // randomUUID, is there on a plain-http origin too.
-        delivery_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join(''),
+        delivery_id: deliveryId(),
         arguments: args,
       }
       // A command on the composer, before its thread has a row, answers on the
@@ -2036,7 +2078,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         selThreadId: threadId,
         selConversationId: undefined,
       })
-      push({ kind: 'user', t: nowClock(), who: operator(), text: body } as LedgerItem)
+      const messageId = deliveryId()
+      push({ kind: 'user', t: nowClock(), who: operator(), text: body, messageId } as LedgerItem)
       scrollChatBottom()
       // The pick is honored only on the first directive; after that the
       // thread's route is fixed.
@@ -2050,7 +2093,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const posture = s.ntPermissionMode ?? undefined
       const effort = !started && s.ntEffort !== 'auto' ? s.ntEffort : undefined
       void runLive(threadId, { key: threadId }, () =>
-        sendDirective(threadId, { text: body, model: routeId, project, permission_mode: posture, effort }),
+        sendDirective(threadId, { text: body, message_id: messageId, model: routeId, project, permission_mode: posture, effort }),
       )
 
     },
@@ -2071,6 +2114,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         mgmtSec: '',
         pvOpen: false,
         queue: [],
+        quote: null,
         composer: '',
       })
     },
@@ -2112,6 +2156,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     selMoved: false,
     draft: null,
     queue: [],
+    quote: null,
     composer: '',
     open: { ...defaultOpen },
     tlFold: {},

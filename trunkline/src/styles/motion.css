@@ -180,6 +180,7 @@
     transition: grid-template-rows calc(var(--motion-base) * 2) var(--ease-in-out), content-visibility calc(var(--motion-base) * 2) allow-discrete;
   }
   .trk-trace-group[open]::details-content { grid-template-rows: 1fr; }
+  .trk-trace-body,
   .trk-trace-items { min-height: 0; overflow: hidden; }
 }
 

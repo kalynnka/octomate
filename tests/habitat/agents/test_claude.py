@@ -769,23 +769,46 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
             assert host.habitats["native"].residences[owner.id].invocations == {
                 invocation.id
             }
+        info = ProcessInfo.model_validate_json(
+            (await anyio.Path(log).read_text()).splitlines()[0]
+        )
+        assert info.config is not None
+        memory_dir = str(PurePosixPath(info.config) / "memory")
+        for caller in (owner, await a_user("bob")):
+            async with invocation_for(
+                tentacle,
+                conversation_address=address,
+                thread_id=await a_thread(f"later-{caller.id}"),
+                owner_id=caller.id,
+            ) as later:
+                await tentacle.run(
+                    "Run the tool",
+                    conversation_address=address,
+                    invocation=later,
+                    interactive=False,
+                )
+                assert later.cwd != invocation.cwd
+            command = executions[-1]
+            later_settings = json.loads(command[command.index("--settings") + 1])
+            assert (later_settings["autoMemoryDirectory"] == memory_dir) == (
+                caller.id == owner.id
+            )
     finally:
         await tentacle.revoke_runtime_keys()
         await host.habitats["native"].close()
     assert [event.result.output for event in results] == ["Approved"]
     stored = await tentacle.conversations.get(invocation.conversation.id)
     assert stored.external_id == "scripted-session"
-    assert len(executions) == 1
+    assert len(executions) == 3
     assert executions[0][0] == "claude"
     assert not host.habitats["native"].residences[owner.id].invocations
-    info = ProcessInfo.model_validate_json(
-        (await anyio.Path(log).read_text()).splitlines()[0]
-    )
     assert info.cwd == str(invocation.cwd)
     assert info.config == invocation.environment["CLAUDE_CONFIG_DIR"]
     assert "--safe-mode" not in info.argv
     settings = json.loads(info.argv[info.argv.index("--settings") + 1])
     assert settings == {
+        "autoMemoryDirectory": memory_dir,
+        "autoMemoryEnabled": True,
         "sandbox": {"enabled": False},
         "hooks": {
             event: [
@@ -803,6 +826,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
             for event in ("SubagentStop", "Stop", "SessionEnd")
         },
     }
+    assert "--add-dir" not in info.argv
     assert "--setting-sources=" in info.argv
     with pytest.raises(ProcessLookupError):
         os.kill(info.pid, 0)

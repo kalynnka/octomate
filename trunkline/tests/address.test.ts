@@ -79,6 +79,57 @@ afterEach(() => {
 })
 after(async () => { await server?.close() })
 
+test('a settings reload opens immediately even when thread history cannot finish loading', async () => {
+  const history = mock.method(api, 'getThreadDetail', () => new Promise<ThreadDetail>(() => {}))
+  window.location.pathname = '/settings/dashboard'
+  const stop = followAddress()
+  await settle()
+  assert.equal(useConsole.getState().mgmtSec, 'dashboard')
+  assert.equal(window.location.pathname, '/settings/dashboard')
+  assert.equal(history.mock.callCount(), 0)
+  useConsole.getState().actions.applyViewport(390)
+  assert.equal(useConsole.getState().mgmtSec, 'dashboard')
+  assert.equal(useConsole.getState().mgmtOpen, false)
+  assert.deepEqual(moves, [])
+  useConsole.getState().actions.goChat()
+  await new Promise((done) => setTimeout(done, 50))
+  assert.equal(window.location.pathname, '/threads/new')
+  stop()
+})
+
+test('settings deep links survive remounts and viewport changes', async () => {
+  for (const section of ['dashboard', 'habitats', 'appearance']) {
+    window.location.pathname = `/settings/${section}`
+    const first = followAddress()
+    first()
+    const stop = followAddress()
+    await settle()
+    const actions = useConsole.getState().actions
+    actions.applyViewport(1280)
+    actions.applyViewport(390)
+    assert.equal(useConsole.getState().mgmtSec, section)
+    assert.equal(window.location.pathname, `/settings/${section}`)
+    stop()
+  }
+})
+
+test('old control links resolve to full settings paths', async () => {
+  for (const [path, section] of [
+    ['/control/dash', 'dashboard'],
+    ['/control/agents', 'agents'],
+    ['/control/settings', 'appearance'],
+    ['/settings', 'dashboard'],
+  ]) {
+    moves = []
+    window.location.pathname = path
+    const stop = followAddress()
+    await settle()
+    assert.equal(useConsole.getState().mgmtSec, section)
+    assert.deepEqual(moves, [`replace /settings/${section}`])
+    stop()
+  }
+})
+
 test('a reload opens what the address names, on its own channel', async () => {
   window.location.pathname = '/threads/on-slack'
   const stop = followAddress()
@@ -106,18 +157,18 @@ test('each place opened is a step in history, and Back reopens the last one', as
   await settle()
   const actions = useConsole.getState().actions
   await actions.selectThread('slack', 'on-slack')
-  actions.openControl('agents')
+  actions.openSettings('agents')
   actions.startNewThread()
   // Saving the new thread puts it where the composer was, rather than after it.
   useConsole.setState({ ntOn: false, selThreadId: 'saved' })
   assert.deepEqual(moves, [
     'push /threads/on-slack',
-    'push /control/agents',
+    'push /settings/agents',
     'push /threads/new',
     'replace /threads/saved',
   ])
 
-  window.location.pathname = '/control/agents'
+  window.location.pathname = '/settings/agents'
   popstate?.()
   await settle()
   assert.equal(useConsole.getState().mgmtSec, 'agents')
@@ -125,7 +176,7 @@ test('each place opened is a step in history, and Back reopens the last one', as
 
   // A lapsed session leaves the address for the sign-in that follows.
   actions.signedOut()
-  assert.equal(window.location.pathname, '/control/agents')
+  assert.equal(window.location.pathname, '/settings/agents')
   stop()
 })
 
