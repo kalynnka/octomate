@@ -1262,6 +1262,12 @@ class ClaudeTentacle(AgentTentacle[str, None]):
 
         project = invocation.project
         managed = isinstance(invocation.habitat, ManagedHabitat)
+        config_volume = invocation.workspace.volumes.get("config")
+        memory_dir = (
+            invocation.habitat.path(config_volume) / ".claude/memory"
+            if config_volume is not None
+            else None
+        )
         run_cwd = str(invocation.cwd)
         octomate_session = self.octomate.gateway.get(conversation.id)
         # The turn's server, mounted in process with the session closed over —
@@ -1367,7 +1373,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             },
             mcp_servers=mcp_servers,
             extra_args={
-                **({} if managed else {"safe-mode": None}),
+                **({} if managed or memory_dir is not None else {"safe-mode": None}),
                 "thinking-display": "summarized",
             },
             strict_mcp_config=True,
@@ -1381,7 +1387,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             # routing contract riding along when the turn mounts it.
             system_prompt=(
                 SystemPromptPreset(type="preset", preset="claude_code", append=appended)
-                if appended
+                if appended or memory_dir is not None
                 else None
             ),
             # Native Claude clients hide sdk-py transcripts from history. Tag these
@@ -1424,6 +1430,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         prompt_text,
                         options=options,
                         habitat=invocation.habitat,
+                        memory_dir=memory_dir,
                         conversation_id=conversation.id,
                         should_interrupt=lambda: (
                             octomate_session is not None

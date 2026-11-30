@@ -16,6 +16,7 @@ from tests.integration.native_sandbox.matrix import ToolOutcome
 
 class ProviderItem(BaseModel):
     type: str
+    text: str | None = None
     content: JsonValue = None
     output: JsonValue = None
     is_error: bool = False
@@ -30,6 +31,7 @@ class ProviderMessage(BaseModel):
 class ProviderRequest(BaseModel):
     input: list[ProviderItem] = Field(default_factory=list)
     messages: list[ProviderMessage] = Field(default_factory=list)
+    system: str | list[JsonObject] | None = None
 
 
 @dataclass
