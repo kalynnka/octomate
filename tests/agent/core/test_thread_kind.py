@@ -21,7 +21,7 @@ from octomate.schemas.thread import (
     Thread,
     ThreadKey,
 )
-from tests.support.managers import a_project, a_registry
+from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
 
 SLACK_DM = ThreadKey(channel_tentacle_id="slack", chat_type="dm", chat_id="D1")
 SLACK_CHANNEL = ThreadKey(channel_tentacle_id="slack", chat_type="group", chat_id="C1")
@@ -56,7 +56,7 @@ async def inky(tmp_path: Path) -> Project:
     root = tmp_path / "inky"
     root.mkdir(parents=True, exist_ok=True)
     manager = await a_registry(a_project(root))
-    project = manager.get("inky")
+    project = await manager.get(PROJECT_OWNER_ID, name="inky")
     assert project is not None
     return project
 

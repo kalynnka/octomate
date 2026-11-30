@@ -282,6 +282,7 @@ async def test_driven_teleport_forks_the_guest_session(
     state = ReflexState(
         thread=thread, source_target=origin, target=origin, user_profile=sender
     )
+    state.owner_id = sender.user_id
     node = Teleport(
         TeleportRequest(
             hint="move",

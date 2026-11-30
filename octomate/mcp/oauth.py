@@ -6,9 +6,11 @@ The model receives status only; device flows finish through `confirm`.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 from fastmcp import FastMCP
+from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
@@ -33,7 +35,7 @@ from octomate.schemas.mcp import (
 from octomate.schemas.oauth import (
     AuthorizationLink,
 )
-from octomate.schemas.user import User, UserProfile
+from octomate.schemas.user import User
 from octomate.types.oauth import OAuthFlowKind
 
 # The family's namespace on the server, and its tools' served names under it.
@@ -47,21 +49,12 @@ ProviderId = Annotated[str, Field(description="The user's installed MCP namespac
 
 def mount_oauth(
     mcp: FastMCP,
-    octomate_session: OctomateSession,
+    resolve_session: Callable[[], Awaitable[OctomateSession]],
     manager: McpManager,
+    *,
+    resolve_owner: Callable[[], Awaitable[User]],
 ) -> None:
     """Link profiles and authorize MCPs for the person driving the current turn."""
-
-    async def identity(session: OctomateSession) -> tuple[User, UserProfile]:
-        if session.user_profile is None:
-            raise ToolError(
-                "A link authorizes the person who drove this turn, and nobody "
-                "registered did."
-            )
-        user = await manager.users.owner(session.user_profile)
-        if user is None:
-            raise ToolError("OAuth connections require a registered user")
-        return user, session.user_profile
 
     async def personal(provider: str, user: User) -> OAuthMcp:
         try:
@@ -80,11 +73,13 @@ def mount_oauth(
     )
     async def connect(
         provider: ProviderId,
-        session: OctomateSession = octomate_session,
+        # Depends declares injection; FastMCP resolves it separately for each call.
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
+        user: User = Depends(resolve_owner),  # noqa: B008
         *,
         flow: OAuthFlowKind | None = None,
     ) -> str:
-        user, profile = await identity(session)
+        profile = session.user_profile
         address = session.conversation_address
         channel = (
             session.channels.get(address.channel_tentacle_id)
@@ -135,9 +130,11 @@ def mount_oauth(
         description="Check authorization for a user's installed MCP namespace, polling when required.",
     )
     async def confirm(
-        provider: ProviderId, session: OctomateSession = octomate_session
+        provider: ProviderId,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
+        user: User = Depends(resolve_owner),  # noqa: B008
     ) -> str:
-        user, profile = await identity(session)
+        profile = session.user_profile
         instance = await personal(provider, user)
         status = await manager.confirm(user, instance.id, profile=profile)
         match status:
@@ -162,7 +159,9 @@ def mount_oauth(
             "Trunkline already uses the signed-in Octomate identity and cannot link profiles."
         ),
     )
-    async def link_profile(session: OctomateSession = octomate_session) -> str:
+    async def link_profile(
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
+    ) -> str:
         # Trunkline's routers import Octomate, which mounts this MCP module.
         from octomate.tentacles.trunkline.base import TrunklineTentacle
 
@@ -178,7 +177,7 @@ def mount_oauth(
                 "Trunkline already uses your signed-in Octomate identity; "
                 "profile linking is not needed."
             )
-        if profile is None or address is None or channel is None:
+        if address is None or channel is None:
             raise ToolError(
                 "Linking a profile requires a turn from a user on a channel."
             )

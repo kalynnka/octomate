@@ -486,14 +486,7 @@ class McpManager(Manager, Locks[UUID7]):
         if isinstance(scope, User):
             user = scope
         else:
-            user = (
-                scope.user_profile.user.value
-                if scope.user_profile is not None
-                and scope.user_profile.user_id is not None
-                else None
-            )
-        if user is None:
-            raise McpUnavailable
+            user = await scope.owner()
         async with async_session() as session:
             instance = await session.one_or_none(
                 Mcp,

@@ -45,7 +45,7 @@ from tests.support.managers import (
     fixed_session,
 )
 from tests.support.mcp import install_tentacle
-from tests.support.users import a_user
+from tests.support.users import a_user, an_owned_profile
 from tests.tools.test_mcp import ENCRYPTION_KEY, an_upstream, upstream_of
 
 CLAUDE_ROUTE = AgentRoute(
@@ -68,6 +68,7 @@ def a_turn(*, in_thread: bool = False) -> OctomateSession:
     take over."""
     threads = FakeThreadManager()
     return OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={"im": [CLAUDE_ROUTE]},
         current_agent_id="inkling",

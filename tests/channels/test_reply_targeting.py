@@ -35,6 +35,7 @@ from tests.support.channels import FakeChannelTentacle, FakeChromo, RecordingInk
 from tests.support.managers import FakeThreadManager, a_workspace_manager
 from tests.support.mcp import core_tool_server
 from tests.support.nerve import held
+from tests.support.users import an_owned_profile
 
 
 def _key() -> ChannelAddress:
@@ -64,6 +65,7 @@ def test_split_reply_takes_first_reply_anywhere_and_strips_all() -> None:
 async def test_send_tool_accepts_reply_and_mention() -> None:
     threads = FakeThreadManager()
     session = OctomateSession(
+        user_profile=an_owned_profile(),
         channel_routes={},
         current_agent_id="inkling",
         channels={"im": FakeChannelTentacle()},

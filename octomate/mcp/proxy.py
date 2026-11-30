@@ -97,12 +97,7 @@ class InstalledMcpProvider(Provider):
         self.resolve_session: Callable[[], Awaitable[OctomateSession]] = resolve_session
 
     async def installations(self, scope: OctomateSession) -> list[Mcp]:
-        if scope.user_profile is None:
-            return []
-        owner = await self.manager.users.owner(scope.user_profile)
-        if owner is None:
-            return []
-        return await self.manager.list(owner.id, enabled=True)
+        return await self.manager.list(scope.owner_id, enabled=True)
 
     def proxy_tool(self, instance: Mcp, proxy: Tool) -> Tool:
         tool = proxy.to_mcp_tool()

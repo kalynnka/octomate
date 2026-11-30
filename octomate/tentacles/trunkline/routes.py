@@ -381,10 +381,11 @@ def build_trunkline_router(
     @router.get("/projects")
     async def list_projects(
         projects: Annotated[ProjectManager, Depends(project_manager)],
+        user: Annotated[User, Depends(current_user)],
     ) -> list[Project]:
         """The projects a new thread can be filed under — the enabled ones, since
         a project whose root disk has lost is nowhere to work."""
-        return [project for project in await projects.list() if project.enabled]
+        return [project for project in await projects.list(user.id) if project.enabled]
 
     @router.get("/permissions")
     async def permission_modes() -> dict[str, AgentPostures]:

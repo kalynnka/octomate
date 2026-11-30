@@ -396,6 +396,7 @@ async def test_native_teleport_imports_completed_history_before_resuming(
                 ),
                 agent_id=case.tentacle.id,
                 user_profile=owner,
+                owner_id=case.owner_id,
                 source=source.key.address(owner.channel_user_id),
             ),
         )
@@ -458,6 +459,7 @@ async def test_a_native_session_that_asks_to_carry_on_runs_where_it_lands(
             ),
             agent_id=case.tentacle.id,
             user_profile=owner,
+            owner_id=case.owner_id,
             source=source.key.address(owner.channel_user_id),
         ),
     )

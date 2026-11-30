@@ -280,8 +280,10 @@ class AcpBroker:
         )
         if additional:
             raise ValueError("Server sessions use only their managed workspace")
-        project_name = await app.projects.resolve(Path(cwd))
-        project = await app.projects.get(project_name) if project_name else None
+        owner_id = self.sender.user_id
+        if owner_id is None:
+            raise ValueError("Creating a session requires a registered owner")
+        project = await app.projects.resolve(owner_id, Path(cwd))
         selection = next(iter(self.routes.values()))
         thread = await app.threads.ensure(
             ThreadKey(
@@ -432,8 +434,8 @@ class AcpBroker:
             if request.cwd
             else None
         )
-        project_name = (
-            await app.projects.resolve(Path(cwd))
+        requested_project = (
+            await app.projects.resolve(owner_id, Path(cwd))
             if cwd and not Path(cwd).is_relative_to(app.workspaces.volumes_dir)
             else None
         )
@@ -442,7 +444,7 @@ class AcpBroker:
         )
         sessions: list[schema.SessionInfo] = []
         for thread in rows:
-            project = await app.projects.of(thread)
+            project = await app.projects.get(owner_id, thread=thread)
             volume = await app.volumes.find(
                 owner_id, thread.id, project.id if project is not None else None
             )
@@ -452,7 +454,11 @@ class AcpBroker:
             if (
                 cwd
                 and cwd != workspace
-                and (project is None or project.name != project_name)
+                and (
+                    project is None
+                    or requested_project is None
+                    or project.id != requested_project.id
+                )
             ):
                 continue
             sessions.append(

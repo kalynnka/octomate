@@ -23,7 +23,6 @@ from octomate.reflex.suspender import TeleportRequest
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread, ThreadKey
-from octomate.schemas.volumes import UnregisteredProjectError
 from octomate.telemetry import reflex_logfire
 
 
@@ -45,7 +44,6 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         ctx: GraphRunContext[ReflexState, ReflexDeps],
     ) -> React | End[ReflexGraphResult]:
         state = ctx.state
-        owner_id = state.user_profile.user_id
         state.run_name = "teleport"
         origin = self.origin
         if origin.address is None or state.thread is None:
@@ -135,7 +133,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             landed = await ctx.deps.thread_manager.enter(
                 new_address,
                 current=state.thread,
-                owner_id=state.user_profile.user_id,
+                owner_id=state.owner_id,
             )
             source_conversation = await ctx.deps.conversation_manager.ensure(
                 state.thread.id, agent_tentacle_id=self.agent_id
@@ -153,7 +151,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
 
         project = self.request.project
         carried = (
-            await ctx.deps.workspaces.projects.of(source)
+            await ctx.deps.workspaces.projects.get(state.owner_id, thread=source)
             if project is None and landed.id != source.id
             else None
         )
@@ -165,12 +163,8 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         elif carried is not None:
             # The conversation was about a project, and its history is of work in
             # that tree: the thread it lands in is about the same one, as it stands.
-            if owner_id is None:
-                raise UnregisteredProjectError(
-                    f"project {carried.name!r} needs a registered user"
-                )
             state.thread = await ctx.deps.thread_manager.bind(landed.id, carried)
-            await ctx.deps.workspaces.carry(source, state.thread, owner_id)
+            await ctx.deps.workspaces.carry(source, state.thread, state.owner_id)
             sentence = (
                 "Continuing the conversation here, in a workspace of "
                 f"{carried.name!r} that holds your work as you left it."
@@ -187,7 +181,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         async with agent.inhabit(
             thread=state.thread,
             conversation=conversation,
-            owner_id=owner_id,
+            owner_id=state.owner_id,
             interruption=state.interruption,
         ) as invocation:
             external_id = await agent.ink.fork_session(
@@ -312,16 +306,15 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         validated the project and the ref; a project missing here is a wiring
         bug. Answers the bound thread, re-read: the state's copy predates the
         binding, and the turn-end save reads the project off it."""
-        project = await ctx.deps.workspaces.projects.get(name)
+        project = await ctx.deps.workspaces.projects.get(ctx.state.owner_id, name=name)
         if project is None:
             raise RuntimeError(
                 f"project {name!r} vanished between the gate and the move"
             )
-        profile = ctx.state.user_profile
         workspace = await ctx.deps.workspaces.resolve(
             thread.id,
             project,
-            profile.user_id,
+            ctx.state.owner_id,
             self.request.ref,
         )
         await ctx.deps.workspaces.prepare(workspace)

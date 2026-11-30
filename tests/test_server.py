@@ -20,7 +20,7 @@ from octomate.server import Server, run
 from octomate.tentacles.base import Tentacle
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
-from tests.support.managers import a_project, a_registry
+from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
 from tests.support.users import a_api_key, a_user, auth_config
 
 
@@ -237,7 +237,7 @@ async def test_projects_are_read_without_startup_syncing_files(
     app = Octomate()
     with patch.object(app.mirrors, "sync", new_callable=AsyncMock) as sync:
         async with app.lifespan(app):
-            loaded = await app.projects.get(project.name)
+            loaded = await app.projects.get(PROJECT_OWNER_ID, name=project.name)
             assert loaded is not None
             assert loaded.id == project.id
             assert loaded.enabled

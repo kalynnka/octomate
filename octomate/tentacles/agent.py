@@ -81,6 +81,7 @@ from octomate.signals import (
     AsleepSignal,
     AwakeSignal,
     CommandSignal,
+    ContinueSignal,
     DeferredActionBatchResponse,
     DrivenGatewaySignal,
     NativeGatewaySignal,
@@ -200,8 +201,9 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         """Authorize native hooks and streams before they alter session state."""
         if sender.user_id is None:
             raise HTTPException(403, "Native sessions require a registered owner")
-        holder = await self.projects.resolve(Path(cwd)) if cwd else None
-        project = await self.projects.get(holder) if holder is not None else None
+        project = (
+            await self.projects.resolve(sender.user_id, Path(cwd)) if cwd else None
+        )
         try:
             await self.threads.ensure(
                 ThreadKey(
@@ -848,7 +850,9 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
             elif isinstance(signal, CommandSignal):
                 origin = signal.context.address
             elif isinstance(signal, SummonSignal):
-                origin = signal.origin or signal.destination
+                origin = signal.destination
+            elif isinstance(signal, ContinueSignal):
+                origin = signal.origin
             elif isinstance(signal, NativeGatewaySignal | DrivenGatewaySignal):
                 origin = signal.source
             else:
@@ -877,7 +881,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
             async with self.nerves.events.subscribe(ThreadTopic(thread)) as events:
                 while thread in host.awake_since:
                     await events.receive()
-        continuation = isinstance(signal, SummonSignal) and signal.thread_id is not None
+        continuation = isinstance(signal, ContinueSignal)
         if not continuation and thread in host.awake_since:
             if isinstance(signal, CommandSignal):
                 refusal = CommandError(status="busy", message=str(StillAwake()))
@@ -905,7 +909,8 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
                 user_id=context.user_id,
             )
         elif isinstance(
-            signal, SummonSignal | NativeGatewaySignal | DrivenGatewaySignal
+            signal,
+            SummonSignal | ContinueSignal | NativeGatewaySignal | DrivenGatewaySignal,
         ):
             profile = signal.user_profile
         elif isinstance(signal, DeferredActionBatchResponse):
@@ -1093,7 +1098,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
             if source.transcript_file_id is None:
                 raise ValueError("The session transcript has not been uploaded yet")
             await self.files.get(source.transcript_file_id, owner_id=owner_id)
-        project = await self.projects.of(source_thread)
+        project = await self.projects.get(owner_id, thread=source_thread)
         if (
             not driven
             and project is not None
@@ -1180,7 +1185,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         """Whether this harness implements independent runtime session creation."""
         return self.ink.supports_session_fork
 
-    async def run_project(self, thread_id: UUID7) -> Project | None:
+    async def run_project(self, thread_id: UUID7, owner_id: UUID7) -> Project | None:
         """The project a run in this thread is in, or None when it is in none.
 
         The thread is where a project is bound, and every conversation belongs to
@@ -1192,7 +1197,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         thread = await self.threads.get(thread_id)
         if thread is None:
             raise ValueError(f"unknown thread {thread_id}")
-        return await self.projects.of(thread)
+        return await self.projects.get(owner_id, thread=thread)
 
     @overload
     async def run(

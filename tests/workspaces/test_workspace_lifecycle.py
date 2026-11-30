@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic_ai import AgentRunResult
+from pydantic_ai.tools import DeferredToolRequests
 from pydantic_graph import End, GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -19,9 +20,12 @@ from octomate.reflex.nodes.teleport import Teleport
 from octomate.reflex.state import ReflexDeps, ReflexResult, ReflexState, ResponseTarget
 from octomate.reflex.suspender import TeleportRequest
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.triage import AgentRouteKey, SummonDecision
+from octomate.schemas.triage import (
+    AgentRouteKey,
+    SummonDecision,
+)
 from octomate.schemas.user import UserProfile
-from octomate.schemas.volumes import GitVolume, UnregisteredProjectError
+from octomate.schemas.volumes import GitVolume
 from octomate.signals import SummonSignal
 from octomate.tentacles.channel import ChannelOutput
 from tests.support.agents import FakeAgent
@@ -41,7 +45,9 @@ async def context(
     root = tmp_path / "project"
     root.mkdir()
     (root / "work.txt").write_text("Original")
-    app.workspaces.projects = await a_registry(a_project(root, name="demo"))
+    app.workspaces.projects = await a_registry(
+        a_project(root, name="demo", owner_id=owner.id)
+    )
     address = ChannelAddress("im", "thread", "shared", "alice", "topic", shared=True)
     target = ResponseTarget(channel_id="im", address=address)
     state = ReflexState(
@@ -73,17 +79,15 @@ async def context(
 
 
 @pytest.mark.parametrize("entry", ["summon", "teleport"])
-@pytest.mark.parametrize("registered", [False, True])
 async def test_project_preparation_uses_the_sender_and_starting_ref(
-    context: GraphRunContext[ReflexState, ReflexDeps], entry: str, registered: bool
+    context: GraphRunContext[ReflexState, ReflexDeps], entry: str
 ) -> None:
     state = context.state
     assert state.target is not None
     assert state.target.address is not None
     assert state.decision is not None
     assert state.thread is not None
-    if not registered:
-        state.user_profile = UserProfile(channel_user_id="visitor")
+    assert state.user_profile.user_id is not None
     if entry == "summon":
         node = Awake(
             SummonSignal(
@@ -91,11 +95,13 @@ async def test_project_preparation_uses_the_sender_and_starting_ref(
                 destination=state.target.address,
                 agent_id="inkling",
                 user_profile=state.user_profile,
+                owner_id=state.user_profile.user_id,
                 project="demo",
                 ref="HEAD",
             )
         )
     else:
+        state.owner_id = state.user_profile.user_id
         node = Teleport(
             request=TeleportRequest(
                 hint="Move",
@@ -108,15 +114,6 @@ async def test_project_preparation_uses_the_sender_and_starting_ref(
             origin=state.target,
             agent_id="inkling",
         )
-    if not registered:
-        with pytest.raises(UnregisteredProjectError):
-            await node.run(context)
-        thread = await context.deps.thread_manager.get(state.thread.id)
-        assert thread is not None
-        assert thread.project_id is None
-        async with async_session() as session:
-            assert await session.count(GitVolume) == 0
-        return
     assert isinstance(await node.run(context), React)
     async with async_session() as session:
         [volume] = await session.list(
@@ -133,6 +130,26 @@ async def test_project_preparation_uses_the_sender_and_starting_ref(
     assert mirror.usage == "mirror"
     assert mirror.owner_id is None
     assert (volume.path / "work.txt").read_text() == "Original"
+
+
+async def test_a_teleport_deferral_requires_an_owned_gateway_session(
+    context: GraphRunContext[ReflexState, ReflexDeps],
+) -> None:
+    assert context.state.target is not None
+    assert context.state.target.address is not None
+    session, suspender, _ = await context.deps.runtime.resources(context)
+    assert session is not None
+    suspender.teleport = TeleportRequest(
+        hint="Move", tool_call_id="move", destination=context.state.target.address
+    )
+    result = AgentRunResult[ChannelOutput](DeferredToolRequests())
+
+    with pytest.raises(ValueError, match="owned Gateway session"):
+        await context.deps.runtime.finish(context, None, suspender, result)
+
+    node = await context.deps.runtime.finish(context, session, suspender, result)
+    assert isinstance(node, Teleport)
+    assert context.state.owner_id == session.owner_id
 
 
 @pytest.mark.parametrize("registered", [False, True])
@@ -185,14 +202,19 @@ async def test_workspace_operations_leave_the_other_senders_tree_untouched(
     state, deps = context.state, context.deps
     assert state.thread is not None
     assert state.user_profile.user_id is not None
-    project = await deps.workspaces.projects.get("demo")
+    project = await deps.workspaces.projects.get(
+        state.user_profile.user_id, name="demo"
+    )
     assert project is not None
     state.thread = await deps.thread_manager.bind(state.thread.id, project)
     own = await deps.workspaces.resolve(
         state.thread.id, project, state.user_profile.user_id
     )
     other_user = await a_user("bob")
-    other = await deps.workspaces.resolve(state.thread.id, project, other_user.id)
+    other_project = a_project(project.root.parent / "other", owner_id=other_user.id)
+    other_project.root.mkdir()
+    await a_registry(other_project)
+    other = await deps.workspaces.resolve(state.thread.id, other_project, other_user.id)
     await deps.workspaces.prepare(own)
     await deps.workspaces.prepare(other)
     (own.path / "work.txt").write_text("Alice's unfinished work")
@@ -208,6 +230,7 @@ async def test_workspace_operations_leave_the_other_senders_tree_untouched(
     else:
         assert state.target is not None
         assert state.target.address is not None
+        state.owner_id = state.user_profile.user_id
         node = Teleport(
             request=TeleportRequest(
                 hint="Move",

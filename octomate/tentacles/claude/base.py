@@ -310,7 +310,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             self.session_tailer,
             self.session_locks,
             conversations=self.conversations,
-            projects=self.projects,
             threads=self.threads,
         )
 
@@ -479,23 +478,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         `Stop` and `SessionEnd` on the hook pipe reach here as the state's
         `stop_event`; the relay sends `finalize` and the client answers with its drain
         and `eof` — per turn for a `Stop`, for good at `SessionEnd`."""
-        # The thread before the tail, filed under the project its cwd names —
-        # `ClaudeHookIngest.start_session`'s ordering, because `attach_remote` falls
-        # back to a project-less create and a thread's project is frozen at creation.
-        # Only a session on this same machine gets one: a project names server-local
-        # directories, and a remote cwd naming one of them would be a false match.
-        # TODO: assign remote sessions their project once projects can span machines.
-        client = websocket.client
-        if client is not None and client.host in {"127.0.0.1", "::1"}:
-            holder = await self.projects.resolve(Path(hello.cwd)) if hello.cwd else None
-            project = await self.projects.get(holder) if holder is not None else None
-        else:
-            project = None
-        await self.threads.ensure(
-            ThreadKey.model_validate(address),
-            project=project,
-            native=True,
-        )
         state, offsets = await self.session_tailer.attach_remote(
             hello.session_id, Path(hello.transcript_path), sender, address, impulses
         )

@@ -2,9 +2,9 @@
 
 One family on the server `octomate.mcp.server` composes. Its tools are typed functions whose
 contracts and schemas are shared by all runtimes, so no two runtimes read two different tools; all that differs is the session
-a call runs against, which each tool takes as a FastMCP dependency the mounting side
-supplied — `Depends(...)` of a fixed session for a server mounted in-process for one
-turn, of a per-request lookup for a server that answers over HTTP.
+a call runs against, which each tool resolves through its declared FastMCP dependency.
+The mounting side supplies a fixed session resolver for an in-process turn, or a
+per-request lookup for a server that answers over HTTP.
 
 Refusals are spoken as the model reads them: the `GatewayRefusal` policy raises
 becomes a `ToolError` carrying the same sentence, as it becomes a `ModelRetry` for
@@ -20,6 +20,7 @@ from functools import wraps
 from typing import TYPE_CHECKING, Annotated
 
 from fastmcp import FastMCP
+from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import (
     get_access_token,
@@ -303,11 +304,7 @@ def served_session(octomate: Octomate) -> Callable[[], Awaitable[OctomateSession
                     f"No turn of conversation {named} is at the gateway; a session "
                     "reaches it only while the run that opened it is in flight."
                 )
-            kicker = (
-                await octomate.users.owner(session.user_profile)
-                if session.user_profile is not None
-                else None
-            )
+            kicker = await octomate.users.get(session.owner_id)
             if kicker is None or kicker.username != principal:
                 raise ToolError(
                     f"Conversation {named}'s turn is not this bearer's to drive: "
@@ -384,7 +381,7 @@ def caller_thread() -> str | None:
 
 def mount_gateway(
     mcp: FastMCP,
-    octomate_session: OctomateSession,
+    resolve_session: Callable[[], Awaitable[OctomateSession]],
     thread_manager: ThreadManager,
     nerves: Nerves,
     *,
@@ -392,9 +389,8 @@ def mount_gateway(
 ) -> None:
     """Register the gateway's spells on `mcp`.
 
-    `octomate_session` is the FastMCP dependency each call resolves its session
-    through — `Depends(...)` of a fixed session for a server mounted in-process for
-    one turn, of a per-request lookup for a server that answers over HTTP.
+    `resolve_session` supplies each tool's FastMCP dependency: a fixed session for
+    a server mounted in-process for one turn, or a per-request lookup over HTTP.
     `thread_manager` is the ledger a delivering spell writes through. `nerves` is how
     a native session's teleport or scheme becomes its own turn at once.
     """
@@ -408,7 +404,8 @@ def mount_gateway(
         reveal: InspectFacet,
         channel: str | None = None,
         inside: str | None = None,
-        session: OctomateSession = octomate_session,
+        # Depends declares injection; FastMCP resolves it separately for each call.
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         """Reveal one facet of what this conversation can reach.
 
@@ -456,7 +453,7 @@ def mount_gateway(
         destination: ChannelAddress | None = None,
         project: str | None = None,
         ref: str | None = None,
-        session: OctomateSession = octomate_session,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str | ChannelAddress:
         """Hand over here, or start another agent in a new independent thread.
 
@@ -520,7 +517,7 @@ def mount_gateway(
                 "were not started by Octomate in; leave it out."
             ),
         ] = None,
-        session: OctomateSession = octomate_session,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str | JsonObject:
         """Continue this conversation yourself somewhere else; everything said so
         far comes with you. This turn ends on it, and your context is intact
@@ -580,7 +577,7 @@ def mount_gateway(
         hint: str,
         brief: Annotated[str, Field(max_length=8_000)],
         destination: SchemeTarget = DIRECT_TARGET,
-        session: OctomateSession = octomate_session,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         """Continue this with the user one-to-one, in their direct messages.
 
@@ -617,7 +614,7 @@ def mount_gateway(
     async def send(
         segments: list[MessageSegment],
         destination: SendTarget = HERE_TARGET,
-        session: OctomateSession = octomate_session,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         """Deliver these segments immediately, without ending your turn — a progress
         update, an intermediate result, an image or a file. What you send here is
@@ -675,7 +672,9 @@ def mount_gateway(
 
     @mcp.tool(name=GatewayTool.DISMISS)
     @spoken
-    async def dismiss(session: OctomateSession = octomate_session) -> str:
+    async def dismiss(
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
+    ) -> str:
         """Give this thread's workspace back, now that the work in it is done —
         merged, delivered, or dropped for good, not paused. It is released when
         this turn ends, after this turn's work is saved to the project's mirror,
@@ -710,7 +709,7 @@ def mount_gateway(
         model: str,
         brief: str,
         effort: str | None = None,
-        session: OctomateSession = octomate_session,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         """Draw another Octomate agent into working a task and get its report
         back — the user sees none of it.
@@ -748,7 +747,7 @@ def mount_gateway(
     async def whisper(
         name: str,
         message: str,
-        session: OctomateSession = octomate_session,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         """A quiet word to an accomplice you commissioned. It keeps
         everything it did — your whisper continues its work, not a fresh

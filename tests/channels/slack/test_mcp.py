@@ -149,6 +149,8 @@ async def a_slack_turn(
 ) -> OctomateSession:
     """A turn at the gateway kicked by `steve`, on `address` — a Slack thread,
     another channel, or nowhere at all."""
+    profile = await octomate.users.profile(channel.id, "U1")
+    assert profile is not None
     session = OctomateSession(
         channel_routes={channel.id: []},
         current_agent_id="codex",
@@ -157,7 +159,7 @@ async def a_slack_turn(
         conversation_address=address,
         nerves=octomate.nerves,
         users=octomate.users,
-        user_profile=await octomate.users.profile(channel.id, "U1"),
+        user_profile=profile,
         threads=octomate.threads,
         workspaces=octomate.workspaces,
     )

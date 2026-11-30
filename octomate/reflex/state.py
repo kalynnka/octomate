@@ -56,7 +56,7 @@ from octomate.schemas.triage import (
     SummonDecision,
 )
 from octomate.schemas.user import UserProfile
-from octomate.signals import SummonSignal
+from octomate.signals import ContinueSignal
 from octomate.telemetry import reflex_logfire
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import (
@@ -197,6 +197,9 @@ class ReflexState:
     """
 
     user_profile: UserProfile  # The caller whose identity this run carries.
+    owner_id: UUID7 = field(
+        init=False, repr=False
+    )  # Set from a validated Gateway signal or session before an owned operation.
 
     source_target: ResponseTarget | None = None
     target: ResponseTarget | None = None
@@ -297,7 +300,7 @@ class ReflexDeps:
             )
         agent = self.agent(decision.agent_id)
         claim = state.handoff
-        signal = SummonSignal(
+        signal = ContinueSignal(
             decision=decision,
             destination=target.address,
             agent_id=claim.source_agent_tentacle_id or self.executor
@@ -630,6 +633,8 @@ class ReflexRuntime:
             conversation_address=target.address,
             conversation_id=state.conversation_id,
         )
+        if session is not None:
+            state.owner_id = session.owner_id
         capabilities: list[AgentCapability[None]] = []
         suspender = ReflexSuspender(
             action_manager=ctx.deps.action_manager,
@@ -834,30 +839,29 @@ class ReflexRuntime:
         thread_id = state.thread.id if state.thread else None
         output = run_result.output
         with reflex_logfire.span("reflex.finish", run_id=run_result.run_id) as span:
-            profile = state.user_profile
-            if (
-                session is not None
-                and session.dismissing
-                and state.thread is not None
-                and profile.user_id is not None
-            ):
+            if session is not None and session.dismissing and state.thread is not None:
                 # The agent said this thread's work is done: its tree goes now
                 # that the run is out of it, saved first and kept if that failed.
-                result = await ctx.deps.workspaces.dismiss(
-                    state.thread, profile.user_id
-                )
+                result = await ctx.deps.workspaces.dismiss(state.thread, state.owner_id)
                 span.set_attribute(
                     "react.dismissed",
                     result,
                 )
+            # `teleport` is resolved by the graph (fork + resume), not a human. The
+            # suspender classified it by its declared metadata kind and stashed it,
+            # so route on the typed request instead of re-scanning tool names.
+            if (
+                isinstance(output, DeferredToolRequests)
+                and suspender.teleport is not None
+            ):
+                if session is None:
+                    raise ValueError("Teleport requires an owned Gateway session")
+                return Teleport(
+                    request=suspender.teleport,
+                    origin=target,
+                    agent_id=agent_id,
+                )
             if isinstance(output, DeferredToolRequests):
-                # `teleport` is resolved by the graph (fork + resume), not a human. The
-                # suspender classified it by its declared metadata kind and stashed it,
-                # so route on the typed request instead of re-scanning tool names.
-                if suspender.teleport is not None:
-                    return Teleport(
-                        request=suspender.teleport, origin=target, agent_id=agent_id
-                    )
                 return End(
                     DeferredResult(
                         requests=output,
@@ -893,7 +897,7 @@ class ReflexRuntime:
                     source_run_id=last.run_id if last else None,
                     source_model_message_id=last.id if last else None,
                 )
-            if isinstance(gateway_decision, SchemeDecision):
+            if session is not None and isinstance(gateway_decision, SchemeDecision):
                 span.set_attribute("react.action", gateway_decision.action)
                 reflex_logfire.info(
                     "react -> scheme into the asker's dm",
@@ -904,7 +908,7 @@ class ReflexRuntime:
                     origin=target,
                     agent_id=agent_id,
                 )
-            if isinstance(gateway_decision, SummonDecision):
+            if session is not None and isinstance(gateway_decision, SummonDecision):
                 state.decision = gateway_decision
                 state.target = target
                 state.run_name = "summon"

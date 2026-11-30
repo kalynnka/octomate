@@ -7,7 +7,6 @@ Only the rollout tail writes runs and messages.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from octomate.schemas.thread import (
@@ -20,7 +19,6 @@ from octomate.tentacles.locks import SessionLocks
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
-    from octomate.managers.project import ProjectManager
     from octomate.managers.thread import ThreadManager
     from octomate.tentacles.codex.tailer import CodexTranscriptTailer
 
@@ -35,7 +33,6 @@ class CodexHookIngest:
     """
 
     conversations: ConversationManager
-    projects: ProjectManager
     threads: ThreadManager
     tailer: CodexTranscriptTailer
     locks: SessionLocks
@@ -46,11 +43,9 @@ class CodexHookIngest:
         locks: SessionLocks | None = None,
         *,
         conversations: ConversationManager,
-        projects: ProjectManager,
         threads: ThreadManager,
     ) -> None:
         self.conversations = conversations
-        self.projects = projects
         self.threads = threads
         self.tailer = tailer
         self.locks = locks if locks is not None else SessionLocks()
@@ -143,24 +138,12 @@ class CodexHookIngest:
             await self.conversations.set_external_id(conversation, event.session_id)
 
     async def session_thread(self, event: CodexHookInput) -> Thread:
-        """This session's thread, filed under the project already holding the
-        directory it is running in — and under none when no project holds it.
-
-        As on the Claude side: the session's own directory says which project this
-        is, the project lands only when the thread is created, and a rollout root is
-        never a project root. Nothing is registered from here — every project is
-        declared. Only a cwd the hook carried — `Path("")` is the process's own
-        directory, which would attribute every session to whatever project Octomate
-        itself was started in.
-        """
-        holder = await self.projects.resolve(Path(event.cwd)) if event.cwd else None
-        project = await self.projects.get(holder) if holder is not None else None
+        """Reuse the session thread attributed at authenticated entry."""
         return await self.threads.ensure(
             ThreadKey(
                 channel_tentacle_id=self.tailer.agent_tentacle_id,
                 chat_type="thread",
                 chat_id=event.session_id,
             ),
-            project=project,
             native=True,
         )

@@ -157,7 +157,6 @@ async def claude_hook(octomate: Octomate, cwd: str) -> None:
     ingest = ClaudeHookIngest(
         tailer,
         conversations=octomate.conversations,
-        projects=octomate.projects,
         threads=octomate.threads,
     )
     await ingest.handle(
@@ -285,7 +284,6 @@ async def test_the_rebuilt_claude_turn_supersedes_the_sketch_directory(
         tailer,
         locks,
         conversations=octomate.conversations,
-        projects=octomate.projects,
         threads=octomate.threads,
     )
 
@@ -370,7 +368,6 @@ async def test_a_codex_hook_waits_for_the_rollout_to_record_the_directory(
     ingest = CodexHookIngest(
         tailer,
         conversations=octomate.conversations,
-        projects=octomate.projects,
         threads=octomate.threads,
     )
 
@@ -443,7 +440,9 @@ async def a_thread(octomate: Octomate, project: str = "") -> Thread:
             chat_id="chat",
             channel_thread_id="t1",
         ),
-        project=await octomate.projects.get(project) if project else None,
+        project=await octomate.projects.get(OWNER_ID, name=project)
+        if project
+        else None,
     )
 
 
@@ -463,7 +462,7 @@ async def test_a_driven_claude_run_records_where_it_dispatched(
     inky = tmp_path / "inky"
     inky.mkdir()
     octomate = Octomate()
-    octomate.workspaces.projects = await a_registry(a_project(inky))
+    octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     thread = await a_thread(octomate, "inky")
     tentacle = ClaudeTentacle(
         octomate,

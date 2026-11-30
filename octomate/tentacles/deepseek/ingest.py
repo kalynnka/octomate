@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from octomate.schemas.thread import ThreadKey
@@ -80,24 +79,13 @@ class DeepseekHookIngest:
         )
 
     async def start_session(self, event: DeepseekHookInput) -> None:
-        """Ensure the session's skeleton (thread + conversation), filed under
-        the project already holding the directory it runs in — resolve-only, as
-        on the Claude side: a dsh session is not evidence of a project. The
-        stream's attach does the same, but a hook's cwd lands first and a
-        thread's project is frozen at creation."""
-        holder = (
-            await self.octomate.projects.resolve(Path(event.cwd)) if event.cwd else None
-        )
-        project = (
-            await self.octomate.projects.get(holder) if holder is not None else None
-        )
+        """Ensure the conversation on the thread attributed at authenticated entry."""
         thread = await self.octomate.threads.ensure(
             ThreadKey(
                 channel_tentacle_id=self.tailer.agent_tentacle_id,
                 chat_type="thread",
                 chat_id=event.session_id,
             ),
-            project=project,
             native=True,
         )
         await self.octomate.conversations.ensure(

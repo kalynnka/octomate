@@ -64,7 +64,7 @@ from tests.support.managers import (
     RecordingSuspender,
     a_thread,
 )
-from tests.support.users import a_user
+from tests.support.users import a_user, an_owned_profile
 
 SummonDecisionAdapter = TypeAdapter(SummonDecision)
 
@@ -1182,6 +1182,7 @@ async def test_a_registered_gateway_mounts_the_in_process_server(
         _THREAD, conversation_address=KEY
     )
     session = OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="claude",
@@ -1314,6 +1315,7 @@ async def test_a_teleport_mid_run_interrupts_the_turn_and_ends_it_as_a_deferral(
         _THREAD, conversation_address=KEY
     )
     session = OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="claude",

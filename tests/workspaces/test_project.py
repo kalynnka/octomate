@@ -53,7 +53,7 @@ async def test_a_cwd_under_no_registered_root_resolves_to_nothing(
 ) -> None:
     manager = await a_registry(a_project(directory(tmp_path / "inky")))
 
-    assert await manager.resolve(tmp_path / "elsewhere") is None
+    assert await manager.resolve(PROJECT_OWNER_ID, tmp_path / "elsewhere") is None
 
 
 async def test_a_cwd_under_a_registered_root_resolves_to_that_project(
@@ -62,14 +62,18 @@ async def test_a_cwd_under_a_registered_root_resolves_to_that_project(
     root = directory(tmp_path / "inky")
     manager = await a_registry(a_project(root))
 
-    assert await manager.resolve(root / "octomate" / "managers") == "inky"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, root / "octomate" / "managers")
+    assert resolved is not None
+    assert resolved.name == "inky"
 
 
 async def test_the_root_itself_resolves(tmp_path: Path) -> None:
     root = directory(tmp_path / "inky")
     manager = await a_registry(a_project(root))
 
-    assert await manager.resolve(root) == "inky"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, root)
+    assert resolved is not None
+    assert resolved.name == "inky"
 
 
 async def test_resolving_registers_nothing(tmp_path: Path) -> None:
@@ -78,10 +82,14 @@ async def test_resolving_registers_nothing(tmp_path: Path) -> None:
     project = a_project(directory(tmp_path / "inky"))
     manager = await a_registry(project)
 
-    assert await manager.resolve(tmp_path / "elsewhere") is None
-    assert await manager.resolve(tmp_path / "inky" / "src") == "inky"
+    assert await manager.resolve(PROJECT_OWNER_ID, tmp_path / "elsewhere") is None
+    resolved = await manager.resolve(PROJECT_OWNER_ID, tmp_path / "inky" / "src")
+    assert resolved is not None
+    assert resolved.name == "inky"
 
-    assert {stored.id for stored in await manager.list()} == {project.id}
+    assert {stored.id for stored in await manager.list(PROJECT_OWNER_ID)} == {
+        project.id
+    }
     assert await find_project("elsewhere") is None
 
 
@@ -90,8 +98,12 @@ async def test_nested_roots_resolve_to_the_deeper_project(tmp_path: Path) -> Non
     mono = directory(tmp_path / "octoverse")
     manager = await a_registry(a_project(mono), a_project(directory(mono / "inky")))
 
-    assert await manager.resolve(mono / "inky" / "octomate") == "inky"
-    assert await manager.resolve(mono / "kraken") == "octoverse"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, mono / "inky" / "octomate")
+    assert resolved is not None
+    assert resolved.name == "inky"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, mono / "kraken")
+    assert resolved is not None
+    assert resolved.name == "octoverse"
 
 
 async def test_a_cwd_under_an_extra_root_resolves(tmp_path: Path) -> None:
@@ -102,7 +114,9 @@ async def test_a_cwd_under_an_extra_root_resolves(tmp_path: Path) -> None:
         )
     )
 
-    assert await manager.resolve(tmp_path / "vscode" / "User") == "inky"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, tmp_path / "vscode" / "User")
+    assert resolved is not None
+    assert resolved.name == "inky"
 
 
 async def test_a_root_written_with_a_tilde_expands(
@@ -113,7 +127,11 @@ async def test_a_root_written_with_a_tilde_expands(
     directory(tmp_path / "Projects" / "inky")
     manager = await a_registry(a_project(Path("~/Projects/inky")))
 
-    assert await manager.resolve(tmp_path / "Projects" / "inky" / "octomate") == "inky"
+    resolved = await manager.resolve(
+        PROJECT_OWNER_ID, tmp_path / "Projects" / "inky" / "octomate"
+    )
+    assert resolved is not None
+    assert resolved.name == "inky"
 
 
 async def test_a_relative_root_is_made_absolute() -> None:
@@ -174,10 +192,12 @@ async def test_a_root_containing_a_space_is_stored_verbatim(tmp_path: Path) -> N
     project = a_project(root, name="vscode")
     manager = await a_registry(project)
 
-    stored = await manager.get("vscode")
+    stored = await manager.get(PROJECT_OWNER_ID, name="vscode")
     assert stored is not None
     assert stored.root == root
-    assert await manager.resolve(root / "User") == "vscode"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, root / "User")
+    assert resolved is not None
+    assert resolved.name == "vscode"
 
 
 async def test_a_symlinked_cwd_resolves_to_the_real_root(tmp_path: Path) -> None:
@@ -188,7 +208,9 @@ async def test_a_symlinked_cwd_resolves_to_the_real_root(tmp_path: Path) -> None
     link.symlink_to(root)
     manager = await a_registry(a_project(root, name="inky"))
 
-    assert await manager.resolve(link / "octomate") == "inky"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, link / "octomate")
+    assert resolved is not None
+    assert resolved.name == "inky"
 
 
 async def test_a_symlinked_root_resolves(tmp_path: Path) -> None:
@@ -198,7 +220,9 @@ async def test_a_symlinked_root_resolves(tmp_path: Path) -> None:
     link.symlink_to(real)
     manager = await a_registry(a_project(link, name="inky"))
 
-    assert await manager.resolve(real / "octomate") == "inky"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, real / "octomate")
+    assert resolved is not None
+    assert resolved.name == "inky"
 
 
 async def test_a_root_reached_through_a_symlinked_tmp_resolves(tmp_path: Path) -> None:
@@ -208,8 +232,12 @@ async def test_a_root_reached_through_a_symlinked_tmp_resolves(tmp_path: Path) -
     link.symlink_to(real, target_is_directory=True)
     manager = await a_registry(a_project(link, name="scratch"))
 
-    assert await manager.resolve(link / "whatever") == "scratch"
-    assert await manager.resolve(real / "whatever") == "scratch"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, link / "whatever")
+    assert resolved is not None
+    assert resolved.name == "scratch"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, real / "whatever")
+    assert resolved is not None
+    assert resolved.name == "scratch"
 
 
 async def test_a_root_that_is_not_on_disk_still_resolves(tmp_path: Path) -> None:
@@ -217,7 +245,9 @@ async def test_a_root_that_is_not_on_disk_still_resolves(tmp_path: Path) -> None
     # every row — so one deleted checkout must not stop the registry loading.
     manager = await a_registry(a_project(tmp_path / "deleted"))
 
-    assert await manager.resolve(tmp_path / "deleted" / "src") == "deleted"
+    resolved = await manager.resolve(PROJECT_OWNER_ID, tmp_path / "deleted" / "src")
+    assert resolved is not None
+    assert resolved.name == "deleted"
 
 
 async def test_a_new_manager_reads_every_row_without_preloading(tmp_path: Path) -> None:
@@ -227,8 +257,10 @@ async def test_a_new_manager_reads_every_row_without_preloading(tmp_path: Path) 
 
     fresh = ProjectManager()
 
-    assert {stored.id for stored in await fresh.list()} == {project.id}
-    assert await fresh.resolve(root / "octomate") == "inky"
+    assert {stored.id for stored in await fresh.list(PROJECT_OWNER_ID)} == {project.id}
+    resolved = await fresh.resolve(PROJECT_OWNER_ID, root / "octomate")
+    assert resolved is not None
+    assert resolved.name == "inky"
 
 
 async def test_get_and_list_read_the_database(tmp_path: Path) -> None:
@@ -237,34 +269,41 @@ async def test_get_and_list_read_the_database(tmp_path: Path) -> None:
         a_project(directory(tmp_path / "kraken")),
     )
 
-    inky = await manager.get("inky")
+    inky = await manager.get(PROJECT_OWNER_ID, name="inky")
     assert inky is not None
     assert inky.root == tmp_path / "inky"
-    assert {project.name for project in await manager.list()} == {"inky", "kraken"}
+    assert {project.name for project in await manager.list(PROJECT_OWNER_ID)} == {
+        "inky",
+        "kraken",
+    }
 
 
 async def test_get_is_none_for_a_name_nothing_is_registered_as(tmp_path: Path) -> None:
     manager = await a_registry(a_project(directory(tmp_path / "inky")))
 
-    assert await manager.get("kraken") is None
+    assert await manager.get(PROJECT_OWNER_ID, name="kraken") is None
 
 
 async def test_existing_managers_see_new_projects_without_reloading(
     tmp_path: Path,
 ) -> None:
     manager = ProjectManager()
-    assert await manager.get("inky") is None
-    assert await manager.list() == []
-    assert await manager.resolve(tmp_path / "inky") is None
+    assert await manager.get(PROJECT_OWNER_ID, name="inky") is None
+    assert await manager.list(PROJECT_OWNER_ID) == []
+    assert await manager.resolve(PROJECT_OWNER_ID, tmp_path / "inky") is None
 
     project = a_project(tmp_path / "inky")
     await a_registry(project)
 
-    stored = await manager.get("inky")
+    stored = await manager.get(PROJECT_OWNER_ID, name="inky")
     assert stored is not None
     assert stored.id == project.id
-    assert {stored.id for stored in await manager.list()} == {project.id}
-    assert await manager.resolve(project.root) == "inky"
+    assert {stored.id for stored in await manager.list(PROJECT_OWNER_ID)} == {
+        project.id
+    }
+    resolved = await manager.resolve(PROJECT_OWNER_ID, project.root)
+    assert resolved is not None
+    assert resolved.name == "inky"
 
 
 async def test_same_named_projects_remain_distinct(tmp_path: Path) -> None:
@@ -273,23 +312,70 @@ async def test_same_named_projects_remain_distinct(tmp_path: Path) -> None:
     second = a_project(tmp_path / "second", name="same", owner_id=other.id)
     manager = await a_registry(first, second)
 
-    assert {project.id for project in await manager.list()} == {first.id, second.id}
-    assert await manager.resolve(first.root) == first.name
-    assert await manager.resolve(second.root) == second.name
-    assert await manager.get("same") is None
+    assert {project.id for project in await manager.list(PROJECT_OWNER_ID)} == {
+        first.id
+    }
+    assert {project.id for project in await manager.list(other.id)} == {second.id}
+    resolved = await manager.resolve(PROJECT_OWNER_ID, first.root)
+    assert resolved is not None
+    assert resolved.name == first.name
+    resolved = await manager.resolve(other.id, second.root)
+    assert resolved is not None
+    assert resolved.name == second.name
+    first_named = await manager.get(first.owner_id, name="same")
+    second_named = await manager.get(second.owner_id, name="same")
+    assert first_named is not None
+    assert second_named is not None
+    assert first_named.id == first.id
+    assert second_named.id == second.id
 
 
 async def test_a_project_is_named_after_its_root_directory(tmp_path: Path) -> None:
     manager = await a_registry(a_project(directory(tmp_path / "octoverse" / "kraken")))
 
-    assert [project.name for project in await manager.list()] == ["kraken"]
+    assert [project.name for project in await manager.list(PROJECT_OWNER_ID)] == [
+        "kraken"
+    ]
+
+
+async def test_project_reads_hide_another_owners_projects(tmp_path: Path) -> None:
+    other = await a_user("other-project-owner")
+    project = a_project(tmp_path / "private")
+    manager = await a_registry(project)
+
+    owned = await manager.get(project.owner_id, project_id=project.id)
+    assert owned is not None
+    assert owned.id == project.id
+    assert await manager.get(other.id, project_id=project.id) is None
+    assert await manager.get(other.id, project_id=uuid7()) is None
+    assert await manager.get(other.id, name=project.name) is None
+    assert await manager.list(other.id) == []
+    assert await manager.resolve(other.id, project.root / "src") is None
+    with pytest.raises(FileNotFoundError, match="Project not found"):
+        await manager.get(other.id, thread=await a_work_thread(project))
+
+
+async def test_foreign_nested_root_does_not_hide_the_owners_project(
+    tmp_path: Path,
+) -> None:
+    other = await a_user("other-project-owner")
+    project = a_project(tmp_path / "parent")
+    nested = a_project(project.root / "nested", owner_id=other.id)
+    manager = await a_registry(project, nested)
+
+    resolved = await manager.resolve(project.owner_id, nested.root / "src")
+    assert resolved is not None
+    assert resolved.id == project.id
+    other_resolved = await manager.resolve(other.id, nested.root / "src")
+    assert other_resolved is not None
+    assert other_resolved.id == nested.id
 
 
 async def test_an_empty_registry_resolves_nothing(tmp_path: Path) -> None:
     manager = await a_registry()
 
-    assert await manager.resolve(tmp_path) is None
-    assert await manager.list() == []
+    assert await manager.resolve(PROJECT_OWNER_ID, tmp_path) is None
+    assert await manager.list(PROJECT_OWNER_ID) == []
 
 
 async def a_work_thread(project: Project | None) -> Thread:
@@ -305,11 +391,32 @@ async def a_work_thread(project: Project | None) -> Thread:
     )
 
 
+async def test_project_lookup_combines_filters(tmp_path: Path) -> None:
+    project = a_project(tmp_path / "inky")
+    other = a_project(tmp_path / "kraken")
+    manager = await a_registry(project, other)
+
+    found = await manager.get(
+        project.owner_id, project_id=project.id, name=project.name
+    )
+    assert found is not None
+    assert found.id == project.id
+    assert (
+        await manager.get(project.owner_id, project_id=project.id, name=other.name)
+        is None
+    )
+
+
+async def test_project_lookup_requires_a_filter() -> None:
+    with pytest.raises(ValueError, match="requires an ID, name, or thread"):
+        await ProjectManager().get(PROJECT_OWNER_ID)
+
+
 async def test_a_threads_project_is_the_registered_one(tmp_path: Path) -> None:
     registry = await a_registry(a_project(directory(tmp_path / "inky")))
-    thread = await a_work_thread(await registry.get("inky"))
+    thread = await a_work_thread(await registry.get(PROJECT_OWNER_ID, name="inky"))
 
-    resolved = await registry.of(thread)
+    resolved = await registry.get(PROJECT_OWNER_ID, thread=thread)
     assert resolved is not None
     assert resolved.id == thread.project_id
 
@@ -322,8 +429,8 @@ async def test_threads_keep_their_same_named_projects(tmp_path: Path) -> None:
     first_thread = await a_work_thread(first)
     second_thread = await a_work_thread(second)
 
-    first_resolved = await registry.of(first_thread)
-    second_resolved = await registry.of(second_thread)
+    first_resolved = await registry.get(PROJECT_OWNER_ID, thread=first_thread)
+    second_resolved = await registry.get(other.id, thread=second_thread)
     assert first_resolved is not None
     assert second_resolved is not None
     assert first_resolved.id == first.id
@@ -335,12 +442,14 @@ async def test_threads_keep_their_same_named_projects(tmp_path: Path) -> None:
         stored.enabled = False
         await session.commit()
 
-    assert await registry.of(first_thread) is None
-    remaining = await registry.of(second_thread)
+    assert await registry.get(PROJECT_OWNER_ID, thread=first_thread) is None
+    remaining = await registry.get(other.id, thread=second_thread)
     assert remaining is not None
     assert remaining.id == second.id
-    assert await registry.resolve(first.root) is None
-    assert await registry.resolve(second.root) == second.name
+    assert await registry.resolve(PROJECT_OWNER_ID, first.root) is None
+    resolved = await registry.resolve(other.id, second.root)
+    assert resolved is not None
+    assert resolved.name == second.name
 
 
 async def test_renaming_a_project_preserves_thread_resolution(tmp_path: Path) -> None:
@@ -353,21 +462,26 @@ async def test_renaming_a_project_preserves_thread_resolution(tmp_path: Path) ->
         stored.name = "renamed"
         await session.commit()
 
-    resolved = await registry.of(thread)
+    resolved = await registry.get(PROJECT_OWNER_ID, thread=thread)
     assert resolved is not None
     assert resolved.id == project.id
     assert resolved.name == "renamed"
-    assert await registry.get("inky") is None
-    renamed = await registry.get("renamed")
+    assert await registry.get(PROJECT_OWNER_ID, name="inky") is None
+    renamed = await registry.get(PROJECT_OWNER_ID, name="renamed")
     assert renamed is not None
     assert renamed.id == resolved.id
-    assert await registry.resolve(project.root) == "renamed"
+    resolved = await registry.resolve(PROJECT_OWNER_ID, project.root)
+    assert resolved is not None
+    assert resolved.name == "renamed"
 
 
 async def test_an_unattributed_thread_is_in_no_project() -> None:
     # Every thread until one is declared for it, and every thread of a kind that
     # cannot carry one.
-    assert await ProjectManager().of(await a_work_thread(None)) is None
+    assert (
+        await ProjectManager().get(PROJECT_OWNER_ID, thread=await a_work_thread(None))
+        is None
+    )
 
 
 async def test_a_thread_filed_under_a_disabled_project_is_in_none(
@@ -376,22 +490,22 @@ async def test_a_thread_filed_under_a_disabled_project_is_in_none(
     # Disabling a project preserves its thread attribution.
     root = directory(tmp_path / "inky")
     registry = await a_registry(a_project(root))
-    thread = await a_work_thread(await registry.get("inky"))
+    thread = await a_work_thread(await registry.get(PROJECT_OWNER_ID, name="inky"))
     async with async_session() as session:
         project = await session.one(Project, expressions=[Project["name"] == "inky"])
         project.enabled = False
         await session.commit()
 
-    assert await registry.of(thread) is None
+    assert await registry.get(PROJECT_OWNER_ID, thread=thread) is None
 
 
 async def test_a_threads_project_is_available_to_another_manager(
     tmp_path: Path,
 ) -> None:
     registry = await a_registry(a_project(directory(tmp_path / "inky")))
-    thread = await a_work_thread(await registry.get("inky"))
+    thread = await a_work_thread(await registry.get(PROJECT_OWNER_ID, name="inky"))
 
-    resolved = await ProjectManager().of(thread)
+    resolved = await ProjectManager().get(PROJECT_OWNER_ID, thread=thread)
     assert resolved is not None
     assert resolved.id == thread.project_id
 

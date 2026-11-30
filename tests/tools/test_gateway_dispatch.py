@@ -271,24 +271,20 @@ async def test_summon_validates_project_access_and_ref_before_binding(
     root = tmp_path / "project"
     root.mkdir()
     (root / "task.txt").write_text("project work")
-    host.workspaces.projects = await a_registry(a_project(root))
+    host.workspaces.projects = await a_registry(
+        a_project(root, owner_id=session.owner_id)
+    )
     profile = session.user_profile
     assert profile is not None
     assert session.conversation_address is not None
     arguments: SummonArguments = {**ARGUMENTS, "project": "project"}
-    session.user_profile = UserProfile(
-        channel_tentacle_id="im", channel_user_id="visitor"
-    )
-    session.conversation_address = replace(
-        session.conversation_address, user_id="visitor"
-    )
-    with pytest.raises(GatewayRefusal, match="no registered user"):
-        await session.summon(**arguments, destination=session.conversation_address)
-    session.user_profile = profile
-    assert session.conversation_address is not None
-    session.conversation_address = replace(
-        session.conversation_address, user_id="alice"
-    )
+    with pytest.raises(ValueError, match="registered owner"):
+        replace(
+            session,
+            user_profile=UserProfile(
+                channel_tentacle_id="im", channel_user_id="visitor"
+            ),
+        )
     arguments["ref"] = "missing"
     with pytest.raises(GatewayRefusal, match="no 'missing' to start from"):
         await session.summon(**arguments, destination=session.conversation_address)

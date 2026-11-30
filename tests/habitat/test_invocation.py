@@ -112,7 +112,7 @@ async def test_native_invocation_keeps_the_project_workspace_owner(
     owner = await a_user()
     root = tmp_path / "project"
     root.mkdir()
-    project = a_project(root)
+    project = a_project(root, owner_id=owner.id)
     workspaces = a_workspace_manager(projects=await a_registry(project))
     async with workspaces.open(await a_thread(), project, owner.id) as workspace:
         invocation = Invocation(
@@ -183,7 +183,7 @@ async def test_project_native_cwd_is_known_before_materialization(
     in_memory_engine: AsyncEngine, tmp_path: Path
 ) -> None:
     owner = await a_user()
-    project = a_project(tmp_path / "project")
+    project = a_project(tmp_path / "project", owner_id=owner.id)
     volume = GitVolume(
         storage=HostDirectory(Path("storage") / str(uuid7())),
         owner_id=owner.id,
@@ -280,7 +280,8 @@ async def test_core_uses_the_workspace_volume_lifecycle(
         root = tmp_path / "project"
         root.mkdir()
         (root / "source.txt").write_text("project contents")
-        project = a_project(root)
+        assert owner_id is not None
+        project = a_project(root, owner_id=owner_id)
         app.workspaces.projects = await a_registry(project)
     thread = await app.threads.ensure(
         ThreadKey(
@@ -555,7 +556,8 @@ async def test_core_checkpoints_an_empty_project_without_a_git_index(
 ) -> None:
     root = tmp_path / "empty"
     root.mkdir()
-    project = a_project(root)
+    owner = await a_user()
+    project = a_project(root, owner_id=owner.id)
     app = Octomate()
     app.workspaces.projects = await a_registry(project)
     thread = await app.threads.ensure(
@@ -570,7 +572,7 @@ async def test_core_checkpoints_an_empty_project_without_a_git_index(
     async with app.habitats["native"].invoke(
         thread=thread,
         conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
-        owner_id=(await a_user()).id,
+        owner_id=owner.id,
     ) as invocation:
         (invocation.workspace.path / ".git" / "index").unlink(missing_ok=True)
         assert await app.workspaces.prune(0) == []

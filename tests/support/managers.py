@@ -467,6 +467,15 @@ class FakeUserManager(UserManager):
     ) -> UserProfile | None:
         return self.profiles.get((channel_tentacle_id, channel_user_id))
 
+    async def linked_profiles(self, profile: UserProfile) -> list[UserProfile]:
+        return [
+            linked
+            for linked in self.profiles.values()
+            if profile.user_id is not None
+            and linked.user_id == profile.user_id
+            and linked.channel_tentacle_id != profile.channel_tentacle_id
+        ]
+
 
 @dataclass
 class FakeThreadManager(ThreadManager):

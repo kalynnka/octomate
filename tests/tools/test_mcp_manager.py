@@ -399,20 +399,21 @@ async def test_private_discovery_and_cached_calls_recheck_access(
         a_turn(UserProfile(user_id=user.id, user=Relation(user)))
         for user in (alice, bob)
     ]
-    alice_server, bob_server, visitor_server = [
+    alice_server, bob_server = [
         tentacles_mcp(fixed_session(scope), manager=manager)
-        for scope in (alice_scope, bob_scope, a_turn())
+        for scope in (alice_scope, bob_scope)
     ]
+    with pytest.raises(ValueError, match="registered owner"):
+        a_turn(UserProfile())
     # Servers are built before the instance, just as the shared HTTP mount is.
     installed = await manager.install(alice.id, install_request("alice"))
     upstream, calls = an_upstream("answer")
     async with connected(manager, upstream) as requests:
-        for server in (bob_server, visitor_server):
-            assert (await server.call_tool(LIST_MCPS, {})).structured_content == {
-                "result": []
-            }
-            with pytest.raises(ToolError, match="unavailable"):
-                await discover(server, installed.namespace)
+        assert (await bob_server.call_tool(LIST_MCPS, {})).structured_content == {
+            "result": []
+        }
+        with pytest.raises(ToolError, match="unavailable"):
+            await discover(bob_server, installed.namespace)
         assert requests.methods == []
         listed = await alice_server.call_tool(LIST_MCPS, {})
         assert "Private research" in str(listed.structured_content)

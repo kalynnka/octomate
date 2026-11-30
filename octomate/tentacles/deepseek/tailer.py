@@ -18,7 +18,6 @@ from pydantic import UUID7, ValidationError
 from pydantic_ai.messages import ModelMessage
 
 from octomate.managers.conversation import ConversationManager
-from octomate.managers.project import ProjectManager
 from octomate.managers.thread import ThreadManager
 from octomate.nerve import Impulse
 from octomate.schemas.conversation import ChannelAddress, Conversation
@@ -186,7 +185,6 @@ class DeepseekEventTailer:
         self,
         conversation_manager: ConversationManager,
         thread_manager: ThreadManager,
-        projects: ProjectManager | None = None,
         locks: SessionLocks | None = None,
         *,
         agent_tentacle_id: str,
@@ -194,7 +192,6 @@ class DeepseekEventTailer:
         self.agent_tentacle_id = agent_tentacle_id
         self.conversation_manager = conversation_manager
         self.thread_manager = thread_manager
-        self.projects = projects if projects is not None else ProjectManager()
         self.locks = locks if locks is not None else SessionLocks()
         self.sessions: dict[str, TailState] = {}
 
@@ -215,7 +212,7 @@ class DeepseekEventTailer:
         state = TailState(
             session_id, transcript_path, cwd, asyncio.Event(), sender, address, impulses
         )
-        thread = await self.session_thread(session_id, cwd)
+        thread = await self.session_thread(session_id)
         state.conversation = await self.conversation_manager.ensure(
             thread.id, agent_tentacle_id=self.agent_tentacle_id, native=True
         )
@@ -268,21 +265,14 @@ class DeepseekEventTailer:
     async def shutdown(self) -> None:
         self.sessions.clear()
 
-    async def session_thread(self, session_id: str, cwd: str) -> Thread:
-        """This session's thread, filed under the project already holding the
-        directory it runs in — and under none when no project holds it. As on
-        the Claude side, a dsh session is not evidence of a project, so
-        nothing is registered here; the cwd is recorded on each run
-        regardless."""
-        holder = await self.projects.resolve(Path(cwd)) if cwd else None
-        project = await self.projects.get(holder) if holder is not None else None
+    async def session_thread(self, session_id: str) -> Thread:
+        """Reuse the session thread attributed at authenticated entry."""
         return await self.thread_manager.ensure(
             ThreadKey(
                 channel_tentacle_id=self.agent_tentacle_id,
                 chat_type="thread",
                 chat_id=session_id,
             ),
-            project=project,
             native=True,
         )
 
@@ -309,7 +299,7 @@ class DeepseekEventTailer:
             assert conversation is not None
             async with self.locks.hold(state.session_id):
                 await self.conversation_manager.set_name(conversation, name)
-                thread = await self.session_thread(state.session_id, state.cwd)
+                thread = await self.session_thread(state.session_id)
                 await self.thread_manager.rename(thread, name)
             return
         if event.type == "permission/preset":

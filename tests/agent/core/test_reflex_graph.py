@@ -107,7 +107,7 @@ from tests.support.managers import (
 )
 from tests.support.nerve import drawing, unwired
 from tests.support.scenarios import text_part_events
-from tests.support.users import a_user
+from tests.support.users import a_user, an_owned_profile
 
 FAKE_CONTEXT = cast(RunContext[None], None)
 
@@ -200,7 +200,7 @@ def _state(
     thread: Thread | None = None,
 ) -> ReflexState:
     return ReflexState(
-        user_profile=UserProfile(
+        user_profile=an_owned_profile(
             channel_tentacle_id=address.channel_tentacle_id,
             channel_user_id=address.user_id,
         ),
@@ -277,7 +277,7 @@ def _summon_deps(
 ) -> ReflexDeps:
     users = FakeUserManager()
     if far is not None:
-        users.profiles[(far.id, "ou_alice")] = UserProfile(
+        users.profiles[(far.id, "ou_alice")] = an_owned_profile(
             channel_tentacle_id=far.id, channel_user_id="ou_alice"
         )
     workspaces = RecordingWorkspaceManager()
@@ -667,7 +667,7 @@ async def test_habitat_preparation_status_arrives_before_the_agent_runs(
         _run(
             React(),
             state=ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
                 source_target=target,
@@ -719,7 +719,9 @@ async def test_reception_registers_gateway_session() -> None:
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -754,7 +756,9 @@ async def test_non_stream_reception_presents_only_the_final_output() -> None:
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -785,7 +789,9 @@ async def test_react_mounts_a_commissioning_gate_in_a_thread() -> None:
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -824,7 +830,7 @@ async def test_a_finished_turn_leaves_saving_to_its_volume() -> None:
             target=target,
             decision=_summon(),
             thread=thread,
-            user_profile=UserProfile(channel_user_id="alice", user_id=uuid7()),
+            user_profile=an_owned_profile(),
         ),
         deps=_deps(
             conversations=FakeConversationManager(),
@@ -873,7 +879,7 @@ async def test_a_turn_that_failed_still_saves_its_workspace(
                 target=target,
                 decision=_summon(),
                 thread=thread,
-                user_profile=UserProfile(channel_user_id="alice", user_id=uuid7()),
+                user_profile=an_owned_profile(),
             ),
             deps=_deps(
                 conversations=FakeConversationManager(),
@@ -904,7 +910,7 @@ async def test_a_turn_with_no_thread_saves_nothing() -> None:
         await _run(
             React(),
             state=ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
                 source_target=target,
@@ -938,7 +944,9 @@ async def test_react_keys_the_octomate_session_by_the_turns_conversation() -> No
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -987,7 +995,9 @@ async def test_a_second_turn_racing_a_live_conversation_fails_before_it_starts(
 
     def turn() -> ReflexState:
         return ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1026,7 +1036,9 @@ async def test_an_agent_with_gateway_off_mounts_none_on_any_channel() -> None:
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1054,7 +1066,9 @@ async def test_react_passes_the_decision_effort_to_the_run() -> None:
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(effort="high"),
@@ -1088,7 +1102,9 @@ async def test_react_resolves_conversation_and_explicit_effort(
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(effort=effort),
@@ -1115,7 +1131,7 @@ async def test_react_rejects_saved_effort_unsupported_by_current_model() -> None
         await _run(
             React(),
             state=ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
                 source_target=target,
@@ -1158,7 +1174,9 @@ async def test_reception_allow_here_false_on_group_main() -> None:
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1185,7 +1203,9 @@ async def test_summon_here_takes_over_current_conversation() -> None:
     result = await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1229,10 +1249,14 @@ async def test_a_handoff_row_names_the_turn_it_came_from() -> None:
     target = _source_target(address)
 
     workspaces = RecordingWorkspaceManager()
+    entry.adopt(workspaces)
+    second.adopt(workspaces)
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1296,7 +1320,9 @@ async def _gate_for(
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1369,7 +1395,9 @@ async def test_scheme_hands_the_brief_to_the_dms_own_owner() -> None:
     result = await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1423,7 +1451,9 @@ async def test_scheme_hands_to_the_channel_default_when_the_dm_is_unowned() -> N
     result = await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1516,7 +1546,9 @@ async def test_scheme_leaves_the_turn_in_place_when_no_dm_opens() -> None:
     result = await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1566,6 +1598,7 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
     )
     profile = await users.profile("claude", "native")
     assert profile is not None
+    assert profile.user_id is not None
     signal = NativeGatewaySignal(
         decision=SchemeDecision(
             hint="Working on it",
@@ -1579,6 +1612,7 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
         ),
         agent_id="claude",
         user_profile=profile,
+        owner_id=profile.user_id,
         source=ChannelAddress(
             channel_tentacle_id="claude",
             chat_type="dm",
@@ -1590,7 +1624,9 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
     result = await _run(
         Awake(signal=signal),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
         ),
         deps=deps,
     )
@@ -1644,7 +1680,7 @@ async def test_teleport_carries_the_history_across_to_a_far_sub_thread(
         result = await _run(
             React(),
             state=ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
                 source_target=target,
@@ -1705,7 +1741,9 @@ async def test_a_crossing_leaves_a_row_in_the_chat_it_left() -> None:
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1756,7 +1794,7 @@ async def test_a_crossing_that_opens_no_sub_thread_refuses_the_move() -> None:
         await _run(
             React(),
             state=ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
                 source_target=target,
@@ -1793,7 +1831,7 @@ async def test_a_teleport_crossing_that_never_opens_refuses_the_move() -> None:
         await _run(
             React(),
             state=ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
                 source_target=target,
@@ -1831,7 +1869,9 @@ async def test_a_recorded_teleport_ends_the_turn_as_the_same_deferral(
     result = await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -1887,7 +1927,9 @@ async def test_reception_returns_deferred_result_on_human_question() -> None:
     result = await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=decision,
@@ -1918,7 +1960,7 @@ async def test_reception_fails_fast_when_stream_produces_no_result() -> None:
         await _run(
             React(),
             state=ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
                 source_target=target,
@@ -1970,7 +2012,7 @@ async def test_reception_closes_agent_stream_before_releasing_gateway(
         await _run(
             React(),
             state=ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
                 source_target=target,
@@ -2022,7 +2064,9 @@ async def test_awake_short_circuits_on_empty_signal() -> None:
     result = await _run(
         Awake(signal=UserMessageSignal([])),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
         ),
         deps=_deps(conversations=conversations, channels={"im": im}, agent=agent),
     )
@@ -2053,7 +2097,9 @@ async def test_awake_short_circuits_on_empty_prompt() -> None:
     result = await _run(
         Awake(signal=UserMessageSignal([event])),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
         ),
         deps=_deps(conversations=conversations, channels={"im": im}, agent=agent),
     )
@@ -2067,6 +2113,7 @@ async def test_awake_short_circuits_on_empty_prompt() -> None:
 def _chat_message(text: str = "hi") -> MessageEvent:
     """A message in a dm — a chat room, so a kick on it answers in a sub-thread."""
     return MessageEvent(
+        sender=an_owned_profile(),
         tentacle_id="im",
         message_id="m1",
         chat_type="dm",
@@ -2138,7 +2185,9 @@ async def test_a_chat_room_kick_runs_in_a_sub_thread() -> None:
     await _run(
         Awake(signal=UserMessageSignal([_chat_message()])),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
         ),
         deps=_deps(
             threads=threads,
@@ -2173,7 +2222,7 @@ async def test_two_kicks_in_a_chat_room_do_not_share_a_conversation() -> None:
         await _run(
             Awake(signal=UserMessageSignal([_chat_message()])),
             state=ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
             ),
@@ -2203,12 +2252,15 @@ async def test_a_chat_rooms_owner_survives_the_next_kick() -> None:
         },
         agent=entry,
     )
+    owner.adopt(deps.workspaces)
     deps.agents["second"] = owner
 
     result = await _run(
         Awake(signal=UserMessageSignal([_chat_message()])),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
         ),
         deps=deps,
     )
@@ -2241,7 +2293,9 @@ async def test_a_resumed_deferral_returns_to_the_sub_thread_it_ran_in() -> None:
     await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
         ),
         deps=_deps(
             threads=threads,
@@ -2273,7 +2327,7 @@ async def test_awake_raises_for_unknown_channel_or_agent() -> None:
         await _run(
             Awake(signal=UserMessageSignal([event])),
             state=ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
             ),
@@ -2308,7 +2362,9 @@ async def test_resume_routes_reception_batch_to_run_reception() -> None:
     result = await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
         ),
         deps=_deps(
             threads=threads,
@@ -2371,7 +2427,7 @@ async def test_resume_rebinds_the_suspended_run_user() -> None:
         agent=agent,
         action_manager=FakeActionManager(batch=batch),
     )
-    profile = UserProfile(channel_tentacle_id="im", channel_user_id="alice")
+    profile = an_owned_profile(channel_tentacle_id="im", channel_user_id="alice")
 
     result = await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
@@ -2411,7 +2467,9 @@ async def test_resume_returns_result_for_already_completed_batch() -> None:
     result = await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
         ),
         deps=_deps(
             conversations=conversations,
@@ -2448,7 +2506,9 @@ async def test_resume_keeps_incomplete_reception_batch_deferred() -> None:
     result = await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
         ),
         deps=_deps(
             conversations=conversations,
@@ -2490,7 +2550,9 @@ async def _run_send(
     await _run(
         React(),
         state=ReflexState(
-            user_profile=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+            user_profile=an_owned_profile(
+                channel_tentacle_id="im", channel_user_id="alice"
+            ),
             source_target=target,
             target=target,
             decision=_summon(),
@@ -2579,14 +2641,14 @@ async def test_a_dismiss_releases_the_workspace_once_the_turn_is_saved(
     root = tmp_path / "inky"
     root.mkdir()
     (root / "readme.md").write_text("hello")
+    owner = await a_user("alice", profiles={"im": "alice"})
     workspaces = a_workspace_manager(
-        projects=await a_registry(a_project(root)),
+        projects=await a_registry(a_project(root, owner_id=owner.id)),
         mirror_config=MirrorsConfig(),
         root=tmp_path,
     )
-    project = await workspaces.projects.get("inky")
+    project = await workspaces.projects.get(owner.id, name="inky")
     assert project is not None
-    owner = await a_user("alice", profiles={"im": "alice"})
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
     profile = await threads.users.profile("im", "alice")
     assert profile is not None
@@ -2645,12 +2707,12 @@ async def test_a_teleport_with_a_project_binds_the_thread_it_lands_in(
     root = tmp_path / "inky"
     root.mkdir()
     (root / "readme.md").write_text("hello")
+    owner = await a_user("alice", profiles={"im": "alice"})
     workspaces = a_workspace_manager(
-        projects=await a_registry(a_project(root)),
+        projects=await a_registry(a_project(root, owner_id=owner.id)),
         mirror_config=MirrorsConfig(),
         root=tmp_path,
     )
-    owner = await a_user("alice", profiles={"im": "alice"})
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
     profile = await threads.users.profile("im", "alice")
     assert profile is not None
@@ -2723,14 +2785,14 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
     root.mkdir()
     (root / "readme.md").write_text("hello")
     (root / ".gitignore").write_text(".env\nbuild/\n")
+    owner = await a_user("alice", profiles={"im": "alice", "far": "ou_alice"})
     workspaces = a_workspace_manager(
-        projects=await a_registry(a_project(root)),
+        projects=await a_registry(a_project(root, owner_id=owner.id)),
         mirror_config=MirrorsConfig(),
         root=tmp_path,
     )
-    project = await workspaces.projects.get("inky")
+    project = await workspaces.projects.get(owner.id, name="inky")
     assert project is not None
-    owner = await a_user("alice", profiles={"im": "alice", "far": "ou_alice"})
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
     profile = await threads.users.profile("im", "alice")
     assert profile is not None
@@ -2853,7 +2915,7 @@ async def test_a_failed_turn_is_reported_where_it_came_from() -> None:
         kicked = replace(deps, impulses=impulses)
         await kicked.report(
             ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
                 source_target=_source_target(address),
@@ -2863,7 +2925,7 @@ async def test_a_failed_turn_is_reported_where_it_came_from() -> None:
         # Failed before it knew its source: no channel to tell.
         await kicked.report(
             ReflexState(
-                user_profile=UserProfile(
+                user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
                 ),
             ),
@@ -2878,7 +2940,7 @@ async def test_a_failed_turn_is_reported_where_it_came_from() -> None:
 
 
 @pytest.mark.parametrize("gateway", [True, False])
-async def test_react_prepares_each_senders_project_workspace(
+async def test_react_refuses_another_owners_project_before_dispatch(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
     gateway: bool,
@@ -2886,10 +2948,10 @@ async def test_react_prepares_each_senders_project_workspace(
     root = tmp_path / "project"
     root.mkdir()
     (root / "README.md").write_text("shared project")
-    project = a_project(root)
+    alice = await a_user("alice", profiles={"im": "alice"})
+    project = a_project(root, owner_id=alice.id)
     workspaces = a_workspace_manager(projects=await a_registry(project))
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
-    alice = await a_user("alice", profiles={"im": "alice"})
     bob = await a_user("bob", profiles={"im": "bob"})
     address = _key(thread_id="shared")
     thread = await threads.ensure(address, project=project)
@@ -2902,9 +2964,22 @@ async def test_react_prepares_each_senders_project_workspace(
         workspaces=workspaces,
     )
     deps.thread_manager = threads
-    for user in (alice, bob):
-        profile = await threads.users.profile("im", user.username)
-        assert profile is not None
+    profile = await threads.users.profile("im", "alice")
+    assert profile is not None
+    await _run(
+        React(),
+        state=ReflexState(
+            source_target=target,
+            target=target,
+            decision=_summon(),
+            thread=thread,
+            user_profile=profile,
+        ),
+        deps=deps,
+    )
+    foreign_profile = await threads.users.profile("im", "bob")
+    assert foreign_profile is not None
+    with pytest.raises(FileNotFoundError, match="Project not found"):
         await _run(
             React(),
             state=ReflexState(
@@ -2912,18 +2987,16 @@ async def test_react_prepares_each_senders_project_workspace(
                 target=target,
                 decision=_summon(),
                 thread=thread,
-                user_profile=profile,
+                user_profile=foreign_profile,
             ),
             deps=deps,
         )
-    first, second = [turn.invocation for turn in agent.turns]
-    assert first.owner_id == alice.id
-    assert second.owner_id == bob.id
-    assert first.workspace.path != second.workspace.path
-    assert first.workspace.path.is_dir()
-    assert second.workspace.path.is_dir()
+    assert len(agent.turns) == 1
+    invocation = agent.turns[0].invocation
+    assert invocation.owner_id == alice.id
+    assert invocation.workspace.path.is_dir()
     assert bool(agent.turns[0].session) is gateway
-    assert bool(agent.turns[1].session) is gateway
+    assert await workspaces.volumes.find(bob.id, thread.id, project.id) is None
 
 
 async def test_react_refuses_an_anonymous_project_before_dispatch(
