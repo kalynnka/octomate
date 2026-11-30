@@ -1210,9 +1210,17 @@ async def test_a_workspace_the_mirror_already_has_is_pruned(
     await a_turn(workspace, {"work.md": "done"})
     await manager.save(thread, owner.id)
 
+    config = opened.volumes.get("config")
+    assert config is not None
+    async with config() as config_path:
+        memory_path = config_path / ".claude" / "memory"
+        memory_path.mkdir(parents=True)
+        (memory_path / "MEMORY.md").write_text("Keep these notes")
+
     assert await manager.prune(idle=0.0) == [git_volume(opened).id]
 
     assert not workspace.exists()
+    assert (memory_path / "MEMORY.md").read_text() == "Keep these notes"
     # And what it held is still the tree's, waiting in the mirror.
     ref = git_volume(opened).snapshot_ref
     assert await run_git("show", f"{ref}:work.md", cwd=mirror) == "done"
