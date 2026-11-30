@@ -77,7 +77,12 @@ export async function apply(ctx, config) {
     JSON.stringify({
       cwd: scope.workspaceRoot,
       read_only: scope.mode === 'read-only',
-      read_paths: [installation, dirname(process.execPath), dirname(worker)],
+      read_paths: [
+        installation,
+        dirname(require.resolve('@deepseek-ai/dsh/package.json')),
+        dirname(process.execPath),
+        dirname(worker),
+      ],
     }),
     ...command,
   ];

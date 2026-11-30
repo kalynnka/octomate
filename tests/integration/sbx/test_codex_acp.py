@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 import pytest
+import tomlkit
 from httpx2 import URL
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -76,6 +77,8 @@ async def test_codex_acp_tools_and_fresh_process_resume(
                 }
             },
         }
+        # Account discovery precedes the adapter's per-session overrides.
+        (core_home / "config.toml").write_text(tomlkit.dumps(config))
         agent = host.connect(
             AcpAgentTentacle(
                 "codex-acp",

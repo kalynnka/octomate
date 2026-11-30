@@ -20,6 +20,73 @@ from tests.support.users import a_user
 
 
 @pytest.mark.timeout(600)
+async def test_memory_is_shared_across_named_habitats_and_survives_restart(
+    in_memory_engine: AsyncEngine,
+    sbx_cleanup: AsyncExitStack,
+) -> None:
+    image = os.environ.get("SBX_TEST_IMAGE")
+    if not image:
+        pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    alice, bob = await a_user("alice"), await a_user("bob")
+    workspaces = a_workspace_manager()
+    managers = {
+        name: HabitatManager(
+            SbxHabitatConfig(image=image), Nerve(), workspaces, name=name
+        )
+        for name in ("first", "second")
+    }
+    scope = InvocationScope(user_id=alice.id, conversation_id=uuid7())
+    for manager in managers.values():
+        sandbox = manager.residence(scope).habitat
+        assert isinstance(sandbox, SbxHabitat)
+        sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
+        sbx_cleanup.push_async_callback(manager.close)
+    memories = (".claude/memory", ".codex/memories", ".codex/memories_v2")
+    boots: list[str] = []
+    async with workspaces.open(await a_thread("bob"), None, bob.id) as other:
+        other_config = other.volumes.get("config")
+        assert other_config is not None
+        canary = other_config.path / "private-note"
+        canary.write_text("Bob's private notes")
+        for turn, name in enumerate(("first", "second", "first")):
+            manager = managers[name]
+            async with (
+                workspaces.open(await a_thread(str(turn)), None, alice.id) as workspace,
+                manager.enter(scope, uuid7()) as residence,
+            ):
+                habitat = residence.habitat
+                volume = workspace.volumes.get("config")
+                assert volume is not None
+                config = habitat.path(volume)
+                result = await habitat.run(
+                    [
+                        "python",
+                        "-c",
+                        "import sys; from pathlib import Path; "
+                        "root=Path(sys.argv[1]); turn=int(sys.argv[2]); "
+                        "assert not Path(sys.argv[3]).exists()\n"
+                        "for directory in sys.argv[4:]:\n"
+                        "    note=root / directory / 'MEMORY.md'\n"
+                        "    if turn == 0:\n"
+                        "        note.parent.mkdir(parents=True, exist_ok=True)\n"
+                        "        note.write_text('Alice notes')\n"
+                        "    assert note.read_text() == 'Alice notes'\n"
+                        "print(Path('/proc/sys/kernel/random/boot_id').read_text().strip())",
+                        str(config),
+                        str(turn),
+                        str(canary),
+                        *memories,
+                    ],
+                    workdir=str(habitat.path(workspace.volume)),
+                )
+                assert result.exit_code == 0, result.stderr
+                boots.append(result.stdout.strip())
+            assert not workspace.path.exists()
+            await manager.stop(residence)
+    assert len(set(boots)) == 3
+
+
+@pytest.mark.timeout(600)
 async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
     in_memory_engine: AsyncEngine,
     sbx_cleanup: AsyncExitStack,

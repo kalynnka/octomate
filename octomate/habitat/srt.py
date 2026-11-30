@@ -216,9 +216,9 @@ class SrtHabitat(WorkspaceHabitat):
                 "/private/etc/hosts",
             )
         ]
-        readable.extend(
-            [self.root, *runtimes, *(p.resolve() for p in self.config.read_paths)]
-        )
+        readable.extend([self.root, *runtimes])
+        for path in self.config.read_paths:
+            readable.extend((path.absolute(), path.resolve()))
         if self.scratch is not None:
             readable.append(self.scratch)
         readable.extend(path.resolve() for path in self.state_paths)
@@ -236,7 +236,8 @@ class SrtHabitat(WorkspaceHabitat):
             "filesystem": {
                 "denyRead": ["/"],
                 "allowRead": [
-                    {"path": str(path), "literal": True} for path in readable
+                    {"path": str(path), "literal": True}
+                    for path in dict.fromkeys(readable)
                 ],
                 "allowWrite": [{"path": path, "literal": True} for path in writable],
                 # SRT adds this shared temp directory even with an allowlist.
