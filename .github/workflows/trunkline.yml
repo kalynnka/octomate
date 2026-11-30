@@ -32,6 +32,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          version: "0.13.7"
+          python-version: "3.13"
+          enable-cache: true
+      - name: Install backend fixture dependencies
+        working-directory: .
+        run: uv sync --locked
       - uses: pnpm/action-setup@v6
         with:
           version: "10.32.1"
