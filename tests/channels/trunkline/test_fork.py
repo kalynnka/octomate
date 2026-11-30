@@ -266,7 +266,12 @@ async def test_a_native_session_lands_on_its_project_only_where_it_is_served(
     root = tmp_path / "project"
     if availability != "missing":
         root.mkdir()
-    project = a_project(root, name="native-project", enabled=availability != "disabled")
+    project = a_project(
+        root,
+        name="native-project",
+        owner_id=case.owner_id,
+        enabled=availability != "disabled",
+    )
     async with async_session() as session:
         session.add(project)
         await session.flush()

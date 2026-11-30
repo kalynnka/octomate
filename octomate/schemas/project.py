@@ -76,21 +76,19 @@ type UpstreamVariant = Annotated[
 
 @sqlalchemy_materia.bless(ProjectModel)
 class Project(BaseTransmuter):
-    """A project: the roots that are it, and how it is driven.
-
-    Every project is declared — the operator's ``projects:`` block is the only way in.
-    A session running where no project claims is recorded under none.
-    """
+    """A user's project, its roots, and the source of its mirror."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
+    owner_id: UUID7 = Field(
+        frozen=True,
+        description="The registered user who owns this project.",
+    )
     name: str = Field(
         default="",
         description=(
-            "Stable name for this project. Defaults to the root's directory name — "
-            "`~/Projects/octoverse/inky` is `inky` — and steps aside to `<name>-2` "
-            "when another root already answers to it."
+            "Project name, unique within its owner. Defaults to the root's directory name."
         ),
     )
     root: LocalPath = Field(

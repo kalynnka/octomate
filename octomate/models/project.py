@@ -6,7 +6,7 @@ from pathlib import Path
 
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7, JsonValue
-from sqlalchemy import JSON, Boolean, String, UniqueConstraint, Uuid, true
+from sqlalchemy import JSON, Boolean, ForeignKey, String, UniqueConstraint, Uuid, true
 from sqlalchemy.orm import Mapped, mapped_column
 from uuid_utils.compat import uuid7
 
@@ -14,20 +14,27 @@ from octomate.models.base import Base, PathString
 
 
 class Project(Base, TransmuterProxiedMixin):
-    """A project: a code location Octomate knows by name, declared in the operator's
-    ``projects:`` block. Note that `projects` here has nothing to do with
-    `~/.claude/projects/`, which is where Claude Code stores transcripts."""
+    """A code location owned by one registered user."""
 
     __tablename__ = "projects"
     # Named, so the constraint alembic generates carries the name it can drop again.
-    __table_args__ = (UniqueConstraint("root", name="uq_projects_root"),)
+    __table_args__ = (
+        UniqueConstraint("root", name="uq_projects_root"),
+        UniqueConstraint("owner_id", "name", name="uq_projects_owner_name"),
+    )
 
     id: Mapped[UUID7] = mapped_column(Uuid, primary_key=True, default=uuid7)
+    owner_id: Mapped[UUID7] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", name="fk_projects_owner_id_users", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+        comment="The registered user who owns this project.",
+    )
     name: Mapped[str] = mapped_column(
         String,
         nullable=False,
-        unique=True,
-        comment="Stable name for this project; defaults to its root's directory name.",
+        comment="Project name, unique within its owner; defaults to its root's directory name.",
     )
     root: Mapped[Path] = mapped_column(
         PathString,

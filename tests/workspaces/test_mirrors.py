@@ -22,7 +22,7 @@ from octomate.config.mirrors import GitIdentity, MirrorsConfig
 from octomate.managers.workspaces.mirrors import MirrorManager
 from octomate.schemas.project import DirectoryUpstream, Project, RemoteUpstream
 from octomate.schemas.volumes.git import GitCommandError, run_git
-from tests.support.managers import FakeVolumeManager, a_project
+from tests.support.managers import PROJECT_OWNER_ID, FakeVolumeManager, a_project
 
 # For commits the *tests* make in their upstream repos — a person's, distinct from
 # the manager's own identity, so authorship assertions cannot pass by accident.
@@ -66,7 +66,12 @@ async def a_git_repo(path: Path, files: dict[str, str]) -> Path:
 
 
 def a_remote_project(repo: Path, name: str = "") -> Project:
-    return Project(root=repo, name=name, upstream=RemoteUpstream(url=str(repo)))
+    return Project(
+        owner_id=PROJECT_OWNER_ID,
+        root=repo,
+        name=name,
+        upstream=RemoteUpstream(url=str(repo)),
+    )
 
 
 async def commit_count(mirror: Path) -> int:
@@ -123,6 +128,7 @@ async def test_a_directory_mirror_syncs_from_the_upstream_not_the_root(
     folder = a_folder(tmp_path / "elsewhere", {"real.md": "content"})
     a_folder(tmp_path / "root", {"decoy.md": "not this"})
     project = Project(
+        owner_id=PROJECT_OWNER_ID,
         root=tmp_path / "root",
         name="docs",
         upstream=DirectoryUpstream(path=folder),

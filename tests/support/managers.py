@@ -64,7 +64,7 @@ from octomate.schemas.thread import (
     ThreadMessage,
 )
 from octomate.schemas.triage import ResponseTargetMode, SummonDecision
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import User, UserProfile
 from octomate.schemas.volumes import GitVolume, Volume
 from octomate.signals import DeferredActionBatchResponse
 from octomate.types.deferred import DeferredBatchStatus, DeferredResponseMode
@@ -103,16 +103,21 @@ def a_workspace_manager(
     )
 
 
+PROJECT_OWNER_ID = uuid7()
+
+
 def a_project(
     root: Path,
     *,
     name: str = "",
+    owner_id: UUID7 = PROJECT_OWNER_ID,
     extra_roots: list[Path] | None = None,
     enabled: bool = True,
 ) -> Project:
     """A project mirrored from its own root — the upstream a test that is not about
     upstreams means, since `Project` requires one to be named."""
     return Project(
+        owner_id=owner_id,
         root=root,
         name=name,
         extra_roots=extra_roots or [],
@@ -127,6 +132,12 @@ async def a_registry(*projects: Project) -> ProjectManager:
     over it."""
     if projects:
         async with async_session() as session:
+            if (
+                any(project.owner_id == PROJECT_OWNER_ID for project in projects)
+                and await session.get(User, PROJECT_OWNER_ID) is None
+            ):
+                session.add(User(id=PROJECT_OWNER_ID, username="project-owner"))
+                await session.flush()
             for project in projects:
                 session.add(project)
             await session.commit()

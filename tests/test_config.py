@@ -12,6 +12,7 @@ from fastapi.routing import APIWebSocketRoute
 from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex.generated.v2_all import ReasoningEffort
 from pydantic import ValidationError
+from uuid_utils.compat import uuid7
 
 from octomate.config import (
     AcpChannelConfig,
@@ -842,6 +843,7 @@ def test_projects_validate_as_projects(
         {
             "projects": {
                 "octomate": {
+                    "owner_id": str(uuid7()),
                     "root": "~/Projects/inky",
                     "extra_roots": ["~/Library/Code"],
                     "description": "Octomate itself.",

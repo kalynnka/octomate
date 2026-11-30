@@ -354,7 +354,7 @@ async def test_fork_copies_history_settings_and_preserves_source(
             root = tmp_path / "project"
             root.mkdir()
             (root / "README.md").write_text("Original project")
-            project = a_project(root, name="project")
+            project = a_project(root, name="project", owner_id=context.user_id)
             async with async_session() as session:
                 session.add(project)
                 await session.commit()

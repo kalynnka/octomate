@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
+from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.managers.project import ProjectManager
@@ -21,18 +23,24 @@ from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.project import DirectoryUpstream, Project, RemoteUpstream
 from octomate.schemas.thread import Thread, ThreadKey
-from tests.support.managers import a_project, a_registry
+from octomate.schemas.user import User
+from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
+from tests.support.users import a_user
 
 # Built at import, so nothing has entered `sqlalchemy_materia` yet — the state a
 # config-declared project is really in by the time startup reconciles it.
 UNBOUND = Project.Create(
-    root=Path("/tmp"), upstream=DirectoryUpstream(path=Path("/tmp"))
+    owner_id=PROJECT_OWNER_ID,
+    root=Path("/tmp"),
+    upstream=DirectoryUpstream(path=Path("/tmp")),
 )
 
 
 @pytest.fixture(autouse=True)
 async def _db(in_memory_engine: AsyncEngine) -> None:
-    return
+    async with async_session() as session:
+        session.add(User(id=PROJECT_OWNER_ID, username="project-owner"))
+        await session.commit()
 
 
 def directory(path: Path) -> Path:
@@ -137,7 +145,11 @@ async def test_the_filesystem_root_is_refused() -> None:
     # It is a directory and it exists, but it has no name to be called by — the one
     # case that would leave a project unnameable.
     with pytest.raises(ValidationError, match="is the filesystem root"):
-        Project(root=Path("/"), upstream=DirectoryUpstream(path=Path("/tmp")))
+        Project(
+            owner_id=PROJECT_OWNER_ID,
+            root=Path("/"),
+            upstream=DirectoryUpstream(path=Path("/tmp")),
+        )
 
 
 async def test_a_project_without_an_upstream_is_refused(tmp_path: Path) -> None:
@@ -149,7 +161,13 @@ async def test_a_project_without_an_upstream_is_refused(tmp_path: Path) -> None:
 
 async def test_a_remote_upstream_round_trips(tmp_path: Path) -> None:
     upstream = RemoteUpstream(url="git@github.com:octoverse/inky.git")
-    await a_registry(Project(root=directory(tmp_path / "inky"), upstream=upstream))
+    await a_registry(
+        Project(
+            owner_id=PROJECT_OWNER_ID,
+            root=directory(tmp_path / "inky"),
+            upstream=upstream,
+        )
+    )
 
     stored = await find_project("inky")
     assert stored is not None
@@ -158,7 +176,13 @@ async def test_a_remote_upstream_round_trips(tmp_path: Path) -> None:
 
 async def test_a_directory_upstream_round_trips(tmp_path: Path) -> None:
     upstream = DirectoryUpstream(path=directory(tmp_path / "elsewhere"))
-    await a_registry(Project(root=directory(tmp_path / "inky"), upstream=upstream))
+    await a_registry(
+        Project(
+            owner_id=PROJECT_OWNER_ID,
+            root=directory(tmp_path / "inky"),
+            upstream=upstream,
+        )
+    )
 
     stored = await find_project("inky")
     assert stored is not None
@@ -293,7 +317,9 @@ async def test_a_declared_project_is_registered_and_resolves(tmp_path: Path) -> 
     root = directory(tmp_path / "inky")
 
     manager = await reconciled(
-        inky=Project.Create(root=root, upstream=DirectoryUpstream(path=root))
+        inky=Project.Create(
+            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
+        )
     )
 
     assert manager.resolve(root / "octomate") == "inky"
@@ -304,11 +330,14 @@ async def test_reconcile_updates_a_declaration_in_place(tmp_path: Path) -> None:
     root = directory(tmp_path / "inky")
     settings = directory(tmp_path / "vscode")
     await reconciled(
-        inky=Project.Create(root=root, upstream=DirectoryUpstream(path=root))
+        inky=Project.Create(
+            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
+        )
     )
 
     manager = await reconciled(
         inky=Project.Create(
+            owner_id=PROJECT_OWNER_ID,
             root=root,
             extra_roots=[settings],
             description="Octomate.",
@@ -328,11 +357,15 @@ async def test_reconcile_carries_a_redeclared_upstream(tmp_path: Path) -> None:
     # the failure here.
     root = directory(tmp_path / "inky")
     await reconciled(
-        inky=Project.Create(root=root, upstream=DirectoryUpstream(path=root))
+        inky=Project.Create(
+            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
+        )
     )
 
     upstream = RemoteUpstream(url="git@github.com:octoverse/inky.git")
-    manager = await reconciled(inky=Project.Create(root=root, upstream=upstream))
+    manager = await reconciled(
+        inky=Project.Create(owner_id=PROJECT_OWNER_ID, root=root, upstream=upstream)
+    )
 
     project = manager.get("inky")
     assert project is not None
@@ -352,7 +385,9 @@ async def test_declaring_a_registered_directory_adopts_its_row(
     [existing] = earlier.list()
 
     manager = await reconciled(
-        octomate=Project.Create(root=root, upstream=DirectoryUpstream(path=root))
+        octomate=Project.Create(
+            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
+        )
     )
 
     assert [project.id for project in manager.list()] == [existing.id]
@@ -367,7 +402,9 @@ async def test_an_undeclared_project_is_left_alone(tmp_path: Path) -> None:
 
     inky = directory(tmp_path / "inky")
     manager = await reconciled(
-        inky=Project.Create(root=inky, upstream=DirectoryUpstream(path=inky))
+        inky=Project.Create(
+            owner_id=PROJECT_OWNER_ID, root=inky, upstream=DirectoryUpstream(path=inky)
+        )
     )
 
     assert manager.resolve(root / "src") == "kraken"
@@ -376,12 +413,16 @@ async def test_an_undeclared_project_is_left_alone(tmp_path: Path) -> None:
 async def test_a_root_disk_has_lost_is_disabled(tmp_path: Path) -> None:
     root = directory(tmp_path / "inky")
     await reconciled(
-        inky=Project.Create(root=root, upstream=DirectoryUpstream(path=root))
+        inky=Project.Create(
+            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
+        )
     )
     root.rmdir()
 
     manager = await reconciled(
-        inky=Project.Create(root=root, upstream=DirectoryUpstream(path=root))
+        inky=Project.Create(
+            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
+        )
     )
 
     assert manager.resolve(root / "octomate") is None
@@ -396,12 +437,16 @@ async def test_a_project_re_enables_when_its_directory_is_back(
 ) -> None:
     root = tmp_path / "inky"
     await reconciled(
-        inky=Project.Create(root=root, upstream=DirectoryUpstream(path=root))
+        inky=Project.Create(
+            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
+        )
     )
     directory(root)
 
     manager = await reconciled(
-        inky=Project.Create(root=root, upstream=DirectoryUpstream(path=root))
+        inky=Project.Create(
+            owner_id=PROJECT_OWNER_ID, root=root, upstream=DirectoryUpstream(path=root)
+        )
     )
 
     assert manager.resolve(root / "octomate") == "inky"
@@ -427,8 +472,16 @@ async def test_two_declarations_at_one_root_are_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="claimed by both"):
         await reconciled(
-            inky=Project.Create(root=root, upstream=DirectoryUpstream(path=root)),
-            octomate=Project.Create(root=root, upstream=DirectoryUpstream(path=root)),
+            inky=Project.Create(
+                owner_id=PROJECT_OWNER_ID,
+                root=root,
+                upstream=DirectoryUpstream(path=root),
+            ),
+            octomate=Project.Create(
+                owner_id=PROJECT_OWNER_ID,
+                root=root,
+                upstream=DirectoryUpstream(path=root),
+            ),
         )
 
 
@@ -444,6 +497,7 @@ async def test_an_extra_root_another_project_already_holds_is_refused(
     with pytest.raises(ValueError, match="claimed by both 'kraken' and 'inky'"):
         await reconciled(
             inky=Project.Create(
+                owner_id=PROJECT_OWNER_ID,
                 root=inky,
                 extra_roots=[kraken],
                 upstream=DirectoryUpstream(path=inky),
@@ -461,7 +515,11 @@ async def test_a_declared_name_a_registered_project_already_holds_is_refused(
     api = directory(tmp_path / "api")
     with pytest.raises(ValueError, match="both named 'api'"):
         await reconciled(
-            api=Project.Create(root=api, upstream=DirectoryUpstream(path=api))
+            api=Project.Create(
+                owner_id=PROJECT_OWNER_ID,
+                root=api,
+                upstream=DirectoryUpstream(path=api),
+            )
         )
 
 
@@ -514,3 +572,37 @@ async def test_a_thread_filed_under_an_unregistered_project_is_in_none(
     thread = await a_work_thread(registry.get("inky"))
 
     assert await ProjectManager().of(thread) is None
+
+
+async def test_project_owner_is_required(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="owner_id"):
+        Project.model_validate(
+            {
+                "root": str(tmp_path),
+                "upstream": {"kind": "directory", "path": str(tmp_path)},
+            }
+        )
+
+
+async def test_project_names_are_unique_within_the_owner(tmp_path: Path) -> None:
+    other = await a_user("other-project-owner")
+    first = a_project(tmp_path / "first", name="same")
+    second = a_project(tmp_path / "second", name="same", owner_id=other.id)
+    async with async_session() as session:
+        session.add_all([first, second])
+        await session.commit()
+    async with async_session() as session:
+        stored = await session.get(Project, second.id)
+        assert stored is not None
+        assert stored.owner_id == other.id
+        assert stored.name == first.name
+        session.add(a_project(tmp_path / "third", name="same"))
+        with pytest.raises(IntegrityError, match="UNIQUE"):
+            await session.commit()
+
+
+async def test_project_owner_must_exist(tmp_path: Path) -> None:
+    async with async_session() as session:
+        session.add(a_project(tmp_path, owner_id=uuid7()))
+        with pytest.raises(IntegrityError, match="FOREIGN KEY"):
+            await session.commit()
