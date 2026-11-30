@@ -312,7 +312,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         validated the project and the ref; a project missing here is a wiring
         bug. Answers the bound thread, re-read: the state's copy predates the
         binding, and the turn-end save reads the project off it."""
-        project = ctx.deps.workspaces.projects.get(name)
+        project = await ctx.deps.workspaces.projects.get(name)
         if project is None:
             raise RuntimeError(
                 f"project {name!r} vanished between the gate and the move"

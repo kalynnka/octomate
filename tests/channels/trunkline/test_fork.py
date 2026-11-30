@@ -253,9 +253,7 @@ async def test_a_native_session_lands_in_an_owned_thread_its_agent_carries_on(
     assert (await client.get(f"/api/trunkline/threads/{stored.id}")).status_code == 404
 
 
-@pytest.mark.parametrize(
-    "availability", ["available", "missing", "disabled", "unregistered"]
-)
+@pytest.mark.parametrize("availability", ["available", "missing", "disabled"])
 async def test_a_native_session_lands_on_its_project_only_where_it_is_served(
     case: ForkCase,
     client: httpx2.AsyncClient,
@@ -279,8 +277,6 @@ async def test_a_native_session_lands_on_its_project_only_where_it_is_served(
         assert source is not None
         source.project_id = project.id
         await session.commit()
-    if availability != "unregistered":
-        app.projects.index([project])
 
     stored = await teleport_to_trunkline(case, client)
 

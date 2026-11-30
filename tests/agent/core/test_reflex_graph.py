@@ -2584,7 +2584,7 @@ async def test_a_dismiss_releases_the_workspace_once_the_turn_is_saved(
         mirror_config=MirrorsConfig(),
         root=tmp_path,
     )
-    project = workspaces.projects.get("inky")
+    project = await workspaces.projects.get("inky")
     assert project is not None
     owner = await a_user("alice", profiles={"im": "alice"})
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
@@ -2728,7 +2728,7 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
         mirror_config=MirrorsConfig(),
         root=tmp_path,
     )
-    project = workspaces.projects.get("inky")
+    project = await workspaces.projects.get("inky")
     assert project is not None
     owner = await a_user("alice", profiles={"im": "alice", "far": "ou_alice"})
     threads = ThreadManager(nerve=Nerve(), users=UserManager())

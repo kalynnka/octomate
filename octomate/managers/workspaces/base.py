@@ -14,6 +14,7 @@ from pydantic import UUID7
 
 from octomate.config.mirrors import GitIdentity
 from octomate.config.workspaces import WorkspacesConfig
+from octomate.database import async_session
 from octomate.managers.base import Manager
 from octomate.managers.project import ProjectManager
 from octomate.managers.storages import HostStorageManager
@@ -220,14 +221,10 @@ class WorkspaceManager(Manager):
         Workspace markers are writable by the harness and cannot authorize
         reclamation. Invalid or unreadable captures leave the tree unsaved.
         """
-        project = next(
-            (
-                project
-                for project in self.projects.list()
-                if project.id == volume.project_id
-            ),
-            None,
-        )
+        if volume.project_id is None:
+            return False
+        async with async_session() as session:
+            project = await session.get(Project, volume.project_id)
         if project is None:
             return False
         mirror = (await self.mirrors.resolve(project)).path

@@ -88,7 +88,7 @@ async def a_thread(octomate: Octomate, chat_id: str, project: str = "") -> Threa
             chat_id=chat_id,
             channel_thread_id="t1",
         ),
-        project=octomate.projects.get(project) if project else None,
+        project=await octomate.projects.get(project) if project else None,
     )
 
 
@@ -379,7 +379,7 @@ async def test_resuming_a_thread_syncs_nothing_and_forks_nothing(
     (inky / "late.md").write_text("after the first turn")
     await claude_run(octomate, thread)
 
-    project = octomate.projects.get("inky")
+    project = await octomate.projects.get("inky")
     assert project is not None
     assert not (octomate.mirrors.path(project) / "late.md").exists()
 
@@ -410,8 +410,8 @@ async def a_project_thread(tmp_path: Path) -> tuple[Octomate, Thread, Path]:
     return octomate, await a_thread(octomate, "chat", "inky"), inky
 
 
-def mirror_of(octomate: Octomate, name: str) -> Path:
-    project = octomate.projects.get(name)
+async def mirror_of(octomate: Octomate, name: str) -> Path:
+    project = await octomate.projects.get(name)
     assert project is not None
     return octomate.mirrors.path(project)
 
@@ -444,7 +444,7 @@ async def test_a_finished_turn_leaves_its_work_on_the_threads_ref(
 
     await octomate.workspaces.save(thread, OWNER_ID)
 
-    mirror = mirror_of(octomate, "inky")
+    mirror = await mirror_of(octomate, "inky")
     ref = (await volume_for(octomate.workspaces, thread.id, OWNER_ID)).snapshot_ref
     assert await run_git("show", f"{ref}:work.md", cwd=mirror) == "done"
 
@@ -499,7 +499,7 @@ async def test_a_turn_whose_work_cannot_be_saved_says_so_and_carries_on(
     # delivered answer as an error, so the loss of the backup is reported instead.
     octomate, thread, _inky = await a_project_thread(tmp_path)
     await claude_run(octomate, thread)
-    shutil.rmtree(mirror_of(octomate, "inky"))
+    shutil.rmtree(await mirror_of(octomate, "inky"))
     volume = await volume_for(octomate.workspaces, thread.id, OWNER_ID)
     (volume.path / "new-work.txt").write_text("unsaved")
 

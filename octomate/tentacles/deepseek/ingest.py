@@ -85,8 +85,12 @@ class DeepseekHookIngest:
         on the Claude side: a dsh session is not evidence of a project. The
         stream's attach does the same, but a hook's cwd lands first and a
         thread's project is frozen at creation."""
-        holder = self.octomate.projects.resolve(Path(event.cwd)) if event.cwd else None
-        project = self.octomate.projects.get(holder) if holder is not None else None
+        holder = (
+            await self.octomate.projects.resolve(Path(event.cwd)) if event.cwd else None
+        )
+        project = (
+            await self.octomate.projects.get(holder) if holder is not None else None
+        )
         thread = await self.octomate.threads.ensure(
             ThreadKey(
                 channel_tentacle_id=self.tailer.agent_tentacle_id,

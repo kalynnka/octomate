@@ -158,7 +158,9 @@ async def test_api_startup_failure_does_not_enter_tentacles() -> None:
     )
     with (
         patch.object(
-            app.projects, "load", new=AsyncMock(side_effect=RuntimeError("fail"))
+            app.deferred_actions,
+            "expire_live",
+            new=AsyncMock(side_effect=RuntimeError("fail")),
         ),
         patch.object(app, "run_tentacles") as tentacles,
     ):
@@ -227,7 +229,7 @@ def test_subprocesses_use_the_octomate_server(reload: bool, interrupted: bool) -
     bind_socket.return_value.__exit__.assert_called_once()
 
 
-async def test_startup_loads_projects_without_syncing_files(
+async def test_projects_are_read_without_startup_syncing_files(
     in_memory_engine: AsyncEngine, tmp_path: Path
 ) -> None:
     project = a_project(tmp_path / "unmounted")
@@ -235,7 +237,7 @@ async def test_startup_loads_projects_without_syncing_files(
     app = Octomate()
     with patch.object(app.mirrors, "sync", new_callable=AsyncMock) as sync:
         async with app.lifespan(app):
-            loaded = app.projects.get(project.name)
+            loaded = await app.projects.get(project.name)
             assert loaded is not None
             assert loaded.id == project.id
             assert loaded.enabled

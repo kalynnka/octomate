@@ -222,8 +222,8 @@ class ClaudeHookIngest:
         # Only a cwd the hook actually carried: `Path("")` is the process's own
         # directory, which would attribute every session to whatever project
         # Octomate itself was started in.
-        holder = self.projects.resolve(Path(event.cwd)) if event.cwd else None
-        project = self.projects.get(holder) if holder is not None else None
+        holder = await self.projects.resolve(Path(event.cwd)) if event.cwd else None
+        project = await self.projects.get(holder) if holder is not None else None
         return await self.threads.ensure(
             ThreadKey(
                 channel_tentacle_id=self.tailer.agent_tentacle_id,

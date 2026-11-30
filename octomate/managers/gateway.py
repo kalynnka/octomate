@@ -602,7 +602,7 @@ class OctomateSession:
             )
         return [
             ProjectSummary(name=project.name, description=project.description)
-            for project in self.workspaces.projects.list()
+            for project in await self.workspaces.projects.list()
             if project.enabled
         ]
 
@@ -827,7 +827,7 @@ class OctomateSession:
             raise GatewayRefusal("A starting ref requires a project.")
         if project is not None:
             available = await self.projects()
-            registered = self.workspaces.projects.get(project)
+            registered = await self.workspaces.projects.get(project)
             if registered is None or not registered.enabled:
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "
@@ -970,11 +970,11 @@ class OctomateSession:
         if reason := self.teleport_unavailable:
             raise GatewayRefusal(reason)
         if project is not None:
-            registered = self.workspaces.projects.get(project)
+            registered = await self.workspaces.projects.get(project)
             if registered is None or not registered.enabled:
                 available = sorted(
                     other.name
-                    for other in self.workspaces.projects.list()
+                    for other in await self.workspaces.projects.list()
                     if other.enabled
                 )
                 raise GatewayRefusal(

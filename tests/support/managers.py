@@ -125,7 +125,7 @@ def a_project(
 
 
 async def a_registry(*projects: Project) -> ProjectManager:
-    """Persist the supplied projects and load their registry."""
+    """Persist the supplied projects and return their manager."""
     if projects:
         async with async_session() as session:
             if (
@@ -137,9 +137,7 @@ async def a_registry(*projects: Project) -> ProjectManager:
             for project in projects:
                 session.add(project)
             await session.commit()
-    manager = ProjectManager()
-    await manager.load()
-    return manager
+    return ProjectManager()
 
 
 async def a_loaded_thread(

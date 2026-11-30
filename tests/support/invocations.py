@@ -51,7 +51,7 @@ async def invocation_for(
         )
     thread = (
         await agent.threads.get(thread_id, with_messages=False)
-        if owner_id is not None or agent.workspaces.projects.roots
+        if owner_id is not None
         else None
     )
     if thread is None:

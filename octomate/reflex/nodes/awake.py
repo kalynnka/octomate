@@ -133,7 +133,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 segments=[MarkdownSegment(data={"text": signal.decision.hint})],
             )
             if signal.project is not None:
-                project = ctx.deps.workspaces.projects.get(signal.project)
+                project = await ctx.deps.workspaces.projects.get(signal.project)
                 if project is None:
                     raise RuntimeError(
                         f"project {signal.project!r} vanished before summon"

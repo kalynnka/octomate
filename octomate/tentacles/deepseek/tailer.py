@@ -274,8 +274,8 @@ class DeepseekEventTailer:
         the Claude side, a dsh session is not evidence of a project, so
         nothing is registered here; the cwd is recorded on each run
         regardless."""
-        holder = self.projects.resolve(Path(cwd)) if cwd else None
-        project = self.projects.get(holder) if holder is not None else None
+        holder = await self.projects.resolve(Path(cwd)) if cwd else None
+        project = await self.projects.get(holder) if holder is not None else None
         return await self.thread_manager.ensure(
             ThreadKey(
                 channel_tentacle_id=self.agent_tentacle_id,

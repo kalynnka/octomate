@@ -280,8 +280,8 @@ class AcpBroker:
         )
         if additional:
             raise ValueError("Server sessions use only their managed workspace")
-        project_name = app.projects.resolve(Path(cwd))
-        project = app.projects.get(project_name) if project_name else None
+        project_name = await app.projects.resolve(Path(cwd))
+        project = await app.projects.get(project_name) if project_name else None
         selection = next(iter(self.routes.values()))
         thread = await app.threads.ensure(
             ThreadKey(
@@ -433,7 +433,7 @@ class AcpBroker:
             else None
         )
         project_name = (
-            app.projects.resolve(Path(cwd))
+            await app.projects.resolve(Path(cwd))
             if cwd and not Path(cwd).is_relative_to(app.workspaces.volumes_dir)
             else None
         )

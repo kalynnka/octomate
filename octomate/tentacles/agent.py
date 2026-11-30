@@ -200,8 +200,8 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         """Authorize native hooks and streams before they alter session state."""
         if sender.user_id is None:
             raise HTTPException(403, "Native sessions require a registered owner")
-        holder = self.projects.resolve(Path(cwd)) if cwd else None
-        project = self.projects.get(holder) if holder is not None else None
+        holder = await self.projects.resolve(Path(cwd)) if cwd else None
+        project = await self.projects.get(holder) if holder is not None else None
         try:
             await self.threads.ensure(
                 ThreadKey(
@@ -1189,10 +1189,6 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         thread is what this adds; judging what it names is the registry's, and is
         `ProjectManager.of`.
         """
-        if not self.projects.roots:
-            # Nothing registered: no thread can be in a project, so a run is what it
-            # was before there were projects, down to not reading the thread.
-            return None
         thread = await self.threads.get(thread_id)
         if thread is None:
             raise ValueError(f"unknown thread {thread_id}")

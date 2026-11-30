@@ -314,7 +314,6 @@ class Octomate(FastAPI):
     @asynccontextmanager
     async def lifespan(self, app: FastAPI) -> AsyncGenerator[dict[str, Octomate]]:
         with sqlalchemy_materia():
-            await self.projects.load()
             # A live request's waiter died with the last process, so a reply to
             # one still pending would be lost: it is refused as expired instead.
             await self.deferred_actions.expire_live()

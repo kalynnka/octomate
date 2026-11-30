@@ -526,8 +526,8 @@ class CodexTentacle(AgentTentacle[str, None]):
         local_client = client is not None and client.host in {"127.0.0.1", "::1"}
         project = None
         if local_client and hello.cwd:
-            holder = self.projects.resolve(Path(hello.cwd))
-            project = self.projects.get(holder) if holder is not None else None
+            holder = await self.projects.resolve(Path(hello.cwd))
+            project = await self.projects.get(holder) if holder is not None else None
         await self.threads.ensure(
             ThreadKey(
                 channel_tentacle_id=self.id,

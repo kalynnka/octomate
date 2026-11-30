@@ -129,8 +129,8 @@ async def a_harness(
     )
 
 
-def inky(harness: Harness) -> Path:
-    project = harness.workspaces.projects.get("inky")
+async def inky(harness: Harness) -> Path:
+    project = await harness.workspaces.projects.get("inky")
     assert project is not None
     return harness.workspaces.mirrors.path(project)
 
@@ -180,7 +180,7 @@ async def test_a_teleport_into_a_project_validates_it_and_records_the_move(
     assert unbound is not None
     assert unbound.project_id is None
     assert not harness.workspaces.volumes_dir.exists()
-    assert inky(harness).is_dir()
+    assert (await inky(harness)).is_dir()
 
 
 async def test_staying_put_without_a_project_is_the_agent_carrying_on(
@@ -219,7 +219,7 @@ async def test_a_ref_that_does_not_resolve_is_refused_before_any_move(
 
     assert harness.session.decision is None
     # And the branch that was meant can still be named.
-    await run_git("branch", "feat/theirs", cwd=inky(harness))
+    await run_git("branch", "feat/theirs", cwd=await inky(harness))
     decision = await harness.session.teleport(
         hint="h", new_thread=False, project="inky", ref="feat/theirs"
     )
@@ -238,7 +238,7 @@ async def test_only_a_thread_binds_and_a_dm_is_told_to_open_one(
     with pytest.raises(GatewayRefusal, match="`new_thread=true`"):
         await harness.session.teleport(hint="h", new_thread=False, project="inky")
 
-    assert not inky(harness).exists()
+    assert not (await inky(harness)).exists()
 
 
 @pytest.mark.parametrize("new_thread", [False, True])
@@ -248,7 +248,7 @@ async def test_a_thread_about_a_project_names_none(
     # A teleport carries the thread's project wherever it lands, so naming one is
     # either a switch or a fresh tree that would drop the work: refused both ways.
     harness = await a_harness(tmp_path)
-    project = harness.workspaces.projects.get("inky")
+    project = await harness.workspaces.projects.get("inky")
     assert project is not None
     await harness.threads.bind(harness.thread.id, project)
 
@@ -263,7 +263,7 @@ async def test_a_bound_threads_agent_may_dismiss_its_workspace(
     # Recorded, not done: the release is the graph's once the turn is out of the
     # tree. The requesting user identifies which tree may be released.
     harness = await a_harness(tmp_path, registered=registered)
-    project = harness.workspaces.projects.get("inky")
+    project = await harness.workspaces.projects.get("inky")
     assert project is not None
     await harness.threads.bind(harness.thread.id, project)
 
@@ -401,7 +401,7 @@ async def test_an_mcp_runtime_reads_the_list_and_hears_a_refusal_as_a_tool_error
             )
         with pytest.raises(ToolError, match="about no project"):
             await client.call_tool("gateway_dismiss", {})
-        project = harness.workspaces.projects.get("inky")
+        project = await harness.workspaces.projects.get("inky")
         assert project is not None
         await harness.threads.bind(harness.thread.id, project)
         dismissed = await client.call_tool("gateway_dismiss", {})

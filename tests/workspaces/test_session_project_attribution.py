@@ -133,7 +133,7 @@ async def test_a_claude_session_outside_every_project_registers_nothing(
     octomate.workspaces.projects = await a_registry(a_project(repo(tmp_path / "inky")))
 
     assert await claude_session(octomate, "sess-elsewhere", elsewhere) == ""
-    assert [project.name for project in octomate.projects.list()] == ["inky"]
+    assert [project.name for project in await octomate.projects.list()] == ["inky"]
 
 
 async def test_a_codex_session_outside_every_project_registers_nothing(
@@ -146,7 +146,7 @@ async def test_a_codex_session_outside_every_project_registers_nothing(
     octomate.workspaces.projects = await a_registry(a_project(repo(tmp_path / "inky")))
 
     assert await codex_session(octomate, "sess-elsewhere", elsewhere) == ""
-    assert [project.name for project in octomate.projects.list()] == ["inky"]
+    assert [project.name for project in await octomate.projects.list()] == ["inky"]
 
 
 async def test_a_session_below_a_declared_root_does_not_register_a_second_project(
@@ -159,7 +159,7 @@ async def test_a_session_below_a_declared_root_does_not_register_a_second_projec
     octomate.workspaces.projects = await a_registry(a_project(inky))
 
     assert await claude_session(octomate, "sess-deep", inky / "octomate") == "inky"
-    assert [project.name for project in octomate.projects.list()] == ["inky"]
+    assert [project.name for project in await octomate.projects.list()] == ["inky"]
 
 
 async def test_a_hook_carrying_no_cwd_is_unattributed(tmp_path: Path) -> None:
@@ -203,7 +203,7 @@ async def test_a_codex_session_is_attributed_the_same_way(tmp_path: Path) -> Non
 
     assert await codex_session(octomate, "codex-inky", inky / "app") == "inky"
     assert await codex_session(octomate, "codex-out", repo(tmp_path / "out")) == ""
-    assert [project.name for project in octomate.projects.list()] == ["inky"]
+    assert [project.name for project in await octomate.projects.list()] == ["inky"]
 
 
 async def test_a_thread_cannot_be_re_attributed(tmp_path: Path) -> None:
@@ -224,9 +224,9 @@ async def test_a_thread_cannot_be_re_attributed(tmp_path: Path) -> None:
             chat_id="chat",
             channel_thread_id="t1",
         ),
-        project=octomate.projects.get("inky"),
+        project=await octomate.projects.get("inky"),
     )
-    kraken_project = octomate.projects.get("kraken")
+    kraken_project = await octomate.projects.get("kraken")
     assert kraken_project is not None
 
     with pytest.raises(ValueError, match="binds once"):
@@ -337,7 +337,7 @@ async def test_a_session_ending_outside_every_project_is_filed_nowhere(
     await end_session(octomate, "sess-elsewhere", repo(tmp_path / "elsewhere"))
 
     assert await filed_under(octomate, "sess-elsewhere") == ""
-    assert [project.name for project in octomate.projects.list()] == ["inky"]
+    assert [project.name for project in await octomate.projects.list()] == ["inky"]
 
 
 def codex_rollout(path: Path, cwd: Path, workspace_roots: Sequence[Path]) -> None:
@@ -389,4 +389,4 @@ async def test_workspace_roots_register_nothing(tmp_path: Path) -> None:
 
     await tail_rollout(octomate, rollout)
 
-    assert octomate.projects.list() == []
+    assert await octomate.projects.list() == []

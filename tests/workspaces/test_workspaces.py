@@ -111,7 +111,7 @@ async def a_bound_thread(manager: WorkspaceManager) -> Thread:
             chat_id="chat",
             channel_thread_id=str(uuid7()),
         ),
-        project=manager.projects.get("inky"),
+        project=await manager.projects.get("inky"),
     )
 
 
@@ -132,7 +132,7 @@ async def a_workspace(
 ) -> Workspace:
     """The handle a run is given before anything is forked: its row is written,
     its folder is not."""
-    project = manager.projects.get("inky")
+    project = await manager.projects.get("inky")
     assert project is not None
     return await manager.resolve(thread.id, project, owner.id, ref)
 
@@ -176,7 +176,7 @@ async def a_tree(manager: WorkspaceManager, owner: User, mirror: Path) -> Path:
 async def a_project_mirror(manager: WorkspaceManager, files: dict[str, str]) -> Path:
     """The mirror `MirrorManager.sync` would leave for the registered project,
     built here directly so this unit turns on nothing but git."""
-    project = manager.projects.get("inky")
+    project = await manager.projects.get("inky")
     assert project is not None
     return await a_mirror(manager.mirrors.path(project), files)
 
@@ -465,7 +465,7 @@ async def test_the_sweep_works_from_the_default_relative_directory(
         projects=await a_registry(a_project(a_root(tmp_path))),
     )
     thread = await a_bound_thread(manager)
-    project = manager.projects.get("inky")
+    project = await manager.projects.get("inky")
     assert project is not None
     mirror = await a_mirror(manager.mirrors.path(project), {"readme.md": "hello"})
     opened = await a_workspace(manager, thread, owner)
@@ -1072,7 +1072,9 @@ async def test_carry_preserves_the_owners_uncommitted_work_on_a_new_thread_branc
         manager.mirrors,
         "sync",
         AsyncMock(
-            return_value=await manager.mirrors.resolve(manager.projects.get("inky"))
+            return_value=await manager.mirrors.resolve(
+                await manager.projects.get("inky")
+            )
         ),
     )
     source = await a_bound_thread(manager)
@@ -1185,7 +1187,7 @@ async def test_nothing_a_turn_saves_reaches_the_upstream(
     # through whatever remote the fork is pointing at. What a thread did reaches
     # GitHub when someone asks for it, never as a side effect.
     upstream = await a_mirror(tmp_path / "upstream", {"readme.md": "hello"})
-    project = manager.projects.get("inky")
+    project = await manager.projects.get("inky")
     assert project is not None
     mirror = manager.mirrors.path(project)
     await run_git("clone", str(upstream), str(mirror))
@@ -1373,7 +1375,9 @@ async def test_a_fork_points_at_the_projects_upstream(
     # the mirror it happens to have been forked from — and not something that
     # differs by host, which is what inheriting the fork mechanism's answer gives.
     upstream = await a_mirror(tmp_path / "upstream", {"readme.md": "hello"})
-    mirror = (await manager.mirrors.resolve(manager.projects.get("inky"))).storage.path
+    mirror = (
+        await manager.mirrors.resolve(await manager.projects.get("inky"))
+    ).storage.path
     mirror.parent.mkdir(parents=True, exist_ok=True)
     await run_git("clone", str(upstream), str(mirror))
 
@@ -1682,7 +1686,7 @@ async def test_an_unregistered_chat_runs_in_a_temporary_directory(
 async def test_an_unregistered_sender_is_refused_a_project(
     manager: WorkspaceManager,
 ) -> None:
-    project = manager.projects.get("inky")
+    project = await manager.projects.get("inky")
     assert project is not None
     thread = await a_bound_thread(manager)
 

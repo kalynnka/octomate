@@ -99,7 +99,7 @@ async def a_thread(octomate: Octomate, chat_id: str, project: str = "") -> Threa
             chat_id=chat_id,
             channel_thread_id="t1",
         ),
-        project=octomate.projects.get(project) if project else None,
+        project=await octomate.projects.get(project) if project else None,
     )
 
 

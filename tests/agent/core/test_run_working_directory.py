@@ -443,7 +443,7 @@ async def a_thread(octomate: Octomate, project: str = "") -> Thread:
             chat_id="chat",
             channel_thread_id="t1",
         ),
-        project=octomate.projects.get(project) if project else None,
+        project=await octomate.projects.get(project) if project else None,
     )
 
 

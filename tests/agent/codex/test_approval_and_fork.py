@@ -358,7 +358,6 @@ async def test_fork_copies_history_settings_and_preserves_source(
             async with async_session() as session:
                 session.add(project)
                 await session.commit()
-            await agent.projects.load()
         source = await agent.threads.ensure(address, project=project)
         await agent.threads.record_inbound(
             MessageEvent(

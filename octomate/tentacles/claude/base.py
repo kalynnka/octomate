@@ -487,8 +487,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         # TODO: assign remote sessions their project once projects can span machines.
         client = websocket.client
         if client is not None and client.host in {"127.0.0.1", "::1"}:
-            holder = self.projects.resolve(Path(hello.cwd)) if hello.cwd else None
-            project = self.projects.get(holder) if holder is not None else None
+            holder = await self.projects.resolve(Path(hello.cwd)) if hello.cwd else None
+            project = await self.projects.get(holder) if holder is not None else None
         else:
             project = None
         await self.threads.ensure(

@@ -500,7 +500,7 @@ async def agent(
             chat_id=str(user.id),
             channel_thread_id=uuid7().hex,
         ),
-        project=app.projects.get("project"),
+        project=await app.projects.get("project"),
     )
     async with listening(app):
         yield tentacle, sender, thread

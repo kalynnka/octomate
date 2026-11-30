@@ -185,7 +185,7 @@ async def test_workspace_operations_leave_the_other_senders_tree_untouched(
     state, deps = context.state, context.deps
     assert state.thread is not None
     assert state.user_profile.user_id is not None
-    project = deps.workspaces.projects.get("demo")
+    project = await deps.workspaces.projects.get("demo")
     assert project is not None
     state.thread = await deps.thread_manager.bind(state.thread.id, project)
     own = await deps.workspaces.resolve(
