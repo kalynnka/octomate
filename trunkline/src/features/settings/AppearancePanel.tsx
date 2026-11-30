@@ -1,16 +1,16 @@
 import { useConsole } from '@/state/console'
 import { label, mono } from '@/components/text'
 
-export function SettingsPanel() {
+export function AppearancePanel() {
   const theme = useConsole((s) => s.theme)
   const interfaceSize = useConsole((s) => s.interfaceSize)
   const { setTheme, setInterfaceSize } = useConsole((s) => s.actions)
 
   return (
-    <div className="trk-control-scroll">
+    <div className="trk-settings-scroll">
       <fieldset className="trk-setting">
         <legend style={label(11)}>Appearance</legend>
-        <p className="trk-control-note">Use a light or dark palette, or follow your system.</p>
+        <p className="trk-settings-note">Use a light or dark palette, or follow your system.</p>
         <div className="trk-setting-options">
           {([
             { value: 'light', name: 'Light', note: 'Warm paper', color: '#ede6d6' },
@@ -41,7 +41,7 @@ export function SettingsPanel() {
       </fieldset>
       <fieldset className="trk-setting">
         <legend style={label(11)}>Text &amp; interface size</legend>
-        <p className="trk-control-note">
+        <p className="trk-settings-note">
           Scale text and controls together, on top of the display’s automatic scaling.
         </p>
         <div className="trk-setting-options">
@@ -68,7 +68,7 @@ export function SettingsPanel() {
           ))}
         </div>
       </fieldset>
-      <p className="trk-control-note">Preferences are saved in this browser and apply immediately.</p>
+      <p className="trk-settings-note">Preferences are saved in this browser and apply immediately.</p>
     </div>
   )
 }

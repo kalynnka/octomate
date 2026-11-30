@@ -6,7 +6,7 @@ import { followAddress } from '@/state/url'
 import { watchThreads } from '@/state/threads'
 import { resumeActivity } from '@/state/activity'
 import { ThreadsSidebar } from '@/features/threads/ThreadsSidebar'
-import { ControlRail } from '@/features/control/ControlRail'
+import { SettingsRail } from '@/features/settings/SettingsRail'
 import { ReviewPanel } from '@/features/review/ReviewPanel'
 import { ChatMain } from '@/features/chat/ChatMain'
 import { TimelinePanel } from '@/features/timeline/TimelinePanel'
@@ -84,7 +84,7 @@ export function ConsoleShell() {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && overlayOpen && window.matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) {
         const state = useConsole.getState()
-        const target = state.traceOn ? '[aria-controls="trk-trace-panel"]' : !state.sbFold ? '[aria-controls="trk-channel-list"]' : '[aria-label="Control"]'
+        const target = state.traceOn ? '[aria-controls="trk-trace-panel"]' : !state.sbFold ? '[aria-controls="trk-channel-list"]' : '[aria-label="Settings"]'
         closeOverlays()
         requestAnimationFrame(() => document.querySelector<HTMLElement>(target)?.focus())
         return
@@ -131,7 +131,7 @@ export function ConsoleShell() {
       )}
       <div className="trk-shell-row" style={{ display: 'flex', flex: 1, minHeight: 0, position: 'relative' }}>
         <ThreadsSidebar />
-        <ControlRail />
+        <SettingsRail />
         <ReviewPanel />
         <ChatMain />
         <TimelinePanel />

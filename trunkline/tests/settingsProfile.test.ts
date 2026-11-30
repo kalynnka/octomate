@@ -11,8 +11,8 @@ let server: ViteDevServer
 let queryClient: typeof import('../src/lib/queryClient.ts').queryClient
 let useConsole: typeof import('../src/state/console.ts').useConsole
 let useAuth: typeof import('../src/state/auth.ts').useAuth
-let ControlPage: typeof import('../src/features/control/ControlPage.tsx').ControlPage
-let ControlRail: typeof import('../src/features/control/ControlRail.tsx').ControlRail
+let SettingsPage: typeof import('../src/features/settings/SettingsPage.tsx').SettingsPage
+let SettingsRail: typeof import('../src/features/settings/SettingsRail.tsx').SettingsRail
 
 const linkedProfile: ApiUserProfile = {
   id: 'discord-profile', channel_tentacle_id: 'discord', channel_user_id: '123456789012345678',
@@ -31,8 +31,8 @@ before(async () => {
   ;({ queryClient } = await server.ssrLoadModule('/src/lib/queryClient.ts'))
   ;({ useConsole } = await server.ssrLoadModule('/src/state/console.ts'))
   ;({ useAuth } = await server.ssrLoadModule('/src/state/auth.ts'))
-  ;({ ControlPage } = await server.ssrLoadModule('/src/features/control/ControlPage.tsx'))
-  ;({ ControlRail } = await server.ssrLoadModule('/src/features/control/ControlRail.tsx'))
+  ;({ SettingsPage } = await server.ssrLoadModule('/src/features/settings/SettingsPage.tsx'))
+  ;({ SettingsRail } = await server.ssrLoadModule('/src/features/settings/SettingsRail.tsx'))
 })
 after(async () => { await server?.close() })
 afterEach(() => {
@@ -42,9 +42,9 @@ afterEach(() => {
   useAuth.getInitialState().user = null
 })
 
-test('control navigation has one Profile section for the account and linked channels', () => {
+test('settings navigation has one Profile section for the account and linked channels', () => {
   useConsole.getInitialState().mgmtSec = 'profile'
-  const html = renderToStaticMarkup(createElement(ControlRail))
+  const html = renderToStaticMarkup(createElement(SettingsRail))
   const buttons = html.match(/<button\b[^>]*>.*?<\/button>/g) ?? []
   const active = buttons.filter((button) => button.includes('aria-current="page"'))
   assert.equal(active.length, 1)
@@ -53,12 +53,26 @@ test('control navigation has one Profile section for the account and linked chan
   assert.doesNotMatch(html, />Channels<\/span>/)
 })
 
+test('habitats have their own settings page and are absent from the dashboard', () => {
+  useConsole.getInitialState().mgmtSec = 'habitats'
+  const navigation = renderToStaticMarkup(createElement(SettingsRail))
+  const active = navigation.match(/<button\b[^>]*aria-current="page"[^>]*>.*?<\/button>/g) ?? []
+  assert.equal(active.length, 1)
+  assert.match(active[0], />Habitats<\/span>/)
+  const render = () => renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
+  assert.match(render(), /aria-label="Your habitats"/)
+  useConsole.getInitialState().mgmtSec = 'dashboard'
+  const dashboard = render()
+  assert.match(dashboard, /Settings \/ Dashboard/)
+  assert.doesNotMatch(dashboard, /aria-label="Your habitats"/)
+})
+
 test('Profile offers native OAuth channels without requiring an installed MCP', () => {
   useConsole.getInitialState().mgmtSec = 'profile'
   useAuth.getInitialState().user = profile.user
   queryClient.setQueryData(['profile'], { ...profile, profiles: [] })
   queryClient.setQueryData(['profile-authorizations'], [{ id: 'discord-dev', type: 'discord' }])
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.ok(html.includes('Link a channel'))
   assert.ok(html.includes('Connect Discord'))
   assert.ok(html.includes('discord-dev'))
@@ -72,7 +86,7 @@ for (const channelId of ['discord', 'discord-development-with-a-long-instance-na
     useAuth.getInitialState().user = profile.user
     queryClient.setQueryData(['profile'], { ...profile, profiles: [] })
     queryClient.setQueryData(['profile-authorizations'], [{ id: channelId, type: 'discord' }])
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
     const button = (html.match(/<button\b.*?<\/button>/g) ?? []).find((button) => button.includes('Connect Discord'))
     assert.ok(button)
     assert.match(button, /class="trk-profile-picker-connect"/)
@@ -88,7 +102,7 @@ test('linked channels hide their Connect button and the empty linking section', 
   useAuth.getInitialState().user = profile.user
   queryClient.setQueryData(['profile'], profile)
   queryClient.setQueryData(['profile-authorizations'], [{ id: 'discord', type: 'discord' }])
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.ok(html.includes('Show Discord profile for Alice on Discord'))
   assert.doesNotMatch(html, /Connect Discord|Link a channel|trk-profile-picker-connect/)
 })
@@ -98,7 +112,7 @@ test('unlinked channels remain available when another channel is linked', () => 
   useAuth.getInitialState().user = profile.user
   queryClient.setQueryData(['profile'], profile)
   queryClient.setQueryData(['profile-authorizations'], [{ id: 'discord', type: 'discord' }, { id: 'slack', type: 'slack' }])
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.ok(html.includes('Link a channel'))
   assert.ok(html.includes('Connect Slack'))
   assert.doesNotMatch(html, /Connect Discord/)
@@ -109,7 +123,7 @@ test('link availability matches the channel instance rather than its platform', 
   useAuth.getInitialState().user = profile.user
   queryClient.setQueryData(['profile'], profile)
   queryClient.setQueryData(['profile-authorizations'], [{ id: 'discord', type: 'discord' }, { id: 'discord-dev', type: 'discord' }])
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.equal((html.match(/Connect Discord/g) ?? []).length, 1)
   assert.ok(html.includes('discord-dev'))
 })
@@ -119,7 +133,7 @@ test('removing a linked profile makes its Connect button available again', () =>
   useAuth.getInitialState().user = profile.user
   queryClient.setQueryData(['profile'], profile)
   queryClient.setQueryData(['profile-authorizations'], [{ id: 'discord', type: 'discord' }])
-  const page = createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage))
+  const page = createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage))
   assert.doesNotMatch(renderToStaticMarkup(page), /Connect Discord/)
   queryClient.setQueryData(['profile'], { ...profile, profiles: [] })
   const html = renderToStaticMarkup(page)
@@ -131,7 +145,7 @@ test('Profile explains when no channel OAuth is configured', () => {
   useConsole.getInitialState().mgmtSec = 'profile'
   useAuth.getInitialState().user = profile.user
   queryClient.setQueryData(['profile-authorizations'], [])
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.ok(html.includes('No channel OAuth is configured.'))
   assert.ok(!html.includes('Connect Discord'))
 })
@@ -140,7 +154,7 @@ test('Profile starts with the account card in front and its technical ID always 
   useConsole.getInitialState().mgmtSec = 'profile'
   useAuth.getInitialState().user = profile.user
   queryClient.setQueryData(['profile'], profile)
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   for (const text of ['Octomate account', 'Alice Smith', '@alice', 'Change password', 'User ID']) {
     assert.ok(html.includes(text), `Missing profile content: ${text}`)
   }
@@ -160,7 +174,7 @@ test('Profile starts with the account card in front and its technical ID always 
 test('the profile card uses the username when the display name is missing and shows an optional nickname', () => {
   useConsole.getInitialState().mgmtSec = 'profile'
   useAuth.getInitialState().user = { ...profile.user, name: '', nickname: 'Ali' }
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.match(html, /<h2 id="trk-profile-card-account-name">alice<span aria-hidden="true"/)
   assert.ok(html.includes('Also known as Ali'))
 })
@@ -173,7 +187,7 @@ for (const [name, escaped] of [
   test(`the profile card escapes ${name} and omits a duplicate nickname`, () => {
     useConsole.getInitialState().mgmtSec = 'profile'
     useAuth.getInitialState().user = { ...profile.user, name, nickname: name }
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
     assert.ok(html.includes(escaped))
     assert.doesNotMatch(html, /<script\b/i)
     assert.doesNotMatch(html, /Also known as/)
@@ -184,7 +198,7 @@ test('profiles share a fixed decorative stack, with inactive cards inert and hid
   useConsole.getInitialState().mgmtSec = 'profile'
   useAuth.getInitialState().user = profile.user
   queryClient.setQueryData(['profile'], { ...profile, profiles: [{ ...linkedProfile, title: 'Designer', age: 0 }] })
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.ok(html.includes('Discord'))
   assert.ok(html.includes('Alice on Discord'))
   assert.match(html, /aria-label="Show Discord profile for Alice on Discord" aria-pressed="false" aria-controls="trk-profile-card-discord-profile"/)
@@ -207,7 +221,7 @@ test('multiple profiles on one channel have distinct selectors and cards', () =>
   queryClient.setQueryData(['profile'], { ...profile, profiles: [linkedProfile, {
     ...linkedProfile, id: 'second-discord', name: 'Work Alice', channel_user_id: '987654321',
   }] })
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.match(html, /aria-controls="trk-profile-card-discord-profile"/)
   assert.match(html, /aria-controls="trk-profile-card-second-discord"/)
   assert.ok(html.includes('Show Discord profile for Work Alice'))
@@ -227,7 +241,7 @@ test('channel selectors are nested and only external profiles offer disconnect',
   queryClient.setQueryData(['profile'], { ...profile, profiles: [linkedProfile, {
     ...linkedProfile, id: 'trunkline-profile', channel_tentacle_id: 'trunkline',
   }] })
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   const buttons = html.match(/<button\b.*?<\/button>/g) ?? []
   assert.match(html, /trk-profile-picker-heading[^>]*><span[^>]*>Channels<\/span><span[^>]*>02<\/span>/)
   assert.match(buttons.find((button) => button.includes('Show Octomate')) ?? '', /data-channel="false"/)
@@ -263,7 +277,7 @@ test('channel names blend their brand colors with theme text for a muted palette
   queryClient.setQueryData(['profile'], {
     ...profile, profiles: channels.map((channel) => ({ ...linkedProfile, id: channel.id, channel_tentacle_id: channel.id })),
   })
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   const buttons = html.match(/<button\b.*?<\/button>/g) ?? []
   for (const channel of channels) {
     const button = buttons.find((button) => button.includes(`Show ${channel.name} profile for`))
@@ -276,7 +290,7 @@ test('an account without linked profiles has a single front card and the empty c
   useConsole.getInitialState().mgmtSec = 'profile'
   useAuth.getInitialState().user = profile.user
   queryClient.setQueryData(['profile'], { ...profile, profiles: [] })
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.ok(html.includes('No channel identities are linked to your account.'))
   assert.equal((html.match(/<article\b/g) ?? []).length, 1)
   assert.doesNotMatch(html, /class="trk-profile-back"/)
@@ -293,7 +307,7 @@ for (const failed of [false, true]) {
         status: 'error', error: new Error('Unavailable'), fetchStatus: 'idle',
       })
     }
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
     assert.ok(html.includes('Change password'))
     assert.ok(html.includes(profile.user.id))
     assert.ok(html.includes(failed ? 'Could not load channels.' : 'Loading channels…'))
@@ -311,7 +325,7 @@ test('Agents show the supplied permission names and mark the configured default'
       { value: 'workspace-write', name: 'Workspace edits', description: null },
     ],
   }])
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ControlPage)))
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
   assert.match(html, />Permissions</)
   assert.match(html, />Read &amp; review</)
   assert.match(html, />Workspace edits</)

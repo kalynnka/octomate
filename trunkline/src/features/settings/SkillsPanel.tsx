@@ -89,15 +89,15 @@ export function SkillsPanel({ skills, error }: { skills: ApiSkill[] | undefined;
 
   return (
     <>
-      <p className="trk-control-note">These skills belong to your account. Manage their instructions and supporting files.</p>
-      {installedName && <p className="trk-control-note" role="status">Installed {installedName}.</p>}
+      <p className="trk-settings-note">These skills belong to your account. Manage their instructions and supporting files.</p>
+      {installedName && <p className="trk-settings-note" role="status">Installed {installedName}.</p>}
       <button type="button" className="trk-create-button hov-accent-border-wash" onClick={() => {
         setInstalledName('')
         setInstalling(true)
       }}>+ Install skill</button>
       {skills ? <Table className="trk-skill-table" columns={columns} rows={skills} rowKey={skill => skill.id} dense empty="No skills installed yet." />
         : error ? <div role="alert"><Refusal>{refusalText(error) ?? 'Could not load your skills.'}</Refusal></div>
-          : <p className="trk-control-note" role="status">Loading skills…</p>}
+          : <p className="trk-settings-note" role="status">Loading skills…</p>}
       {installing && <SkillInstallDialog onClose={() => setInstalling(false)} onInstalled={skill => {
         setInstalledName(skill.manifest.frontmatter.name)
         setInstalling(false)

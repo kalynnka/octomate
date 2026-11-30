@@ -1,26 +1,27 @@
 import { useConsole } from '@/state/console'
-import type { ControlSection } from '@/state/console'
+import type { SettingsSection } from '@/state/console'
 import { useRailDrag } from '@/lib/useRailDrag'
 import { ellipsis, label, mono } from '@/components/text'
-import { controlHints } from './sections'
+import { settingsHints } from './sections'
 
-const defs: { id: Exclude<ControlSection, ''>; label: string }[] = [
-  { id: 'dash', label: 'Dashboard' },
+const defs: { id: Exclude<SettingsSection, ''>; label: string }[] = [
+  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'habitats', label: 'Habitats' },
   { id: 'agents', label: 'Agents' },
   { id: 'mcp', label: 'MCP' },
   { id: 'skills', label: 'Skills' },
   { id: 'profile', label: 'Profile' },
   { id: 'keys', label: 'API Keys' },
-  { id: 'settings', label: 'Settings' },
+  { id: 'appearance', label: 'Appearance' },
 ]
 
-/** Management rail — the Control sections index beside the sidebar. */
-export function ControlRail() {
+/** Management rail — the Settings sections index beside the sidebar. */
+export function SettingsRail() {
   const mgmtOpen = useConsole((s) => s.mgmtOpen)
   const mgmtSec = useConsole((s) => s.mgmtSec)
   const railDrag = useConsole((s) => s.railDrag)
   const mgmtW = useConsole((s) => s.widths.mgmt)
-  const { toggleControl, setControlSection } = useConsole((s) => s.actions)
+  const { toggleSettings, setSettingsSection } = useConsole((s) => s.actions)
   const dragStart = useRailDrag('mgmt', 'trk-mgmt-panel', 180, 420)
 
   return (
@@ -53,14 +54,14 @@ export function ControlRail() {
         }}
       >
         <span style={{ ...label(10, '.22em'), color: 'var(--fg-1)', lineHeight: '17px' }}>
-          Control
+          Settings
         </span>
         <span style={{ ...label(8, '.14em'), color: 'var(--fg-3)', ...ellipsis, minWidth: 0 }}>
           serves the chat
         </span>
         <span style={{ flex: 1 }} />
         <span
-          onClick={toggleControl}
+          onClick={toggleSettings}
           title="Collapse"
           className="hov-border-line"
           style={{
@@ -98,7 +99,7 @@ export function ControlRail() {
               key={d.id}
               type="button"
               aria-current={on ? 'page' : undefined}
-              onClick={() => setControlSection(d.id)}
+              onClick={() => setSettingsSection(d.id)}
               className="hov-wash"
               style={{
                 display: 'flex',
@@ -127,7 +128,7 @@ export function ControlRail() {
               <span
                 style={{
                   ...mono(12, on ? 700 : 500),
-                  color: on ? 'var(--fg-1)' : 'var(--trk-control-item-fg)',
+                  color: on ? 'var(--fg-1)' : 'var(--trk-settings-item-fg)',
                   flexShrink: 0,
                 }}
               >
@@ -135,7 +136,7 @@ export function ControlRail() {
               </span>
               <span style={{ flex: 1 }} />
               <span style={{ ...mono(8), color: 'var(--fg-3)', ...ellipsis, minWidth: 0, flexShrink: 1 }}>
-                {controlHints[d.id]}
+                {settingsHints[d.id]}
               </span>
               {on && (
                 <i

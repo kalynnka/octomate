@@ -34,7 +34,7 @@ a:hover {
   color-scheme: light;
   --trk-thread-title-fg: var(--fg-2);
   --trk-thread-running: color-mix(in srgb, var(--color-accent) 55%, var(--color-ink));
-  --trk-control-item-fg: var(--fg-1);
+  --trk-settings-item-fg: var(--fg-1);
   --trk-bracket: color-mix(in srgb, var(--color-ink) 42%, transparent);
   --trk-vline: color-mix(in srgb, var(--color-ink) 14%, transparent);
   --surface-raised: #f2ecdd;
@@ -49,7 +49,7 @@ html[data-theme='dark'] {
   color-scheme: dark;
   --trk-thread-title-fg: var(--fg-1);
   --trk-thread-running: color-mix(in srgb, var(--color-accent) 40%, var(--color-ink));
-  --trk-control-item-fg: var(--fg-2);
+  --trk-settings-item-fg: var(--fg-2);
   --trk-bracket: rgb(236 228 212 / 0.38);
   --trk-vline: rgb(236 228 212 / 0.13);
   --surface-raised: rgb(var(--ce-raised));
@@ -93,19 +93,19 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
   outline-offset: 3px;
 }
 
-.trk-control-page {
-  --trk-control-inset: clamp(12px, 2vw, 28px);
+.trk-settings-page {
+  --trk-settings-inset: clamp(12px, 2vw, 28px);
   container-type: inline-size;
   flex: 1;
   min-height: 0;
   min-width: 0;
   display: flex;
-  padding: var(--trk-control-inset);
+  padding: var(--trk-settings-inset);
   gap: 16px;
   position: relative;
   overflow: hidden;
 }
-.trk-control-card {
+.trk-settings-card {
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -119,8 +119,8 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
   box-shadow: var(--shadow-soft);
   overflow: hidden;
 }
-.trk-control-header, .trk-control-footer { flex-shrink: 0; }
-.trk-control-content {
+.trk-settings-header, .trk-settings-footer { flex-shrink: 0; }
+.trk-settings-content {
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -129,7 +129,7 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
   margin-top: 22px;
   overflow: hidden;
 }
-.trk-table-scroll, .trk-control-scroll {
+.trk-table-scroll, .trk-settings-scroll {
   min-height: 0;
   min-width: 0;
   overflow: auto;
@@ -151,7 +151,7 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
   letter-spacing: .12em !important;
   text-transform: uppercase;
 }
-.trk-control-footer {
+.trk-settings-footer {
   display: flex;
   justify-content: space-between;
   gap: 12px;
@@ -163,7 +163,7 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
   text-transform: uppercase;
   color: var(--fg-3);
 }
-.trk-control-note {
+.trk-settings-note {
   margin: 0 0 16px;
   font-size: 12px;
   line-height: 1.6;
@@ -448,9 +448,9 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 }
 
 @media (max-width: 700px), (max-height: 600px) {
-  .trk-control-page { --trk-control-inset: 8px; }
-  .trk-control-card { padding: 12px; }
-  .trk-control-content { margin-top: 12px; }
+  .trk-settings-page { --trk-settings-inset: 8px; }
+  .trk-settings-card { padding: 12px; }
+  .trk-settings-content { margin-top: 12px; }
 }
 
 @keyframes trkTabEnter {
@@ -492,14 +492,14 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
   .trk-dialog[open][data-closing] .trk-dialog-layout {
     animation: trkDialogExit var(--motion-fast) var(--ease-out) forwards;
   }
-  .trk-control-page button, .trk-dialog button {
+  .trk-settings-page button, .trk-dialog button {
     transition: background var(--motion-fast) linear,
       color var(--motion-fast) linear,
       border-color var(--motion-fast) linear,
       translate var(--motion-fast) var(--ease-out),
       scale var(--motion-fast) var(--ease-out) !important;
   }
-  .trk-control-page button:active:not(:disabled), .trk-dialog button:active:not(:disabled) {
+  .trk-settings-page button:active:not(:disabled), .trk-dialog button:active:not(:disabled) {
     translate: 0 1px;
     scale: .98;
     transition-duration: 75ms !important;
@@ -1294,14 +1294,14 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
   transform: none;
   transition-delay: 90ms;
 }
-.trk-control-label {
+.trk-settings-label {
   flex-shrink: 0;
   white-space: nowrap;
   opacity: 0;
   transform: translateX(-6px);
   transition: opacity 180ms ease-out, transform 180ms ease-out;
 }
-.trk-sb[data-rail-expanded] .trk-control-label {
+.trk-sb[data-rail-expanded] .trk-settings-label {
   opacity: 1;
   transform: none;
 }
@@ -1312,7 +1312,7 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
     transform: none;
     transition-property: opacity;
   }
-  .trk-control-label { transition: none; }
+  .trk-settings-label { transition: none; }
 }
 @media (hover: hover) and (pointer: fine) {
   .trk-sb[data-rail-expanded] {
@@ -1490,7 +1490,7 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
     --trk-btn: 44px;
     --trk-channel-row-h: 44px;
     --trk-rail-letter: 32px;
-    --trk-control-h: 44px;
+    --trk-settings-h: 44px;
   }
 }
 
@@ -1624,3 +1624,16 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
   .trk-skill-navigation h3 { margin-top: 8px; }
   .trk-skill-metadata > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
+/* Shared environment observations belong to the account, not the selected run. */
+.trk-habitats p { color: var(--fg-3); font-size: 12px; line-height: 1.6; }
+.trk-habitat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
+.trk-habitat { padding: 16px; border: 1px solid var(--line-color); min-width: 0; overflow-wrap: anywhere; }
+.trk-habitat header { display: flex; justify-content: space-between; gap: 12px; color: var(--fg-2); }
+.trk-habitat-phase { margin-top: 14px; font-size: 14px; font-weight: 600; }
+.trk-habitat[data-phase="ready"] .trk-habitat-phase { color: var(--color-teal); }
+.trk-habitat[data-phase="failed"] { border-color: var(--color-red); }
+.trk-habitat[data-phase="failed"] .trk-habitat-phase,
+.trk-habitat .trk-habitat-error { color: var(--color-red); }
+.trk-habitat a { color: var(--fg-2); font-size: 12px; }
+.trk-habitat-connection { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 12px 0; font-size: 12px; color: var(--fg-2); }
+.trk-habitat-chip { flex-shrink: 0; border: 0; border-left: 1px solid var(--line-color); padding: 0 9px; background: none; color: inherit; font: inherit; cursor: pointer; }
