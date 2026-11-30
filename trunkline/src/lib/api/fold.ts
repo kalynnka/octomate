@@ -539,6 +539,7 @@ export function replayRun(
 export class TurnFold {
   private sink: FoldSink
   private streamUid: string | null = null
+  private lastTextUid: string | null = null
   private streamIndex: number | null = null
   private streamText = ''
   private thinkIndex: number | null = null
@@ -593,6 +594,7 @@ export class TurnFold {
         text,
         streaming: true,
       })
+      this.lastTextUid = this.streamUid
       return
     }
     this.streamText += text
@@ -706,9 +708,11 @@ export class TurnFold {
     // after run_result, and those feeler cards must still land.
     switch (event.event_kind) {
       case 'run_started':
+        this.lastTextUid = null
         this.sender = event.sender ?? null
         break
       case 'run_ended': {
+        if (this.lastTextUid && event.thread_message_id) this.sink.patch(this.lastTextUid, { messageId: event.thread_message_id })
         this.closeThink()
         this.closeStream()
         if (!event.outcome) break
@@ -737,7 +741,7 @@ export class TurnFold {
           this.sink.patch(card.uid, answered)
         }
         this.sink.push({
-          kind: 'user', uid: event.enqueue_id, who: this.sender?.name || 'operator', userId: this.sender?.user_id,
+          kind: 'user', uid: event.enqueue_id, messageId: event.enqueue_id, who: this.sender?.name || 'operator', userId: this.sender?.user_id,
           text: promptText(text),
           ...(contents.length === 1 && contents[0].annotations && { annotations: contents[0].annotations }),
           t: at ? `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}` : '',
@@ -816,6 +820,7 @@ export class TurnFold {
       case 'message_sent':
         this.closeStream()
         this.sink.push({
+          ...(!event.destination && event.thread_message_id && { messageId: event.thread_message_id }),
           kind: 'agent',
           agentId: this.nativeAgent,
           label: botLabel(this.nativeAgent),
@@ -883,7 +888,7 @@ export class TurnFold {
       case 'agent_message': {
         this.closeThink()
         this.closeStream()
-        this.sink.push({ kind: 'agent', uid: event.message_id, subagentId: event.agent.id, label: event.agent.name, blocks: [{ type: 'p', text: event.text }] })
+        this.sink.push({ kind: 'agent', uid: event.message_id, messageId: event.message_id, subagentId: event.agent.id, label: event.agent.name, blocks: [{ type: 'p', text: event.text }] })
         // What a subagent hands back is also its card's report, as a reload reads it.
         const card = this.subUids.get(event.agent.id)
         if (card !== undefined) this.sink.patch(card, { report: event.text })

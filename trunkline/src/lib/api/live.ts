@@ -336,6 +336,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     ? [[sender.channel_user_id, sender.name] as const] : []))
   const targets = new Map(messages.filter((message) => message.platform_message_id)
     .map((message) => [`${message.thread_id}:${message.platform_message_id}`, message]))
+  for (const message of messages) targets.set(`${message.thread_id}:${message.id}`, message)
   const senderOf = (message: ApiThreadMessage): string | undefined => {
     return message.actor_kind === 'agent' ? botLabel(message.agent_tentacle_id) : message.sender?.name
   }
@@ -442,6 +443,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
         item: {
           kind: 'user',
           uid: message.id,
+          messageId: thread.channel_tentacle_id === 'trunkline' ? message.platform_message_id ?? message.id : message.id,
           t: clock(message.happened_at),
           who: message.sender?.name || 'operator',
           userId: message.sender?.user_id,
@@ -521,7 +523,12 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     const native = nativeRuns.has(runId)
     const deliveries = new Map(messages.flatMap((message) => {
       const outbound = message.thread_messages.find((row) => row.direction === 'outbound' && row.kind !== 'artifact')
-      return outbound ? [[message.id, { label: botLabel(outbound.agent_tentacle_id ?? conversation?.agent_tentacle_id), reply: replyOf(outbound) }] as const] : []
+      return outbound ? [[message.id, {
+        id: outbound.id,
+        lastText: message.parts.findLastIndex(part => part.part_kind === 'text' && !!part.content),
+        label: botLabel(outbound.agent_tentacle_id ?? conversation?.agent_tentacle_id),
+        reply: replyOf(outbound),
+      }] as const] : []
     }))
     for (const card of replayRun(messages, agent, children, native)) {
       if ((card.item.kind === 'agent' && card.item.blocks.some(block => block.type === 'p' && block.annotations)) || (card.item.kind === 'stream' && card.item.annotations)) {
@@ -531,9 +538,10 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
         card.item = nativeQuestionAnswered(card.item, questionReplies)
       }
       const delivery = deliveries.get(card.message)
+      if ((card.item.kind === 'agent' || card.item.kind === 'stream') && delivery && card.id === `${card.message}.${delivery.lastText}`) card.item.messageId = delivery.id
       if (card.item.kind === 'agent' && delivery) {
         card.item = { ...card.item, label: delivery.label ?? card.item.label, ...(delivery.reply && { reply: delivery.reply }) }
-        deliveries.set(card.message, { label: delivery.label, reply: undefined })
+        deliveries.set(card.message, { ...delivery, reply: undefined })
       }
       keyed.push({ key: card.message, item: { ...card.item, uid: card.id } as LedgerItem, session: conversation?.id })
     }
@@ -563,6 +571,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
   for (const { key, item, session } of keyed) {
     if (key < horizon || shown.has(item.uid)) continue
     shown.add(item.uid)
+    if (item.kind === 'user' || item.kind === 'agent' || item.kind === 'stream') item.messageId ??= item.uid
     ledger.push(item)
     if (session !== undefined && !anchors.has(session)) anchors.set(session, item.uid)
   }

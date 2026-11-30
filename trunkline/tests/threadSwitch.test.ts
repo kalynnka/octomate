@@ -785,7 +785,7 @@ for (const reflex of [false, true]) {
     assert.equal(getDetail.mock.callCount(), calls + (reflex ? 1 : 0))
     assert.equal(useConsole.getState().running, false)
     if (reflex) assert.deepEqual(useConsole.getState().live, [])
-    else assert.equal(useConsole.getState().live[0], visible[0])
+    else assert.deepEqual(useConsole.getState().live[0], { ...visible[0], messageId: 'reply' })
     assert.equal(useConsole.getState().detail?.msgCount, reflex ? 2 : 0)
   })
 }
@@ -832,7 +832,7 @@ test("another agent's message opens a tailed turn under that agent's name", asyn
     { event_kind: 'agent_message', message_id: 'handback', agent: { id: 'a1', name: 'general-purpose' }, text: 'two findings' },
   )
   assert.deepEqual(useConsole.getState().live, [
-    { kind: 'agent', uid: 'handback', subagentId: 'a1', label: 'general-purpose', blocks: [{ type: 'p', text: 'two findings' }] },
+    { kind: 'agent', uid: 'handback', messageId: 'handback', subagentId: 'a1', label: 'general-purpose', blocks: [{ type: 'p', text: 'two findings' }] },
   ])
   watching.deliver({ event_kind: 'run_ended', thread_message_id: null })
   for (let at = 0; at < 200 && useConsole.getState().running; at++) await tick()

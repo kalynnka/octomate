@@ -57,10 +57,10 @@ export function useTrunklineRuntime() {
     isRunning: running,
     convertMessage: toMessage,
     async onNew(message: AppendMessage) {
-      const text = message.content
+      const text = [...message.content, ...(message.attachments ?? []).flatMap(attachment => attachment.content)]
         .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
         .map((p) => p.text)
-        .join('\n')
+        .join('\n\n')
       sendDirective(text)
     },
   })
