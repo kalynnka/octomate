@@ -243,7 +243,6 @@ def wired(octomate: Octomate) -> tuple[CodexHookIngest, CodexTranscriptTailer]:
         tailer,
         locks,
         conversations=octomate.conversations,
-        projects=octomate.projects,
         threads=octomate.threads,
     ), tailer
 

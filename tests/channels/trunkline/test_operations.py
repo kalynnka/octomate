@@ -32,7 +32,7 @@ from octomate.tentacles.trunkline.base import TrunklineDirective
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.nerve import listening, settled
-from tests.support.users import a_user
+from tests.support.users import a_user, an_owned_profile
 
 
 @dataclass
@@ -527,6 +527,7 @@ async def test_validation_precedes_side_effects(
 async def test_busy_thread_is_refused(case: Case, client: httpx2.AsyncClient) -> None:
     conversation = (await case.app.conversations.for_thread(case.thread.id))[0]
     session = OctomateSession(
+        user_profile=an_owned_profile("far", "alice", user=case.owner),
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="first",
@@ -806,6 +807,7 @@ async def test_an_empty_offer_is_closed_only_by_what_rules_it_out(
     case: Case, shared: bool, agent_id: str, refusal: str | None
 ) -> None:
     gateway = OctomateSession(
+        user_profile=an_owned_profile("far", "alice", user=case.owner),
         nerves=Nerves(),
         channel_routes=case.app.gateway.available_routes(
             case.app.channels, case.app.agents
@@ -869,11 +871,7 @@ async def test_discord_dm_threads_are_not_offered(case: Case) -> None:
         channels=case.app.channels,
         agents=case.app.agents,
         users=case.app.users,
-        user_profile=UserProfile(
-            channel_tentacle_id="trunkline",
-            channel_user_id=str(case.owner.id),
-            user_id=case.owner.id,
-        ),
+        user_profile=an_owned_profile("trunkline", str(case.owner.id), user=case.owner),
         conversation_address=ChannelAddress(
             channel_tentacle_id="trunkline",
             chat_type="thread",

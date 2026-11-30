@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import ClassVar, Literal
 from unittest.mock import AsyncMock
 
@@ -51,7 +51,7 @@ from tests.support.managers import (
     fixed_session,
 )
 from tests.support.mcp import gateway_schemas
-from tests.support.users import a_user
+from tests.support.users import a_user, an_owned_profile
 
 CLAUDE_CLAIM = Claim(ability="coding work", efforts=("medium", "high"))
 CLAUDE_ROUTE = AgentRoute(agent_id="claude", model="opus", claim=CLAUDE_CLAIM)
@@ -96,6 +96,7 @@ def _capability(
     threads = FakeThreadManager()
     chat_type, shared, thread_id = SHAPES[shape]
     capability = OctomateSession(
+        user_profile=an_owned_profile(channel_user_id=user_id),
         nerves=Nerves(),
         channel_routes={"im": [CLAUDE_ROUTE, INKLING_ROUTE]},
         current_agent_id="inkling",
@@ -221,7 +222,7 @@ async def test_destination_discovery_is_cached(monkeypatch: pytest.MonkeyPatch) 
         channel_routes={},
         current_agent_id="inkling",
         users=users,
-        user_profile=UserProfile(channel_user_id="alice"),
+        user_profile=an_owned_profile(),
         threads=threads,
         workspaces=a_workspace_manager(),
     )
@@ -249,7 +250,7 @@ async def test_a_native_session_cannot_be_summoned() -> None:
         current_agent_id="codex",
         native=True,
         channels={"far": FakeChannelTentacle("far")},
-        user_profile=UserProfile(channel_tentacle_id="far", channel_user_id="alice"),
+        user_profile=an_owned_profile("far"),
         users=threads.users,
         threads=threads,
         workspaces=a_workspace_manager(),
@@ -352,6 +353,7 @@ async def test_a_threads_privacy_is_read_from_its_surface_not_its_type(
     it is already in, under whatever agent owns that."""
     threads = FakeThreadManager()
     capability = OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
@@ -495,12 +497,8 @@ async def _crossable(
     """
     await a_user("luhui", profiles={"im": "alice", "far": "ou_alice"})
     users = UserManager()
-    capability = _capability(shape)
-    session = capability
-    session.users = users
-    session.user_profile = await users.ensure_profile(
-        "im", UserProfile(channel_user_id="alice")
-    )
+    profile = await users.ensure_profile("im", UserProfile(channel_user_id="alice"))
+    session = replace(_capability(shape), users=users, user_profile=profile)
     session.channel_routes = {
         **session.channel_routes,
         "far": list(far_routes),
@@ -519,7 +517,7 @@ async def _crossable(
     session.agents = {
         route.agent_id: FakeAgent(id=route.agent_id) for route in far_routes
     }
-    return capability
+    return session
 
 
 async def test_a_channel_that_opens_no_sub_thread_is_shown_closed(
@@ -702,8 +700,10 @@ async def test_explicit_teleport_parent_keeps_policy_checks(
     )
     session = capability
     if blocked == "unlinked":
-        assert session.user_profile is not None
-        session.user_profile = session.user_profile.model_copy(update={"user_id": None})
+        session = replace(
+            session,
+            user_profile=an_owned_profile(user=await a_user("unlinked")),
+        )
     lookup = AsyncMock(
         return_value=ChannelAddress(
             channel_tentacle_id="far",
@@ -874,6 +874,7 @@ async def test_scheme_records_a_decision_that_names_no_agent() -> None:
 def _registered_session() -> OctomateSession:
     threads = FakeThreadManager()
     session = OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
@@ -883,6 +884,13 @@ def _registered_session() -> OctomateSession:
     )
     session.conversation_id = uuid7()
     return session
+
+
+def test_gateway_rejects_a_profile_without_its_owner() -> None:
+    session = _registered_session()
+    with pytest.raises(ValueError, match="registered owner"):
+        replace(session, user_profile=UserProfile(channel_user_id="visitor"))
+    assert session.owner_id == session.user_profile.user_id
 
 
 def test_the_manager_finds_a_session_by_its_conversation_while_registered() -> None:
@@ -901,6 +909,7 @@ def test_a_session_without_a_conversation_cannot_be_registered() -> None:
     with pytest.raises(ValueError, match="conversation id"):
         GatewayManager().register(
             OctomateSession(
+                user_profile=an_owned_profile(),
                 nerves=Nerves(),
                 channel_routes={},
                 current_agent_id="inkling",
@@ -919,6 +928,7 @@ def test_a_second_turn_on_a_live_conversation_is_refused_not_queued() -> None:
     manager = GatewayManager()
     first = _registered_session()
     second = OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
@@ -961,6 +971,7 @@ async def test_driving_tolerates_a_gateway_that_was_never_built() -> None:
         assert manager.sessions == {}
     async with manager.driving(
         OctomateSession(
+            user_profile=an_owned_profile(),
             nerves=Nerves(),
             channel_routes={},
             current_agent_id="i",
@@ -1192,10 +1203,11 @@ async def test_inspect_routes_for_an_address_does_not_discover_destinations(
     discover = AsyncMock(side_effect=AssertionError("Do not enumerate destinations"))
     monkeypatch.setattr(capability, "destinations", discover)
     assert await capability.inspect("routes", channel="far") == [CLAUDE_ROUTE]
-    assert capability.user_profile is not None
-    capability.user_profile = capability.user_profile.model_copy(
-        update={"user_id": None}
+    capability = replace(
+        capability,
+        user_profile=an_owned_profile(user=await a_user("unlinked")),
     )
+    monkeypatch.setattr(capability, "destinations", discover)
     with pytest.raises(GatewayRefusal, match="Link your profile"):
         await capability.inspect("routes", channel="far")
     discover.assert_not_awaited()

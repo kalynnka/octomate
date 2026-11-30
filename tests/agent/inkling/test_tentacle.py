@@ -84,7 +84,7 @@ from tests.support.managers import (
 )
 from tests.support.mcp import core_tool_capabilities, served_inkling_mcp
 from tests.support.nerve import interrupt_and_wait
-from tests.support.users import a_user, auth_config
+from tests.support.users import a_user, an_owned_profile, auth_config
 
 type InklingTestEvent = ReactStreamEvent[ScriptedOutput]
 
@@ -100,6 +100,7 @@ def _inkling_agent() -> Agent[None, InklingOutput]:
             AskCapability(),
             *core_tool_capabilities(
                 OctomateSession(
+                    user_profile=an_owned_profile(),
                     nerves=Nerves(),
                     channel_routes={},
                     current_agent_id="inkling",
@@ -527,12 +528,14 @@ async def test_a_teleport_follows_the_approval_posture(
         agent=cast(Agent[None, InklingOutput], agent),
     )
     suspender = StubSuspender()
+    profile = await host.users.profile("im", "alice")
+    assert profile is not None
     session = OctomateSession(
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
         conversation_id=conversations.store[(_THREAD, "inkling", "")].id,
-        user_profile=await host.users.profile("im", "alice"),
+        user_profile=profile,
         channels={"im": FakeChannelTentacle()},
         conversation_address=ChannelAddress(
             channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
@@ -634,6 +637,7 @@ async def test_a_question_batched_with_a_teleport_suspends_whole() -> None:
             AskCapability(),
             *core_tool_capabilities(
                 OctomateSession(
+                    user_profile=an_owned_profile(),
                     nerves=Nerves(),
                     channel_routes={},
                     current_agent_id="inkling",
@@ -1263,6 +1267,7 @@ async def test_signal_interrupts_the_model_stream(
             auth=host.auth,
             habitats=host.habitats["native"],
             models={"test": FunctionModel(stream_function=stream)},
+            gateway=False,
         )
     )
     agent.capabilities.append(Toolset(FunctionToolset([work])))

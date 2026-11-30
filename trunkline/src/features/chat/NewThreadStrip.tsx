@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useProjects } from '@/lib/api/hooks'
+import type { ApiProject } from '@/lib/api/events'
 import { useConsole } from '@/state/console'
 import { ellipsis, label, mono } from '@/components/text'
 import { TextSwap } from '@/components/TextSwap'
@@ -19,23 +20,33 @@ import { navigateGatewayMenu } from './gateway'
  */
 export function NewThreadStrip() {
   const trigger = useRef<HTMLButtonElement>(null)
-  const menu = useRef<HTMLSpanElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const [search, setSearch] = useState('')
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState<ApiProject | null>(null)
   const ntProject = useConsole((s) => s.ntProject)
   const ntStarted = useConsole((s) => s.ntStarted)
   const ntMenu = useConsole((s) => s.ntMenu)
   const { closeNtMenu, setNtMenu, setNtProject } = useConsole((s) => s.actions)
   // One pick is the whole interaction, so the menu closes on it rather than
   // waiting for a click-away that reads as "did that register?".
-  const pick = (name: string | null) => {
-    setNtProject(name)
+  const pick = (project: ApiProject | null) => {
+    setSelected(project)
+    setNtProject(project?.name ?? null)
     closeNtMenu()
   }
-  const { data: projects } = useProjects()
-  const chosen = projects?.find((project) => project.name === ntProject)
+  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isPending, isError } = useProjects(query)
+  const projects = data?.pages.flatMap(page => page.items)
+  const chosen = selected?.name === ntProject ? selected : projects?.find((project) => project.name === ntProject)
+  const searching = search.trim() !== query || isPending
   const open = ntMenu === 'proj' && !ntStarted
   useEffect(() => {
-    if (open) menu.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus()
+    if (open) searchInput.current?.focus()
   }, [open])
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 200)
+    return () => clearTimeout(timer)
+  }, [search])
   return (
     <div
       id="trk-ntstrip"
@@ -57,7 +68,7 @@ export function NewThreadStrip() {
       <span
         style={{
           ...mono(11, 700),
-          color: chosen ? 'var(--color-accent)' : 'var(--fg-3)',
+          color: ntProject ? 'var(--color-accent)' : 'var(--fg-3)',
           lineHeight: 1,
         }}
       >
@@ -90,7 +101,9 @@ export function NewThreadStrip() {
             background: 'var(--surface-raised)',
             border: `1px solid ${open ? 'var(--color-accent)' : 'var(--line-divider)'}`,
             borderRadius: 2,
+            width: 100,
             height: 20,
+            flexShrink: 0,
             boxSizing: 'border-box',
             padding: '0 7px',
             display: 'inline-flex',
@@ -101,16 +114,42 @@ export function NewThreadStrip() {
             zIndex: 76,
           }}
         >
-          <span style={{ color: chosen ? 'var(--color-accent)' : 'var(--fg-2)' }}>
-            <TextSwap>{chosen ? chosen.name : 'no project'}</TextSwap>
+          <span style={{ ...ellipsis, minWidth: 0, flex: 1, textAlign: 'left', color: ntProject ? 'var(--color-accent)' : 'var(--fg-2)' }}>
+            <TextSwap style={ellipsis}>{ntProject ?? 'no project'}</TextSwap>
           </span>
           {!ntStarted && (
-            <span style={{ fontSize: 7, color: 'var(--fg-3)', lineHeight: 1, marginTop: 1 }}>▾</span>
+            <span style={{ fontSize: 7, flexShrink: 0, color: 'var(--fg-3)', lineHeight: 1, marginTop: 1 }}>▾</span>
           )}
         </button>
+        {ntProject && !ntStarted && (
+          <button
+            type="button"
+            aria-label="Dismiss project"
+            title="Clear project selection"
+            onClick={() => {
+              pick(null)
+              trigger.current?.focus()
+            }}
+            className="hov-border"
+            style={{
+              ...mono(12),
+              marginLeft: 4,
+              width: 20,
+              height: 20,
+              padding: 0,
+              background: 'var(--surface-raised)',
+              color: 'var(--fg-2)',
+              border: '1px solid var(--line-divider)',
+              borderRadius: 2,
+              cursor: 'pointer',
+              zIndex: 76,
+            }}
+          >
+            ×
+          </button>
+        )}
         {open && (
           <span
-            ref={menu}
             onKeyDown={navigateGatewayMenu}
             role="group"
             aria-label="Project choices"
@@ -120,32 +159,73 @@ export function NewThreadStrip() {
               position: 'absolute',
               top: 'calc(100% + 6px)',
               left: 0,
-              width: 302,
+              width: 'min(302px, calc(100vw - 44px))',
               zIndex: 80,
               background: 'var(--surface-raised)',
               border: '1px solid var(--line-color)',
               boxShadow: 'var(--shadow-soft)',
               display: 'flex',
               flexDirection: 'column',
-              maxHeight: 260,
-              overflowY: 'auto',
+              maxHeight: 'min(310px, calc(100dvh - 140px))',
+              overflow: 'hidden',
             }}
           >
-            <ProjectOption
-              name="no project"
-              root="a chat — the agent works nowhere in particular"
-              on={!chosen}
-              onPick={() => pick(null)}
+            <input
+              ref={searchInput}
+              type="search"
+              aria-label="Search projects"
+              placeholder="Search projects…"
+              value={search}
+              onChange={(event) => {
+                setSelected(chosen ?? null)
+                setSearch(event.target.value)
+              }}
+              style={{
+                ...mono(10),
+                margin: 8,
+                padding: '6px 8px',
+                minWidth: 0,
+                flexShrink: 0,
+                border: '1px solid var(--line-color)',
+                borderRadius: 2,
+                background: 'var(--surface-raised)',
+                color: 'var(--fg-1)',
+              }}
             />
-            {(projects ?? []).map((project) => (
-              <ProjectOption
-                key={project.name}
-                name={project.name}
-                root={project.description ?? project.root}
-                on={project.name === ntProject}
-                onPick={() => pick(project.name)}
-              />
-            ))}
+            <span
+              key={query}
+              role="group"
+              aria-label="Project results"
+              aria-busy={searching}
+              style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}
+            >
+              {!searching && (projects ?? []).map((project) => (
+                <ProjectOption
+                  key={project.id}
+                  name={project.name}
+                  root={project.description ?? project.root}
+                  on={project.name === ntProject}
+                  onPick={() => pick(project)}
+                />
+              ))}
+              {searching && <span role="status" style={{ ...mono(10), padding: '8px 12px' }}>Searching…</span>}
+              {!searching && !isError && !projects?.length && (
+                <span role="status" style={{ ...mono(10), padding: '8px 12px' }}>No matching projects.</span>
+              )}
+              {isError && <span role="alert" style={{ ...mono(10), padding: '8px 12px' }}>Could not load projects.</span>}
+              {!searching && hasNextPage && (
+                <button
+                  type="button"
+                  data-gateway-option
+                  disabled={isFetchingNextPage}
+                  onClick={() => void fetchNextPage()}
+                  className="hov-wash"
+                  style={{ ...mono(10), padding: '8px 12px', border: 0, flexShrink: 0, background: 'transparent', color: 'var(--fg-2)' }}
+                >
+                  {isFetchingNextPage ? 'Loading…' : 'Load more projects'}
+                </button>
+              )}
+            </span>
           </span>
         )}
       </span>

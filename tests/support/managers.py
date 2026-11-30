@@ -52,7 +52,7 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.schemas.project import DirectoryUpstream, Project
+from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.thread import (
@@ -64,7 +64,7 @@ from octomate.schemas.thread import (
     ThreadMessage,
 )
 from octomate.schemas.triage import ResponseTargetMode, SummonDecision
-from octomate.schemas.user import UserProfile
+from octomate.schemas.user import User, UserProfile
 from octomate.schemas.volumes import GitVolume, Volume
 from octomate.signals import DeferredActionBatchResponse
 from octomate.types.deferred import DeferredBatchStatus, DeferredResponseMode
@@ -103,36 +103,41 @@ def a_workspace_manager(
     )
 
 
+PROJECT_OWNER_ID = uuid7()
+
+
 def a_project(
     root: Path,
     *,
     name: str = "",
+    owner_id: UUID7 = PROJECT_OWNER_ID,
     extra_roots: list[Path] | None = None,
     enabled: bool = True,
 ) -> Project:
-    """A project mirrored from its own root — the upstream a test that is not about
-    upstreams means, since `Project` requires one to be named."""
+    """A local project whose root supplies its Git mirror."""
     return Project(
+        owner_id=owner_id,
         root=root,
         name=name,
         extra_roots=extra_roots or [],
         enabled=enabled,
-        upstream=DirectoryUpstream(path=root),
     )
 
 
 async def a_registry(*projects: Project) -> ProjectManager:
-    """A loaded registry holding `projects` — the rows reconciling a declared block
-    would have left. A test that wants a project persists it and loads the registry
-    over it."""
+    """Persist the supplied projects and return their manager."""
     if projects:
         async with async_session() as session:
+            if (
+                any(project.owner_id == PROJECT_OWNER_ID for project in projects)
+                and await session.get(User, PROJECT_OWNER_ID) is None
+            ):
+                session.add(User(id=PROJECT_OWNER_ID, username="project-owner"))
+                await session.flush()
             for project in projects:
                 session.add(project)
             await session.commit()
-    manager = ProjectManager()
-    await manager.load()
-    return manager
+    return ProjectManager()
 
 
 async def a_loaded_thread(
@@ -461,6 +466,15 @@ class FakeUserManager(UserManager):
         self, channel_tentacle_id: str, channel_user_id: str
     ) -> UserProfile | None:
         return self.profiles.get((channel_tentacle_id, channel_user_id))
+
+    async def linked_profiles(self, profile: UserProfile) -> list[UserProfile]:
+        return [
+            linked
+            for linked in self.profiles.values()
+            if profile.user_id is not None
+            and linked.user_id == profile.user_id
+            and linked.channel_tentacle_id != profile.channel_tentacle_id
+        ]
 
 
 @dataclass

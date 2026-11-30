@@ -381,7 +381,6 @@ class CodexTentacle(AgentTentacle[str, None]):
             self.session_tailer,
             self.session_locks,
             conversations=self.conversations,
-            projects=self.projects,
             threads=self.threads,
         )
         deployment = self.octomate.config
@@ -516,27 +515,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         rescuing bytes a missed watch wake left behind — and the tail exits until
         the next prompt's launcher. Codex fires no session-end hook, so a session
         that just stops ends by the client's own idle drain."""
-        # The thread before the attach, filed under the project its cwd names —
-        # `CodexHookIngest.session_thread`'s ordering, because `attach_remote` falls
-        # back to a project-less create and a thread's project is frozen at creation.
-        # Only a session on this same machine gets one: a project names server-local
-        # directories, and a remote cwd naming one of them would be a false match.
-        # TODO: assign remote sessions their project once projects can span machines.
-        client = websocket.client
-        local_client = client is not None and client.host in {"127.0.0.1", "::1"}
-        project = None
-        if local_client and hello.cwd:
-            holder = self.projects.resolve(Path(hello.cwd))
-            project = self.projects.get(holder) if holder is not None else None
-        await self.threads.ensure(
-            ThreadKey(
-                channel_tentacle_id=self.id,
-                chat_type="thread",
-                chat_id=hello.session_id,
-            ),
-            project=project,
-            native=True,
-        )
         state, offsets = await self.session_tailer.attach_remote(
             hello.session_id,
             Path(hello.transcript_path),

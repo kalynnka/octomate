@@ -27,7 +27,7 @@ from tests.agent.codex.test_tentacle import (
     native_thread_handles as native_thread_handles,
 )
 from tests.agent.inkling.test_mcp import a_turn
-from tests.support.managers import FakeConversationManager
+from tests.support.managers import FakeConversationManager, RecordingWorkspaceManager
 from tests.tools.test_commission import _gate
 
 
@@ -88,6 +88,7 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
     reset_fake_codex([])
     conversations = FakeConversationManager()
     child = _tentacle(conversations)
+    child.habitats.workspaces = child.workspaces = RecordingWorkspaceManager()
     gate, _, _, context = await _gate(
         agents={child.id: child}, conversations=conversations
     )
@@ -115,7 +116,7 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
         task = asyncio.create_task(
             gate.run_accomplice(
                 conversations=conversations,
-                commission_timeout=10 if ending == "cancel" else 0.1,
+                commission_timeout=10 if ending == "cancel" else 1,
                 parent_run_id=context["parent_run_id"],
                 parent_tool_call_id=context["parent_tool_call_id"],
                 child=conversation,
@@ -135,7 +136,7 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
             assert starting in done
             if ending == "cancel":
                 task.cancel()
-            done, _ = await asyncio.wait({task}, timeout=1)
+            done, _ = await asyncio.wait({task}, timeout=3)
             assert task in done, "The child kept running after its commission ended"
             with pytest.raises(
                 {

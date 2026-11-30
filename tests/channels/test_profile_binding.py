@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, create_autospec
 from urllib.parse import parse_qs, urlsplit
 
 import discord
@@ -45,7 +45,7 @@ def link_profile_app() -> FakeOctomate:
 @pytest.fixture
 async def link_profile_context(
     in_memory_engine: AsyncEngine,
-) -> tuple[FakeChannelTentacle, OctomateSession, FastMCP]:
+) -> tuple[FakeChannelTentacle, MagicMock, FastMCP]:
     app = link_profile_app()
     channel = FakeChannelTentacle(octomate=app)
     await channel.ingest(
@@ -59,7 +59,10 @@ async def link_profile_context(
     )
     [signal] = app.kicks
     assert isinstance(signal, UserMessageSignal)
-    scope = OctomateSession(
+    # Bootstrap behavior is tested independently; Gateway rejects this ownerless profile.
+    scope = create_autospec(
+        OctomateSession,
+        instance=True,
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
@@ -76,7 +79,7 @@ async def link_profile_context(
 
 @pytest.mark.parametrize("shared", [False, True])
 async def test_tool_delivers_only_to_the_resolved_users_private_surface(
-    link_profile_context: tuple[FakeChannelTentacle, OctomateSession, FastMCP],
+    link_profile_context: tuple[FakeChannelTentacle, MagicMock, FastMCP],
     shared: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -124,7 +127,7 @@ async def test_tool_delivers_only_to_the_resolved_users_private_surface(
 
 @pytest.mark.parametrize("shared", [False, True])
 async def test_discord_delivers_host_authorization_as_a_private_link_button(
-    link_profile_context: tuple[FakeChannelTentacle, OctomateSession, FastMCP],
+    link_profile_context: tuple[FakeChannelTentacle, MagicMock, FastMCP],
     shared: bool,
 ) -> None:
     channel, scope, server = link_profile_context
@@ -167,16 +170,14 @@ async def test_discord_delivers_host_authorization_as_a_private_link_button(
     assert info.profile.user_id is None
 
 
-@pytest.mark.parametrize("mismatch", ["user", "channel", "missing"])
-async def test_tool_refuses_a_missing_or_mismatched_turn_identity(
-    link_profile_context: tuple[FakeChannelTentacle, OctomateSession, FastMCP],
+@pytest.mark.parametrize("mismatch", ["user", "channel"])
+async def test_tool_refuses_a_mismatched_turn_identity(
+    link_profile_context: tuple[FakeChannelTentacle, MagicMock, FastMCP],
     mismatch: str,
 ) -> None:
     channel, scope, server = link_profile_context
     assert scope.conversation_address is not None
-    if mismatch == "missing":
-        scope.user_profile = None
-    elif mismatch == "user":
+    if mismatch == "user":
         scope.conversation_address = replace(scope.conversation_address, user_id="U2")
     else:
         scope.channels["other"] = channel
@@ -194,7 +195,7 @@ async def test_tool_refuses_a_missing_or_mismatched_turn_identity(
 
 @pytest.mark.parametrize("channel_id", ["trunkline", "console-ui"])
 async def test_tool_refuses_trunkline_without_creating_or_delivering_a_ticket(
-    link_profile_context: tuple[FakeChannelTentacle, OctomateSession, FastMCP],
+    link_profile_context: tuple[FakeChannelTentacle, MagicMock, FastMCP],
     channel_id: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -232,7 +233,7 @@ async def test_tool_refuses_trunkline_without_creating_or_delivering_a_ticket(
 
 
 async def test_no_private_surface_refuses_without_creating_a_ticket(
-    link_profile_context: tuple[FakeChannelTentacle, OctomateSession, FastMCP],
+    link_profile_context: tuple[FakeChannelTentacle, MagicMock, FastMCP],
 ) -> None:
     channel, scope, server = link_profile_context
     assert scope.conversation_address is not None
@@ -250,7 +251,7 @@ async def test_no_private_surface_refuses_without_creating_a_ticket(
 
 
 async def test_failed_private_delivery_is_a_tool_error(
-    link_profile_context: tuple[FakeChannelTentacle, OctomateSession, FastMCP],
+    link_profile_context: tuple[FakeChannelTentacle, MagicMock, FastMCP],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     channel, _scope, server = link_profile_context

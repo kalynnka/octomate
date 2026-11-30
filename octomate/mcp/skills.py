@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastmcp import FastMCP
+from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillManifest
 from fastmcp.skills.provider import SkillFileResource, SkillManifestProvider
@@ -13,9 +14,7 @@ from pydantic import Field
 
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.skills import SkillManager
-from octomate.managers.user import UserManager
 from octomate.schemas.skills import SkillFilePath, SkillInfo
-from octomate.schemas.user import User
 
 
 class InstalledSkillProvider(SkillManifestProvider):
@@ -24,50 +23,37 @@ class InstalledSkillProvider(SkillManifestProvider):
     def __init__(
         self,
         manager: SkillManager,
-        users: UserManager,
         resolve_session: Callable[[], Awaitable[OctomateSession]],
     ) -> None:
         super().__init__()
         self.manager: SkillManager = manager
-        self.users: UserManager = users
         self.resolve_session: Callable[[], Awaitable[OctomateSession]] = resolve_session
 
     async def get_tasks(self) -> list[Tool]:
         """Skill files have no background tasks or startup-time caller identity."""
         return []
 
-    async def owner(self) -> User | None:
-        scope = await self.resolve_session()
-        if scope.user_profile is None:
-            return None
-        return await self.users.owner(scope.user_profile)
-
     async def load_manifests(self) -> dict[str, SkillManifest]:
-        owner = await self.owner()
-        if owner is None:
-            return {}
+        scope = await self.resolve_session()
         return {
             f"{skill.id}/{skill.manifest.frontmatter.name}": skill.manifest
-            for skill in await self.manager.list(owner.id)
+            for skill in await self.manager.list(scope.owner_id)
         }
 
     async def read_file(self, resource: SkillFileResource) -> bytes:
-        owner = await self.owner()
-        if owner is None:
-            raise FileNotFoundError("Skill file unavailable")
+        scope = await self.resolve_session()
         skill_id = UUID(resource.skill_path.split("/", 1)[0])
-        return await self.manager.read(owner.id, skill_id, resource.file_path)
+        return await self.manager.read(scope.owner_id, skill_id, resource.file_path)
 
 
 def skills_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
     *,
     manager: SkillManager,
-    users: UserManager,
 ) -> FastMCP:
     """Publish skills and one installation tool under the same caller identity."""
     server = FastMCP("skills")
-    provider = InstalledSkillProvider(manager, users, resolve_session)
+    provider = InstalledSkillProvider(manager, resolve_session)
     server.add_provider(provider)
 
     @server.tool(
@@ -97,12 +83,11 @@ def skills_mcp(
             Literal["utf-8", "base64"],
             Field(description="Content encoding used by every value in files."),
         ] = "utf-8",
+        # Depends declares injection; FastMCP resolves it separately for each call.
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> SkillInfo:
-        owner = await provider.owner()
-        if owner is None:
-            raise ToolError("Skill installation requires a registered user")
         try:
-            installed = await manager.install_files(owner.id, files, encoding)
+            installed = await manager.install_files(scope.owner_id, files, encoding)
         except ValueError as error:
             raise ToolError(str(error)) from error
         return SkillInfo.model_validate(installed)

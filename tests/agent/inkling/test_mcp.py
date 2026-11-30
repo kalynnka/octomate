@@ -45,7 +45,7 @@ from tests.support.agents import FakeAgent
 from tests.support.invocations import invocation_for
 from tests.support.managers import FakeConversationManager
 from tests.support.mcp import served_inkling_mcp
-from tests.support.users import a_api_key, a_user, auth_config
+from tests.support.users import a_api_key, a_user, an_owned_profile, auth_config
 from tests.tools.test_mcp_serving import over, served
 
 
@@ -61,13 +61,15 @@ async def a_turn(*, authenticated: bool = True) -> tuple[Octomate, OctomateSessi
     conversation = await host.conversations.ensure(
         thread.id, agent_tentacle_id="inkling"
     )
+    profile = await host.users.profile("im", "alice")
+    assert profile is not None
     scope = OctomateSession(
         channel_routes={},
         current_agent_id="inkling",
         conversation_id=conversation.id,
         thread_id=thread.id,
         conversation_address=address,
-        user_profile=await host.users.profile("im", "alice"),
+        user_profile=profile,
         nerves=host.nerves,
         threads=host.threads,
         workspaces=host.workspaces,
@@ -232,6 +234,7 @@ async def test_anonymous_inkling_run_does_not_mount_core_mcp_tools() -> None:
         "inkling", host, auth=host.auth, habitats=host.habitats["native"], agent=agent
     )
     scope = OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",

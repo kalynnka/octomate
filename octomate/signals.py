@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import field
 from functools import cached_property
 from typing import Annotated, Literal, Self
 
@@ -14,8 +14,8 @@ from pydantic import (
     Field,
     TypeAdapter,
     model_validator,
-    with_config,
 )
+from pydantic.dataclasses import dataclass
 from uuid_utils.compat import uuid7
 
 from octomate.schemas.commands import CommandContext, CommandIntent
@@ -40,8 +40,7 @@ class AwakeSignal(BaseSignal):
     """Input that can wake a reflex or answer a live deferred request."""
 
 
-@with_config(ConfigDict(extra="forbid"))
-@dataclass(frozen=True)
+@dataclass(config=ConfigDict(extra="forbid"), frozen=True)
 class UserMessageSignal(AwakeSignal):
     """Messages using channel routing or a caller-selected agent."""
 
@@ -68,9 +67,22 @@ class UserMessageSignal(AwakeSignal):
         )
 
 
-@with_config(ConfigDict(extra="forbid"))
-@dataclass(frozen=True)
-class NativeGatewaySignal(AwakeSignal):
+@dataclass(config=ConfigDict(extra="forbid"), frozen=True)
+class GatewaySignal(AwakeSignal):
+    """A Gateway operation carrying its authenticated caller through serialization."""
+
+    user_profile: UserProfile
+    owner_id: UUID7  # The owner authenticated by the Gateway session.
+
+    @model_validator(mode="after")
+    def matching_owner(self) -> Self:
+        if self.user_profile.user_id != self.owner_id:
+            raise ValueError("Gateway owner does not match its profile")
+        return self
+
+
+@dataclass(config=ConfigDict(extra="forbid"), frozen=True)
+class NativeGatewaySignal(GatewaySignal):
     """A native session's own spell, kicked as its own turn.
 
     A driven turn's decision is read off its Octomate session when the run ends; a
@@ -82,8 +94,6 @@ class NativeGatewaySignal(AwakeSignal):
     decision: SchemeDecision | TeleportDecision
     # The native pseudo-channel the handoff is attributed to — its ledger `from` side.
     agent_id: str
-    # The profile resolved from the authenticated native caller.
-    user_profile: UserProfile
     # Where the spell came from: the session's own thread for a teleport, else a
     # pseudo-address on the native id, for the crossing announce to speak to and
     # any failure to land back against.
@@ -91,8 +101,7 @@ class NativeGatewaySignal(AwakeSignal):
     event_kind: Literal["native_gateway_signal"] = "native_gateway_signal"
 
 
-@with_config(ConfigDict(extra="forbid"))
-@dataclass(frozen=True)
+@dataclass(config=ConfigDict(extra="forbid"), frozen=True)
 class CommandSignal(AwakeSignal):
     """Explicit command intent on an authenticated, resolved conversation surface."""
 
@@ -107,47 +116,50 @@ class CommandSignal(AwakeSignal):
     event_kind: Literal["command_signal"] = "command_signal"
 
 
-@with_config(ConfigDict(extra="forbid"))
-@dataclass(frozen=True)
-class DrivenGatewaySignal(AwakeSignal):
+@dataclass(config=ConfigDict(extra="forbid"), frozen=True)
+class DrivenGatewaySignal(GatewaySignal):
     """An authenticated, validated operation on an existing thread."""
 
     thread_id: UUID7
     decision: SummonDecision | TeleportDecision
     agent_id: str
-    user_profile: UserProfile
     source: ChannelAddress
     event_kind: Literal["driven_gateway_signal"] = "driven_gateway_signal"
 
 
-@with_config(ConfigDict(extra="forbid"))
-@dataclass(frozen=True)
-class SummonSignal(AwakeSignal):
-    """Start independent work or continue a reflex on its receiving agent.
-
-    Awake initializes the thread and enters React with the selected agent.
-    React records the handoff from this requester before running the agent.
-    """
+@dataclass(config=ConfigDict(extra="forbid"), frozen=True)
+class SummonSignal(GatewaySignal):
+    """Start independent work requested through an owned Gateway session."""
 
     decision: SummonDecision
     destination: ChannelAddress  # Where the receiver runs and replies.
     agent_id: str  # The requesting agent, kept as the handoff's source.
-    user_profile: UserProfile
 
     project: str | None = None  # The validated project to bind the new thread to.
     ref: str | None = None  # The validated starting ref for that project's workspace.
     target_mode: ResponseTargetMode = "sub"  # Reply placement at the destination.
+    source_conversation_id: UUID7 | None = None
+    event_kind: Literal["summon_signal"] = "summon_signal"
 
-    thread_id: UUID7 | None = None  # Existing execution thread on a continuing reflex.
-    origin: ChannelAddress | None = None  # Surface that owns the continuing reflex.
+
+@dataclass(config=ConfigDict(extra="forbid"), frozen=True)
+class ContinueSignal(AwakeSignal):
+    """Continue an existing reflex on its receiving agent, with or without Gateway."""
+
+    decision: SummonDecision
+    destination: ChannelAddress
+    agent_id: str  # The requesting agent, kept as the handoff's source.
+    user_profile: UserProfile
+    thread_id: UUID7  # Existing execution thread on the continuing reflex.
+    origin: ChannelAddress  # Surface that owns the continuing reflex.
+    source_address: ChannelAddress  # Original source of the continuing reflex.
+
+    target_mode: ResponseTargetMode = "sub"
     woke_at: AwareDatetime | None = None  # Start time retained across handoffs.
     run_name: RunName = "summon"  # The run label carried through the handoff.
     user_prompt: str | None = None  # Prepared prompt when continuing existing work.
 
     source_conversation_id: UUID7 | None = None
-    source_address: ChannelAddress | None = (
-        None  # Original source of a continuing reflex.
-    )
     source_thread_address: ChannelAddress | None = (
         None  # Source of referenced ledger messages.
     )
@@ -169,7 +181,7 @@ class SummonSignal(AwakeSignal):
         None  # Command whose completion this reflex owes.
     )
 
-    event_kind: Literal["summon_signal"] = "summon_signal"
+    event_kind: Literal["continue_signal"] = "continue_signal"
 
 
 # One question's answer: the text typed or the one choice picked, or the choices
@@ -218,6 +230,7 @@ type Signal = Annotated[
     | NativeGatewaySignal
     | DrivenGatewaySignal
     | SummonSignal
+    | ContinueSignal
     | AsleepSignal,
     Field(discriminator="event_kind"),
 ]

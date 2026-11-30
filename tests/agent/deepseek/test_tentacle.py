@@ -2041,7 +2041,7 @@ async def test_signal_interrupts_the_native_turn(
             host,
             auth=host.auth,
             habitats=host.habitats["native"],
-            config=DeepseekConfig(),
+            config=DeepseekConfig(gateway=False),
         )
     )
     host.connect(

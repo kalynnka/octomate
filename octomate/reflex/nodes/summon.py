@@ -67,7 +67,7 @@ class Summon(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             state.thread = await ctx.deps.thread_manager.enter(
                 target_address,
                 current=state.thread,
-                owner_id=state.user_profile.user_id,
+                owner_id=state.owner_id,
             )
         await ctx.deps.impulses.send(
             Impulse(

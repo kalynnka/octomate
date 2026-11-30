@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import ClassVar, cast
 
 import pytest
@@ -31,7 +32,7 @@ from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import FakeThreadManager, a_workspace_manager
 from tests.support.mcp import core_tool_capabilities, core_tool_server, gateway_schemas
 from tests.support.nerve import held
-from tests.support.users import a_user
+from tests.support.users import a_user, an_owned_profile
 
 
 class _NoDmChannel(FakeChannelTentacle):
@@ -51,6 +52,7 @@ def _gate(
     is private — an assistant pane is a thread only one person can read."""
     threads = FakeThreadManager()
     return OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={},
         current_agent_id="inkling",
@@ -188,11 +190,8 @@ async def test_send_reaches_another_channel_the_asker_is_registered_on(
 ) -> None:
     await a_user("luhui", profiles={"im": "alice", "lark": "ou_alice"})
     users = UserManager()
-    session = _gate()
-    session.users = users
-    session.user_profile = await users.ensure_profile(
-        "im", UserProfile(channel_user_id="alice")
-    )
+    profile = await users.ensure_profile("im", UserProfile(channel_user_id="alice"))
+    session = replace(_gate(), users=users, user_profile=profile)
     session.channels["lark"] = FakeChannelTentacle(
         "lark", config=ChannelConfig(type="fake", agents=["other"])
     )
@@ -252,9 +251,7 @@ async def test_the_gate_works_out_where_else_the_asker_is(
         config=ChannelConfig(type="fake", agents=["absent"]),
     )
 
-    session = _gate()
-    session.users = users
-    session.user_profile = here
+    session = replace(_gate(), users=users, user_profile=here)
     session.channels = {"im": FakeChannelTentacle(), "lark": lark, "mute": mute}
     session.agents = {"other": cast(AgentTentacle, FakeAgent(id="other"))}
 

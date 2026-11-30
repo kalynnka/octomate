@@ -479,7 +479,10 @@ async def agent(
     root.mkdir()
     (root / "README.md").write_text("ACP test workspace\n")
     app = Octomate(config=OctomateConfig(auth=auth_config()))
-    app.workspaces.projects = await a_registry(a_project(root, name="project"))
+    user = await a_user("alice")
+    app.workspaces.projects = await a_registry(
+        a_project(root, name="project", owner_id=user.id)
+    )
     tentacle = app.connect(
         AcpAgentTentacle(
             auth=app.auth,
@@ -489,7 +492,6 @@ async def agent(
             config=AcpAgentConfig(provider=provider),
         )
     )
-    user = await a_user("alice")
     sender = await app.users.native_profile(tentacle.id, user.username)
     assert sender is not None
     sender = await app.users.ensure_profile(tentacle.id, sender)
@@ -500,7 +502,7 @@ async def agent(
             chat_id=str(user.id),
             channel_thread_id=uuid7().hex,
         ),
-        project=app.projects.get("project"),
+        project=await app.projects.get(user.id, name="project"),
     )
     async with listening(app):
         yield tentacle, sender, thread

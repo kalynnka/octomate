@@ -6,9 +6,8 @@ failure instead of a parked deferral)."""
 from __future__ import annotations
 
 import asyncio
-import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypedDict, cast
 
@@ -36,6 +35,7 @@ from octomate.managers.gateway import (
     GatewayRefusal,
     OctomateSession,
 )
+from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import Thread, ThreadKey
@@ -49,11 +49,12 @@ from tests.support.agents import FakeAgent
 from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,
+    RecordingWorkspaceManager,
     a_project,
     a_registry,
     a_workspace_manager,
 )
-from tests.support.users import a_user
+from tests.support.users import a_user, an_owned_profile
 
 THREAD = uuid7()
 ADDRESS = ChannelAddress(
@@ -83,6 +84,7 @@ async def _gate(
     agents: dict[str, AgentTentacle] | None = None,
     conversations: FakeConversationManager | None = None,
     commission_timeout: float = 5.0,
+    workspaces: WorkspaceManager | None = None,
 ) -> tuple[
     OctomateSession,
     dict[str, AgentTentacle],
@@ -106,7 +108,12 @@ async def _gate(
     )
     for agent in agents.values():
         agent.conversations = conversations
+        if isinstance(agent, FakeAgent):
+            agent.adopt(
+                workspaces if workspaces is not None else RecordingWorkspaceManager()
+            )
     gate = OctomateSession(
+        user_profile=an_owned_profile(),
         nerves=Nerves(),
         channel_routes={"im": [CLAUDE_ROUTE]},
         current_agent_id="inkling",
@@ -280,8 +287,11 @@ async def test_a_deferring_accomplice_fails_loudly_instead_of_parking() -> None:
 @dataclass
 class SlowAgent(FakeAgent):
     delay: float = 0.1
+    barrier: asyncio.Barrier | None = None
 
     async def run(self, *args: object, **kwargs: object):  # pyright: ignore[reportIncompatibleMethodOverride]
+        if self.barrier is not None:
+            await self.barrier.wait()
         await asyncio.sleep(self.delay)
         return await super().run(*args, **kwargs)  # pyright: ignore[reportArgumentType]
 
@@ -307,31 +317,27 @@ async def test_three_commissions_in_one_reply_run_concurrently() -> None:
         "inkling": cast(AgentTentacle, FakeAgent(id="inkling")),
         "claude": cast(
             AgentTentacle,
-            SlowAgent(id="claude", delay=0.1),
+            SlowAgent(id="claude", delay=0, barrier=asyncio.Barrier(3)),
         ),
     }
     gate, _, conversations, ctx = await _gate(agents=agents)
     commission = gate.commission
 
-    started = time.monotonic()
-    reports = await asyncio.gather(
-        *(
-            commission(
-                **{**ctx, "parent_tool_call_id": f"call-{i}"},
-                name=f"hand-{i}",
-                agent_id="claude",
-                model="opus",
-                brief=f"Task {i}.",
+    async with asyncio.timeout(5):
+        reports = await asyncio.gather(
+            *(
+                commission(
+                    **{**ctx, "parent_tool_call_id": f"call-{i}"},
+                    name=f"hand-{i}",
+                    agent_id="claude",
+                    model="opus",
+                    brief=f"Task {i}.",
+                )
+                for i in range(3)
             )
-            for i in range(3)
         )
-    )
-    elapsed = time.monotonic() - started
 
     assert reports == ["handled"] * 3
-    # Three 0.1s hands in well under 0.3s: they ran concurrently, and all three
-    # child conversations exist.
-    assert elapsed < 0.28
     assert {key[2] for key in conversations.store if key[2]} == {
         "hand-0",
         "hand-1",
@@ -446,10 +452,10 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
 ) -> None:
     root = tmp_path / "project"
     root.mkdir()
-    project = a_project(root)
+    owner = await a_user("alice", profiles={"im": "alice"})
+    project = a_project(root, owner_id=owner.id)
     app = Octomate()
     app.workspaces.projects = await a_registry(project)
-    owner = await a_user("alice", profiles={"im": "alice"})
     thread = await app.threads.ensure(
         ThreadKey(
             channel_tentacle_id="im",
@@ -460,17 +466,20 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
         project=project,
     )
     gate, agents, conversations, ctx = await _gate(
+        workspaces=app.workspaces,
         agents={
             "inkling": cast(AgentTentacle, FakeAgent(id="inkling")),
             "claude": cast(
                 AgentTentacle, FakeAgent(id="claude", workspaces=app.workspaces)
             ),
-        }
+        },
     )
     gate.thread_id = thread.id
     gate.threads = app.threads
     gate.workspaces = app.workspaces
-    gate.user_profile = await app.users.profile("im", "alice")
+    profile = await app.users.profile("im", "alice")
+    assert profile is not None
+    gate = replace(gate, user_profile=profile)
     parent = await conversations.ensure(thread.id, agent_tentacle_id="inkling")
     ctx["parent_id"] = parent.id
     result = await gate.commission(

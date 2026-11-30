@@ -34,6 +34,7 @@ from octomate.schemas.triage import (
     Claim,
     SummonDecision,
 )
+from octomate.schemas.user import UserProfile
 from octomate.tentacles.claude.mcp import octomate_mcp_server, sdk_tool
 from octomate.tentacles.mcp import BareMcpTentacle
 from tests.channels.slack.test_mcp import into
@@ -45,7 +46,7 @@ from tests.support.managers import (
     fixed_session,
 )
 from tests.support.mcp import install_tentacle
-from tests.support.users import a_user
+from tests.support.users import a_user, an_owned_profile
 from tests.tools.test_mcp import ENCRYPTION_KEY, an_upstream, upstream_of
 
 CLAUDE_ROUTE = AgentRoute(
@@ -63,11 +64,14 @@ SUMMON_ARGUMENTS = {
 }
 
 
-def a_turn(*, in_thread: bool = False) -> OctomateSession:
+def a_turn(
+    *, in_thread: bool = False, user_profile: UserProfile | None = None
+) -> OctomateSession:
     """A turn on a group main, or in a thread of it — the shared surface a summon can
     take over."""
     threads = FakeThreadManager()
     return OctomateSession(
+        user_profile=user_profile if user_profile is not None else an_owned_profile(),
         nerves=Nerves(),
         channel_routes={"im": [CLAUDE_ROUTE]},
         current_agent_id="inkling",
@@ -249,8 +253,7 @@ async def test_sdk_discovers_and_calls_provider_tools_through_fixed_helpers(
     profile = await tentacle.octomate.users.profile("slack", "U1")
     assert profile is not None
     await install_tentacle(tentacle, profile)
-    session = a_turn()
-    session.user_profile = profile
+    session = a_turn(user_profile=profile)
     async with upstream_of(upstream) as transport, tentacle.octomate.mcp.lifespan():
         tentacle.octomate.mcp.httpx_client_factory = into(transport)
         server = octomate_mcp(

@@ -4,7 +4,7 @@ from logging.config import fileConfig
 from alembic import context
 from alembic.runtime.environment import NameFilterParentNames, NameFilterType
 from sqlalchemy import pool
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from octomate.config.database import database_settings
@@ -82,6 +82,7 @@ def do_run_migrations(connection: Connection) -> None:
         target_metadata=target_metadata,
         render_as_batch=True,
         include_name=include_name,
+        transactional_ddl=True if connection.dialect.name == "sqlite" else None,
     )
 
     with context.begin_transaction():
@@ -98,6 +99,9 @@ async def run_async_migrations() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args={"autocommit": False}
+        if make_url(database_settings.db_url).get_backend_name() == "sqlite"
+        else {},
     )
 
     async with connectable.connect() as connection:

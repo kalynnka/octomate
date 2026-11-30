@@ -36,7 +36,6 @@ from octomate.config.base import CONFIG_FILES, DEFAULTS_DIR, config_home
 from octomate.config.channels import SLACK_MCP_SCOPES, TrunklineChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.observability import LogfireConfig
-from octomate.schemas.project import DirectoryUpstream, Project
 from octomate.schemas.triage import Claim
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
@@ -831,31 +830,9 @@ def test_agent_claims_override_parses_from_config() -> None:
     }
 
 
-def test_projects_validate_as_projects(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A declared project is a `Project` — no config model restating it — so `~` expands
-    # and the block's key is the name, whatever the row would otherwise be called.
-    monkeypatch.setenv("HOME", str(tmp_path))
-
-    config = OctomateConfig.model_validate(
-        {
-            "projects": {
-                "octomate": {
-                    "root": "~/Projects/inky",
-                    "extra_roots": ["~/Library/Code"],
-                    "description": "Octomate itself.",
-                    "upstream": {"kind": "directory", "path": "~/Projects/inky"},
-                }
-            }
-        }
-    )
-
-    [declared] = config.projects.values()
-    project = Project.shell(declared)
-    assert project.root == tmp_path / "Projects" / "inky"
-    assert project.extra_roots == [tmp_path / "Library" / "Code"]
-    assert project.upstream == DirectoryUpstream(path=tmp_path / "Projects" / "inky")
+def test_projects_are_not_deployment_configuration() -> None:
+    assert "projects" not in OctomateConfig.model_fields
+    assert "projects.yaml" not in CONFIG_FILES
 
 
 def test_a_mirrors_block_validates() -> None:
@@ -1036,26 +1013,6 @@ def test_a_sweep_that_never_runs_is_refused() -> None:
         OctomateConfig.model_validate({"workspaces": {"sweep_interval": 0}})
     with pytest.raises(ValidationError):
         OctomateConfig.model_validate({"workspaces": {"idle_window": 0}})
-
-
-def test_a_project_without_a_root_is_refused() -> None:
-    with pytest.raises(ValidationError) as exc_info:
-        OctomateConfig.model_validate({"projects": {"inky": {"description": "?"}}})
-
-    [error] = exc_info.value.errors()
-    assert "inky.root: Field required" in error["msg"]
-
-
-def test_a_projects_block_error_says_what_the_block_held() -> None:
-    # The rest of the config hides its inputs because they are credentials; a list
-    # where the mapping belongs would otherwise fail as a bare `dict_type`, and the
-    # one block with nothing to hide is the one that most needs to show itself.
-    with pytest.raises(ValidationError) as exc_info:
-        OctomateConfig.model_validate({"projects": [{"root": "~/Projects/inky"}]})
-
-    [error] = exc_info.value.errors()
-    assert "the block: Input should be a valid dictionary" in error["msg"]
-    assert "[{'root': '~/Projects/inky'}]" in error["msg"]
 
 
 def test_one_vendor_can_be_mounted_once_per_account() -> None:

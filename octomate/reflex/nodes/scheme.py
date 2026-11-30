@@ -89,7 +89,7 @@ class Scheme(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state.thread = await ctx.deps.thread_manager.enter(
             dm_address,
             current=state.thread,
-            owner_id=state.user_profile.user_id,
+            owner_id=state.owner_id,
         )
         state.target = ResponseTarget(
             channel_id=target.channel_tentacle_id,

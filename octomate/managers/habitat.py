@@ -36,7 +36,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
-from octomate.schemas.volumes import Volume
+from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.workspaces import Workspace
 from octomate.telemetry import habitat_logfire
 
@@ -201,7 +201,15 @@ class HabitatManager:
         ):
             projects = self.workspaces.projects
             if isinstance(self.config, NativeHabitatConfig):
-                project = await projects.of(thread) if projects.roots else None
+                if thread.project_id is not None and owner_id is None:
+                    raise UnregisteredProjectError(
+                        "A project workspace requires a registered user"
+                    )
+                project = (
+                    await projects.get(owner_id, thread=thread)
+                    if owner_id is not None
+                    else None
+                )
                 habitat = NativeHabitat(config=self.config)
                 await habitat.prepare()
                 try:
@@ -221,7 +229,7 @@ class HabitatManager:
                 return
             if owner_id is None:
                 raise HabitatError("Running in a sandbox requires a registered user")
-            project = await projects.of(thread) if projects.roots else None
+            project = await projects.get(owner_id, thread=thread)
             scope = InvocationScope(
                 user_id=owner_id, conversation_id=conversation.id, thread_id=thread.id
             )

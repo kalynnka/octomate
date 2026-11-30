@@ -11,7 +11,7 @@ from pathlib import Path
 from octomate.config.mirrors import MirrorsConfig
 from octomate.managers.base import Locks, Manager
 from octomate.managers.volumes import VolumeManager
-from octomate.schemas.project import Project, RemoteUpstream
+from octomate.schemas.project import GithubProject, Project
 from octomate.schemas.volumes import GitVolume
 from octomate.schemas.volumes.git import GitCommandError, run_git
 
@@ -116,9 +116,8 @@ class MirrorManager(Manager, Locks[str]):
     async def create(self, project: Project | None = None) -> GitVolume:
         """The mirror, made where there is none, and where it is.
 
-        Three shapes, and a project's upstream picks between the first two: a remote
-        is cloned onto its default branch, and a directory is `git init`'d with the
-        folder's contents committed. With no project at all it is the blank mirror,
+        A GitHub project is cloned onto its default branch. A local project is
+        `git init`'d with its folder's contents committed. With no project at all it is the blank mirror,
         which is a `git init` and one empty commit — that commit being what makes it
         forkable rather than special, since a repository with no commit clones onto
         an unborn branch, where git refuses the ordinary things a run does with one.
@@ -139,13 +138,14 @@ class MirrorManager(Manager, Locks[str]):
             if path.is_dir():
                 return volume
             path.parent.mkdir(parents=True, exist_ok=True)
-            upstream = project.upstream if project is not None else None
             try:
-                if isinstance(upstream, RemoteUpstream):
-                    await run_git("clone", upstream.url, str(path), env=BATCH_GIT_ENV)
+                if isinstance(project, GithubProject):
+                    await run_git(
+                        "clone", project.remote_url, str(path), env=BATCH_GIT_ENV
+                    )
                     return volume
                 await run_git("init", "-b", "main", str(path))
-                if upstream is None:
+                if project is None:
                     await run_git(
                         *self.config.identity.commit_flags,
                         "commit",
@@ -155,7 +155,7 @@ class MirrorManager(Manager, Locks[str]):
                         cwd=path,
                     )
                 else:
-                    await self.commit_folder(upstream.path, path)
+                    await self.commit_folder(project.root, path)
             except BaseException:
                 shutil.rmtree(path, ignore_errors=True)
                 raise
@@ -170,12 +170,11 @@ class MirrorManager(Manager, Locks[str]):
         mirror allows that a working checkout would not: nothing else writes
         here, so the default branch simply follows upstream, force-pushes included.
         """
-        upstream = project.upstream
-        if isinstance(upstream, RemoteUpstream):
+        if isinstance(project, GithubProject):
             await run_git("fetch", "--prune", "origin", cwd=path, env=BATCH_GIT_ENV)
             await run_git("reset", "--hard", "@{upstream}", cwd=path)
         else:
-            await self.commit_folder(upstream.path, path)
+            await self.commit_folder(project.root, path)
 
     async def commit_folder(self, folder: Path, path: Path) -> None:
         """One sync of a directory upstream: stage exactly the folder's state into
@@ -214,20 +213,3 @@ class MirrorManager(Manager, Locks[str]):
             env=against,
         )
         await run_git("reset", "--hard", cwd=path)
-
-    async def reconcile(self, projects: list[Project]) -> None:
-        """Sync every enabled project's mirror, as startup runs it over the
-        registry: registering a project is what grants it a mirror, so the
-        mirrors directory agrees with the registry before the first
-        materialization asks.
-
-        One unreachable upstream must not stop the rest — each failure is logged
-        and the sweep continues, the same isolation tentacle startup gets.
-        """
-        for project in projects:
-            if not project.enabled:
-                continue
-            try:
-                await self.sync(project)
-            except Exception:
-                logger.exception("mirror for %s could not be made", project.name)

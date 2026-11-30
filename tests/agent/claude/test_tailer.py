@@ -673,7 +673,6 @@ def wired(octomate: Octomate) -> tuple[ClaudeHookIngest, ClaudeTranscriptTailer]
         tailer,
         locks,
         conversations=octomate.conversations,
-        projects=octomate.projects,
         threads=octomate.threads,
     ), tailer
 

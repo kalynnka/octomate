@@ -30,7 +30,7 @@ from octomate.schemas.artifacts import Artifact
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.commands import CommandIntent, CommandOutcome
 from octomate.schemas.conversation import ChannelAddress, Conversation
-from octomate.schemas.project import Project
+from octomate.schemas.project import GithubProject, Project
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.user import UserProfile
 from octomate.types.conversations import ChatType
@@ -341,7 +341,7 @@ class Thread(BaseTransmuter):
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
-    project: Relation[Project | None] = Field(
+    project: Relation[Project | GithubProject | None] = Field(
         default_factory=Relation,
         frozen=True,
         exclude=True,

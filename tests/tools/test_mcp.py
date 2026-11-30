@@ -179,9 +179,8 @@ def an_upstream(tool: str) -> tuple[FastMCP, list[str]]:
     return upstream, seen
 
 
-def a_turn(profile: UserProfile | None = None) -> OctomateSession:
-    """A turn by `profile`, or by nobody registered — the session a proxied call
-    resolves to."""
+def a_turn(profile: UserProfile) -> OctomateSession:
+    """An owned turn whose session a proxied call resolves to."""
     threads = FakeThreadManager()
     return OctomateSession(
         nerves=Nerves(),
@@ -329,32 +328,9 @@ async def test_a_linked_person_speaks_with_their_own_token() -> None:
     assert seen == ["Bearer github-user-token"]
 
 
-async def test_a_turn_by_nobody_registered_gets_nothing_of_a_persons_provider() -> None:
-    _host, tentacle, _profile = await a_linked_host()
-    upstream, seen = an_upstream("list_repos")
-
-    async with proxied(tentacle, a_turn(), upstream) as client:
-        tools = await client.list_tools()
-        with pytest.raises(ToolError, match="Unknown tool"):
-            await client.call_tool(
-                "personal-gh_list_repos",
-                {},
-            )
-
-    assert [tool.name for tool in tools] == [
-        LIST_MCP_TENTACLES,
-        LIST_MCPS,
-        INSTALL_MCP,
-        ENABLE_MCP,
-        DISABLE_MCP,
-        UNINSTALL_MCP,
-        LIST_MCP_TOOLS,
-        CONNECT_TOOL,
-        CONFIRM_TOOL,
-        LINK_PROFILE_TOOL,
-        SEARCH_MCP_TOOLS,
-    ]
-    assert seen == []
+def test_a_visitor_cannot_construct_a_gateway_session() -> None:
+    with pytest.raises(ValueError, match="registered owner"):
+        a_turn(UserProfile(channel_user_id="visitor"))
 
 
 async def test_inkling_mounts_the_tentacles_deferred_for_the_person_of_its_turn() -> (

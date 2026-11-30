@@ -1,3 +1,4 @@
+from arcanus import Relation
 from pydantic import UUID7, SecretStr
 
 from octomate.config import AuthConfig
@@ -6,6 +7,25 @@ from octomate.managers.auth import AuthManager
 from octomate.schemas.auth import RuntimeApiKey, UserApiKey
 from octomate.schemas.user import User, UserProfile
 from octomate.types.auth import ApiKeyScope
+
+GATEWAY_OWNER = User(username="gateway-owner")
+
+
+def an_owned_profile(
+    channel_tentacle_id: str = "im",
+    channel_user_id: str = "alice",
+    *,
+    user: User | None = None,
+) -> UserProfile:
+    """An owned in-memory identity; pass a persisted user for database-backed tests."""
+    owner = user if user is not None else GATEWAY_OWNER
+    return UserProfile(
+        channel_tentacle_id=channel_tentacle_id,
+        channel_user_id=channel_user_id,
+        user_id=owner.id,
+        user=Relation(owner),
+        name=owner.name,
+    )
 
 
 async def a_user(

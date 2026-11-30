@@ -31,7 +31,6 @@ from pydantic import (
     Field,
     IPvAnyAddress,
     ValidationError,
-    ValidatorFunctionWrapHandler,
     field_validator,
     model_validator,
 )
@@ -60,11 +59,9 @@ from octomate.config.mcp.pool import McpPoolConfig
 from octomate.config.mirrors import MirrorsConfig
 from octomate.config.oauth import OAuthConfig
 from octomate.config.observability import LogfireConfig, LoggingConfig
-from octomate.config.projects import ProjectsConfig
 from octomate.config.providers import ProvidersConfig
 from octomate.config.tentacles import TentacleConfigVariant
 from octomate.config.workspaces import WorkspacesConfig
-from octomate.schemas.project import Project
 
 DEFAULTS_DIR = Path(__file__).parent / "defaults"
 
@@ -118,18 +115,9 @@ class OctomateConfig(BaseSettings):
         default=None,
         description="Local account credentials; required to sign in to Trunkline.",
     )
-    projects: ProjectsConfig = Field(
-        default_factory=dict,
-        description=(
-            "Declared code locations keyed by project name, reconciled into the "
-            "registry at startup. Declaring one is the operator vouching for its "
-            "contents, which reach an agent as instructions. Unrelated to "
-            "`~/.claude/projects/`, which is transcript storage."
-        ),
-    )
     mirrors: MirrorsConfig = Field(
         default_factory=MirrorsConfig,
-        description="How the declared projects' mirrors are synced.",
+        description="How project mirrors are synced.",
     )
     workspaces: WorkspacesConfig = Field(
         default_factory=WorkspacesConfig,
@@ -166,29 +154,6 @@ class OctomateConfig(BaseSettings):
                     f"supported types: {', '.join(agent.habitat_types)}"
                 )
         return self
-
-    @field_validator("projects", mode="wrap")
-    @classmethod
-    def report_what_the_projects_block_said(
-        cls, value: object, handler: ValidatorFunctionWrapHandler
-    ) -> dict[str, Project.Create]:
-        """Put the block back into its own error, which `hide_input_in_errors` takes out.
-
-        That setting is here because most of this config is credentials. `projects:` is
-        roots and descriptions, so it is the one block that can safely print itself —
-        and it is the one that needs to, since the mistake it invites is a list where a
-        mapping keyed by name belongs, and that fails as a bare `dict_type` with nothing
-        to say what was written.
-        """
-        try:
-            return handler(value)
-        except ValidationError as error:
-            faults = "; ".join(
-                f"{'.'.join(str(part) for part in fault['loc']) or 'the block'}: "
-                f"{fault['msg']}"
-                for fault in error.errors()
-            )
-            raise ValueError(f"{faults} — got {value!r}") from error
 
     @field_validator("tentacles")
     @classmethod

@@ -385,10 +385,19 @@ def build_trunkline_router(
     @router.get("/projects")
     async def list_projects(
         projects: Annotated[ProjectManager, Depends(project_manager)],
-    ) -> list[Project]:
+        user: Annotated[User, Depends(current_user)],
+        cursor: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        query: str = "",
+    ) -> Page[Project]:
         """The projects a new thread can be filed under — the enabled ones, since
         a project whose root disk has lost is nowhere to work."""
-        return [project for project in projects.list() if project.enabled]
+        try:
+            return await projects.list(
+                user.id, cursor=cursor, limit=limit, enabled=True, query=query
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @router.get("/permissions")
     async def permission_modes() -> dict[str, AgentPostures]:

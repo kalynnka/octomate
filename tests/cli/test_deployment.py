@@ -204,7 +204,7 @@ def test_prepare_creates_valid_private_claude_configuration(
     assert list(config.tentacles) == (
         ["claude", "trunkline"] if console else ["claude"]
     )
-    assert config.projects == {}
+    assert "projects" not in config.model_dump()
     assert all(value is None for value in config.providers.model_dump().values())
     assert config.auth is not None
     salts = {

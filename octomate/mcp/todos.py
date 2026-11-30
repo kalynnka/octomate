@@ -1,9 +1,11 @@
 """Conversation-scoped todos served through the authenticated Octomate session."""
 
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from fastmcp import FastMCP
+from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
 from pydantic import UUID7
 
@@ -280,7 +282,9 @@ class TodoTools:
         return "\n".join(lines)
 
 
-def mount_todos(mcp: FastMCP, octomate_session: OctomateSession) -> None:
+def mount_todos(
+    mcp: FastMCP, resolve_session: Callable[[], Awaitable[OctomateSession]]
+) -> None:
     """Derive the todo owner from the verified session, never tool arguments."""
 
     def tools(session: OctomateSession) -> TodoTools:
@@ -303,19 +307,24 @@ def mount_todos(mcp: FastMCP, octomate_session: OctomateSession) -> None:
 
     @mcp.tool(description=capability_contract(TodoTools.read_todos))
     async def read_todos(
-        hierarchical: bool = False, session: OctomateSession = octomate_session
+        hierarchical: bool = False,
+        # Depends declares injection; FastMCP resolves it separately for each call.
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         return await tools(session).read_todos(hierarchical)
 
     @mcp.tool(description=capability_contract(TodoTools.write_todos))
     async def write_todos(
-        todos: list[TodoItem], session: OctomateSession = octomate_session
+        todos: list[TodoItem],
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         return await publish(session, await tools(session).write_todos(todos))
 
     @mcp.tool(description=capability_contract(TodoTools.add_todo))
     async def add_todo(
-        content: str, active_form: str, session: OctomateSession = octomate_session
+        content: str,
+        active_form: str,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         return await publish(
             session, await tools(session).add_todo(content, active_form)
@@ -323,7 +332,9 @@ def mount_todos(mcp: FastMCP, octomate_session: OctomateSession) -> None:
 
     @mcp.tool(description=capability_contract(TodoTools.update_todo_status))
     async def update_todo_status(
-        todo_id: str, status: TodoStatus, session: OctomateSession = octomate_session
+        todo_id: str,
+        status: TodoStatus,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         return await publish(
             session, await tools(session).update_todo_status(todo_id, status)
@@ -331,7 +342,8 @@ def mount_todos(mcp: FastMCP, octomate_session: OctomateSession) -> None:
 
     @mcp.tool(description=capability_contract(TodoTools.remove_todo))
     async def remove_todo(
-        todo_id: str, session: OctomateSession = octomate_session
+        todo_id: str,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         return await publish(session, await tools(session).remove_todo(todo_id))
 
@@ -340,7 +352,7 @@ def mount_todos(mcp: FastMCP, octomate_session: OctomateSession) -> None:
         parent_id: str,
         content: str,
         active_form: str,
-        session: OctomateSession = octomate_session,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         return await publish(
             session, await tools(session).add_subtask(parent_id, content, active_form)
@@ -348,12 +360,16 @@ def mount_todos(mcp: FastMCP, octomate_session: OctomateSession) -> None:
 
     @mcp.tool(description=capability_contract(TodoTools.set_dependency))
     async def set_dependency(
-        todo_id: str, depends_on_id: str, session: OctomateSession = octomate_session
+        todo_id: str,
+        depends_on_id: str,
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         return await publish(
             session, await tools(session).set_dependency(todo_id, depends_on_id)
         )
 
     @mcp.tool(description=capability_contract(TodoTools.get_available_tasks))
-    async def get_available_tasks(session: OctomateSession = octomate_session) -> str:
+    async def get_available_tasks(
+        session: OctomateSession = Depends(resolve_session),  # noqa: B008
+    ) -> str:
         return await tools(session).get_available_tasks()

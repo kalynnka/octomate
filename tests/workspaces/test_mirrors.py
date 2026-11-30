@@ -20,9 +20,9 @@ import pytest
 
 from octomate.config.mirrors import GitIdentity, MirrorsConfig
 from octomate.managers.workspaces.mirrors import MirrorManager
-from octomate.schemas.project import DirectoryUpstream, Project, RemoteUpstream
+from octomate.schemas.project import GithubProject, Project
 from octomate.schemas.volumes.git import GitCommandError, run_git
-from tests.support.managers import FakeVolumeManager, a_project
+from tests.support.managers import PROJECT_OWNER_ID, FakeVolumeManager, a_project
 
 # For commits the *tests* make in their upstream repos — a person's, distinct from
 # the manager's own identity, so authorship assertions cannot pass by accident.
@@ -34,6 +34,13 @@ IDENTITY = (
     "-c",
     "commit.gpgsign=false",
 )
+
+
+@pytest.fixture(autouse=True)
+def local_github_transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{tmp_path.as_uri()}/.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/test/")
 
 
 def a_mirror_manager(tmp_path: Path, window: float = 0.0) -> MirrorManager:
@@ -57,8 +64,7 @@ async def commit_all(repo: Path, message: str = "commit") -> None:
 
 
 async def a_git_repo(path: Path, files: dict[str, str]) -> Path:
-    """A real repository to clone from — a local path is a perfectly good git URL,
-    so no test touches the network."""
+    """A local repository reached through Git's test-only URL rewrite."""
     a_folder(path, files)
     await run_git("init", "-b", "main", str(path))
     await commit_all(path)
@@ -66,7 +72,12 @@ async def a_git_repo(path: Path, files: dict[str, str]) -> Path:
 
 
 def a_remote_project(repo: Path, name: str = "") -> Project:
-    return Project(root=repo, name=name, upstream=RemoteUpstream(url=str(repo)))
+    return GithubProject(
+        owner_id=PROJECT_OWNER_ID,
+        root=repo,
+        name=name,
+        remote_url=f"https://github.com/test/{repo.name}",
+    )
 
 
 async def commit_count(mirror: Path) -> int:
@@ -115,23 +126,6 @@ async def test_a_directory_upstream_first_commit_is_the_folder(tmp_path: Path) -
     assert await commit_count(mirror) == 1
     # The folder stays a folder: syncing it must not turn it into a repository.
     assert not (folder / ".git").exists()
-
-
-async def test_a_directory_mirror_syncs_from_the_upstream_not_the_root(
-    tmp_path: Path,
-) -> None:
-    folder = a_folder(tmp_path / "elsewhere", {"real.md": "content"})
-    a_folder(tmp_path / "root", {"decoy.md": "not this"})
-    project = Project(
-        root=tmp_path / "root",
-        name="docs",
-        upstream=DirectoryUpstream(path=folder),
-    )
-
-    mirror = (await a_mirror_manager(tmp_path).sync(project)).storage.path
-
-    assert (mirror / "real.md").exists()
-    assert not (mirror / "decoy.md").exists()
 
 
 async def test_syncing_an_unchanged_folder_creates_no_commit(tmp_path: Path) -> None:
@@ -295,32 +289,6 @@ async def test_two_syncs_of_one_mirror_serialize(tmp_path: Path) -> None:
 
     lock.release()
     assert (await second).storage.path == manager.path(project)
-
-
-async def test_reconcile_mirrors_every_enabled_project(tmp_path: Path) -> None:
-    folder = a_folder(tmp_path / "inky", {"readme.md": "hello"})
-    manager = MirrorManager(volumes=FakeVolumeManager(root=tmp_path))
-
-    await manager.reconcile(
-        [a_project(folder), a_project(tmp_path / "gone", enabled=False)]
-    )
-
-    assert (tmp_path / "mirrors" / "inky" / ".git").is_dir()
-    assert not (tmp_path / "mirrors" / "gone").exists()
-
-
-async def test_reconcile_continues_past_a_failing_project(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    bad = a_remote_project(tmp_path / "missing", name="bad")
-    good = a_project(a_folder(tmp_path / "good", {"readme.md": "hello"}))
-    manager = MirrorManager(volumes=FakeVolumeManager(root=tmp_path))
-
-    with caplog.at_level(logging.ERROR):
-        await manager.reconcile([bad, good])
-
-    assert (tmp_path / "mirrors" / "good" / ".git").is_dir()
-    assert "mirror for bad could not be made" in caplog.text
 
 
 async def test_the_blank_mirror_is_an_empty_repository_with_a_head(

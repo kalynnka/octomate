@@ -85,9 +85,9 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
 ) -> None:
     source = tmp_path / "source"
     source.mkdir()
-    project = a_project(source)
-    host.workspaces.projects = await a_registry(project)
     owner = await a_user("commission-owner", profiles={"im": "alice"})
+    project = a_project(source, owner_id=owner.id)
+    host.workspaces.projects = await a_registry(project)
     origin = ChannelAddress("im", "thread", "alice", "alice", channel_thread_id="work")
     thread = await host.threads.ensure(origin, project=project)
     finishing = False
@@ -146,6 +146,8 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
         if commission_config.type is not HabitatType.native
         else nullcontext(),
     ):
+        profile = await host.users.profile("im", "alice")
+        assert profile is not None
         gate = OctomateSession(
             channel_routes={
                 "im": [
@@ -161,7 +163,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
             thread_id=thread.id,
             conversation_id=invocation.conversation.id,
             conversation_address=origin,
-            user_profile=await host.users.profile("im", "alice"),
+            user_profile=profile,
             nerves=host.nerves,
             threads=host.threads,
             workspaces=host.workspaces,
