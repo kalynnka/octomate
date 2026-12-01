@@ -66,7 +66,7 @@ export function ChatHeader() {
   const disabledReason = busyReason ?? unavailable[operation]
   const isDark = theme === 'dark' || (theme === 'auto' && sysDark)
   const selectedConversation = detail?.reads?.conversations.find(conversation => conversation.id === conversationId)
-  const { data: nested } = useNestedSessions(selThreadId, Boolean(selectedConversation?.subagent_id && !selectedConversation.name), true)
+  const { data: nested } = useNestedSessions(selThreadId, Boolean(selectedConversation?.subagent_id && !selectedConversation.name), false, true)
   const sessionTitle = selectedConversation?.parent_conversation_id === null
     ? detail?.sessions.find(session => session.conversationId === conversationId)?.route
     : nested.find(session => session.id === conversationId)?.title

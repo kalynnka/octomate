@@ -187,7 +187,77 @@ for (const width of [1280, 390]) {
     await expect.poll(visibleRows).toEqual(Array(8).fill(true))
     await pane.locator('.trk-trace-items > :last-child').evaluate(el => { (el as HTMLElement).style.minHeight = '' })
     await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
-    await expect(group.getByRole('button', { name: 'Resize activity group', exact: true })).toHaveCount(0)
+    const rowStep = await pane.evaluate(el => {
+      const rows = el.querySelector('.trk-trace-items')!.children
+      return rows[rows.length - 1].getBoundingClientRect().top - rows[rows.length - 2].getBoundingClientRect().top
+    })
+    const chat = page.locator('#trk-chatlog')
+    await chat.evaluate(async el => {
+      el.scrollTop = el.scrollHeight
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      el.dispatchEvent(new Event('scroll'))
+    })
+    const dragHandle = group.getByRole('button', { name: 'Resize activity group', exact: true })
+    const handleOpacity = () => dragHandle.evaluate(el => getComputedStyle(el, '::after').opacity)
+    await page.mouse.move(0, 0)
+    await expect.poll(handleOpacity).toBe('0')
+    await group.screenshot({ path: `/private/tmp/trunkline-resize-hidden-${width}.png` })
+    expect(await dragHandle.evaluate(el => getComputedStyle(el, '::after').transitionDuration))
+      .toBe(width === 1280 ? '0.15s, 0.15s' : '0s')
+    const startHandle = (await dragHandle.boundingBox())!
+    const startHeader = (await group.locator(':scope > summary').boundingBox())!
+    const chatBox = (await chat.boundingBox())!
+    const startScroll = await chat.evaluate(el => el.scrollTop)
+    const dragX = startHandle.x + startHandle.width / 2
+    const dragY = startHandle.y + startHandle.height / 2
+    await page.mouse.move(dragX, dragY)
+    await expect.poll(handleOpacity).toBe('1')
+    await group.screenshot({ path: `/private/tmp/trunkline-resize-visible-${width}.png` })
+    await page.mouse.down()
+    await page.mouse.move(dragX, dragY + 5)
+    expect((await dragHandle.boundingBox())!.y).toBeCloseTo(startHandle.y + 5, 0)
+    await page.mouse.move(dragX, dragY + rowStep, { steps: 4 })
+    await expect.poll(visibleRows).toEqual(Array(9).fill(true))
+    await expect.poll(async () => (await dragHandle.boundingBox())!.y).toBeCloseTo(startHandle.y + rowStep, 0)
+    expect((await group.locator(':scope > summary').boundingBox())!.y).toBeCloseTo(startHeader.y, 0)
+    await page.mouse.move(dragX, chatBox.y + chatBox.height + 40, { steps: 8 })
+    await expect.poll(() => chat.evaluate(el => el.scrollTop)).toBeGreaterThan(startScroll + 20)
+    expect((await dragHandle.boundingBox())!.y + startHandle.height).toBeLessThanOrEqual(chatBox.y + chatBox.height + 1)
+    await page.mouse.up()
+    await expect(chat).not.toHaveAttribute('data-resizing-trace')
+    const releasedScroll = await chat.evaluate(el => el.scrollTop)
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)))
+    expect(await chat.evaluate(el => el.scrollTop)).toBeCloseTo(releasedScroll, 0)
+    const beforeShrinkRows = (await visibleRows()).length
+    await pane.evaluate(el => { el.scrollTop = 0 })
+    const shrinkHandle = (await dragHandle.boundingBox())!
+    const beforeShrinkHeight = (await pane.boundingBox())!.height
+    await page.mouse.move(shrinkHandle.x + shrinkHandle.width / 2, shrinkHandle.y + shrinkHandle.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(shrinkHandle.x + shrinkHandle.width / 2, shrinkHandle.y + shrinkHandle.height / 2 - rowStep * 1.7, { steps: 6 })
+    await expect.poll(async () => (await pane.boundingBox())!.height).toBeCloseTo(beforeShrinkHeight - rowStep * 1.7, 0)
+    await expect.poll(gap).toBeLessThan(2)
+    await page.mouse.up()
+    await expect(chat).not.toHaveAttribute('data-resizing-trace')
+    await expect.poll(visibleRows).toEqual(Array(beforeShrinkRows - 2).fill(true))
+    const shrunkenHeight = (await pane.boundingBox())!.height
+    const shrinkingScroll = await chat.evaluate(el => el.scrollTop)
+    const shrinkingTop = (await group.boundingBox())!.y
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)))
+    expect((await pane.boundingBox())!.height).toBeCloseTo(shrunkenHeight, 0)
+    expect((await group.boundingBox())!.y).toBeCloseTo(shrinkingTop, 0)
+    expect(await chat.evaluate(el => el.scrollTop)).toBeCloseTo(shrinkingScroll, 0)
+    await expect.poll(gap).toBeLessThan(2)
+    await dragHandle.dblclick()
+    await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
+    await page.mouse.move(0, 0)
+    await dragHandle.press('ArrowUp')
+    await expect.poll(handleOpacity).toBe('1')
+    await expect.poll(visibleRows).toEqual(Array(7).fill(true))
+    await dragHandle.press('ArrowDown')
+    await expect.poll(visibleRows).toEqual(Array(8).fill(true))
+    await draft.focus()
+    await expect.poll(handleOpacity).toBe('0')
     await pane.evaluate(el => new Promise<void>(resolve => {
       el.addEventListener('scroll', () => resolve(), { once: true })
       el.scrollTop = 0

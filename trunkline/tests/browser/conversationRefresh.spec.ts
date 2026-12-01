@@ -1,7 +1,7 @@
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { ApiConversation, ApiModelMessage, ApiThread, WireEvent } from '../../src/lib/api/events'
 
-for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'background'} conversations refresh from lifecycle events without polling metadata or missing names`, async ({ page }) => {
+for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'background'} conversations poll metadata and missing names every five seconds`, async ({ page }) => {
   await page.clock.install()
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 1280, height: 900 })
@@ -78,21 +78,25 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
   await expect(page.locator('[data-thread-id="thread"]')).toHaveAttribute('data-running')
   await expect(row).toContainText('subagent')
   const initial = { metadataReads, historyReads }
-  await page.clock.fastForward(16_000)
+  await page.clock.fastForward(5_000)
+  await expect.poll(() => metadataReads).toBeGreaterThan(initial.metadataReads)
+  await expect.poll(() => historyReads).toBeGreaterThan(initial.historyReads)
   await expect(row).toContainText('subagent')
-  expect({ metadataReads, historyReads }).toEqual(initial)
 
   saved = true
-  if (selected) {
-    live!.send(JSON.stringify({ event_kind: 'subagent_settled', invocation_id: child.subagent_id, status: 'completed', response: 'Review complete' } satisfies WireEvent))
-  } else {
-    user!.send(JSON.stringify({ event_kind: 'thread_message_recorded', thread_id: thread.id, message_id: 'message', updated_at: timestamp } satisfies WireEvent))
-  }
+  await page.clock.fastForward(5_000)
   await expect(row).toContainText('Review the diff')
-  expect(metadataReads).toBe(initial.metadataReads + 1)
-  expect(historyReads).toBe(initial.historyReads + 1)
   const updated = { metadataReads, historyReads }
-  await page.clock.fastForward(16_000)
-  expect({ metadataReads, historyReads }).toEqual(updated)
+  await page.clock.fastForward(5_000)
+  await expect.poll(() => metadataReads).toBeGreaterThan(updated.metadataReads)
+  expect(historyReads).toBe(updated.historyReads)
+
+  if (selected) live!.send(JSON.stringify({ event_kind: 'reflex_asleep' } satisfies WireEvent))
+  activity!.send(JSON.stringify({ key: 'key:thread-key', event: { event_kind: 'reflex_asleep' }, attention: false }))
+  await expect(page.locator('[data-thread-id="thread"]')).not.toHaveAttribute('data-running')
+  await page.clock.runFor(1_000)
+  const settled = { metadataReads, historyReads }
+  await page.clock.fastForward(10_000)
+  expect({ metadataReads, historyReads }).toEqual(settled)
   expect(errors).toEqual([])
 })

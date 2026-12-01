@@ -12,13 +12,15 @@ export const useChannels = () =>
 export const useThreads = () =>
   useQuery({ queryKey: ['threads'], queryFn: api.listThreads, select: groupLiveThreads, staleTime: Infinity })
 
-/** The sessions nested under one thread's sidebar row, refreshed by live events. */
-export function useNestedSessions(threadId: string, enabled: boolean, showNames = false) {
+/** The sessions nested under one thread's sidebar row. A running thread spawns
+ *  and settles them as it goes, so it is asked again while it runs. */
+export function useNestedSessions(threadId: string, enabled: boolean, running: boolean, showNames = false) {
   const client = useQueryClient()
   const metadata = useQuery({
     ...threadConversations(threadId),
     enabled,
     retry: false,
+    refetchInterval: running ? 5_000 : false,
   })
   const targets = useMemo(() => {
     const rows = metadata.data ?? []
@@ -40,7 +42,8 @@ export function useNestedSessions(threadId: string, enabled: boolean, showNames 
   const names = useQuery({
     queryKey: ['subagent-titles', threadId, targets],
     enabled: enabled && showNames && targets.length > 0,
-    staleTime: Infinity,
+    staleTime: running ? 5_000 : Infinity,
+    refetchInterval: query => running && showNames && targets.some(target => !query.state.data?.[target.id]) ? 5_000 : false,
     queryFn: async () => {
       const titles: Record<string, string> = {}
       for (const scope of new Set(targets.map(target => target.scope))) {
@@ -48,7 +51,7 @@ export function useNestedSessions(threadId: string, enabled: boolean, showNames 
         let cursor: string | undefined
         while (pending.length) {
           const query = modelMessagePage(threadId, cursor, scope)
-          const page = await client.fetchQuery({ ...query, staleTime: Infinity })
+          const page = await client.fetchQuery({ ...query, staleTime: running && !cursor ? 5_000 : Infinity })
           if (!page) break
           pending = resolveSpawnNames(page.items, pending, titles)
           if (!page.has_more) break

@@ -212,12 +212,8 @@ export const threadConversations = (id: string) => ({
   staleTime: 60_000,
 })
 
-export async function invalidateThreadConversations(id: string, refetchType: 'none' | 'active' = 'none') {
-  await queryClient.invalidateQueries({ queryKey: ['model-messages', id], refetchType: 'none' })
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: threadConversations(id).queryKey, refetchType }),
-    queryClient.invalidateQueries({ queryKey: ['subagent-titles', id], refetchType }),
-  ])
+export function invalidateThreadConversations(id: string, refetchType: 'none' | 'active' = 'none') {
+  return queryClient.invalidateQueries({ queryKey: threadConversations(id).queryKey, refetchType })
 }
 
 /** Saved project selection, primary first; empty for an unbound thread. */

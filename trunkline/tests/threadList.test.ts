@@ -135,7 +135,7 @@ test('an unseen thread is fetched once while subsequent events wait for that row
 })
 
 for (const selected of [false, true]) {
-  test(`a recorded message refreshes mounted conversation metadata and titles only for a background thread (selected: ${selected})`, async () => {
+  test(`a recorded message leaves conversation metadata and titles for polling (selected: ${selected})`, async () => {
     useConsole.setState({ selThreadId: selected ? thread.id : 'other' })
     mock.method(api, 'listThreads', async () => [thread])
     const reads: string[] = []
@@ -152,7 +152,7 @@ for (const selected of [false, true]) {
       await tick()
       LiveSocket.last().deliver({ event_kind: 'thread_message_recorded', thread_id: thread.id, message_id: 'message', updated_at: thread.updated_at })
       await tick()
-      assert.deepEqual(reads.sort(), selected ? [] : ['subagent-titles', 'thread-conversations'])
+      assert.deepEqual(reads, [])
       assert.deepEqual(errors, [])
     } finally {
       for (const unsubscribe of subscriptions) unsubscribe()

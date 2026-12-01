@@ -785,7 +785,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       if (event.event_kind === 'subagent_started' || event.event_kind === 'subagent_settled') {
         void invalidateThreadConversations(thId, 'active')
       } else if (event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
-        void invalidateThreadConversations(thId, 'active')
+        void invalidateThreadConversations(thId)
       }
       if (conversationId) {
         if (event.event_kind === 'subagent_settled' || event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
@@ -940,7 +940,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
       if (event.event_kind === 'run_ended') setRunReady(selId, false)
       received++
-      if (event.event_kind === 'subagent_started' || event.event_kind === 'subagent_settled' || event.event_kind === 'run_ended') void invalidateThreadConversations(selId, 'active')
+      if (event.event_kind === 'subagent_started' || event.event_kind === 'subagent_settled') void invalidateThreadConversations(selId, 'active')
       if (event.event_kind === 'run_activity_changed' || event.event_kind === 'reflex_phase_changed') clearDots()
       if (event.event_kind === 'artifact_available') {
         clearDots()
