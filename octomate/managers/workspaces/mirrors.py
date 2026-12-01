@@ -155,7 +155,8 @@ class MirrorManager(Manager, Locks[str]):
                         cwd=path,
                     )
                 else:
-                    await self.commit_folder(project.root, path)
+                    source = await self.volumes.resolve(await project.volume)
+                    await self.commit_folder(source.path, path)
             except BaseException:
                 shutil.rmtree(path, ignore_errors=True)
                 raise
@@ -174,7 +175,8 @@ class MirrorManager(Manager, Locks[str]):
             await run_git("fetch", "--prune", "origin", cwd=path, env=BATCH_GIT_ENV)
             await run_git("reset", "--hard", "@{upstream}", cwd=path)
         else:
-            await self.commit_folder(project.root, path)
+            source = await self.volumes.resolve(await project.volume)
+            await self.commit_folder(source.path, path)
 
     async def commit_folder(self, folder: Path, path: Path) -> None:
         """One sync of a directory upstream: stage exactly the folder's state into

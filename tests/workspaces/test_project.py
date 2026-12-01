@@ -265,16 +265,13 @@ async def test_the_filesystem_root_is_refused() -> None:
     # It is a directory and it exists, but it has no name to be called by — the one
     # case that would leave a project unnameable.
     with pytest.raises(ValidationError, match="is the filesystem root"):
-        Project(
-            owner_id=PROJECT_OWNER_ID,
-            root=Path("/"),
-        )
+        Project.model_validate({"owner_id": PROJECT_OWNER_ID, "root": "/"})
 
 
 async def test_a_github_project_round_trips(tmp_path: Path) -> None:
     remote_url = "git@github.com:octoverse/inky.git"
     await a_registry(
-        GithubProject(
+        a_project(
             owner_id=PROJECT_OWNER_ID,
             root=tmp_path / "inky",
             remote_url=remote_url,
@@ -288,13 +285,18 @@ async def test_a_github_project_round_trips(tmp_path: Path) -> None:
 
 
 async def test_a_local_project_round_trips_without_a_remote(tmp_path: Path) -> None:
-    await a_registry(Project(owner_id=PROJECT_OWNER_ID, root=tmp_path / "inky"))
+    await a_registry(a_project(tmp_path / "inky"))
 
     stored = await find_project("inky")
     assert type(stored) is Project
     assert stored.kind == "project"
     assert stored.root == tmp_path / "inky"
     assert "remote_url" not in stored.model_dump()
+
+
+def test_a_project_requires_a_canonical_volume(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="volume_id"):
+        Project.model_validate({"owner_id": PROJECT_OWNER_ID, "root": tmp_path})
 
 
 async def test_a_root_containing_a_space_is_stored_verbatim(tmp_path: Path) -> None:
@@ -671,7 +673,7 @@ def test_project_variants_reject_incompatible_fields(
 ) -> None:
     with pytest.raises(ValidationError):
         ProjectAdapter.validate_python(
-            payload | {"owner_id": PROJECT_OWNER_ID, "root": tmp_path}
+            payload | a_project(tmp_path).model_dump(exclude={"kind"})
         )
 
 
@@ -681,7 +683,7 @@ def test_project_variant_serialization_round_trips(tmp_path: Path, kind: str) ->
     if kind == "github":
         payload["remote_url"] = "https://github.com/example/repo.git"
     project = ProjectAdapter.validate_python(
-        payload | {"owner_id": PROJECT_OWNER_ID, "root": tmp_path}
+        payload | a_project(tmp_path).model_dump(exclude={"kind"})
     )
     restored = ProjectAdapter.validate_json(ProjectAdapter.dump_json(project))
     assert type(restored) is type(project)

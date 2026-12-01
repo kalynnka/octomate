@@ -52,7 +52,7 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.schemas.project import Project
+from octomate.schemas.project import GithubProject, Project, local_path
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.thread import (
@@ -66,6 +66,7 @@ from octomate.schemas.thread import (
 from octomate.schemas.triage import ResponseTargetMode, SummonDecision
 from octomate.schemas.user import User, UserProfile
 from octomate.schemas.volumes import GitVolume, Volume
+from octomate.schemas.volumes.storage import HostDirectory
 from octomate.signals import DeferredActionBatchResponse
 from octomate.types.deferred import DeferredBatchStatus, DeferredResponseMode
 from octomate.types.permissions import AgentPermissionMode
@@ -113,15 +114,26 @@ def a_project(
     owner_id: UUID7 = PROJECT_OWNER_ID,
     extra_roots: list[Path] | None = None,
     enabled: bool = True,
+    remote_url: str | None = None,
 ) -> Project:
-    """A local project whose root supplies its Git mirror."""
-    return Project(
+    """An owned project and its canonical Git volume, without creating files."""
+    volume = GitVolume(owner_id=owner_id, storage=HostDirectory(Path(local_path(root))))
+    project = Project(
         owner_id=owner_id,
+        volume_id=volume.id,
+        volume=Relation(volume),
         root=root,
         name=name,
         extra_roots=extra_roots or [],
         enabled=enabled,
     )
+    if remote_url is not None:
+        return GithubProject(
+            **project.model_dump(exclude={"kind"}),
+            volume=Relation(volume),
+            remote_url=remote_url,
+        )
+    return project
 
 
 async def a_registry(*projects: Project) -> ProjectManager:

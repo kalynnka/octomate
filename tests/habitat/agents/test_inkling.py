@@ -107,20 +107,16 @@ async def test_approved_project_tools_run_in_the_habitat(
         workspace=Workspace(
             thread_id=thread.id,
             project=project,
-            volumes={
-                "work": Volume(
-                    owner_id=inkling_habitat.user_id,
-                    storage=HostDirectory(
-                        core if isinstance(inkling_habitat, HostedHabitat) else guest
-                    ),
+            volume=Volume(
+                owner_id=inkling_habitat.user_id,
+                storage=HostDirectory(
+                    core if isinstance(inkling_habitat, HostedHabitat) else guest
                 ),
-                "config": Volume(
-                    owner_id=inkling_habitat.user_id, storage=HostDirectory(core)
-                ),
-                "cache": Volume(
-                    owner_id=inkling_habitat.user_id, storage=HostDirectory(core)
-                ),
-            },
+            ),
+            config=Volume(
+                owner_id=inkling_habitat.user_id, storage=HostDirectory(core)
+            ),
+            cache=Volume(owner_id=inkling_habitat.user_id, storage=HostDirectory(core)),
         ),
         habitat=inkling_habitat,
     )
@@ -234,9 +230,7 @@ async def test_workspace_scope_closes_when_the_graph_fails(
         workspace=Workspace(
             thread_id=thread,
             project=a_project(work),
-            volumes={
-                "work": Volume(owner_id=owner.user_id, storage=HostDirectory(work))
-            },
+            volume=Volume(owner_id=owner.user_id, storage=HostDirectory(work)),
         ),
         habitat=owner,
     )

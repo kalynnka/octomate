@@ -23,14 +23,14 @@ async def project_thread(
     projects: list[Project] = [
         a_project(tmp_path / "primary"),
         a_project(tmp_path / "local"),
-        GithubProject(
+        a_project(
             owner_id=PROJECT_OWNER_ID,
             root=tmp_path / "github",
             remote_url="https://github.com/example/repository.git",
         ),
     ]
     if request.param == "github":
-        projects[0] = GithubProject(
+        projects[0] = a_project(
             owner_id=PROJECT_OWNER_ID,
             root=tmp_path / "primary",
             remote_url="https://github.com/example/primary.git",

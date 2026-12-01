@@ -44,7 +44,7 @@ async def invocation(executable: Path, tmp_path: Path) -> AsyncGenerator[Invocat
             root=tmp_path,
             config_dir=tmp_path,
         ),
-        workspace=VolumeWorkspace(thread_id=thread, volumes={"work": volume}),
+        workspace=VolumeWorkspace(thread_id=thread, volume=volume),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
     )
 

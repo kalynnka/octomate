@@ -57,11 +57,7 @@ def invocation(habitat: SrtHabitat, tmp_path: Path) -> Invocation:
         habitat=habitat,
         workspace=Workspace(
             thread_id=thread,
-            volumes={
-                "work": Volume(
-                    owner_id=habitat.user_id, storage=HostDirectory(tmp_path)
-                )
-            },
+            volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(tmp_path)),
         ),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
     )

@@ -29,7 +29,7 @@ from octomate.schemas.volumes.git import (
     Snapshot,
     run_git,
 )
-from octomate.schemas.workspaces import Workspace, WorkspaceVolumes
+from octomate.schemas.workspaces import Workspace
 from octomate.telemetry import workspace_logfire
 
 logger = logging.getLogger(__name__)
@@ -105,6 +105,8 @@ class WorkspaceManager(Manager):
         project: Project | None,
         owner_id: UUID7 | None,
         ref: str | None = None,
+        *,
+        additional_projects: list[Project] | None = None,
     ) -> Workspace:
         """Record the owner's volumes and settle their paths without making files.
 
@@ -113,42 +115,68 @@ class WorkspaceManager(Manager):
         senders receive a temporary chat path alone and cannot resolve project
         workspaces. This writes or stamps registered volume rows; use
         `volumes.find` for read-only inspection.
+
+        Additional projects get independent Git trees. The starting `ref` applies
+        only to the primary; additional trees start from their own default branch.
         """
+        additional_projects = additional_projects or []
+        if additional_projects and project is None:
+            raise ValueError("Additional projects require a primary project")
         if owner_id is None and project is not None:
             raise UnregisteredProjectError(
                 f"project {project.name!r} needs a registered user"
             )
-        if project is not None and project.owner_id != owner_id:
+        selected = [project, *additional_projects] if project is not None else []
+        if any(item.owner_id != owner_id for item in selected):
             raise FileNotFoundError("Project not found")
+        if len({item.id for item in selected}) != len(selected):
+            raise ValueError("Project selection contains duplicates")
+        checkouts: list[GitVolume] = []
+        work: Volume
+        cache: Volume | None = None
+        config: Volume | None = None
         if owner_id is None:
-            volumes: WorkspaceVolumes = {
-                "work": Volume(
-                    storage=self.host_storage.temporary(thread_id), ephemeral=True
-                )
-            }
+            work = Volume(
+                storage=self.host_storage.temporary(thread_id), ephemeral=True
+            )
         else:
             # The owner's own volumes need nothing from the mirror or the tree,
             # so they are settled while those are.
             async with asyncio.TaskGroup() as tasks:
-                cache = tasks.create_task(self.volumes.slot(owner_id, "cache"))
-                config = tasks.create_task(self.volumes.slot(owner_id, "config"))
+                cache_task = tasks.create_task(self.volumes.slot(owner_id, "cache"))
+                config_task = tasks.create_task(self.volumes.slot(owner_id, "config"))
+                mirror = tasks.create_task(self.mirrors.resolve(project))
+                mirrors = [
+                    tasks.create_task(self.mirrors.resolve(item))
+                    for item in additional_projects
+                ]
                 work = await self.volumes.tree(
                     owner_id,
                     thread_id,
                     project.id if project else None,
                     ref,
-                    mirror=await self.mirrors.resolve(project),
+                    mirror=await mirror,
                 )
-            volumes = {
-                "work": work,
-                "cache": cache.result(),
-                "config": config.result(),
-            }
+                for item, source in zip(additional_projects, mirrors, strict=True):
+                    checkouts.append(
+                        await self.volumes.tree(
+                            owner_id,
+                            thread_id,
+                            item.id,
+                            mirror=await source,
+                        )
+                    )
+            cache = cache_task.result()
+            config = config_task.result()
         return Workspace(
             thread_id=thread_id,
             project=project,
-            volumes=volumes,
+            volume=work,
+            cache=cache,
+            config=config,
             identity=self.identity,
+            additional_projects=additional_projects,
+            additional_checkouts=checkouts,
         )
 
     @asynccontextmanager
@@ -158,36 +186,52 @@ class WorkspaceManager(Manager):
         project: Project | None,
         owner_id: UUID7 | None,
         ref: str | None = None,
+        *,
+        additional_projects: list[Project] | None = None,
     ) -> AsyncGenerator[Workspace]:
         """Prepare a workspace and own its checkpoint or release when the run ends."""
-        workspace = await self.resolve(thread_id, project, owner_id, ref)
+        workspace = await self.resolve(
+            thread_id, project, owner_id, ref, additional_projects=additional_projects
+        )
         async with self.enter(workspace):
             yield workspace
 
     @asynccontextmanager
     async def enter(self, workspace: Workspace) -> AsyncGenerator[Workspace]:
-        """Prepare the working tree's source, then enter the volume composition."""
-        if isinstance(workspace.volume, GitVolume):
-            if workspace.project is None:
-                await self.mirrors.create()
-            elif not workspace.path.is_dir():
-                await self.mirrors.sync(workspace.project)
+        """Prepare each working tree's source, then enter the volume composition."""
+        if workspace.project is None and isinstance(workspace.volume, GitVolume):
+            await self.mirrors.create()
+        async with asyncio.TaskGroup() as tasks:
+            for project, tree in zip(
+                workspace.projects, workspace.project_trees, strict=True
+            ):
+                if tree.path.is_dir():
+                    continue
+                tasks.create_task(self.mirrors.sync(project))
         async with workspace():
             yield workspace
 
     async def prepare(self, workspace: Workspace) -> Path:
-        """Prepare a persistent project tree for a handoff outside an invocation."""
-        volume = workspace.volume
-        if workspace.project is None or not isinstance(volume, GitVolume):
+        """Prepare every project tree and return the primary working directory."""
+        if workspace.project is None:
             raise ValueError("A project handoff requires a Git working volume")
-        if workspace.path.is_dir():
-            return workspace.path
-        mirror = await self.mirrors.sync(workspace.project)
-        return await volume.materialize(mirror)
+        async with asyncio.TaskGroup() as tasks:
+            for project, tree in zip(
+                workspace.projects, workspace.project_trees, strict=True
+            ):
+                tasks.create_task(self.prepare_tree(project, tree))
+        return workspace.path
+
+    async def prepare_tree(self, project: Project, tree: GitVolume) -> None:
+        """Materialize a missing tree after synchronizing its own source."""
+        if tree.path.is_dir():
+            return
+        mirror = await self.mirrors.sync(project)
+        await tree.materialize(mirror)
 
     async def save(self, thread: Thread, owner_id: UUID7) -> None:
-        """Leave this owner's finished turn where losing their tree cannot cost it:
-        a validated snapshot imported into the project's mirror as the tree's
+        """Save this owner's finished turn in every enabled selected project:
+        a validated snapshot imported into each project's mirror as its tree's
         own ref.
 
         A fork owns its objects outright — nothing in a tree survives its
@@ -209,7 +253,27 @@ class WorkspaceManager(Manager):
         project = await self.projects.get(owner_id, thread=thread)
         if project is None:
             return
-        volume = await self.volumes.find(owner_id, thread.id, project.id)
+        projects = [project]
+        async with asyncio.TaskGroup() as tasks:
+            selections = [
+                tasks.create_task(self.projects.get(owner_id, project_id=additional.id))
+                for additional in await thread.additional_projects
+            ]
+        for selection in selections:
+            selected = selection.result()
+            if selected is None:
+                raise FileNotFoundError("Project not found")
+            if selected.enabled:
+                projects.append(selected)
+        async with asyncio.TaskGroup() as tasks:
+            for project in projects:
+                tasks.create_task(self.save_tree(thread.id, project, owner_id))
+
+    async def save_tree(
+        self, thread_id: UUID7, project: Project, owner_id: UUID7
+    ) -> None:
+        """Checkpoint an existing owned tree into its project's mirror."""
+        volume = await self.volumes.find(owner_id, thread_id, project.id)
         if volume is not None:
             await volume.checkpoint(
                 await self.mirrors.resolve(project),

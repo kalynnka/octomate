@@ -64,15 +64,11 @@ async def scenario(
         habitat=habitat,
         workspace=Workspace(
             thread_id=thread_id,
-            volumes={
-                "work": Volume(
-                    owner_id=habitat.user_id, storage=HostDirectory(workspace)
-                ),
-                "config": Volume(
-                    owner_id=habitat.user_id,
-                    storage=HostDirectory(habitat.root / "config"),
-                ),
-            },
+            volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(workspace)),
+            config=Volume(
+                owner_id=habitat.user_id,
+                storage=HostDirectory(habitat.root / "config"),
+            ),
         ),
         conversation=Conversation(thread_id=thread_id, agent_tentacle_id="codex"),
     )
@@ -379,12 +375,11 @@ async def test_two_workspaces_share_host_without_sharing_execution(
         conversation=Conversation(thread_id=peer_thread, agent_tentacle_id="codex"),
         workspace=Workspace(
             thread_id=peer_thread,
-            volumes={
-                **invocation.workspace.volumes,
-                "work": Volume(
-                    owner_id=invocation.owner_id, storage=HostDirectory(other_path)
-                ),
-            },
+            volume=Volume(
+                owner_id=invocation.owner_id, storage=HostDirectory(other_path)
+            ),
+            cache=invocation.workspace.cache,
+            config=invocation.workspace.config,
         ),
     )
     async with (

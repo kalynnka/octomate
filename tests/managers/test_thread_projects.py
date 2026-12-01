@@ -23,13 +23,13 @@ async def selection(
     in_memory_engine: AsyncEngine, tmp_path: Path
 ) -> tuple[ThreadManager, ThreadKey, list[Project]]:
     projects: list[Project] = [
-        GithubProject(
+        a_project(
             owner_id=PROJECT_OWNER_ID,
             root=tmp_path / "primary",
             remote_url="https://github.com/example/primary.git",
         ),
         a_project(tmp_path / "local"),
-        GithubProject(
+        a_project(
             owner_id=PROJECT_OWNER_ID,
             root=tmp_path / "github",
             remote_url="https://github.com/example/additional.git",

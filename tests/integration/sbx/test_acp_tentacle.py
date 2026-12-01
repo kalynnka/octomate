@@ -127,7 +127,7 @@ async def test_turns_stream_resume_and_use_guest_paths(
             if external_id is not None:
                 assert current_id == external_id
             external_id = current_id
-            config = invocation.workspace.volumes.get("config")
+            config = invocation.workspace.config
             assert config is not None
             home = sandbox.path(config)
             raw = await sandbox.control(

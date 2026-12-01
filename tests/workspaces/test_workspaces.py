@@ -1205,7 +1205,7 @@ async def test_a_workspace_the_mirror_already_has_is_pruned(
     await a_turn(workspace, {"work.md": "done"})
     await manager.save(thread, owner.id)
 
-    config = opened.volumes.get("config")
+    config = opened.config
     assert config is not None
     async with config() as config_path:
         memory_path = config_path / ".claude" / "memory"
@@ -1666,6 +1666,8 @@ async def test_an_unregistered_chat_runs_in_a_temporary_directory(
 ) -> None:
     # An unregistered sender has no root to hold a volume: an empty directory with
     # no git, the same path every turn so a runtime can resume, gone afterwards.
+    async with async_session() as session:
+        before = {volume.id for volume in await session.list(Volume, limit=None)}
     thread_id = uuid7()
     workspace = await manager.resolve(thread_id, None, None)
 
@@ -1684,7 +1686,9 @@ async def test_an_unregistered_chat_runs_in_a_temporary_directory(
 
     assert not workspace.path.exists()
     async with async_session() as session:
-        assert await session.list(Volume, limit=None) == []
+        assert {
+            volume.id for volume in await session.list(Volume, limit=None)
+        } == before
 
 
 async def test_an_unregistered_sender_is_refused_a_project(

@@ -114,7 +114,7 @@ class Invocation:
         volume; a native run uses the host's own.
         """
         settings: dict[str, str] = {}
-        cache = self.workspace.volumes.get("cache")
+        cache = self.workspace.cache
         if cache is not None:
             path = self.habitat.path(cache)
             settings.update(
@@ -122,7 +122,7 @@ class Invocation:
                 npm_config_cache=str(path / "npm"),
                 npm_config_store_dir=str(path / "pnpm"),
             )
-        config = self.workspace.volumes.get("config")
+        config = self.workspace.config
         if config is not None and isinstance(self.habitat, ManagedHabitat):
             path = self.habitat.path(config)
             settings.update(

@@ -91,7 +91,7 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
                 async for event in stream
                 if isinstance(event, AgentRunResultEvent)
             ]
-            config = invocation.workspace.volumes.get("config")
+            config = invocation.workspace.config
             assert config is not None
             sessions = config.path / ".claude" / "projects"
             stored = await host.conversations.get(

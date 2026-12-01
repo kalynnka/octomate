@@ -14,6 +14,7 @@ from octomate.database import async_session
 from octomate.managers.storages import HostStorageManager
 from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces.mirrors import MirrorManager
+from octomate.schemas.project import Project
 from octomate.schemas.volumes import GitVolume, Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.types.volumes import VolumeUsage
@@ -34,6 +35,38 @@ async def test_missing_lookup_creates_neither_rows_nor_directories(
     async with async_session() as session:
         assert await session.count(Volume) == 0
     assert {path async for path in anyio.Path(tmp_path).iterdir()} == paths_before
+
+
+@pytest.mark.parametrize("github", [False, True])
+async def test_project_owns_canonical_volume_independent_of_thread_volumes(
+    in_memory_engine: AsyncEngine, tmp_path: Path, github: bool
+) -> None:
+    owner = await a_user()
+    project = a_project(
+        tmp_path / "project",
+        owner_id=owner.id,
+        remote_url="https://github.com/example/project.git" if github else None,
+    )
+    await a_registry(project)
+    volumes = VolumeManager(host_storage=HostStorageManager(root=tmp_path))
+    mirror = await volumes.mirror(project.id, tmp_path / "mirror")
+    first_thread, second_thread = await a_thread("first"), await a_thread("second")
+    first = await volumes.tree(owner.id, first_thread, project.id, mirror=mirror)
+    second = await volumes.tree(owner.id, second_thread, project.id, mirror=mirror)
+    async with async_session() as session:
+        loaded = await session.get(Project, project.id)
+    assert loaded is not None
+    assert type(loaded) is type(project)
+    canonical = await loaded.volume
+    assert isinstance(canonical, GitVolume)
+    assert canonical.id == loaded.volume_id == project.volume_id
+    assert canonical.owner_id == owner.id
+    assert canonical.path == project.root
+    assert canonical.thread_id is None
+    assert canonical.project_id is None
+    assert len({canonical.id, mirror.id, first.id, second.id}) == 4
+    assert len({canonical.path, mirror.path, first.path, second.path}) == 4
+    assert "volume" not in loaded.model_dump()
 
 
 async def test_lookup_does_not_touch_activity_but_acquisition_does(
@@ -90,8 +123,8 @@ async def test_shared_registry_serializes_allocation_across_workspace_managers(
     assert resolved[0].volume.id == resolved[1].volume.id
     assert resolved[0].path == resolved[1].path
     assert not resolved[0].path.exists()
-    first_cache = resolved[0].volumes.get("cache")
-    second_cache = resolved[1].volumes.get("cache")
+    first_cache = resolved[0].cache
+    second_cache = resolved[1].cache
     assert first_cache is not None
     assert second_cache is not None
     assert first_cache.id == second_cache.id
@@ -181,9 +214,9 @@ async def test_harness_memory_survives_chat_cleanup_and_manager_recreation(
     thread_id = await a_thread()
 
     async with first.open(thread_id, None, alice.id) as workspace:
-        config = workspace.volumes.get("config")
+        config = workspace.config
         assert config is not None
-        assert "memory" not in workspace.volumes
+        assert all(volume.usage != "memory" for volume in workspace.volumes)
         memory = config.path / directory
         memory.mkdir(parents=True)
         (memory / "MEMORY.md").write_text("Alice's notes")
@@ -192,21 +225,21 @@ async def test_harness_memory_survives_chat_cleanup_and_manager_recreation(
     assert config.storage.uses == 0
     second = a_workspace_manager(root=tmp_path)
     async with second.open(await a_thread("later"), None, alice.id) as resumed:
-        kept = resumed.volumes.get("config")
+        kept = resumed.config
         assert kept is not None
         assert kept.id == config.id
         assert kept.path == config.path
         assert (kept.path / directory / "MEMORY.md").read_text() == "Alice's notes"
 
     async with second.open(thread_id, None, bob.id) as peer:
-        other = peer.volumes.get("config")
+        other = peer.config
         assert other is not None
         assert other.id != config.id
         assert other.path != config.path
         assert list(other.path.iterdir()) == []
 
     async with second.open(await a_thread("visitor"), None, None) as anonymous:
-        assert "memory" not in anonymous.volumes
+        assert all(volume.usage != "memory" for volume in anonymous.volumes)
 
 
 async def test_scopes_and_retention_queries_preserve_volume_identity(

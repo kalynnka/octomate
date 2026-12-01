@@ -10,15 +10,11 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
-from arcanus.materia.sqlalchemy.database import Session
 from octomate_cli import deployment
-from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from uuid_utils.compat import uuid7
 
 from octomate.config.database import database_settings
-from octomate.schemas.base import sqlalchemy_materia
-from octomate.schemas.project import GithubProject, Project
 
 
 @pytest.fixture
@@ -98,21 +94,17 @@ def test_owner_assignment_preserves_projects_and_thread_bindings(
         }
         threads = db.execute("SELECT * FROM threads ORDER BY id").fetchall()
     command.upgrade(config, "3b056ca1c824")
-    engine = create_engine(f"sqlite:///{database}")
-    try:
-        with sqlalchemy_materia, Session(bind=engine) as session:
-            projects = {
-                project.name: project for project in session.list(Project, limit=None)
-            }
-            assert type(projects["local"]) is Project
-            remote = projects["remote"]
-            assert isinstance(remote, GithubProject)
-            assert remote.remote_url == sources["remote"]["url"]
-            assert projects["local"].root == Path(sources["local"]["path"])
-    finally:
-        engine.dispose()
     with sqlite3.connect(database) as db:
         db.execute("PRAGMA foreign_keys=ON")
+        assert db.execute(
+            "SELECT kind, remote_url FROM projects WHERE name = 'local'"
+        ).fetchone() == ("project", None)
+        assert db.execute(
+            "SELECT kind, remote_url FROM projects WHERE name = 'remote'"
+        ).fetchone() == ("github", sources["remote"]["url"])
+        assert db.execute(
+            "SELECT root FROM projects WHERE name = 'local'"
+        ).fetchone() == (sources["local"]["path"],)
         assert (
             db.execute(
                 "SELECT id, name, root, extra_roots, description, enabled "

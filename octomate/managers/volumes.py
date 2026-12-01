@@ -26,7 +26,7 @@ class VolumeManager(Manager, Locks[UUID7 | None]):
     async def resolve[VolumeT: Volume](self, volume: VolumeT) -> VolumeT:
         """Reuse this location's runtime coordination across separately loaded rows."""
         volume.storage = self.host_storage.get(volume.storage.path)
-        if isinstance(volume, GitVolume):
+        if isinstance(volume, GitVolume) and volume.mirror_id is not None:
             mirror = await volume.mirror
             if mirror is not None:
                 mirror.storage = self.host_storage.get(mirror.storage.path)

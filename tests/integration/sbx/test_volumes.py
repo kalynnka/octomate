@@ -44,7 +44,7 @@ async def test_memory_is_shared_across_named_habitats_and_survives_restart(
     memories = (".claude/memory", ".codex/memories", ".codex/memories_v2")
     boots: list[str] = []
     async with workspaces.open(await a_thread("bob"), None, bob.id) as other:
-        other_config = other.volumes.get("config")
+        other_config = other.config
         assert other_config is not None
         canary = other_config.path / "private-note"
         canary.write_text("Bob's private notes")
@@ -55,7 +55,7 @@ async def test_memory_is_shared_across_named_habitats_and_survives_restart(
                 manager.enter(scope, uuid7()) as residence,
             ):
                 habitat = residence.habitat
-                volume = workspace.volumes.get("config")
+                volume = workspace.config
                 assert volume is not None
                 config = habitat.path(volume)
                 result = await habitat.run(
@@ -106,8 +106,8 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
             workspaces.open(await a_thread(), None, owner.id) as workspace,
             manager.enter(scope, uuid7()),
         ):
-            cache = workspace.volumes.get("cache")
-            config = workspace.volumes.get("config")
+            cache = workspace.cache
+            config = workspace.config
             mirror = await workspace.volume.mirror
             assert cache is not None
             assert config is not None

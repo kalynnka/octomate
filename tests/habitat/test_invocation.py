@@ -71,7 +71,7 @@ async def test_a_registered_owners_cache_outlives_their_chat_workspace(
             workspace=workspace,
             habitat=NativeHabitat(),
         )
-        volume = workspace.volumes.get("cache")
+        volume = workspace.cache
         assert volume is not None
         cache = volume.path
         assert cache.is_dir()
@@ -84,7 +84,7 @@ async def test_a_registered_owners_cache_outlives_their_chat_workspace(
     assert not workspace.path.exists()
     assert cache.is_dir()
     async with workspaces.open(await a_thread("later"), None, owner.id) as later:
-        kept = later.volumes.get("cache")
+        kept = later.cache
         assert kept is not None
         assert kept.path == cache
 
@@ -102,7 +102,7 @@ async def test_an_unregistered_workspace_has_no_cache(
             workspace=workspace,
             habitat=NativeHabitat(),
         )
-        assert list(workspace.volumes) == ["work"]
+        assert workspace.volumes == [workspace.volume]
         assert invocation.environment == {}
 
 
@@ -201,7 +201,7 @@ async def test_project_native_cwd_is_known_before_materialization(
         workspace=Workspace(
             thread_id=volume.thread_id,
             project=project,
-            volumes={"work": volume},
+            volume=volume,
         ),
         habitat=NativeHabitat(),
     )
