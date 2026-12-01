@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -19,10 +20,12 @@ from octomate.database import async_session
 from octomate.events import (
     ReflexAsleepEvent,
     ReflexAwakeEvent,
+    RunReadyEvent,
     RunStartedEvent,
 )
 from octomate.fibers import FiberError, MemoryFiber
 from octomate.managers.gateway import OctomateSession
+from octomate.managers.habitat import Interruption
 from octomate.nerve import AgentTopic, ThreadTopic, Topic
 from octomate.reflex.state import (
     ActiveReflex,
@@ -84,6 +87,7 @@ class WaitingAgent(FakeAgent):
                 stopped.set()
 
             async with control.handling(interrupt):
+                yield RunReadyEvent()
                 waiters = [
                     asyncio.create_task(self.release.wait()),
                     asyncio.create_task(stopped.wait()),
@@ -212,6 +216,55 @@ async def test_receiver_owns_execution_and_handoff(
     assert not host.nerves.events.retained
     assert sum(isinstance(event, ReflexAwakeEvent) for event in observed) == 1
     assert observed[-1] == ReflexAsleepEvent(outcome=ending)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_readiness_waits_for_the_executing_harness(
+    host: Octomate,
+    signal: UserMessageSignal,
+    monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
+) -> None:
+    starting, acknowledge = asyncio.Event(), asyncio.Event()
+    handling = Interruption.handling
+
+    @asynccontextmanager
+    async def delayed_handler(
+        control: Interruption, handler: Callable[[], Awaitable[None]]
+    ) -> AsyncGenerator[None]:
+        starting.set()
+        await acknowledge.wait()
+        if fails:
+            raise RuntimeError("harness startup failed")
+        async with handling(control, handler):
+            yield
+
+    monkeypatch.setattr(Interruption, "handling", delayed_handler)
+    thread = ThreadKey.model_validate(ADDRESS)
+    topic = ThreadTopic(thread)
+    async with (
+        listening(host),
+        host.nerves.events.subscribe(topic) as events,
+        asyncio.timeout(5),
+    ):
+        await publish_signal(host, signal)
+        await starting.wait()
+        sent = [impulse.event for impulse in host.nerves.events.retained[topic]]
+        assert any(isinstance(event, RunStartedEvent) for event in sent)
+        assert not any(isinstance(event, RunReadyEvent) for event in sent)
+        acknowledge.set()
+        observed = []
+        async for impulse in events:
+            observed.append(impulse.event)
+            if isinstance(impulse.event, RunReadyEvent):
+                assert host.interrupt_thread(thread)
+            if isinstance(impulse.event, ReflexAsleepEvent):
+                break
+    assert sum(isinstance(event, RunReadyEvent) for event in observed) == (
+        0 if fails else 1
+    )
+    assert observed[-1] == ReflexAsleepEvent(outcome="failed" if fails else "cancelled")
+    assert not host.active_reflexes
 
 
 async def test_handoff_can_return_to_first_receiver(

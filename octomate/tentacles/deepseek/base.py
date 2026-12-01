@@ -66,6 +66,7 @@ from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
     MessageSentEvent,
+    RunReadyEvent,
 )
 from octomate.managers.habitat import Invocation
 from octomate.nerve import Impulse
@@ -1151,6 +1152,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         await resources.enter_async_context(
                             invocation.interruption.handling(interrupt)
                         )
+                        yield RunReadyEvent()
                         while not accumulator.turn_ended:
                             frame = await queue.get()
                             if isinstance(

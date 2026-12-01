@@ -242,7 +242,7 @@ export function batchFeelers(
 export interface FoldSink {
   push(item: LedgerItemDraft & { uid?: string }): string
   patch(uid: string, patch: Partial<LedgerItem>): void
-  /** called once, on run_result / run_error, after the closing items are pushed */
+  /** called once when the run ends, after the closing items are pushed */
   done(): void
 }
 
@@ -718,9 +718,13 @@ export class TurnFold {
         if (!event.outcome) break
         const outcome = event.outcome === 'completed' ? 'complete' : event.outcome
         const label = `run ${outcome}${this.resultEnd?.usage ?? ''}`
-        if (this.resultEnd) this.sink.patch(this.resultEnd.uid, { label })
-        else this.sink.push({ kind: 'end', label })
+        if (this.resultEnd) this.sink.patch(this.resultEnd.uid, { label, outcome: event.outcome })
+        else this.sink.push({ kind: 'end', label, outcome: event.outcome })
         this.resultEnd = undefined
+        if (!this.ended) {
+          this.ended = true
+          this.sink.done()
+        }
         break
       }
       case 'enqueued_messages': {

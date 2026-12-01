@@ -54,6 +54,7 @@ from pydantic_ai_harness.step_persistence.conversations import conversation_text
 from rich.style import Style
 
 from octomate.config.agents import AgentRouteModelName, InklingConfig
+from octomate.events import RunReadyEvent
 from octomate.habitat import ManagedHabitat, WorkspaceHabitat
 from octomate.managers.conversation import ConversationManager, ConversationStore
 from octomate.managers.habitat import Invocation, RunInterrupted
@@ -1107,6 +1108,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                                 replace(invocation, habitat=habitat)
                             ),
                         ]
+                    yield RunReadyEvent()
                     async for event in events:
                         yield event
                 if naming_task is not None:

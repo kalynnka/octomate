@@ -1,16 +1,4 @@
 {
-    "python.analysis.autoImportCompletions": true,
-    "python.analysis.autoFormatStrings": true,
-    "python.languageServer": "Pylance",
-    "python.analysis.typeCheckingMode": "basic",
-    "python.analysis.extraPaths": ["."],
-    "python.analysis.indexing": true,
-    "python.analysis.packageIndexDepths": [
-        {
-            "name": "",
-            "depth": 10
-        }
-    ],
     "python.terminal.activateEnvironment": true,
     "editor.formatOnSave": true,
     "editor.codeActionsOnSave": {

@@ -397,6 +397,11 @@ export interface HabitatPreparationEvent {
   phase: 'preparing' | 'ready'
 }
 
+/** The harness has started executing and can receive an interruption. */
+export interface RunReadyEvent {
+  event_kind: 'run_ready'
+}
+
 export interface RunActivityChangedEvent {
   event_kind: 'run_activity_changed'
   activity: 'working' | 'thinking' | 'using_tools' | 'writing' | 'compacting'
@@ -527,6 +532,7 @@ export type WireEvent =
   | AgentMessageEvent
   | SystemMessageEvent
   | RunStartedEvent
+  | RunReadyEvent
   | HabitatPreparationEvent
   | RunActivityChangedEvent
   | RunEndedEvent

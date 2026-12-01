@@ -187,61 +187,7 @@ for (const width of [1280, 390]) {
     await expect.poll(visibleRows).toEqual(Array(8).fill(true))
     await pane.locator('.trk-trace-items > :last-child').evaluate(el => { (el as HTMLElement).style.minHeight = '' })
     await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
-    const rowStep = await pane.evaluate(el => {
-      const rows = el.querySelector('.trk-trace-items')!.children
-      return rows[rows.length - 1].getBoundingClientRect().top - rows[rows.length - 2].getBoundingClientRect().top
-    })
-    const chat = page.locator('#trk-chatlog')
-    await chat.evaluate(async el => {
-      el.scrollTop = el.scrollHeight
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-      el.dispatchEvent(new Event('scroll'))
-    })
-    const dragHandle = group.getByRole('button', { name: 'Resize activity group', exact: true })
-    const startHandle = (await dragHandle.boundingBox())!
-    const startHeader = (await group.locator(':scope > summary').boundingBox())!
-    const chatBox = (await chat.boundingBox())!
-    const startScroll = await chat.evaluate(el => el.scrollTop)
-    const dragX = startHandle.x + startHandle.width / 2
-    const dragY = startHandle.y + startHandle.height / 2
-    await page.mouse.move(dragX, dragY)
-    await page.mouse.down()
-    await page.mouse.move(dragX, dragY + 5)
-    expect((await dragHandle.boundingBox())!.y).toBeCloseTo(startHandle.y + 5, 0)
-    await page.mouse.move(dragX, dragY + rowStep, { steps: 4 })
-    await expect.poll(visibleRows).toEqual(Array(9).fill(true))
-    await expect.poll(async () => (await dragHandle.boundingBox())!.y).toBeCloseTo(startHandle.y + rowStep, 0)
-    expect((await group.locator(':scope > summary').boundingBox())!.y).toBeCloseTo(startHeader.y, 0)
-    await page.mouse.move(dragX, chatBox.y + chatBox.height + 40, { steps: 8 })
-    await expect.poll(() => chat.evaluate(el => el.scrollTop)).toBeGreaterThan(startScroll + 20)
-    expect((await dragHandle.boundingBox())!.y + startHandle.height).toBeLessThanOrEqual(chatBox.y + chatBox.height + 1)
-    await page.mouse.up()
-    await expect(chat).not.toHaveAttribute('data-resizing-trace')
-    const releasedScroll = await chat.evaluate(el => el.scrollTop)
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)))
-    expect(await chat.evaluate(el => el.scrollTop)).toBeCloseTo(releasedScroll, 0)
-    const beforeShrinkRows = (await visibleRows()).length
-    await pane.evaluate(el => { el.scrollTop = 0 })
-    const shrinkHandle = (await dragHandle.boundingBox())!
-    const beforeShrinkHeight = (await pane.boundingBox())!.height
-    await page.mouse.move(shrinkHandle.x + shrinkHandle.width / 2, shrinkHandle.y + shrinkHandle.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(shrinkHandle.x + shrinkHandle.width / 2, shrinkHandle.y + shrinkHandle.height / 2 - rowStep * 1.7, { steps: 6 })
-    await expect.poll(async () => (await pane.boundingBox())!.height).toBeCloseTo(beforeShrinkHeight - rowStep * 1.7, 0)
-    await expect.poll(gap).toBeLessThan(2)
-    await page.mouse.up()
-    await expect(chat).not.toHaveAttribute('data-resizing-trace')
-    await expect.poll(visibleRows).toEqual(Array(beforeShrinkRows - 2).fill(true))
-    const shrunkenHeight = (await pane.boundingBox())!.height
-    const shrinkingScroll = await chat.evaluate(el => el.scrollTop)
-    const shrinkingTop = (await group.boundingBox())!.y
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)))
-    expect((await pane.boundingBox())!.height).toBeCloseTo(shrunkenHeight, 0)
-    expect((await group.boundingBox())!.y).toBeCloseTo(shrinkingTop, 0)
-    expect(await chat.evaluate(el => el.scrollTop)).toBeCloseTo(shrinkingScroll, 0)
-    await expect.poll(gap).toBeLessThan(2)
-    await dragHandle.dblclick()
-    await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
+    await expect(group.getByRole('button', { name: 'Resize activity group', exact: true })).toHaveCount(0)
     await pane.evaluate(el => new Promise<void>(resolve => {
       el.addEventListener('scroll', () => resolve(), { once: true })
       el.scrollTop = 0
@@ -299,49 +245,7 @@ for (const width of [1280, 390]) {
     await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
     if (width === 1280) await page.getByRole('button', { name: 'Timeline panel', exact: true }).click()
 
-    const grip = group.getByRole('button', { name: 'Resize activity group', exact: true })
-    await grip.scrollIntoViewIfNeeded()
-    const handle = (await grip.boundingBox())!
-    const scrollArea = (await pane.boundingBox())!
     await expect(pane).toHaveCSS('scrollbar-width', 'none')
-    await expect(grip).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
-    expect(handle.width).toBeCloseTo(scrollArea.width, 0)
-    expect(await grip.evaluate(el => getComputedStyle(el, '::after').width)).toBe('32px')
-    expect(handle.y + handle.height).toBeCloseTo(scrollArea.y + scrollArea.height, 0)
-    const beforeDrag = scrollArea.height
-    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 + rowStep * 1.3, { steps: 4 })
-    await expect.poll(async () => (await pane.boundingBox())!.height).toBeCloseTo(beforeDrag + rowStep * 1.3, 0)
-    await page.mouse.up()
-    expect((await pane.boundingBox())!.height).toBeCloseTo(beforeDrag + rowStep, 0)
-    await expect.poll(visibleRows).toEqual(Array(9).fill(true))
-    await grip.press('ArrowDown')
-    await expect.poll(visibleRows).toEqual(Array(10).fill(true))
-    await grip.press('ArrowUp')
-    await expect.poll(visibleRows).toEqual(Array(9).fill(true))
-    await pane.locator('.trk-trace-items > :last-child').evaluate(el => { (el as HTMLElement).style.minHeight = '60px' })
-    await expect.poll(visibleRows).toEqual(Array(9).fill(true))
-    await pane.locator('.trk-trace-items > :last-child').evaluate(el => { (el as HTMLElement).style.minHeight = '' })
-    await expect.poll(async () => (await pane.boundingBox())!.height).toBeCloseTo(beforeDrag + rowStep, 0)
-    const resizedHeight = await pane.evaluate(el => el.clientHeight)
-    await group.locator(':scope > summary').click()
-    await expect(pane).not.toBeVisible()
-    await group.locator(':scope > summary').click()
-    await expect.poll(gap).toBeLessThan(2)
-    expect(await pane.evaluate(el => el.clientHeight)).toBe(resizedHeight)
-    await page.getByRole('button', { name: 'Timeline panel', exact: true }).click()
-    await page.locator(`#trk-timeline [data-uid="${selectedId}"]`).press('Enter')
-    await expect(selected).toBeFocused()
-    await expect.poll(() => pane.evaluate(el => el.clientHeight)).toBeGreaterThan(resizedHeight)
-    await group.locator(':scope > summary').click()
-    await expect(pane).not.toBeVisible()
-    await group.locator(':scope > summary').click()
-    await expect.poll(() => pane.evaluate(el => el.clientHeight)).toBe(resizedHeight)
-    await expect.poll(gap).toBeLessThan(2)
-    if (width === 1280) await page.getByRole('button', { name: 'Timeline panel', exact: true }).click()
-    await grip.dblclick()
-    await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
     await page.evaluate(async () => {
       const path = '/src/state/console.ts'
       const { useConsole } = await import(path)

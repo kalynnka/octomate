@@ -91,6 +91,7 @@ from octomate.config.agents import ClaudeCodeConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
+    RunReadyEvent,
     SubagentSettledEvent,
     SubagentStartedEvent,
 )
@@ -1432,6 +1433,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         self.record_retained_summaries, invocation, boundaries
                     )
                 async for message in messages:
+                    if isinstance(message, SystemMessage) and message.subtype == "init":
+                        yield RunReadyEvent()
                     if isinstance(
                         message,
                         ActionBatchEvent

@@ -49,6 +49,7 @@ from octomate.config.acp import AcpAgentConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
+    RunReadyEvent,
 )
 from octomate.habitat import Habitat, HostedHabitat
 from octomate.managers.habitat import Invocation
@@ -825,7 +826,11 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         handling = interruption.handling(interrupt)
         await handling.__aenter__()
         try:
+            ready = False
             while (event := await updates.get()) is not None:
+                if not ready:
+                    ready = True
+                    yield RunReadyEvent()
                 if isinstance(event, ActionBatchEvent | ActionBatchAnsweredEvent):
                     yield event
                     continue

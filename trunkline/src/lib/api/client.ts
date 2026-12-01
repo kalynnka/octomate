@@ -212,8 +212,12 @@ export const threadConversations = (id: string) => ({
   staleTime: 60_000,
 })
 
-export function invalidateThreadConversations(id: string, refetchType: 'none' | 'active' = 'none') {
-  return queryClient.invalidateQueries({ queryKey: threadConversations(id).queryKey, refetchType })
+export async function invalidateThreadConversations(id: string, refetchType: 'none' | 'active' = 'none') {
+  await queryClient.invalidateQueries({ queryKey: ['model-messages', id], refetchType: 'none' })
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: threadConversations(id).queryKey, refetchType }),
+    queryClient.invalidateQueries({ queryKey: ['subagent-titles', id], refetchType }),
+  ])
 }
 
 /** Null both when the thread is unknown and when no project claims it — the
@@ -343,5 +347,10 @@ export async function castGateway(threadId: string, request: GatewayRequest): Pr
     `/api/trunkline/threads/${encodeURIComponent(threadId)}/${request.action}`,
     { method: 'POST', json: request.body },
   )
+  if (!res.ok) return refuse(res)
+}
+
+export async function interruptThread(threadId: string): Promise<void> {
+  const res = await apiFetch(`/api/trunkline/threads/${encodeURIComponent(threadId)}/interrupt`, { method: 'POST' })
   if (!res.ok) return refuse(res)
 }
