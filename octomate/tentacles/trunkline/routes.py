@@ -28,7 +28,7 @@ that carries a thread's wire events for as long as it is open, named by the
 thread's row id or, for a Trunkline thread with no row yet, by the key its
 directives carry. The kick's `reflex_asleep` arrives there last.
 
-Thread operations act on a thread of any channel the user can access.
+Thread operations act on a thread of any channel the user owns.
 `GET threads/{id}/operations` answers a `ThreadOperations`, which the console reads
 when its operation controls open. `GET threads/{id}/channels/{channel}/addresses`
 lists one level of a connected channel's destinations as `ChannelAddress` rows
@@ -215,6 +215,17 @@ async def accessible_thread(
     return thread
 
 
+async def controlled_thread(
+    thread_id: UUID7,
+    threads: Annotated[ThreadManager, Depends(thread_manager)],
+    user: Annotated[User, Depends(current_user)],
+) -> Thread:
+    thread = await accessible_thread(thread_id, threads, user)
+    if thread.owner_id is None or thread.owner_id != user.id:
+        raise HTTPException(403, "Only the thread owner may control this task")
+    return thread
+
+
 async def accessible_conversation_id(
     conversation_id: UUID7,
     thread: Annotated[Thread, Depends(accessible_thread)],
@@ -226,7 +237,7 @@ async def accessible_conversation_id(
 
 
 async def thread_gateway(
-    thread: Annotated[Thread, Depends(accessible_thread)],
+    thread: Annotated[Thread, Depends(controlled_thread)],
     user: Annotated[User, Depends(current_user)],
     app: Annotated[Octomate, Depends(application)],
     gateway: Annotated[GatewayManager, Depends(gateway_manager)],
@@ -663,7 +674,7 @@ def build_trunkline_router(
             conversation = await conversations.get(conversation_id)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        thread = await accessible_thread(conversation.thread_id, threads, user)
+        thread = await controlled_thread(conversation.thread_id, threads, user)
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
         try:
@@ -702,7 +713,7 @@ def build_trunkline_router(
             conversation = await conversations.get(conversation_id, with_runs=False)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        thread = await accessible_thread(conversation.thread_id, threads, user)
+        thread = await controlled_thread(conversation.thread_id, threads, user)
         agent = octomate.agents.get(conversation.agent_tentacle_id)
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
@@ -757,7 +768,7 @@ def build_trunkline_router(
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         conversation = await conversations.get(batch.conversation_id)
-        thread = await accessible_thread(conversation.thread_id, threads, user)
+        thread = await controlled_thread(conversation.thread_id, threads, user)
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
         if batch.status != "pending":

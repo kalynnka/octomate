@@ -46,13 +46,6 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state.selection = AgentRouteKey(context.agent_id, context.model)
         conversation = context.conversation
         state.conversation_id = conversation.id if conversation else None
-        state.thread = (
-            await ctx.deps.thread_manager.get(
-                conversation.thread_id, with_messages=False
-            )
-            if conversation is not None
-            else None
-        )
         runtime = ctx.deps.runtime
         session, suspender, capabilities = await runtime.resources(ctx)
         async with runtime.finalizing(ctx):

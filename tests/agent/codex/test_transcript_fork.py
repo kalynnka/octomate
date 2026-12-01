@@ -89,6 +89,7 @@ async def case(
             channel_thread_id=uuid7().hex,
         ),
         native=True,
+        owner_id=owner.id,
     )
     source = await octomate.conversations.ensure(
         source_thread.id,

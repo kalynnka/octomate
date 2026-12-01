@@ -3,7 +3,6 @@ transition."""
 
 from __future__ import annotations
 
-import uuid
 from dataclasses import dataclass, replace
 
 from pydantic_graph import BaseNode, End, GraphRunContext
@@ -24,7 +23,6 @@ from octomate.reflex.state import (
 from octomate.reflex.suspender import TeleportRequest
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import MarkdownSegment
-from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import SummonDecision, TeleportDecision
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
@@ -45,7 +43,7 @@ from octomate.telemetry import reflex_logfire
 class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
     """The entry node: explicit commands dispatch, batch replies resume, native
     handoffs land, independent work initializes and enters `React`, and user
-    messages resolve their thread and go to `Route`."""
+    messages go to `Route` with their admitted execution thread."""
 
     signal: AwakeSignal
 
@@ -92,16 +90,10 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 source_run_id=signal.source_run_id,
                 source_model_message_id=signal.source_model_message_id,
             )
-            thread = await ctx.deps.thread_manager.get(
-                signal.thread_id, with_messages=False
-            )
-            if thread is None:
-                raise ValueError("The continuing summon's thread no longer exists")
             source_channel = ctx.deps.channels.get(
                 signal.source_address.channel_tentacle_id
             )
             target_channel = ctx.deps.channels.get(destination.channel_tentacle_id)
-            ctx.state.thread = thread
             ctx.state.source_target = ResponseTarget(
                 channel_id=signal.source_address.channel_tentacle_id,
                 address=signal.source_address,
@@ -141,11 +133,8 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 source_agent_tentacle_id=signal.agent_id,
                 source_conversation_id=signal.source_conversation_id,
             )
-            ctx.state.thread = await ctx.deps.thread_manager.ensure(
-                destination, owner_id=ctx.state.owner_id
-            )
             await ctx.deps.thread_manager.record_outbound(
-                ctx.state.thread,
+                ctx.state.execution_thread,
                 agent_tentacle_id=signal.agent_id,
                 sender=signal.user_profile,
                 actor_kind="system",
@@ -160,13 +149,13 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                         f"project {signal.project!r} vanished before summon"
                     )
                 workspace = await ctx.deps.workspaces.resolve(
-                    ctx.state.thread.id,
+                    ctx.state.execution_thread.id,
                     project,
                     ctx.state.owner_id,
                     signal.ref,
                 )
                 ctx.state.thread = await ctx.deps.thread_manager.bind(
-                    ctx.state.thread.id, project
+                    ctx.state.execution_thread.id, project
                 )
                 await ctx.deps.workspaces.prepare(workspace)
             await ctx.deps.impulses.send(
@@ -180,7 +169,6 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             signal = self.signal
             return await self.thread_operation(
                 ctx,
-                signal.thread_id,
                 signal.decision,
                 agent_id=signal.agent_id,
                 sender=signal.user_profile,
@@ -200,7 +188,6 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             if isinstance(decision, TeleportDecision):
                 return await self.thread_operation(
                     ctx,
-                    ThreadKey.model_validate(source),
                     decision,
                     agent_id=self.signal.agent_id,
                     sender=self.signal.user_profile,
@@ -243,9 +230,6 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             mode="main",
         )
         ctx.state.source_target = source_target
-        ctx.state.thread = await ctx.deps.thread_manager.enter(
-            address, owner_id=self.signal.messages[-1].sender.user_id
-        )
         ctx.state.trigger_thread_message_id = self.signal.trigger_thread_message_id
         ctx.state.user_profile = self.signal.messages[-1].sender
         user_prompt = "\n\n".join(str(event) for event in self.signal.messages).strip()
@@ -267,7 +251,6 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
     async def thread_operation(
         self,
         ctx: GraphRunContext[ReflexState, ReflexDeps],
-        thread_ref: uuid.UUID | ThreadKey,
         decision: SummonDecision | TeleportDecision,
         *,
         agent_id: str,
@@ -284,12 +267,9 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         )
         # Set first, so a refusal below is still reported.
         ctx.state.source_target = origin
-        thread = await ctx.deps.thread_manager.get(
-            thread_ref, with_messages=False, user_id=ctx.state.owner_id
-        )
-        if thread is None or thread.active_agent_tentacle_id != agent_id:
+        thread = ctx.state.execution_thread
+        if thread.active_agent_tentacle_id != agent_id:
             raise ValueError("The source thread changed; reload its operations.")
-        ctx.state.thread = thread
         ctx.state.user_profile = sender
         ctx.state.target = origin
         if isinstance(decision, TeleportDecision):

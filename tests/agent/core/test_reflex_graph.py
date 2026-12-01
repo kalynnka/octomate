@@ -146,6 +146,10 @@ async def _run(
         drawing(*deps.channels.values()),
         host.nerves.events.publish(origin) as impulses,
     ):
+        if isinstance(entry, Awake):
+            state.thread = await deps.admit(
+                entry.signal, owner_id=state.user_profile.user_id
+            )
         return await build_reflex_graph(type(entry)).run(
             inputs=entry, state=state, deps=replace(deps, impulses=impulses)
         )

@@ -3,12 +3,19 @@
 from collections.abc import AsyncGenerator
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
 from pydantic import SecretStr, ValidationError
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    UserPromptPart,
+)
+from pydantic_ai.tools import DeferredToolRequests
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -29,6 +36,7 @@ from octomate.tentacles.discord.base import DiscordTentacle
 from octomate.tentacles.discord.schema import DiscordAddress
 from octomate.tentacles.trunkline import TrunklineTentacle
 from octomate.tentacles.trunkline.base import TrunklineDirective
+from octomate.types.deferred import DeferredResponseMode
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.nerve import listening, settled
@@ -74,7 +82,8 @@ async def case(in_memory_engine: AsyncEngine, tmp_path: Path) -> Case:
             chat_type="thread",
             chat_id=str(owner.id),
             channel_thread_id=uuid7().hex,
-        )
+        ),
+        owner_id=owner.id,
     )
     await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     await app.threads.record_outbound(
@@ -97,6 +106,89 @@ async def client(case: Case) -> AsyncGenerator[httpx2.AsyncClient]:
         ) as client,
     ):
         yield client
+
+
+@pytest.mark.parametrize("mode", ["live", "resume"])
+async def test_participant_can_read_but_cannot_control_the_task(
+    case: Case,
+    client: httpx2.AsyncClient,
+    mode: DeferredResponseMode,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bob = await a_user("bob")
+    await case.app.threads.record_inbound(
+        MessageEvent(
+            tentacle_id=case.thread.channel_tentacle_id,
+            chat_type=case.thread.chat_type,
+            chat_id=case.thread.chat_id,
+            channel_thread_id=case.thread.channel_thread_id,
+            user_id="bob",
+            sender=UserProfile(channel_user_id="bob", user_id=bob.id),
+            segments=[TextSegment(data={"text": "A participant's message"})],
+        )
+    )
+    [conversation] = await case.app.conversations.for_thread(case.thread.id)
+    batch = await case.app.deferred_actions.create_batch(
+        conversation=conversation,
+        agent_tentacle_id=case.agent.id,
+        run_name="react",
+        source_address=case.thread.key.address(str(case.owner.id)),
+        target_address=case.thread.key.address(str(case.owner.id)),
+        target_mode="main",
+        decision=None,
+        requests=DeferredToolRequests(
+            approvals=[ToolCallPart(tool_name="shell", args={}, tool_call_id="work")]
+        ),
+        response_mode=mode,
+    )
+    dispatch = Mock()
+    monkeypatch.setattr(case.app.nerves.signals, "dispatch", dispatch)
+    case.app.dependency_overrides[current_user] = lambda: bob
+    path = f"/api/trunkline/threads/{case.thread.id}"
+    assert (await client.get(f"{path}/messages")).status_code == 200
+    refused = [
+        await client.get(f"{path}/operations"),
+        await client.post(
+            f"{path}/teleport",
+            json={
+                "destination": {
+                    "channel_tentacle_id": "trunkline",
+                    "chat_type": "thread",
+                    "chat_id": str(bob.id),
+                    "user_id": str(bob.id),
+                },
+                "hint": "export",
+            },
+        ),
+        await client.post(
+            f"{path}/summon",
+            json={
+                "agent_id": "second",
+                "model": "test",
+                "brief": "take over",
+                "hint": "change",
+            },
+        ),
+        await client.patch(
+            f"/api/trunkline/conversations/{conversation.id}/permission-mode",
+            json={"permission_mode": "default"},
+        ),
+        await client.patch(
+            f"/api/trunkline/conversations/{conversation.id}/effort",
+            json={"effort": "high"},
+        ),
+        await client.post(
+            f"/api/trunkline/batches/{batch.id}/resolve",
+            json={"approvals": {str(batch.approvals[0].id): True}},
+        ),
+    ]
+    assert [response.status_code for response in refused] == [403] * len(refused)
+    dispatch.assert_not_called()
+    stored = await case.app.conversations.get(conversation.id)
+    assert stored.permission_mode == conversation.permission_mode
+    assert stored.effort == conversation.effort
+    assert (await case.app.deferred_actions.get_batch(batch.id)).status == "pending"
+    assert not case.app.gateway.sessions
 
 
 async def test_options_and_summon_here(case: Case, client: httpx2.AsyncClient) -> None:
@@ -160,7 +252,8 @@ async def test_inherited_chat_does_not_grant_access_to_a_private_fork(
             chat_type="thread",
             chat_id=str(case.owner.id),
             channel_thread_id=uuid7().hex,
-        )
+        ),
+        owner_id=case.owner.id,
     )
     target = await case.app.conversations.ensure(
         destination.id, agent_tentacle_id=case.agent.id
@@ -634,7 +727,8 @@ async def test_external_thread_unknown_privacy_does_not_export_history(
             chat_type="thread",
             chat_id="room",
             channel_thread_id=uuid7().hex,
-        )
+        ),
+        owner_id=case.owner.id,
     )
     await case.app.conversations.ensure(thread.id, agent_tentacle_id="first")
     profile = await case.app.users.profile("far", "alice")
@@ -677,7 +771,8 @@ async def test_external_thread_its_channel_calls_private_exports_history(
             chat_type="thread",
             chat_id="alice",
             channel_thread_id=uuid7().hex,
-        )
+        ),
+        owner_id=case.owner.id,
     )
     await case.app.conversations.ensure(thread.id, agent_tentacle_id="first")
     profile = await case.app.users.profile("far", "alice")
@@ -763,6 +858,7 @@ async def test_native_teleport_requires_a_transcript_fork_agent(
             channel_thread_id=uuid7().hex,
         ),
         native=True,
+        owner_id=case.owner.id,
     )
     await case.app.conversations.ensure(
         thread.id, agent_tentacle_id="codex", native=True

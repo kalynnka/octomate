@@ -54,9 +54,19 @@ from octomate.schemas.triage import (
     RunName,
     SchemeDecision,
     SummonDecision,
+    TeleportDecision,
 )
 from octomate.schemas.user import UserProfile
-from octomate.signals import ContinueSignal
+from octomate.signals import (
+    AwakeSignal,
+    CommandSignal,
+    ContinueSignal,
+    DeferredActionBatchResponse,
+    DrivenGatewaySignal,
+    NativeGatewaySignal,
+    SummonSignal,
+    UserMessageSignal,
+)
 from octomate.telemetry import reflex_logfire
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import (
@@ -192,8 +202,8 @@ ReflexEntryT = TypeVar(
 class ReflexState:
     """All run-wide context for one reflex graph run.
 
-    Awake resolves the source context once and writes it here; downstream nodes
-    read from state and carry only transition discriminators.
+    Admission resolves the execution thread before the graph starts. Nodes read
+    that thread from state and carry only transition discriminators.
     """
 
     user_profile: UserProfile  # The caller whose identity this run carries.
@@ -223,6 +233,13 @@ class ReflexState:
     dispatched: bool = False  # A receiving agent now owns the rest of this reflex.
     interruption: Interruption = field(default_factory=Interruption)
 
+    @property
+    def execution_thread(self) -> Thread:
+        """The admitted thread for an operation that requires an existing task."""
+        if self.thread is None:
+            raise ValueError("This operation requires an admitted execution thread")
+        return self.thread
+
 
 @dataclass
 class ReflexDeps:
@@ -248,6 +265,45 @@ class ReflexDeps:
     origin: ChannelAddress | None = (
         None  # Surface whose kick owns this reflex's lifetime.
     )
+
+    async def admit(
+        self, signal: AwakeSignal, *, owner_id: UUID7 | None
+    ) -> Thread | None:
+        """Resolve and authorize an execution target before entering the graph."""
+        match signal:
+            case UserMessageSignal():
+                if not signal:
+                    return None
+                return await self.thread_manager.enter(
+                    signal.address, owner_id=owner_id
+                )
+            case CommandSignal():
+                conversation = signal.context.conversation
+                if conversation is None:
+                    return None
+                thread: Thread | UUID7 | ThreadKey = conversation.thread_id
+            case ContinueSignal() | DrivenGatewaySignal():
+                thread = signal.thread_id
+            case SummonSignal():
+                thread = await self.thread_manager.ensure(
+                    signal.destination, owner_id=owner_id
+                )
+            case NativeGatewaySignal(decision=TeleportDecision()):
+                if signal.source is None:
+                    raise ValueError("A native teleport requires its source address")
+                thread = ThreadKey.model_validate(signal.source)
+            case NativeGatewaySignal() | DeferredActionBatchResponse():
+                return None
+            case _:
+                raise ValueError("Unsupported awake signal")
+        if not isinstance(thread, Thread):
+            found = await self.thread_manager.get(thread, with_messages=False)
+            if found is None:
+                raise ValueError("The task thread is unavailable")
+            thread = found
+        if thread.owner_id is None or thread.owner_id != owner_id:
+            raise PermissionError("Only the thread owner may control this task")
+        return thread
 
     @cached_property
     def runtime(self) -> ReflexRuntime:

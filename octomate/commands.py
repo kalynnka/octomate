@@ -95,6 +95,8 @@ async def command_context(
             raise HTTPException(
                 status_code=404, detail="Command conversation is unavailable"
             )
+        if thread.owner_id is None or thread.owner_id != user.id:
+            raise HTTPException(403, "Only the thread owner may control this task")
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
         if conversation.agent_tentacle_id != agent.id:

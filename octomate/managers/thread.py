@@ -331,13 +331,16 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         including after the platform profile is unlinked or linked to another user.
         """
         surface = await self.ensure(address_or_key, owner_id=owner_id)
-        if current is not None and current.parent_thread_id == surface.id:
-            current.require_owner(owner_id)
-            return current
-        if surface.kind != "group":
-            surface.require_owner(owner_id)
-            return surface
-        return await self.open_sub_thread(surface, owner_id=owner_id)
+        target = (
+            current
+            if current is not None and current.parent_thread_id == surface.id
+            else surface
+        )
+        if target is surface and surface.kind == "group":
+            return await self.open_sub_thread(surface, owner_id=owner_id)
+        if target.owner_id is None or target.owner_id != owner_id:
+            raise PermissionError("Only the thread owner may control this task")
+        return target
 
     async def surface(self, thread: Thread) -> Thread:
         """The surface this thread is on: itself, or the chat room it was opened in.
