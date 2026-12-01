@@ -28,7 +28,7 @@ class Workspace:
     project: Project | None = None
     volume: Volume  # The harness's working directory.
     cache: Volume | None = None  # The registered owner's package cache.
-    config: Volume | None = None  # The registered owner's agent configuration.
+    home: Volume | None = None  # The registered owner's persistent agent home.
     additional_projects: list[Project] = field(default_factory=list)
     additional_checkouts: list[GitVolume] = field(default_factory=list)
 
@@ -49,7 +49,7 @@ class Workspace:
         return [
             self.volume,
             *self.additional_checkouts,
-            *(volume for volume in (self.cache, self.config) if volume is not None),
+            *(volume for volume in (self.cache, self.home) if volume is not None),
         ]
 
     @property

@@ -6,9 +6,9 @@ case "$mode" in
   *) echo "Unsupported sbx OpenAI credential mode" >&2; exit 1 ;;
 esac
 umask 077
-mkdir -p "$OCTOMATE_HABITAT_CONFIG/.codex"
-config="$OCTOMATE_HABITAT_CONFIG/.codex/config.toml"
-auth="$OCTOMATE_HABITAT_CONFIG/.codex/auth.json"
+mkdir -p "$OCTOMATE_HABITAT_HOME/.codex"
+config="$OCTOMATE_HABITAT_HOME/.codex/config.toml"
+auth="$OCTOMATE_HABITAT_HOME/.codex/auth.json"
 : > "$config"
 if [ "$mode" = none ]; then
   rm -f "$auth"

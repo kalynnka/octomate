@@ -111,10 +111,9 @@ class WorkspaceManager(Manager):
         """Record the owner's volumes and settle their paths without making files.
 
         A registered owner's tree comes with their package cache and their agent
-        configuration. Unregistered
-        senders receive a temporary chat path alone and cannot resolve project
-        workspaces. This writes or stamps registered volume rows; use
-        `volumes.find` for read-only inspection.
+        home. Unregistered senders receive a temporary chat path alone and cannot
+        resolve project workspaces. This writes or stamps registered volume rows;
+        use `volumes.find` for read-only inspection.
 
         Additional projects get independent Git trees. The starting `ref` applies
         only to the primary; additional trees start from their own default branch.
@@ -134,7 +133,7 @@ class WorkspaceManager(Manager):
         checkouts: list[GitVolume] = []
         work: Volume
         cache: Volume | None = None
-        config: Volume | None = None
+        home: Volume | None = None
         if owner_id is None:
             work = Volume(
                 storage=self.host_storage.temporary(thread_id), ephemeral=True
@@ -144,7 +143,7 @@ class WorkspaceManager(Manager):
             # so they are settled while those are.
             async with asyncio.TaskGroup() as tasks:
                 cache_task = tasks.create_task(self.volumes.slot(owner_id, "cache"))
-                config_task = tasks.create_task(self.volumes.slot(owner_id, "config"))
+                home_task = tasks.create_task(self.volumes.slot(owner_id, "home"))
                 mirror = tasks.create_task(self.mirrors.resolve(project))
                 mirrors = [
                     tasks.create_task(self.mirrors.resolve(item))
@@ -167,13 +166,13 @@ class WorkspaceManager(Manager):
                         )
                     )
             cache = cache_task.result()
-            config = config_task.result()
+            home = home_task.result()
         return Workspace(
             thread_id=thread_id,
             project=project,
             volume=work,
             cache=cache,
-            config=config,
+            home=home,
             identity=self.identity,
             additional_projects=additional_projects,
             additional_checkouts=checkouts,

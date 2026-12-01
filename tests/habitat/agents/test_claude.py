@@ -209,7 +209,7 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
     assert target.external_id != session
     project = (
         guest
-        / "config"
+        / "home"
         / ".claude"
         / "projects"
         / project_key_for_directory(guest / "tree")
@@ -259,7 +259,7 @@ async def test_driven_teleport_forks_the_guest_session(
     monkeypatch.setattr(SbxHabitat, "path", guest_path)
     guest = tmp_path / "guest"
     (guest / "tree").mkdir(parents=True)
-    projects = guest / "config" / ".claude" / "projects"
+    projects = guest / "home" / ".claude" / "projects"
     previous = projects / project_key_for_directory(guest / "previous")
     previous.mkdir(parents=True)
     transcript = previous / f"{session_id}.jsonl"
@@ -322,7 +322,7 @@ async def test_driven_teleport_forks_the_guest_session(
         / f"{landed.external_id}.jsonl"
     )
     assert landed.external_id is not None
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(guest / "config" / ".claude"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(guest / "home" / ".claude"))
     [message] = get_session_messages(landed.external_id, directory=str(guest / "tree"))
     assert message.message == row["message"]
     assert message.uuid != row["uuid"]

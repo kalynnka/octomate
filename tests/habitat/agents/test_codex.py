@@ -160,7 +160,7 @@ def sandbox(tmp_path: Path) -> SbxHabitat:
         config=SbxHabitatConfig(executable=str(executable), image=IMAGE),
         user_id=uuid7(),
         root=tmp_path,
-        config_dir=tmp_path / "config",
+        home_dir=tmp_path / "home",
     )
 
 

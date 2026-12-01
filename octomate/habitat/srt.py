@@ -132,7 +132,7 @@ class SrtHabitat(WorkspaceHabitat):
                     "/sbin",
                 )
             ),
-            "HOME": str(state / "config" / "home"),
+            "HOME": str(state / "home"),
             "TMPDIR": str(state / "cache" / "tmp"),
             "PYTHONDONTWRITEBYTECODE": "1",
             # Local core/provider endpoints must use the proxy too; direct

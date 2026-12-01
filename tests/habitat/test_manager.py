@@ -55,7 +55,7 @@ def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatM
             internet_access = str(manager.config.internet_access).lower()
             root = manager.workspaces.root(scope.user_id)
             return (
-                f"{scope.user_id}\n{root}\n{root / 'config'}\n{IMAGE}\n"
+                f"{scope.user_id}\n{root}\n{root / 'home'}\n{IMAGE}\n"
                 f"2\n2048\n{internet_access}\n"
                 + json.dumps(
                     sorted(set(manager.config.denied_domains)), separators=(",", ":")
@@ -227,7 +227,7 @@ async def test_create_mounts_only_the_owners_root_scoped_and_budgeted(
     assert create.kwargs["kit_arg"] == [
         f"user_id={scope.user_id}",
         f"root={root}",
-        f"config={root / 'config'}",
+        f"home={root / 'home'}",
         f"image={IMAGE}",
         "cpus=2",
         "memory_mib=2048",
@@ -320,7 +320,7 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
     metadata = [
         str(scope.user_id).encode(),
         str(manager.workspaces.root(scope.user_id)).encode(),
-        str(manager.workspaces.root(scope.user_id) / "config").encode(),
+        str(manager.workspaces.root(scope.user_id) / "home").encode(),
         IMAGE.encode(),
         b"2",
         b"2048",

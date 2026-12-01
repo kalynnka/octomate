@@ -106,11 +106,11 @@ async def test_guest_claude_hook_uploads_before_the_invocation_is_released(
                 # /context runs locally in Claude; it makes no model request.
                 async for _event in events:
                     pass
-                config = invocation.workspace.config
-                assert config is not None
+                home = invocation.workspace.home
+                assert home is not None
                 stored = await octomate.conversations.get(conversation.id)
                 path = next(
-                    (config.path / ".claude" / "projects").glob(
+                    (home.path / ".claude" / "projects").glob(
                         f"*/{stored.external_id}.jsonl"
                     )
                 )

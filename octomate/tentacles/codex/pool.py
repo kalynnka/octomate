@@ -134,7 +134,7 @@ class CodexClientPool:
                 return existing
             if existing is not None:
                 await self.notification_readers[existing]
-            # The config volume outlives each invocation's workspace checkout.
+            # The home volume outlives each invocation's workspace checkout.
             if env is None:
                 raise ValueError("A new habitat client requires its environment")
             cwd = str(PurePosixPath(env["CODEX_HOME"]).parent)

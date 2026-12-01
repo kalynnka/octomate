@@ -39,7 +39,7 @@ async def test_guest_stream_permissions_cancellation_and_cleanup(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        config_dir=tmp_path,
+        home_dir=tmp_path,
     )
     callbacks = Callbacks()
     alias = tmp_path / "guest-alias"
@@ -100,7 +100,7 @@ async def test_guest_startup_failure_preserves_stderr(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        config_dir=tmp_path,
+        home_dir=tmp_path,
     )
     provider = AcpProvider(
         command=sys.executable,
@@ -141,7 +141,7 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     guest = tmp_path / "guest"
-    for part in ("tree", "config", "cache"):
+    for part in ("tree", "home", "cache"):
         (guest / part).mkdir(parents=True)
 
     def guest_path(habitat: SbxHabitat, volume: Volume) -> PurePosixPath:
@@ -192,8 +192,8 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
                     .read_text()
                     .splitlines()
                 ]
-                assert records[0]["home"] == str(guest / "config")
-                assert records[0]["codex_home"] == str(guest / "config" / ".codex")
+                assert records[0]["home"] == str(guest / "home")
+                assert records[0]["codex_home"] == str(guest / "home" / ".codex")
                 assert records[0]["cwd"] == str(guest / "tree")
                 messages = [record["message"] for record in records]
                 request = next(
@@ -217,7 +217,7 @@ async def test_cancelling_guest_connection_reaps_process(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        config_dir=tmp_path,
+        home_dir=tmp_path,
     )
     connected = asyncio.Event()
 

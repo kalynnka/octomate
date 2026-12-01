@@ -367,10 +367,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         session_id: str | None = None
         env = invocation.environment
         if isinstance(invocation.habitat, HostedHabitat):
-            config = invocation.workspace.config
-            if config is None:
-                raise ValueError("Managed ACP requires a configuration volume")
-            env["HOME"] = str(invocation.habitat.path(config))
+            home = invocation.workspace.home
+            if home is None:
+                raise ValueError("Managed ACP requires a home volume")
+            env["HOME"] = str(invocation.habitat.path(home))
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool

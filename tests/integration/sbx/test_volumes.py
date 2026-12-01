@@ -44,9 +44,9 @@ async def test_memory_is_shared_across_named_habitats_and_survives_restart(
     memories = (".claude/memory", ".codex/memories", ".codex/memories_v2")
     boots: list[str] = []
     async with workspaces.open(await a_thread("bob"), None, bob.id) as other:
-        other_config = other.config
-        assert other_config is not None
-        canary = other_config.path / "private-note"
+        other_home = other.home
+        assert other_home is not None
+        canary = other_home.path / "private-note"
         canary.write_text("Bob's private notes")
         for turn, name in enumerate(("first", "second", "first")):
             manager = managers[name]
@@ -55,9 +55,9 @@ async def test_memory_is_shared_across_named_habitats_and_survives_restart(
                 manager.enter(scope, uuid7()) as residence,
             ):
                 habitat = residence.habitat
-                volume = workspace.config
+                volume = workspace.home
                 assert volume is not None
-                config = habitat.path(volume)
+                home = habitat.path(volume)
                 result = await habitat.run(
                     [
                         "python",
@@ -72,7 +72,7 @@ async def test_memory_is_shared_across_named_habitats_and_survives_restart(
                         "        note.write_text('Alice notes')\n"
                         "    assert note.read_text() == 'Alice notes'\n"
                         "print(Path('/proc/sys/kernel/random/boot_id').read_text().strip())",
-                        str(config),
+                        str(home),
                         str(turn),
                         str(canary),
                         *memories,
@@ -107,15 +107,15 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
             manager.enter(scope, uuid7()),
         ):
             cache = workspace.cache
-            config = workspace.config
+            home = workspace.home
             mirror = await workspace.volume.mirror
             assert cache is not None
-            assert config is not None
+            assert home is not None
             assert mirror is not None
-            # The kit puts the agent's credential file in the configuration
-            # volume, holding only the proxy's placeholder tokens.
+            # The kit puts the agent's credential file in the home volume,
+            # holding only the proxy's placeholder tokens.
             credential = json.loads(
-                (config.path / ".claude" / ".credentials.json").read_text()
+                (home.path / ".claude" / ".credentials.json").read_text()
             )
             assert credential["claudeAiOauth"]["accessToken"] == (
                 "sk-ant-oat01-proxy-managed"

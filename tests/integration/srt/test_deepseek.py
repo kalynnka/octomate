@@ -59,7 +59,7 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
         executable=executable,
         port=0,
         extra_args=[],
-        dsh_home=dsh_habitat.root / "config" / ".dsh",
+        dsh_home=dsh_habitat.root / "home" / ".dsh",
         ready_timeout=30,
         habitat=dsh_habitat,
     )

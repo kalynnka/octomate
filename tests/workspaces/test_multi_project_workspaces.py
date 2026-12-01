@@ -70,7 +70,7 @@ async def test_resolution_preserves_each_tree_and_shares_owner_volumes_once(
         "tree",
         "tree",
         "cache",
-        "config",
+        "home",
     ]
     assert all(not volume.path.exists() for volume in workspace.volumes)
 

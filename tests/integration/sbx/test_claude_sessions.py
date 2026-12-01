@@ -41,7 +41,7 @@ async def test_retained_and_guest_session_forks_land_in_the_destination(
         "message": {"role": "user", "content": "retained history"},
     }
     transcript = (json.dumps(row) + "\n").encode()
-    config = sandbox.config_dir / ".claude"
+    config = sandbox.home_dir / ".claude"
     source, destination = sandbox.root / "source", sandbox.root / "destination"
     source.mkdir(parents=True)
     destination.mkdir()

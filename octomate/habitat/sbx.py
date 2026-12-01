@@ -45,7 +45,7 @@ class SbxKitArgs(TypedDict):
 
     user_id: UUID7
     root: Path
-    config: Path
+    home: Path
     image: str
     cpus: int
     memory_mib: int
@@ -70,7 +70,7 @@ class SbxHabitat(HostedHabitat):
     config: SbxHabitatConfig
     user_id: UUID7
     root: Path  # The owner's storage on the host, mounted when the sandbox is made.
-    config_dir: Path  # The owner's agent-configuration volume, beneath the root.
+    home_dir: Path  # The owner's agent home volume, beneath the root.
     name: str = "default"  # Configured habitat name, independent of the owner.
     managed: bool = field(default=False, init=False)  # Name found or create tried.
 
@@ -242,7 +242,7 @@ class SbxHabitat(HostedHabitat):
         kit_args: SbxKitArgs = {
             "user_id": self.user_id,
             "root": self.root,
-            "config": self.config_dir,
+            "home": self.home_dir,
             "image": self.config.image,
             "cpus": self.config.cpus,
             "memory_mib": self.config.memory_mib,
@@ -255,9 +255,9 @@ class SbxHabitat(HostedHabitat):
         if self.id not in names:
             # sbx takes host paths only when it makes the sandbox, so the whole
             # root is mounted now and every volume made under it later is seen.
-            # The agents' credential file is written beneath the configuration
-            # volume, where the harness is told to keep its configuration.
-            await anyio.Path(self.config_dir).mkdir(parents=True, exist_ok=True)
+            # The agents' credential file is written beneath the home volume,
+            # where the harness keeps its persistent state.
+            await anyio.Path(self.home_dir).mkdir(parents=True, exist_ok=True)
             # sbx requires port-free IPv6 addresses in CIDR notation.
             denied_domains = [
                 f"{domain[1:-1]}/128" if domain.endswith("]") else domain

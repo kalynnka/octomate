@@ -33,7 +33,7 @@ async def habitat(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        config_dir=tmp_path,
+        home_dir=tmp_path,
     )
 
     try:
@@ -235,7 +235,7 @@ async def test_repeated_cancellation_waits_for_guest_acknowledgement(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        config_dir=tmp_path,
+        home_dir=tmp_path,
     )
     cancelling, release = asyncio.Event(), asyncio.Event()
     send = ExecutorClient.send

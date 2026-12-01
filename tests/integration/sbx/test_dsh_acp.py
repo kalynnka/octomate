@@ -147,7 +147,7 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
                     str(plugin): source.replace(
                         "__DSH_LLM_MODULE__", guest_module.decode().strip()
                     ),
-                    str(sandbox.config_dir / ".dsh/settings.yaml"): settings,
+                    str(sandbox.home_dir / ".dsh/settings.yaml"): settings,
                 }
             ),
         )

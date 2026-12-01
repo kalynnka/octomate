@@ -1205,10 +1205,10 @@ async def test_a_workspace_the_mirror_already_has_is_pruned(
     await a_turn(workspace, {"work.md": "done"})
     await manager.save(thread, owner.id)
 
-    config = opened.config
-    assert config is not None
-    async with config() as config_path:
-        memory_path = config_path / ".claude" / "memory"
+    home = opened.home
+    assert home is not None
+    async with home() as home_path:
+        memory_path = home_path / ".claude" / "memory"
         memory_path.mkdir(parents=True)
         (memory_path / "MEMORY.md").write_text("Keep these notes")
 

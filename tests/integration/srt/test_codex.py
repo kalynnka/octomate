@@ -65,9 +65,9 @@ async def scenario(
         workspace=Workspace(
             thread_id=thread_id,
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(workspace)),
-            config=Volume(
+            home=Volume(
                 owner_id=habitat.user_id,
-                storage=HostDirectory(habitat.root / "config"),
+                storage=HostDirectory(habitat.root / "home"),
             ),
         ),
         conversation=Conversation(thread_id=thread_id, agent_tentacle_id="codex"),
@@ -241,7 +241,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
     assert len(set(executor_pids)) == 4
     assert isinstance(invocation.habitat, SrtHabitat)
     assert not invocation.habitat.processes
-    assert not (Path(invocation.cwd) / "config").exists()
+    assert not (Path(invocation.cwd) / "home").exists()
     assert not (Path(invocation.cwd) / "cache").exists()
 
 
@@ -379,7 +379,7 @@ async def test_two_workspaces_share_host_without_sharing_execution(
                 owner_id=invocation.owner_id, storage=HostDirectory(other_path)
             ),
             cache=invocation.workspace.cache,
-            config=invocation.workspace.config,
+            home=invocation.workspace.home,
         ),
     )
     async with (

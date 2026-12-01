@@ -41,8 +41,8 @@ def test_kit_initializes_codex_auth_and_clears_previous_mode_settings(
     kit = yaml.safe_load((kit_directory / "spec.yaml").read_text())
     home = tmp_path / "home"
     shutil.copytree(kit_directory / "files" / "home", home)
-    owner_config = tmp_path / "owner's config"
-    codex_home = owner_config / ".codex"
+    owner_home = tmp_path / "owner's home"
+    codex_home = owner_home / ".codex"
     codex_home.mkdir(parents=True)
     config = codex_home / "config.toml"
     auth = codex_home / "auth.json"
@@ -54,7 +54,7 @@ def test_kit_initializes_codex_auth_and_clears_previous_mode_settings(
     environment = {
         "PATH": os.defpath,
         "HOME": str(home),
-        "OCTOMATE_HABITAT_CONFIG": str(owner_config),
+        "OCTOMATE_HABITAT_HOME": str(owner_home),
     }
     if mode is not None:
         environment["SBX_CRED_OPENAI_MODE"] = mode
@@ -131,7 +131,7 @@ def sandbox(tmp_path: Path) -> SbxHabitat:
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path / "root",
-        config_dir=tmp_path / "root" / "config",
+        home_dir=tmp_path / "root" / "home",
     )
 
 
@@ -388,7 +388,7 @@ async def test_missing_sbx_has_an_actionable_error(
         config=SbxHabitatConfig(image=IMAGE, executable=str(tmp_path / "missing")),
         user_id=uuid7(),
         root=tmp_path / "root",
-        config_dir=tmp_path / "root" / "config",
+        home_dir=tmp_path / "root" / "home",
     )
     if attach:
         with pytest.raises(HabitatError, match="configured executable"):
@@ -410,7 +410,7 @@ async def test_published_service_uses_assigned_loopback_port_and_unpublishes(
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         root=tmp_path,
-        config_dir=tmp_path,
+        home_dir=tmp_path,
     )
 
     async def consume() -> None:

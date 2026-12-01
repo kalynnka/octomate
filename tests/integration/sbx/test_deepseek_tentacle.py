@@ -145,7 +145,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 "--eval",
                 "console.log(import.meta.resolve('@deepseek-ai/dsh-llm'))",
             )
-            guest_home = sandbox.config_dir / ".dsh"
+            guest_home = sandbox.home_dir / ".dsh"
             await sandbox.control(
                 "exec",
                 sandbox.id,

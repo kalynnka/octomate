@@ -122,9 +122,9 @@ class Invocation:
                 npm_config_cache=str(path / "npm"),
                 npm_config_store_dir=str(path / "pnpm"),
             )
-        config = self.workspace.config
-        if config is not None and isinstance(self.habitat, ManagedHabitat):
-            path = self.habitat.path(config)
+        home = self.workspace.home
+        if home is not None and isinstance(self.habitat, ManagedHabitat):
+            path = self.habitat.path(home)
             settings.update(
                 CLAUDE_CONFIG_DIR=str(path / ".claude"),
                 CODEX_HOME=str(path / ".codex"),
@@ -267,8 +267,8 @@ class HabitatManager:
                         user_id=scope.user_id,
                         root=self.workspaces.root(scope.user_id),
                         name=self.name,
-                        config_dir=self.workspaces.host_storage.slot(
-                            scope.user_id, "config"
+                        home_dir=self.workspaces.host_storage.slot(
+                            scope.user_id, "home"
                         ),
                     )
                 case NativeHabitatConfig():

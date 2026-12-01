@@ -105,7 +105,7 @@ class DeepseekConfig(AgentConfig):
             "and attachments are shared with Octomate's child. Its plugins, "
             "hooks, MCPs and profile patches are not loaded. The child receives "
             "a separate temporary DSH_HOME. Managed habitats instead keep durable "
-            "DSH data under .dsh in the owner's configuration volume."
+            "DSH data under .dsh in the owner's home volume."
         ),
     )
     claims: dict[str, Claim] = Field(

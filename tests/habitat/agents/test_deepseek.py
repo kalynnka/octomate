@@ -34,7 +34,7 @@ def habitat(tmp_path: Path, executable: str = "sbx") -> SbxHabitat:
         config=SbxHabitatConfig(image=IMAGE, executable=executable),
         user_id=uuid7(),
         root=tmp_path,
-        config_dir=tmp_path,
+        home_dir=tmp_path,
     )
 
 

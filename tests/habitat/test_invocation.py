@@ -138,7 +138,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=owner.id,
         root=workspaces.root(owner.id),
-        config_dir=workspaces.host_storage.slot(owner.id, "config"),
+        home_dir=workspaces.host_storage.slot(owner.id, "home"),
     )
     prepare = AsyncMock()
     stop = AsyncMock()
@@ -161,14 +161,14 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
         # A sandbox is another machine: its agents keep their configuration in
         # the owner's volume, where the kit puts their credential file.
         root = workspaces.root(owner.id)
-        assert habitat.config_dir == root / "config"
+        assert habitat.home_dir == root / "home"
         assert invocation.environment == {
             "UV_CACHE_DIR": str(root / "cache" / "uv"),
             "npm_config_cache": str(root / "cache" / "npm"),
             "npm_config_store_dir": str(root / "cache" / "pnpm"),
-            "CLAUDE_CONFIG_DIR": str(root / "config" / ".claude"),
-            "CODEX_HOME": str(root / "config" / ".codex"),
-            "DSH_HOME": str(root / "config" / ".dsh"),
+            "CLAUDE_CONFIG_DIR": str(root / "home" / ".claude"),
+            "CODEX_HOME": str(root / "home" / ".codex"),
+            "DSH_HOME": str(root / "home" / ".dsh"),
         }
         mirror = await workspace.volume.mirror
         assert mirror is not None
@@ -220,7 +220,7 @@ async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=uuid7(),
         root=workspaces.root(uuid7()),
-        config_dir=workspaces.root(uuid7()) / "config",
+        home_dir=workspaces.root(uuid7()) / "home",
     )
     workspace = await workspaces.resolve(await a_thread(), None, owner_id)
     message = "owners do not match" if registered else "registered user"
@@ -542,7 +542,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             assert invocation.workspace.path.is_dir()
             assert invocation.cwd == PurePosixPath(invocation.workspace.path)
             assert invocation.environment["CLAUDE_CONFIG_DIR"] == str(
-                habitat.config_dir / ".claude"
+                habitat.home_dir / ".claude"
             )
             residence = app.habitats["native"].residences[owner.id]
             assert residence.invocations == {invocation.id}

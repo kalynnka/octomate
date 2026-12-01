@@ -62,7 +62,7 @@ async def test_scoped_backend_restricts_files_and_commands(
         workspace=Workspace(
             thread_id=thread,
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(work)),
-            config=Volume(owner_id=habitat.user_id, storage=HostDirectory(peer)),
+            home=Volume(owner_id=habitat.user_id, storage=HostDirectory(peer)),
             cache=Volume(owner_id=habitat.user_id, storage=HostDirectory(peer)),
         ),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),

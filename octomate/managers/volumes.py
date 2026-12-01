@@ -125,7 +125,7 @@ class VolumeManager(Manager, Locks[UUID7 | None]):
         none, and stamped as used either way.
 
         Kept across threads: every tree of theirs installs from the same cache,
-        and every sandbox of theirs finds the same agent configuration.
+        and every sandbox of theirs finds the same agent home.
         Registering it does not prepare its storage.
         """
         async with self.lock(owner_id), async_session() as session:

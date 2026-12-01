@@ -270,7 +270,7 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
 ) -> None:
     monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
     workspace = habitat.root / "work"
-    state = habitat.root / "config" / "harness"
+    state = habitat.root / "home" / "harness"
     workspace.mkdir(parents=True)
     state.mkdir(parents=True)
     (state / "history").write_text("retained")
@@ -286,7 +286,7 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
             assert isinstance(scoped, SrtHabitat)
             assert scoped.settings is not None
             settings = Path(scoped.settings.name)
-            temporary = Path(scoped.environment()["HOME"]).parent.parent
+            temporary = Path(scoped.environment()["HOME"]).parent
             policy = json.loads((settings / "settings.json").read_text())
             writable = [entry["path"] for entry in policy["filesystem"]["allowWrite"]]
             assert (str(workspace) in writable) is not read_only
@@ -306,7 +306,7 @@ async def test_workspace_scope_rejects_another_owner(
     habitat: SrtHabitat, tmp_path: Path, escape: str
 ) -> None:
     workspace = habitat.root / "work"
-    state = habitat.root / "config"
+    state = habitat.root / "home"
     with pytest.raises(HabitatError, match="habitat owner"):
         async with habitat.scope(
             tmp_path / "outside" if escape == "workspace" else workspace,

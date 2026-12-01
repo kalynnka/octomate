@@ -2,6 +2,8 @@
 
 Stored project roots supply canonical volume locations without reading configuration
 or moving files. Thread trees and mirrors retain their existing identities.
+Agent config volumes become home volumes with matching storage directory names.
+Move existing config directories to home separately before using the new paths.
 
 Revision ID: b3cf9e3be222
 Revises: 3b056ca1c824
@@ -25,7 +27,30 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Register canonical storage before enforcing its required project link."""
+    """Register canonical storage and rename the owner's persistent home."""
+    with op.batch_alter_table("volumes", schema=None) as batch_op:
+        batch_op.drop_index(
+            batch_op.f("uq_volumes_owner_slot"),
+            sqlite_where=sa.text("usage IN ('memory', 'cache', 'config')"),
+        )
+        batch_op.create_index(
+            "uq_volumes_owner_shared_usage",
+            ["owner_id", "usage"],
+            unique=True,
+            sqlite_where=sa.text("usage IN ('memory', 'cache', 'home')"),
+        )
+    op.execute(
+        sa.text(
+            "UPDATE volumes SET storage = json_set(storage, '$.path', "
+            "substr(json_extract(storage, '$.path'), 1, "
+            "length(json_extract(storage, '$.path')) - 6) || 'home') "
+            "WHERE usage = 'config' AND json_extract(storage, '$.kind') = 'host-directory' "
+            "AND (json_extract(storage, '$.path') = 'config' "
+            "OR substr(json_extract(storage, '$.path'), -7) = '/config')"
+        )
+    )
+    op.execute(sa.text("UPDATE volumes SET usage = 'home' WHERE usage = 'config'"))
+
     with op.batch_alter_table("projects", schema=None) as batch_op:
         batch_op.add_column(
             sa.Column(
@@ -116,3 +141,26 @@ def downgrade() -> None:
         batch_op.drop_constraint("fk_projects_volume_id_volumes", type_="foreignkey")
         batch_op.drop_constraint("uq_projects_volume_id", type_="unique")
         batch_op.drop_column("volume_id")
+
+    with op.batch_alter_table("volumes", schema=None) as batch_op:
+        batch_op.drop_index(
+            "uq_volumes_owner_shared_usage",
+            sqlite_where=sa.text("usage IN ('memory', 'cache', 'home')"),
+        )
+        batch_op.create_index(
+            batch_op.f("uq_volumes_owner_slot"),
+            ["owner_id", "usage"],
+            unique=1,
+            sqlite_where=sa.text("usage IN ('memory', 'cache', 'config')"),
+        )
+    op.execute(
+        sa.text(
+            "UPDATE volumes SET storage = json_set(storage, '$.path', "
+            "substr(json_extract(storage, '$.path'), 1, "
+            "length(json_extract(storage, '$.path')) - 4) || 'config') "
+            "WHERE usage = 'home' AND json_extract(storage, '$.kind') = 'host-directory' "
+            "AND (json_extract(storage, '$.path') = 'home' "
+            "OR substr(json_extract(storage, '$.path'), -5) = '/home')"
+        )
+    )
+    op.execute(sa.text("UPDATE volumes SET usage = 'config' WHERE usage = 'home'"))

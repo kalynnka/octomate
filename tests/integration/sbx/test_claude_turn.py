@@ -59,7 +59,7 @@ async def guest(
     try:
         async with manager.enter(scope, uuid7()):
             credential = json.loads(
-                (sandbox.config_dir / ".claude" / ".credentials.json").read_text()
+                (sandbox.home_dir / ".claude" / ".credentials.json").read_text()
             )["claudeAiOauth"]
             if (
                 credential["accessToken"] != "sk-ant-oat01-proxy-managed"
@@ -129,8 +129,8 @@ async def test_model_tools_resume_interrupt_and_cancel(
         max_turns=4,
         max_budget_usd=0.5,
         session_id=str(uuid7()),
-        # The kit keeps the credential in the owner's configuration volume.
-        env={"CLAUDE_CONFIG_DIR": f"{sandbox.config_dir}/.claude"},
+        # The kit keeps the credential in the owner's home volume.
+        env={"CLAUDE_CONFIG_DIR": f"{sandbox.home_dir}/.claude"},
     )
     prompt = f"Use Bash to run exactly: {command}\nThen reply with the token you wrote."
     async with (
