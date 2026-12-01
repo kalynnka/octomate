@@ -32,6 +32,7 @@ async def test_codex_profile_survives_mode_changes_and_resume(
             channel_thread_id="audit",
         ),
         project=project,
+        owner_id=project.owner_id,
     )
     owner = await a_user("sandbox-owner")
     workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)

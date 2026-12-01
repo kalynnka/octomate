@@ -358,7 +358,9 @@ async def test_fork_copies_history_settings_and_preserves_source(
             async with async_session() as session:
                 session.add(project)
                 await session.commit()
-        source = await agent.threads.ensure(address, project=project)
+        source = await agent.threads.ensure(
+            address, project=project, owner_id=context.user_id
+        )
         await agent.threads.record_inbound(
             MessageEvent(
                 tentacle_id="trunkline",

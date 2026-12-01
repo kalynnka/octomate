@@ -2659,7 +2659,7 @@ async def test_a_dismiss_releases_the_workspace_once_the_turn_is_saved(
         channel_thread_id="t1",
         user_id="alice",
     )
-    thread = await threads.ensure(address, project=project)
+    thread = await threads.ensure(address, project=project, owner_id=owner.id)
     async with workspaces.open(thread.id, project, owner.id) as workspace:
         (workspace.path / "work.md").write_text("done")
     agent = FakeAgent(
@@ -2723,7 +2723,7 @@ async def test_a_teleport_with_a_project_binds_the_thread_it_lands_in(
         channel_thread_id="t1",
         user_id="alice",
     )
-    thread = await threads.ensure(address)
+    thread = await threads.ensure(address, owner_id=owner.id)
     agent = FakeAgent(
         id="other",
         reception_teleport="into inky",
@@ -2803,7 +2803,7 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
         channel_thread_id="t1",
         user_id="alice",
     )
-    thread = await threads.ensure(address, project=project)
+    thread = await threads.ensure(address, project=project, owner_id=owner.id)
     async with workspaces.open(thread.id, project, owner.id) as workspace:
         (workspace.path / "work.md").write_text("unfinished")
         (workspace.path / ".env").write_text("TOKEN=local")
@@ -2954,7 +2954,7 @@ async def test_react_refuses_another_owners_project_before_dispatch(
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
     bob = await a_user("bob", profiles={"im": "bob"})
     address = _key(thread_id="shared")
-    thread = await threads.ensure(address, project=project)
+    thread = await threads.ensure(address, project=project, owner_id=alice.id)
     target = _source_target(address)
     agent = FakeAgent(id="other", gateway=gateway)
     deps = _deps(
@@ -3009,7 +3009,7 @@ async def test_react_refuses_an_anonymous_project_before_dispatch(
     workspaces = a_workspace_manager(projects=await a_registry(project))
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
     address = _key(thread_id="shared")
-    thread = await threads.ensure(address, project=project)
+    thread = await threads.ensure(address, project=project, owner_id=project.owner_id)
     target = _source_target(address)
     agent = FakeAgent(id="other", gateway=False)
     deps = _deps(

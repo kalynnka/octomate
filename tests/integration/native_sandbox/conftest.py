@@ -102,6 +102,7 @@ async def native_call(
             channel_thread_id="audit",
         ),
         project=project,
+        owner_id=project.owner_id,
     )
     owner = await a_user("sandbox-owner")
     workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)

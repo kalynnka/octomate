@@ -98,7 +98,9 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     project = a_project(project_root, name="dsh-habitat")
     host.workspaces.projects = await a_registry(project)
     thread = await host.threads.ensure(
-        ThreadKey.model_validate(address), project=project
+        ThreadKey.model_validate(address),
+        project=project,
+        owner_id=project.owner_id,
     )
 
     # The same configured overlay path exists independently in core and each VM.

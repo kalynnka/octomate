@@ -499,6 +499,7 @@ async def a_work_thread(project: Project | None) -> Thread:
             channel_thread_id=f"t-{project.id if project else 'none'}",
         ),
         project=project,
+        owner_id=project.owner_id if project else None,
     )
 
 

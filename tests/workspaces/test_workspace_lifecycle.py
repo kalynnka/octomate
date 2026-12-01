@@ -51,7 +51,7 @@ async def context(
     address = ChannelAddress("im", "thread", "shared", "alice", "topic", shared=True)
     target = ResponseTarget(channel_id="im", address=address)
     state = ReflexState(
-        thread=await app.threads.ensure(address),
+        thread=await app.threads.ensure(address, owner_id=owner.id),
         user_profile=UserProfile(
             channel_tentacle_id="im", channel_user_id="alice", user_id=owner.id
         ),

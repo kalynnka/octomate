@@ -358,6 +358,7 @@ class Thread(Base, TransmuterProxiedMixin):
         never constructed, so this runs once per thread, when it is created."""
         super().__init__(**values)
         self.ledgers.append(self)
+        self.additional_projects = []
 
 
 class ThreadMessage(Base, TransmuterProxiedMixin):

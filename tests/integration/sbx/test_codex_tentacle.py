@@ -79,6 +79,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
             channel_thread_id="codex-work",
         ),
         project=project,
+        owner_id=project.owner_id,
     )
     thread_id = thread.id
     address = ChannelAddress(
@@ -396,6 +397,7 @@ async def exercise_uploaded_history(
             channel_thread_id="imported",
         ),
         project=invocation.project,
+        owner_id=invocation.owner_id,
     )
     target = await tentacle.conversations.ensure(
         target_thread.id, agent_tentacle_id=tentacle.id

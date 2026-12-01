@@ -59,6 +59,7 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
             channel_thread_id=uuid7().hex,
         ),
         project=project,
+        owner_id=project.owner_id,
     )
     address = thread.key.address("inkling-owner")
     scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())

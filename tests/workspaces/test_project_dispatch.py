@@ -91,6 +91,7 @@ async def a_thread(octomate: Octomate, chat_id: str, project: str = "") -> Threa
         project=await octomate.projects.get(OWNER_ID, name=project)
         if project
         else None,
+        owner_id=OWNER_ID,
     )
 
 

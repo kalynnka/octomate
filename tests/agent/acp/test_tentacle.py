@@ -503,6 +503,7 @@ async def agent(
             channel_thread_id=uuid7().hex,
         ),
         project=await app.projects.get(user.id, name="project"),
+        owner_id=user.id,
     )
     async with listening(app):
         yield tentacle, sender, thread

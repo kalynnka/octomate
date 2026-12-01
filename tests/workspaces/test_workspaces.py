@@ -122,6 +122,7 @@ async def a_bound_thread(manager: WorkspaceManager) -> Thread:
             channel_thread_id=str(uuid7()),
         ),
         project=await manager.projects.get(PROJECT_OWNER_ID, name="inky"),
+        owner_id=PROJECT_OWNER_ID,
     )
 
 

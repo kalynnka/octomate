@@ -2069,6 +2069,7 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
         ),
         project=project,
         native=True,
+        owner_id=CONSOLE_USER_ID,
     )
     await octomate.threads.record_inbound(
         MessageEvent(

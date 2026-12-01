@@ -113,6 +113,7 @@ async def test_codex_acp_tools_and_fresh_process_resume(
                 channel_thread_id=uuid7().hex,
             ),
             project=project,
+            owner_id=project.owner_id,
         )
         address = thread.key.address(sender.channel_user_id)
         async with agent:

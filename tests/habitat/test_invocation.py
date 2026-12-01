@@ -291,6 +291,7 @@ async def test_core_uses_the_workspace_volume_lifecycle(
             channel_thread_id="turn",
         ),
         project=project,
+        owner_id=owner_id,
     )
     async with app.habitats["native"].invoke(
         thread=thread,
@@ -447,6 +448,7 @@ async def test_core_refuses_an_anonymous_project(
             channel_thread_id="turn",
         ),
         project=project,
+        owner_id=project.owner_id,
     )
     with pytest.raises(UnregisteredProjectError):
         async with app.habitats["native"].invoke(
@@ -568,6 +570,7 @@ async def test_core_checkpoints_an_empty_project_without_a_git_index(
             channel_thread_id="turn",
         ),
         project=project,
+        owner_id=owner.id,
     )
     async with app.habitats["native"].invoke(
         thread=thread,

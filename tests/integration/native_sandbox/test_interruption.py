@@ -71,7 +71,9 @@ async def test_interrupt_then_resume_preserves_files_and_history(
     project = a_project(project_root, name="interruption-test")
     host.workspaces.projects = await a_registry(project)
     thread = await host.threads.ensure(
-        ThreadKey.model_validate(address), project=project
+        ThreadKey.model_validate(address),
+        project=project,
+        owner_id=project.owner_id,
     )
     home = tmp_path / harness
     home.mkdir()

@@ -178,8 +178,12 @@ async def test_a_slack_thread_and_a_lark_sub_thread_are_attributed(
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
 
-    slack = await manager.ensure(SLACK_THREAD, project=project)
-    lark = await manager.ensure(LARK_SUB_THREAD, project=project)
+    slack = await manager.ensure(
+        SLACK_THREAD, project=project, owner_id=PROJECT_OWNER_ID
+    )
+    lark = await manager.ensure(
+        LARK_SUB_THREAD, project=project, owner_id=PROJECT_OWNER_ID
+    )
 
     assert [slack.project_id, lark.project_id] == [project.id, project.id]
 
@@ -190,8 +194,12 @@ async def test_a_native_thread_keeps_the_attribution_octo_31_gives_it(
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
 
-    claude = await manager.ensure(CLAUDE_SESSION, project=project, native=True)
-    codex = await manager.ensure(CODEX_SESSION, project=project, native=True)
+    claude = await manager.ensure(
+        CLAUDE_SESSION, project=project, native=True, owner_id=PROJECT_OWNER_ID
+    )
+    codex = await manager.ensure(
+        CODEX_SESSION, project=project, native=True, owner_id=PROJECT_OWNER_ID
+    )
 
     assert [claude.project_id, codex.project_id] == [project.id, project.id]
 
@@ -203,7 +211,7 @@ async def test_a_chat_thread_binds_to_the_project_it_had_none_of(
     # arriving on the turn someone says what the thread is about.
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
-    thread = await manager.ensure(SLACK_THREAD)
+    thread = await manager.ensure(SLACK_THREAD, owner_id=PROJECT_OWNER_ID)
     assert thread.project_id is None
 
     bound = await manager.bind(thread.id, project)

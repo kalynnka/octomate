@@ -33,6 +33,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.database import async_session
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User
@@ -102,6 +103,7 @@ async def a_thread(octomate: Octomate, chat_id: str, project: str = "") -> Threa
         project=await octomate.projects.get(OWNER_ID, name=project)
         if project
         else None,
+        owner_id=OWNER_ID,
     )
 
 
@@ -320,11 +322,17 @@ async def test_a_disabled_project_reaches_no_run(tmp_path: Path) -> None:
     inky = a_repo(tmp_path / "inky", "Never commit without asking.")
     octomate = Octomate()
     octomate.workspaces.projects = await a_registry(
-        a_project(inky, enabled=False, owner_id=OWNER_ID),
+        a_project(inky, owner_id=OWNER_ID),
         a_project(a_repo(tmp_path / "kraken", "kraken's rules"), owner_id=OWNER_ID),
     )
     scripted = Scripted()
     thread = await a_thread(octomate, "chat", "inky")
+    async with async_session() as session:
+        project = await session.one(
+            Project, expressions=[Project["id"] == thread.project_id]
+        )
+        project.enabled = False
+        await session.commit()
 
     await inkling_run(octomate, thread, scripted)
 

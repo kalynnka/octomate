@@ -464,6 +464,7 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
             channel_thread_id="turn",
         ),
         project=project,
+        owner_id=owner.id,
     )
     gate, agents, conversations, ctx = await _gate(
         workspaces=app.workspaces,

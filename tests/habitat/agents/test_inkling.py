@@ -96,6 +96,7 @@ async def test_approved_project_tools_run_in_the_habitat(
             channel_thread_id="work",
         ),
         project=project,
+        owner_id=project.owner_id,
     )
     conversation = await app.conversations.ensure(
         thread.id, agent_tentacle_id="inkling"

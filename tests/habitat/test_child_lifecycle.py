@@ -89,7 +89,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
     project = a_project(source, owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     origin = ChannelAddress("im", "thread", "alice", "alice", channel_thread_id="work")
-    thread = await host.threads.ensure(origin, project=project)
+    thread = await host.threads.ensure(origin, project=project, owner_id=owner.id)
     finishing = False
 
     async def respond(
