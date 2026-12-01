@@ -137,7 +137,7 @@ jobs:
           - suite: agent-deepseek
             paths: tests/agent/deepseek tests/habitat/agents/test_deepseek.py
           - suite: agent-inkling
-            paths: tests/agent/inkling tests/habitat/agents/test_inkling.py tests/habitat/agents/test_inkling_workspace.py
+            paths: tests/agent/inkling tests/habitat/agents/test_inkling.py tests/habitat/agents/test_inkling_workspace.py tests/habitat/agents/test_inkling_memory.py
           - suite: channels
             paths: tests/channels
           - suite: cli

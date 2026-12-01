@@ -211,8 +211,9 @@ async def test_workspace_scope_closes_when_the_graph_fails(
         deps: ReactDeps[InklingOutput, None],
     ) -> AsyncIterator[ReactStreamEvent[InklingOutput]]:
         assert deps.capabilities is not None
-        capability = deps.capabilities[0]
-        assert isinstance(capability, HabitatWorkspace)
+        capability = next(
+            cap for cap in deps.capabilities if isinstance(cap, HabitatWorkspace)
+        )
         assert capability.invocation.habitat is scopes[0]
         assert scopes[0].root == work.resolve()
         yield PartStartEvent(index=0, part=TextPart("started"))
@@ -234,7 +235,10 @@ async def test_workspace_scope_closes_when_the_graph_fails(
             thread_id=thread,
             project=a_project(work),
             volumes={
-                "work": Volume(owner_id=owner.user_id, storage=HostDirectory(work))
+                "work": Volume(owner_id=owner.user_id, storage=HostDirectory(work)),
+                "config": Volume(
+                    owner_id=owner.user_id, storage=HostDirectory(tmp_path / "config")
+                ),
             },
         ),
         habitat=owner,

@@ -158,6 +158,24 @@ async def execution(
                 await app.commands.close()
 
 
+async def request_for(agent: CodexTentacle, context: CommandContext) -> AsyncMock:
+    """Select the same owner-scoped runtime used by native command execution."""
+    assert context.conversation is not None
+    async with invocation_for(
+        agent,
+        conversation_address=context.address,
+        thread_id=context.conversation.thread_id,
+        conversation_id=context.conversation.id,
+        owner_id=context.user_id,
+    ) as invocation:
+        client = await agent.ink.pool.acquire(
+            invocation.habitat, env=invocation.environment
+        )
+    request = client._client.request
+    assert isinstance(request, AsyncMock)
+    return request
+
+
 @pytest.mark.parametrize("command", [False, True])
 @pytest.mark.parametrize("model_selection", ["qualified", "bare", "default"])
 @pytest.mark.parametrize(
@@ -486,7 +504,7 @@ async def test_permission_update_applies_to_next_turn_on_the_same_thread(
             await anext(events)
             assert conversation.id in agent.live_turns
             await agent.set_permission_mode(conversation, "full_access")
-            request = agent.ink.pool.core_client._client.request
+            request = await request_for(agent, context)
             assert isinstance(request, AsyncMock)
             request.assert_awaited_with(
                 "thread/settings/update",
@@ -552,7 +570,7 @@ async def test_permission_update_resets_native_reviewer_on_an_idle_thread(
             conversation_address=context.address,
             invocation=invocation,
         )
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     await agent.set_permission_mode(conversation, mode)
@@ -583,7 +601,7 @@ async def test_unloaded_permission_selection_does_not_open_a_native_thread(
         await agent.conversations.set_external_id(conversation, "unloaded-thread")
         conversation = await agent.conversations.get(conversation.id)
         context = replace(context, conversation=conversation)
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     await agent.set_permission_mode(conversation, "full_access")
@@ -612,7 +630,7 @@ async def test_rejected_codex_permission_update_does_not_save_the_selection(
             conversation_address=context.address,
             invocation=invocation,
         )
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.side_effect = CodexError("permission update rejected")
     with pytest.raises(CodexError, match="permission update rejected"):
@@ -878,7 +896,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
     context = replace(context, conversation=conversation)
     agent.ink.thread_bindings["existing"] = (conversation.id, None)
     FakeCodex.loaded_threads.add("existing")
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     async with invocation_for(
@@ -1258,7 +1276,7 @@ async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
     context = replace(context, conversation=conversation)
     agent.ink.thread_bindings["existing"] = (conversation.id, None)
     FakeCodex.loaded_threads.add("existing")
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     request.side_effect = [
@@ -1342,7 +1360,7 @@ async def test_builtin_arguments_are_rejected_without_native_effects(
     conversation = await agent.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
     agent.ink.thread_bindings["existing"] = (conversation.id, None)
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     events = [
@@ -1504,7 +1522,7 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
     assert run.native_session_id == "thread-new"
     assert run.native_turn_id == "turn-1"
     assert run.name == "review"
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     settings = next(
         call.args[1]

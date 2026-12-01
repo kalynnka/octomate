@@ -162,6 +162,7 @@ class ClaudeInk(AgentInk):
         habitat: Habitat,
         conversation_id: uuid.UUID,
         should_interrupt: Callable[[], bool],
+        memory_dir: Path | PurePosixPath | None = None,
         command: ClaudeCommandDescriptor | None = None,
         interruption: Interruption | None = None,
     ) -> AsyncGenerator[Message]:
@@ -193,9 +194,21 @@ class ClaudeInk(AgentInk):
                 )
                 temp_root = str(await asyncio.to_thread(Path(temp).resolve))
                 options.env["CLAUDE_CODE_TMPDIR"] = temp_root
+                memory_paths = [str(memory_dir)] if memory_dir is not None else []
+                if memory_dir is not None:
+                    await anyio.Path(memory_dir).mkdir(parents=True, exist_ok=True)
+                    options.add_dirs = [*options.add_dirs, str(memory_dir)]
                 # These native filesystem settings are not in the SDK types yet.
                 options.settings = json.dumps(
                     {
+                        **(
+                            {
+                                "autoMemoryDirectory": str(memory_dir),
+                                "autoMemoryEnabled": True,
+                            }
+                            if memory_dir is not None
+                            else {}
+                        ),
                         "permissions": {"blockReadsOutsideWorkingDirectories": True},
                         "sandbox": {
                             "enabled": True,
@@ -206,8 +219,12 @@ class ClaudeInk(AgentInk):
                             "enableWeakerNestedSandbox": False,
                             "filesystem": {
                                 "denyRead": ["/tmp", gettempdir()],
-                                "allowRead": [str(options.cwd), temp_root],
-                                "allowWrite": [temp_root],
+                                "allowRead": [
+                                    str(options.cwd),
+                                    temp_root,
+                                    *memory_paths,
+                                ],
+                                "allowWrite": [temp_root, *memory_paths],
                             },
                         },
                     }

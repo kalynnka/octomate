@@ -695,8 +695,8 @@ class CodexInk(AgentInk):
         metadata.payload["session_id"] = imported_id
         imported = metadata.model_dump_json().encode() + b"\n" + remainder
         name = f"rollout-{metadata.timestamp:%Y-%m-%dT%H-%M-%S}-{imported_id}.jsonl"
-        client = await self.pool.acquire(habitat, env=env)
         if isinstance(habitat, ManagedHabitat):
+            client = await self.pool.acquire(habitat, env=env)
             home = PurePosixPath(env["CODEX_HOME"])
             path = home / "sessions" / "users" / owner_id.hex / name
             result = await habitat.run(
@@ -735,7 +735,8 @@ class CodexInk(AgentInk):
                 raise
             return
         native_home = await anyio.Path(
-            (client.transport.config.env or {}).get("CODEX_HOME")
+            env.get("CODEX_HOME")
+            or (self.pool.core_client.transport.config.env or {}).get("CODEX_HOME")
             or os.environ.get("CODEX_HOME")
             or Path.home() / ".codex"
         ).expanduser()
