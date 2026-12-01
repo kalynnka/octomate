@@ -88,7 +88,8 @@ async def native_call(
         distribution = distributions[request.param]
         request.node.user_properties.append((distribution, version(distribution)))
     monkeypatch.setenv(SERVER_CANARY, "synthetic-server-only")
-    project = a_project(sandbox_tree.workspace, name="sandbox-audit")
+    owner = await a_user("sandbox-owner")
+    project = a_project(sandbox_tree.workspace, name="sandbox-audit", owner_id=owner.id)
     octomate = Octomate()
     octomate.workspaces.projects = await a_registry(project)
     octomate.volumes.host_storage.root = (
@@ -103,7 +104,6 @@ async def native_call(
         ),
         project=project,
     )
-    owner = await a_user("sandbox-owner")
     workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
     sandbox_tree.workspace = await octomate.workspaces.prepare(workspace)
     if request.param == "inkling":

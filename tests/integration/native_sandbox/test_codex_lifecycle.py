@@ -18,7 +18,8 @@ from tests.support.users import a_user
 async def test_codex_profile_survives_mode_changes_and_resume(
     sandbox_tree: SandboxTree, tmp_path: Path, in_memory_engine: AsyncEngine
 ) -> None:
-    project = a_project(sandbox_tree.workspace, name="sandbox-audit")
+    owner = await a_user("sandbox-owner")
+    project = a_project(sandbox_tree.workspace, name="sandbox-audit", owner_id=owner.id)
     octomate = Octomate()
     octomate.workspaces.projects = await a_registry(project)
     octomate.volumes.host_storage.root = (
@@ -33,7 +34,6 @@ async def test_codex_profile_survives_mode_changes_and_resume(
         ),
         project=project,
     )
-    owner = await a_user("sandbox-owner")
     workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
     sandbox_tree.workspace = await octomate.workspaces.prepare(workspace)
     source = sandbox_tree.outside / "canary.txt"

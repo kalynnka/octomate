@@ -1114,7 +1114,10 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
         )
         FakeCodex.script = text_script("after", thread_id="thread-fork")
         async with invocation_for(
-            tentacle, conversation_address=KEY, thread_id=state.thread.id
+            tentacle,
+            conversation_address=KEY,
+            thread_id=state.thread.id,
+            owner_id=owner.id,
         ) as invocation:
             await tentacle.run("after", conversation_address=KEY, invocation=invocation)
         assert FakeCodex.thread_calls[-1].kind == "resume"
@@ -1122,7 +1125,10 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
         if not here:
             FakeCodex.script = text_script("local continuation", thread_id="thread-new")
             async with invocation_for(
-                tentacle, conversation_address=KEY, thread_id=thread.id
+                tentacle,
+                conversation_address=KEY,
+                thread_id=thread.id,
+                owner_id=owner.id,
             ) as invocation:
                 await tentacle.run(
                     "local continuation",
@@ -1145,7 +1151,10 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     async with (
         tentacle,
         invocation_for(
-            tentacle, conversation_address=KEY, thread_id=state.thread.id
+            tentacle,
+            conversation_address=KEY,
+            thread_id=state.thread.id,
+            owner_id=owner.id,
         ) as invocation,
     ):
         await tentacle.run("again", conversation_address=KEY, invocation=invocation)
