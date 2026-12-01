@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import (
@@ -11,6 +12,7 @@ from contextlib import (
     asynccontextmanager,
 )
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import TracebackType
@@ -20,6 +22,7 @@ import acp
 from acp import schema
 from acp.connection import StreamEvent
 from anyio import CancelScope
+from octomate_protocol.acp import RUN_METADATA_KEY, AcpRunMetadata
 from octomate_protocol.config import HabitatType
 from pydantic import UUID7, JsonValue
 from pydantic_ai import (
@@ -28,7 +31,6 @@ from pydantic_ai import (
     AgentNativeTool,
     AgentRunResult,
     AgentRunResultEvent,
-    RunUsage,
     UsageLimits,
 )
 
@@ -40,7 +42,7 @@ from pydantic_ai.agent.abstract import (
     EventStreamHandler,
     RunOutputDataT,
 )
-from pydantic_ai.messages import TextContent, ToolCallPart, UserContent
+from pydantic_ai.messages import BinaryContent, TextContent, ToolCallPart, UserContent
 from pydantic_ai.models import KnownModelName, Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
@@ -66,7 +68,7 @@ from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.acp.adapter import json_value_adapter
 from octomate.tentacles.acp.client import NativeAcpClient
 from octomate.tentacles.acp.elicitation import AcpForm, AcpFormValidationError
-from octomate.tentacles.acp.history import AcpHistory
+from octomate.tentacles.acp.history import AcpHistory, ContentBlock
 from octomate.tentacles.acp.ink import AcpInk
 from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
@@ -439,17 +441,52 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         provider = self.config.provider
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        if isinstance(user_prompt, str):
-            text = user_prompt
-        else:
-            parts: list[str] = []
-            for part in user_prompt or []:
-                if not isinstance(part, str | TextContent):
-                    raise ValueError("Outbound ACP currently accepts only text")
-                parts.append(part.content if isinstance(part, TextContent) else part)
-            text = "\n".join(parts)
-        if not text.strip():
-            raise ValueError("ACP requires a non-empty text prompt")
+        blocks: list[ContentBlock] = []
+        for part in (
+            [user_prompt] if isinstance(user_prompt, str) else user_prompt or []
+        ):
+            if isinstance(part, str | TextContent):
+                blocks.append(
+                    acp.text_block(
+                        part.content if isinstance(part, TextContent) else part
+                    )
+                )
+            elif isinstance(part, BinaryContent):
+                data = base64.b64encode(part.data).decode("ascii")
+                if part.media_type.startswith("image/"):
+                    blocks.append(acp.image_block(data, part.media_type))
+                else:
+                    blocks.append(
+                        schema.EmbeddedResourceContentBlock(
+                            type="resource",
+                            resource=schema.BlobResourceContents(
+                                uri=f"attachment:{len(blocks)}",
+                                blob=data,
+                                mime_type=part.media_type,
+                            ),
+                        )
+                    )
+            else:
+                raise ValueError(
+                    "Unsupported ACP prompt content; provide text or inline file bytes"
+                )
+        if blocks and all(
+            isinstance(block, schema.TextContentBlock) for block in blocks
+        ):
+            blocks = [
+                acp.text_block(
+                    "\n".join(
+                        block.text
+                        for block in blocks
+                        if isinstance(block, schema.TextContentBlock)
+                    )
+                )
+            ]
+        if not blocks or all(
+            isinstance(block, schema.TextContentBlock) and not block.text.strip()
+            for block in blocks
+        ):
+            raise ValueError("ACP requires a non-empty prompt")
         effort = await self.resolve_effort(conversation, model=model, effort=effort)
         sender = await self.octomate.users.profile(
             address.channel_tentacle_id, address.user_id
@@ -561,8 +598,28 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 client.connection,
                 conversation.permission_mode or self.config.permission_mode,
             )
-            request = schema.PromptRequest(
-                session_id=session_id, prompt=[acp.text_block(text)]
+            capabilities = client.initialization.agent_capabilities
+            prompt_capabilities = (
+                capabilities.prompt_capabilities if capabilities is not None else None
+            )
+            for block in blocks:
+                if isinstance(block, schema.ImageContentBlock) and (
+                    prompt_capabilities is None or not prompt_capabilities.image
+                ):
+                    raise ValueError("The ACP provider does not support image prompts")
+                if isinstance(block, schema.EmbeddedResourceContentBlock) and (
+                    prompt_capabilities is None
+                    or not prompt_capabilities.embedded_context
+                ):
+                    raise ValueError("The ACP provider does not support embedded files")
+            request = schema.PromptRequest(session_id=session_id, prompt=blocks)
+            selection = AcpRunMetadata(
+                phase="started",
+                model=selected_model,
+                effort=native.effort_option.current_value
+                if native.effort_option
+                else None,
+                permission_mode=native.permission_mode,
             )
             async with (
                 self.driving(session_id),
@@ -578,6 +635,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         run_name,
                         updates,
                         selected_model,
+                        selection,
                     )
                 ) as events,
             ):
@@ -846,11 +904,22 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             StreamEvent | ActionBatchEvent | ActionBatchAnsweredEvent | None
         ],
         model: str | None,
+        selection: AcpRunMetadata,
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
         conversation = invocation.conversation
         interruption = invocation.interruption
         interruption.check()
         history = AcpHistory(request)
+        history.response.model_name = model
+        history.run_metadata = selection
+        history.request.metadata = {
+            **(history.request.metadata or {}),
+            "selection": selection.model_dump(
+                mode="json",
+                include={"model", "effort", "permission_mode"},
+                exclude_none=True,
+            ),
+        }
         run_id = str(uuid7())
         failed = False
         turn = self.ink.prompt(client, request, interruption, updates.put_nowait)
@@ -872,12 +941,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 "stop_reason": response.stop_reason,
             }
             if response.usage is not None:
-                history.response.metadata = {
-                    **(history.response.metadata or {}),
-                    "usage": json_value_adapter.validate_json(
-                        response.usage.model_dump_json(by_alias=True, exclude_none=True)
-                    ),
-                }
+                history.set_usage(response.usage)
         except (asyncio.CancelledError, GeneratorExit):
             failed = True
             history.request.metadata = {
@@ -887,6 +951,20 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             raise
         except Exception as error:
             failed = True
+            if history.run_metadata is not None:
+                info = history.run_metadata.model_copy(update={"phase": "failed"})
+                history.run_metadata = info
+                history.response.metadata = {
+                    **(history.response.metadata or {}),
+                    RUN_METADATA_KEY: info.model_dump(mode="json", exclude_none=True),
+                }
+                logger.warning(
+                    "ACP run failed: run=%s session=%s turn=%s trace=%s",
+                    run_id,
+                    request.session_id,
+                    info.turn_id,
+                    info.trace_id,
+                )
             history.request.metadata = {
                 **(history.request.metadata or {}),
                 "error": str(error),
@@ -909,6 +987,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         updates,
                         model,
                         failed=failed or interruption.requested,
+                        permission_mode=selection.permission_mode,
                     )
         interruption.check()
         yield AgentRunResultEvent(
@@ -916,7 +995,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 output=history.answer,
                 _state=GraphAgentState(
                     message_history=history.messages,
-                    usage=RunUsage(),
+                    usage=history.usage,
                     run_id=run_id,
                     conversation_id=str(conversation.id),
                 ),
@@ -939,6 +1018,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         model: str | None,
         *,
         failed: bool,
+        permission_mode: str | None,
     ) -> None:
         """Bind existing inbound messages and preserve partial replies on failure."""
         while not updates.empty():
@@ -947,12 +1027,33 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 history.feed(
                     schema.SessionNotification.model_validate(pending.message["params"])
                 )
+        info = history.run_metadata
+        if info is not None:
+            if info.phase == "started":
+                info = info.model_copy(
+                    update={
+                        "phase": "failed" if failed else "completed",
+                        "timestamp": datetime.now(UTC),
+                    }
+                )
+            history.run_metadata = info
+            history.response.metadata = {
+                **(history.response.metadata or {}),
+                RUN_METADATA_KEY: info.model_dump(mode="json", exclude_none=True),
+            }
+            history.response.timestamp = info.timestamp or datetime.now(UTC)
         run = await self.conversations.record_agent_run(
             invocation.conversation,
             run_id,
             history.messages,
             name=run_name,
-            model_name=model,
+            model_name=history.response.model_name or model,
+            permission_mode=history.run_metadata.permission_mode
+            if history.run_metadata
+            else permission_mode,
+            native_turn_id=history.run_metadata.turn_id
+            if history.run_metadata
+            else None,
             context_window=history.context_window,
             context_used=history.context_used,
             cwd=invocation.workspace.path,
@@ -960,7 +1061,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             parent_run_id=invocation.parent_run_id,
             parent_tool_call_id=invocation.parent_tool_call_id,
         )
-        assert run is not None
+        if run is None:
+            raise RuntimeError("ACP run did not retain its request")
         if source_message_ids:
             await self.threads.bind_messages(
                 list(source_message_ids),

@@ -202,3 +202,28 @@ def test_binary_reply_has_inline_data_and_ledger_label() -> None:
     assert isinstance(history.parts[0], FilePart)
     assert history.parts[0].content.data == b"image"
     assert history.answer == "[image/png]"
+
+
+def test_repeated_tool_completion_keeps_one_live_and_stored_result() -> None:
+    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]))
+    notification = schema.SessionNotification(
+        session_id="native",
+        update=acp.start_tool_call(
+            "read", "Read", status="completed", raw_output={"value": "one"}
+        ),
+    )
+    first = history.feed(notification)
+    duplicate = history.feed(notification)
+    assert sum(isinstance(event, FunctionToolResultEvent) for event in first) == 1
+    assert duplicate == []
+    assert len(history.returns) == 1
+    corrected = history.feed(
+        schema.SessionNotification(
+            session_id="native",
+            update=acp.update_tool_call(
+                "read", status="completed", raw_output={"value": "two"}
+            ),
+        )
+    )
+    assert len(corrected) == 1
+    assert history.returns["read"].content == {"value": "two"}

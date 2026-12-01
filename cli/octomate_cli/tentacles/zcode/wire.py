@@ -1,8 +1,15 @@
 """The subset of ZCode 0.18's app-server contract used by the ACP adapter."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 
 
@@ -131,13 +138,50 @@ class UserInputRequest(WireModel):
 
 
 class Streaming(WireModel):
-    kind: str
+    kind: Literal[
+        "start",
+        "finish",
+        "error",
+        "text_start",
+        "text_delta",
+        "text_end",
+        "reasoning_start",
+        "reasoning_delta",
+        "reasoning_end",
+        "tool_input_start",
+        "tool_input_delta",
+        "tool_input_end",
+        "tool_call",
+    ]
     delta: str | None = None
+    assistant_message_id: str | None = None
+    part_id: str | None = None
+    tool_call_id: str | None = None
+    tool_name: str | None = None
+    input: JsonValue = None
+
+
+class ModelUsage(WireModel):
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+    cache_read_tokens: int | None = Field(default=None, ge=0)
+    cache_write_tokens: int | None = Field(default=None, ge=0)
+    reasoning_tokens: int | None = Field(default=None, ge=0)
+    model_request_count: int | None = Field(default=None, ge=0)
 
 
 class Completed(WireModel):
     response: str
-    result_type: str
+    result_type: Literal[
+        "success",
+        "cancelled",
+        "error_max_turns",
+        "error_max_budget",
+        "error_during_execution",
+        "error_max_tool_calls",
+    ]
+    usage: ModelUsage | None = None
 
 
 class ErrorDetail(WireModel):
@@ -158,10 +202,27 @@ class Tool(WireModel):
     stdout_tail: str | None = None
     stderr_tail: str | None = None
 
+    @model_validator(mode="after")
+    def validate_tool_event(self) -> Self:
+        if self.kind != "batch" and not self.tool_call_id:
+            raise ValueError("Tool events require a tool call ID")
+        if self.kind == "result" and self.result is None:
+            raise ValueError("Tool results require a result payload")
+        if self.kind == "error" and self.error is None:
+            raise ValueError("Tool errors require an error payload")
+        return self
+
 
 class Event(WireModel):
     session_id: str
-    seq: int
+    seq: int = Field(ge=0)
+    timestamp: int | None = Field(default=None, ge=0, le=253402300799999)
+    turn_id: str | None = None
+    trace_id: str | None = None
+
+
+class StartedEvent(Event):
+    type: Literal["turn.started"]
 
 
 class StreamingEvent(Event):
@@ -186,7 +247,7 @@ class FailedEvent(Event):
 
 run_event_adapter = TypeAdapter(
     Annotated[
-        StreamingEvent | ToolEvent | CompletedEvent | FailedEvent,
+        StartedEvent | StreamingEvent | ToolEvent | CompletedEvent | FailedEvent,
         Field(discriminator="type"),
     ]
 )

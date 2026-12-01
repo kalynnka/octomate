@@ -12,17 +12,23 @@ import acp
 import pytest
 from acp import schema
 from acp.utils import request_model
+from octomate_protocol.acp import RUN_METADATA_KEY, AcpRunMetadata
 from pydantic import SecretStr
+from pydantic_ai import AgentRunResultEvent, BinaryContent
+from pydantic_ai.messages import FunctionToolResultEvent
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import OctomateConfig, ZcodeConfig
+from octomate.database import async_session
 from octomate.events import HabitatProgressEvent
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import Invocation
 from octomate.nerve import HabitatTopic
-from octomate.schemas.thread import ThreadKey
+from octomate.schemas.messages import ModelResponse
+from octomate.schemas.runs import AgentRun
+from octomate.schemas.thread import ThreadKey, ThreadMessage
 from octomate.tentacles.acp.client import AcpProvider, NativeAcpClient
 from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.zcode import ZcodeTentacle
@@ -500,3 +506,112 @@ async def test_project_worktree_survives_idle_shutdown_and_reaps_provider_child(
         for pid in children:
             with suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    "prompt", ["rich", "private-error", "bad-usage", "closed-stream", "rich-max"]
+)
+async def test_driven_content_and_records_agree_inside_srt(
+    habitat: SrtHabitat,
+    zcode_config: ZcodeConfig,
+    tmp_path: Path,
+    in_memory_engine: AsyncEngine,
+    prompt: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    habitat.config.read_paths.extend(
+        [
+            REPO / "cli",
+            REPO / "protocol",
+            REPO / "tests/cli/zcode/fixtures",
+            Path(sys.base_prefix).parent,
+        ]
+    )
+    app = Octomate(
+        config=OctomateConfig.model_validate(
+            {"auth": auth_config(), "habitats": {"confined": habitat.config}}
+        )
+    )
+    app.volumes.host_storage.root = tmp_path / "volumes"
+    agent = app.connect(
+        ZcodeTentacle(
+            "zcode",
+            app,
+            config=zcode_config,
+            auth=app.auth,
+            habitats=app.habitats["confined"],
+        )
+    )
+    user = await a_user("record-owner")
+    profile = await app.users.native_profile(agent.id, user.username)
+    assert profile is not None
+    profile = await app.users.ensure_profile(agent.id, profile)
+    thread = await app.threads.ensure(
+        ThreadKey(
+            channel_tentacle_id=agent.id,
+            chat_type="thread",
+            chat_id=str(user.id),
+            channel_thread_id=uuid7().hex,
+        )
+    )
+    address = thread.key.address(profile.channel_user_id)
+    heard = []
+    async with AsyncExitStack() as resources:
+        resources.push_async_callback(app.habitats["confined"].close)
+        await resources.enter_async_context(agent)
+        invocation = await resources.enter_async_context(
+            invocation_for(
+                agent,
+                conversation_address=address,
+                thread_id=thread.id,
+                owner_id=user.id,
+            )
+        )
+        await agent.conversations.set_permission_mode(invocation.conversation, "plan")
+        agent.config.provider.env["ZCODE_TEST_USER_STORAGE"] = SecretStr("1")
+        events = agent.run_stream_events(
+            [prompt, BinaryContent(data=b"image", media_type="image/png")],
+            invocation=invocation,
+            conversation_address=address,
+            interactive=False,
+            model="personal/other",
+            effort="high",
+        )
+        stream = await resources.enter_async_context(events)
+        failure: acp.RequestError | None = None
+        try:
+            async for event in stream:
+                heard.append(event)
+        except acp.RequestError as error:
+            failure = error
+    assert (failure is None) == (prompt == "rich")
+    assert sum(isinstance(event, FunctionToolResultEvent) for event in heard) == 1
+    async with async_session() as session:
+        [run] = await session.list(AgentRun)
+        await run.messages
+        response = run.messages[-1]
+        assert isinstance(response, ModelResponse)
+        assert run.model_name == "personal/other"
+        assert run.permission_mode == "plan"
+        assert run.native_turn_id is not None
+        assert response.metadata is not None
+        info = AcpRunMetadata.model_validate(response.metadata[RUN_METADATA_KEY])
+        assert info.effort == "high"
+        assert info.trace_id == "fixture-trace"
+        assert info.phase == ("completed" if prompt == "rich" else "failed")
+        if prompt == "rich":
+            result = heard[-1]
+            assert isinstance(result, AgentRunResultEvent)
+            assert result.result.output == "commentary\n\nanswer"
+            assert (
+                result.result.usage.input_tokens == response.usage.input_tokens == 100
+            )
+            assert result.result.usage.requests == 2
+            assert run.started_at is not None
+            assert response.timestamp is not None
+            assert run.started_at < response.timestamp
+        else:
+            messages = await session.list(ThreadMessage)
+            assert any("commentary" in str(message.segments) for message in messages)
+            assert "fixture-trace" in caplog.text
+    assert "private-fixture-secret" not in caplog.text

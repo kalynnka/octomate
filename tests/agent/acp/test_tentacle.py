@@ -196,7 +196,8 @@ async def test_custom_harness_discovers_selects_and_reopens(
             await run.messages
             response = run.messages[-1]
             assert isinstance(response, ModelResponse)
-            assert response.usage.input_tokens == 0
+            assert response.usage.input_tokens == 9999
+            assert response.usage.output_tokens == 1
             assert response.metadata is not None
             assert response.metadata["usage"] == {
                 "inputTokens": 9999,

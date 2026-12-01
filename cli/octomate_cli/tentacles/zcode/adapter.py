@@ -4,7 +4,9 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 import acp
 import anyio
@@ -12,17 +14,27 @@ from acp import schema
 from acp.connection import Connection
 from acp.exceptions import RequestError
 from acp.utils import notify_model, request_model
+from octomate_protocol.acp import RUN_METADATA_KEY, AcpRunMetadata
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from uuid_utils.compat import uuid7
 
 from octomate_cli.tentacles.zcode.auth import CodingPlan
+from octomate_cli.tentacles.zcode.content import (
+    ToolResult,
+    prompt_content,
+    tool_content,
+)
 from octomate_cli.tentacles.zcode.wire import (
     AuthRequest,
+    CompletedEvent,
+    Event,
     FailedEvent,
     PermissionRequest,
     RuntimeCapabilities,
     Snapshot,
+    StartedEvent,
     StreamingEvent,
+    Tool,
     ToolEvent,
     UserInputRequest,
     json_adapter,
@@ -37,10 +49,12 @@ elicitation_response_adapter = TypeAdapter(schema.CreateElicitationResponse)
 class Session:
     cwd: str
     snapshot: Snapshot | None = None
-    completion: asyncio.Future[str] | None = None
+    completion: asyncio.Future[JsonValue] | None = None
     last_sequence: int = -1
     text_emitted: bool = False
+    tool_inputs: dict[str, JsonValue] = field(default_factory=dict)
     tools: set[str] = field(default_factory=set)
+    tool_updates: dict[str, Tool] = field(default_factory=dict)
 
 
 @dataclass
@@ -56,9 +70,14 @@ class ZcodeAdapter:
         if self.backend is None:
             raise RuntimeError("ZCode app-server is not connected")
         async with asyncio.timeout(60):
-            return json_adapter.validate_python(
-                await self.backend.send_request(method, params)
-            )
+            try:
+                return json_adapter.validate_python(
+                    await self.backend.send_request(method, params)
+                )
+            except RequestError as error:
+                raise RequestError.internal_error(
+                    {"reason": f"ZCode request {method} failed", "code": error.code}
+                ) from None
 
     def session(self, session_id: str) -> Session:
         if session_id not in self.sessions:
@@ -189,6 +208,7 @@ class ZcodeAdapter:
                 "agentInfo": {"name": "octomate-zcode", "version": "0.1.0"},
                 "agentCapabilities": {
                     "mcpCapabilities": {"http": True},
+                    "promptCapabilities": {"image": True, "embeddedContext": True},
                     "sessionCapabilities": {"resume": {}, "close": {}},
                 },
             }
@@ -363,27 +383,15 @@ class ZcodeAdapter:
             raise RequestError.invalid_request(
                 {"reason": "The session already has an active turn"}
             )
-        if any(
-            not isinstance(block, schema.TextContentBlock) for block in request.prompt
-        ):
-            raise RequestError.invalid_params(
-                {"reason": "ZCode ACP currently accepts text prompts"}
-            )
-        text = "\n".join(
-            block.text
-            for block in request.prompt
-            if isinstance(block, schema.TextContentBlock)
-        )
-        if not text.strip():
-            raise RequestError.invalid_params({"reason": "Prompt must contain text"})
+        payload = prompt_content(request)
         session.completion = asyncio.get_running_loop().create_future()
         session.text_emitted = False
         session.tools.clear()
+        session.tool_updates.clear()
+        session.tool_inputs.clear()
         try:
-            await self.rpc(
-                "session/send", {"sessionId": request.session_id, "content": text}
-            )
-            return {"stopReason": await session.completion}
+            await self.rpc("session/send", payload)
+            return await session.completion
         finally:
             if not session.completion.done():
                 session.completion.cancel()
@@ -399,7 +407,7 @@ class ZcodeAdapter:
             if method == "session/event":
                 try:
                     await self.event(params)
-                except ValidationError:
+                except (ValidationError, ValueError):
                     self.disconnected("ZCode emitted an invalid session event")
             return None
         payload = object_adapter.validate_python(params)
@@ -449,7 +457,8 @@ class ZcodeAdapter:
         update: schema.AgentMessageChunk
         | schema.AgentThoughtChunk
         | schema.ToolCallStart
-        | schema.ToolCallProgress,
+        | schema.ToolCallProgress
+        | schema.SessionInfoUpdate,
     ) -> None:
         if self.client is None:
             raise RuntimeError("ACP client is not connected")
@@ -462,6 +471,7 @@ class ZcodeAdapter:
     async def event(self, params: JsonValue | None) -> None:
         payload = object_adapter.validate_python(params)
         if payload.get("type") not in {
+            "turn.started",
             "model.streaming",
             "tool.updated",
             "turn.completed",
@@ -478,7 +488,12 @@ class ZcodeAdapter:
         ):
             return
         session.last_sequence = event.seq
-        if isinstance(event, StreamingEvent):
+        if isinstance(event, StartedEvent):
+            await self.run_info(event, session, "started")
+        elif isinstance(event, StreamingEvent):
+            if event.payload.kind == "tool_call" and event.payload.tool_call_id:
+                session.tool_inputs[event.payload.tool_call_id] = event.payload.input
+                return
             if (
                 event.payload.kind not in {"text_delta", "reasoning_delta"}
                 or not event.payload.delta
@@ -489,15 +504,32 @@ class ZcodeAdapter:
                 if event.payload.kind == "reasoning_delta"
                 else acp.update_agent_message_text(event.payload.delta)
             )
+            update.message_id = event.payload.assistant_message_id
             session.text_emitted |= event.payload.kind == "text_delta"
             await self.update(event.session_id, update)
         elif isinstance(event, ToolEvent):
+            key = event.payload.tool_call_id
+            if key is None or session.tool_updates.get(key) == event.payload:
+                return
+            session.tool_updates[key] = event.payload
+            if event.payload.kind in {"scheduled", "result", "error"}:
+                session.text_emitted = False
             await self.tool(event, session)
         elif isinstance(event, FailedEvent):
+            await self.run_info(event, session, "failed")
             session.completion.set_exception(
-                RequestError.internal_error({"reason": event.payload.error.message})
+                RequestError.internal_error(
+                    {"reason": "ZCode turn failed", "traceId": event.trace_id}
+                )
             )
         else:
+            info = await self.run_info(
+                event,
+                session,
+                "completed"
+                if event.payload.result_type in {"success", "cancelled"}
+                else "failed",
+            )
             if not session.text_emitted and event.payload.response:
                 await self.update(
                     event.session_id,
@@ -508,11 +540,65 @@ class ZcodeAdapter:
                     RequestError.internal_error({"reason": event.payload.result_type})
                 )
             else:
-                session.completion.set_result(
-                    "cancelled"
+                result: dict[str, JsonValue] = {
+                    "stopReason": "cancelled"
                     if event.payload.result_type == "cancelled"
                     else "end_turn"
-                )
+                }
+                if info.usage is not None:
+                    result["usage"] = json_adapter.validate_python(info.usage)
+                session.completion.set_result(result)
+
+    async def run_info(
+        self,
+        event: Event,
+        session: Session,
+        phase: Literal["started", "completed", "failed"],
+    ) -> AcpRunMetadata:
+        snapshot = session.snapshot
+        settings = snapshot.settings if snapshot is not None else None
+        info = AcpRunMetadata(
+            phase=phase,
+            timestamp=datetime.fromtimestamp(event.timestamp / 1000, UTC)
+            if event.timestamp is not None
+            else None,
+            turn_id=event.turn_id,
+            trace_id=event.trace_id,
+            model=settings.model.current.id
+            if settings is not None and settings.model.current is not None
+            else None,
+            effort=settings.thought_level.current if settings is not None else None,
+            permission_mode=settings.mode.current if settings is not None else None,
+        )
+        if isinstance(event, CompletedEvent):
+            info.result_type = event.payload.result_type
+            usage = event.payload.usage
+            if usage is not None:
+                info.usage = {
+                    "inputTokens": usage.input_tokens,
+                    "outputTokens": usage.output_tokens,
+                    "totalTokens": usage.total_tokens,
+                }
+                if usage.cache_read_tokens is not None:
+                    info.usage["cachedReadTokens"] = usage.cache_read_tokens
+                if usage.cache_write_tokens is not None:
+                    info.usage["cachedWriteTokens"] = usage.cache_write_tokens
+                if usage.reasoning_tokens is not None:
+                    info.usage["thoughtTokens"] = usage.reasoning_tokens
+                info.requests = usage.model_request_count
+        await self.update(
+            event.session_id,
+            schema.SessionInfoUpdate(
+                session_update="session_info_update",
+                updated_at=info.timestamp.isoformat()
+                if info.timestamp is not None
+                else None,
+                field_meta={
+                    RUN_METADATA_KEY: info.model_dump(mode="json", exclude_none=True)
+                },
+            ),
+        )
+        return info
 
     async def tool(self, event: ToolEvent, session: Session) -> None:
         tool = event.payload
@@ -530,17 +616,33 @@ class ZcodeAdapter:
             | schema.FileEditToolCallContent
             | schema.TerminalToolCallContent
         ] = []
-        if tool.result is not None:
+        result = (
+            ToolResult.model_validate(tool.result)
+            if isinstance(tool.result, dict)
+            else None
+        )
+        if result is not None and result.success is False:
+            status = "failed"
+        if result is not None:
+            content.extend(tool_content(result))
+        if tool.result is not None and not content:
             content.append(
                 schema.ContentToolCallContent(
                     type="content",
                     content=acp.text_block(json.dumps(tool.result, ensure_ascii=False)),
                 )
             )
+        for tail in (tool.stdout_tail, tool.stderr_tail):
+            if tail:
+                content.append(
+                    schema.ContentToolCallContent(
+                        type="content", content=acp.text_block(tail)
+                    )
+                )
         if tool.error is not None:
             content.append(
                 schema.ContentToolCallContent(
-                    type="content", content=acp.text_block(tool.error.message)
+                    type="content", content=acp.text_block("ZCode tool failed")
                 )
             )
         if tool.tool_call_id not in session.tools:
@@ -552,7 +654,10 @@ class ZcodeAdapter:
                     tool_call_id=tool.tool_call_id,
                     title=tool.tool_name or "ZCode tool",
                     status=status,
-                    raw_input=tool.input,
+                    raw_input=tool.input
+                    if tool.input is not None
+                    else session.tool_inputs.get(tool.tool_call_id),
+                    raw_output=tool.result,
                     content=content,
                 ),
             )
@@ -563,6 +668,9 @@ class ZcodeAdapter:
                     session_update="tool_call_update",
                     tool_call_id=tool.tool_call_id,
                     status=status,
+                    raw_input=tool.input
+                    if tool.input is not None
+                    else session.tool_inputs.get(tool.tool_call_id),
                     raw_output=tool.result,
                     content=content or None,
                 ),

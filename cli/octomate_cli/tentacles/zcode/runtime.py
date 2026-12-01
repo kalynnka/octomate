@@ -13,11 +13,11 @@ from typing import Literal
 
 import certifi
 import httpx2 as httpx
-from acp.connection import Connection
+from acp.connection import Connection, StreamDirection, StreamEvent
 from acp.core import DEFAULT_STDIO_BUFFER_LIMIT_BYTES
 from acp.stdio import stdio_streams
 from acp.transports import spawn_stdio_transport
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from octomate_cli.tentacles.zcode.adapter import ZcodeAdapter
 from octomate_cli.tentacles.zcode.auth import Builtin, CodingPlan, Credentials
@@ -136,7 +136,7 @@ async def serve(
             adapter.account = CodingPlan(
                 account, Credentials(credentials), http, builtin_config
             )
-        reader, writer, process = await stack.enter_async_context(
+        reader, writer, _process = await stack.enter_async_context(
             spawn_stdio_transport(
                 command,
                 *arguments,
@@ -145,15 +145,45 @@ async def serve(
                 "--surface",
                 "terminal",
                 env=env,
-                stderr=None,
+                stderr=asyncio.subprocess.DEVNULL,
                 limit=DEFAULT_STDIO_BUFFER_LIMIT_BYTES,
             )
         )
-        adapter.backend = await stack.enter_async_context(
+        pending_events = 0
+        events_drained = asyncio.Event()
+
+        def observe(event: StreamEvent) -> None:
+            nonlocal pending_events
+            if (
+                event.direction == StreamDirection.INCOMING
+                and event.message.get("method") == "session/event"
+            ):
+                pending_events += 1
+                events_drained.clear()
+
+        async def handle_backend(
+            method: str, params: JsonValue | None, notification: bool
+        ) -> JsonValue | None:
+            nonlocal pending_events
+            try:
+                return await adapter.backend_message(method, params, notification)
+            finally:
+                if notification and method == "session/event":
+                    pending_events -= 1
+                    if pending_events == 0:
+                        events_drained.set()
+
+        backend = await stack.enter_async_context(
             Connection(
-                adapter.backend_message, writer, reader, sender_factory=ZcodeSender
+                handle_backend,
+                writer,
+                reader,
+                sender_factory=ZcodeSender,
+                listening=False,
             )
         )
+        adapter.backend = backend
+        backend.add_observer(observe)
         stdin = os.fstat(sys.stdin.fileno())
         stdout = os.fstat(sys.stdout.fileno())
         duplex = stat.S_ISSOCK(stdin.st_mode) and stdin == stdout
@@ -176,8 +206,14 @@ async def serve(
         adapter.client = client
 
         async def monitor() -> None:
-            await process.wait()
-            adapter.disconnected()
+            try:
+                await backend.main_loop()
+                if pending_events:
+                    await events_drained.wait()
+            finally:
+                adapter.disconnected(
+                    "ZCode app-server stream disconnected during the turn"
+                )
 
         watcher = asyncio.create_task(monitor())
         try:

@@ -5,10 +5,12 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from octomate_cli.tentacles.zcode.wire import ModelSettings, Snapshot, object_adapter
 from pydantic import JsonValue
+from uuid_utils.compat import uuid7
 
 root = Path(
     os.environ["ZCODE_STORAGE_DIR"]
@@ -18,6 +20,7 @@ root = Path(
 root.mkdir(parents=True, exist_ok=True)
 sequence = 0
 session_id = ""
+turn_id = str(uuid7())
 
 
 def send(message: dict[str, JsonValue]) -> None:
@@ -33,6 +36,9 @@ def event(kind: str, payload: dict[str, JsonValue]) -> None:
             "params": {
                 "sessionId": session_id,
                 "seq": sequence,
+                "timestamp": 1796169600000 + sequence,
+                "turnId": turn_id,
+                "traceId": "fixture-trace",
                 "type": kind,
                 "payload": payload,
             },
@@ -246,6 +252,118 @@ def main() -> None:
             snapshot["settings"] = settings
             (root / session_id).write_text(json.dumps(snapshot))
         elif method == "session/send":
+            if params["content"] in {
+                "rich",
+                "private-error",
+                "bad-usage",
+                "fallback",
+                "closed-stream",
+                "rich-cancelled",
+                "rich-max",
+            }:
+                send({"id": request_id, "result": {}})
+                event("turn.started", {})
+                event(
+                    "model.streaming",
+                    {
+                        "kind": "text_delta",
+                        "delta": "commentary",
+                        "assistantMessageId": "commentary",
+                    },
+                )
+                event(
+                    "model.streaming",
+                    {
+                        "kind": "tool_call",
+                        "toolCallId": "rich-tool",
+                        "toolName": "Read",
+                        "input": {"path": "report.txt"},
+                    },
+                )
+                event(
+                    "tool.updated",
+                    {
+                        "kind": "scheduled",
+                        "toolCallId": "rich-tool",
+                        "toolName": "Read",
+                        "inputOmitted": True,
+                    },
+                )
+                tool_result: dict[str, JsonValue] = {
+                    "success": True,
+                    "content": "report",
+                    "display": {
+                        "kind": "node_repl_images",
+                        "images": [{"base64": "aW1hZ2U=", "mimeType": "image/png"}],
+                    },
+                    "artifactPath": str(root / "report.txt"),
+                }
+                for _ in range(2):
+                    event(
+                        "tool.updated",
+                        {
+                            "kind": "result",
+                            "toolCallId": "rich-tool",
+                            "result": tool_result,
+                        },
+                    )
+                if params["content"] == "closed-stream":
+                    os.close(sys.stdout.fileno())
+                    time.sleep(60)
+                    return
+                if params["content"] == "private-error":
+                    event(
+                        "turn.failed",
+                        {
+                            "error": {
+                                "message": "Authorization: Bearer private-fixture-secret"
+                            }
+                        },
+                    )
+                    continue
+                if params["content"] != "fallback":
+                    event(
+                        "model.streaming",
+                        {
+                            "kind": "text_delta",
+                            "delta": "answer",
+                            "assistantMessageId": "answer",
+                        },
+                    )
+                if params["content"] == "rich":
+                    sequence -= 1
+                    event(
+                        "model.streaming",
+                        {
+                            "kind": "text_delta",
+                            "delta": "answer",
+                            "assistantMessageId": "answer",
+                        },
+                    )
+                usage: dict[str, JsonValue] = {
+                    "inputTokens": 100,
+                    "outputTokens": 20,
+                    "totalTokens": 120,
+                    "cacheReadTokens": 40,
+                    "cacheWriteTokens": 10,
+                    "reasoningTokens": 5,
+                    "modelRequestCount": 2,
+                }
+                if params["content"] == "bad-usage":
+                    usage["inputTokens"] = -1
+                event(
+                    "turn.completed",
+                    {
+                        "response": "answer",
+                        "resultType": "cancelled"
+                        if params["content"] == "rich-cancelled"
+                        else "error_max_budget"
+                        if params["content"] == "rich-max"
+                        else "success",
+                        "usage": usage,
+                    },
+                )
+                continue
             if params["content"] == "background":
                 child = subprocess.Popen(
                     [sys.executable, "-c", "import time; time.sleep(60)"],
