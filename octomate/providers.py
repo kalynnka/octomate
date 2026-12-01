@@ -12,7 +12,7 @@ from pydantic_ai.models import Model, parse_model_id
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.bedrock import BedrockConverseModel
 from pydantic_ai.models.google import GoogleModel
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers import Provider
 from pydantic_ai.providers.anthropic import AnthropicProvider
@@ -80,6 +80,10 @@ class ProviderRegistry:
             self.provider_defaults(provider_name), model.settings
         )
         match provider_name:
+            case "openai-responses":
+                return OpenAIResponsesModel(
+                    model_name, provider=provider, settings=merged
+                )
             case "openai" | "openai-chat" | "deepseek":
                 return OpenAIChatModel(model_name, provider=provider, settings=merged)
             case "google" | "google-cloud":
@@ -98,7 +102,7 @@ class ProviderRegistry:
         an absent provider block still contributes them. Providers without
         provider-specific settings contribute nothing."""
         match name:
-            case "openai" | "openai-chat":
+            case "openai" | "openai-chat" | "openai-responses":
                 return (self.config.openai or OpenAIProviderConfig()).settings
             case "anthropic":
                 return (self.config.anthropic or AnthropicProviderConfig()).settings
@@ -109,7 +113,7 @@ class ProviderRegistry:
 
     def build_provider(self, name: str) -> Provider[Any]:
         match name:
-            case "openai" | "openai-chat":
+            case "openai" | "openai-chat" | "openai-responses":
                 cfg = self.config.openai or OpenAIProviderConfig()
                 return OpenAIProvider(
                     **present(api_key=cfg.api_key, base_url=cfg.base_url)

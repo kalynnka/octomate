@@ -12,6 +12,7 @@ from pydantic_ai.settings import ModelSettings
 supported_providers: set[str] = {
     "openai",
     "openai-chat",
+    "openai-responses",
     "deepseek",
     "google",
     "google-cloud",

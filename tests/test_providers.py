@@ -17,7 +17,7 @@ from pydantic_ai.models import KnownModelName, parse_model_id
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.bedrock import BedrockConverseModel
 from pydantic_ai.models.google import GoogleModel
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.models.test import TestModel
 
 from octomate import Octomate
@@ -106,8 +106,10 @@ def test_unsupported_provider_prefix_is_rejected() -> None:
 
 
 @pytest.mark.parametrize("configured", [True, False])
+@pytest.mark.parametrize("prefix", ["openai", "openai-responses"])
 def test_inkling_naming_model_uses_registry_settings_without_adding_a_route(
     configured: bool,
+    prefix: str,
 ) -> None:
     registry = ProviderRegistry(
         ProvidersConfig(
@@ -122,7 +124,7 @@ def test_inkling_naming_model_uses_registry_settings_without_adding_a_route(
             **(
                 {
                     "naming_model": {
-                        "name": "openai:gpt-5-mini",
+                        "name": f"{prefix}:gpt-5-mini",
                         "settings": {"temperature": 0.2},
                     }
                 }
@@ -145,7 +147,10 @@ def test_inkling_naming_model_uses_registry_settings_without_adding_a_route(
         assert tentacle.naming_model is None
         return
     model = tentacle.naming_model
-    assert isinstance(model, OpenAIChatModel)
+    if prefix == "openai-responses":
+        assert isinstance(model, OpenAIResponsesModel)
+    else:
+        assert isinstance(model, OpenAIChatModel)
     assert model.model_name == "gpt-5-mini"
     assert str(model.client.base_url) == "https://naming.example/v1/"
     assert model.client.api_key == "sk-test"
@@ -163,11 +168,50 @@ def test_model_without_provider_uses_pydantic_ai_default() -> None:
     assert model.settings == {"temperature": 0.5}
 
 
+def test_inkling_selects_responses_alongside_other_providers() -> None:
+    config = InklingConfig.model_validate(
+        {
+            "models": [
+                {"name": "deepseek:deepseek-chat"},
+                {
+                    "name": "openai-responses:gpt-6.1-terra",
+                    "settings": {"thinking": "medium"},
+                },
+                {"name": "anthropic:claude-sonnet-4-6"},
+            ],
+        }
+    )
+    host = Octomate()
+    tentacle = build_inkling(
+        "inkling",
+        config,
+        host,
+        auth=host.auth,
+        habitats=host.habitats["native"],
+        registry=make_registry(),
+    )
+
+    assert tentacle.resolve_model() == "deepseek:deepseek-chat"
+    for configured in config.models:
+        assert tentacle.resolve_model(configured.name) == configured.name
+    model = tentacle.models["openai-responses:gpt-6.1-terra"]
+    assert isinstance(model, OpenAIResponsesModel)
+    assert dict(model.settings or {})["thinking"] == "medium"
+
+
 @pytest.mark.parametrize(
     ("name", "provider", "model_cls"),
     [
         ("openai:gpt-5.2", "openai", OpenAIChatModel),
         ("openai-chat:gpt-5.2", "openai-chat", OpenAIChatModel),
+        ("openai-responses:gpt-6.2-astra", "openai-responses", OpenAIResponsesModel),
+        ("openai-responses:gpt-6.2-sol", "openai-responses", OpenAIResponsesModel),
+        ("openai-responses:gpt-6.1-terra", "openai-responses", OpenAIResponsesModel),
+        ("openai-responses:gpt-6.1-sol", "openai-responses", OpenAIResponsesModel),
+        ("openai-responses:gpt-6-astra", "openai-responses", OpenAIResponsesModel),
+        ("openai-responses:gpt-6-sol", "openai-responses", OpenAIResponsesModel),
+        ("openai-responses:gpt-6-luna", "openai-responses", OpenAIResponsesModel),
+        ("openai-responses:gpt-6-cyber", "openai-responses", OpenAIResponsesModel),
         ("deepseek:deepseek-chat", "deepseek", OpenAIChatModel),
         ("google:gemini-3-flash-preview", "google", GoogleModel),
         ("anthropic:claude-sonnet-4-6", "anthropic", AnthropicModel),
@@ -216,8 +260,9 @@ def test_bedrock_cache_breakpoints_are_default() -> None:
     }
 
 
-def test_openai_cache_retention_is_default() -> None:
-    model = make_registry().build_model(ModelConfig(name="openai:gpt-5.2"))
+@pytest.mark.parametrize("prefix", ["openai", "openai-chat", "openai-responses"])
+def test_openai_cache_retention_is_default(prefix: str) -> None:
+    model = make_registry().build_model(ModelConfig(name=f"{prefix}:gpt-5.2"))
     assert model.settings == {"openai_prompt_cache_retention": "24h"}
 
 
