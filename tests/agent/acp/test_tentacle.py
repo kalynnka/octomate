@@ -390,7 +390,7 @@ async def test_public_endpoint_drives_custom_harness(
         assert conversation.agent_tentacle_id == "custom"
         assert run.model_name == "careful"
         assert len(await session.list(ThreadMessage)) == 2
-    assert not app.awake_since
+    assert not app.active_reflexes
     assert not agent.pendings
 
 
@@ -555,7 +555,7 @@ async def test_reflex_owns_dispatch_and_history(
     assert kick.call_count == 2  # The prompt and its live approval; no broker kick.
     assert sum(isinstance(event, RunStartedEvent) for event in seen) == 1
     assert sum(isinstance(event, RunEndedEvent) for event in seen) == 1
-    assert not app.awake_since
+    assert not app.active_reflexes
     assert not tentacle.pendings
     assert not tentacle.driven_sessions
     async with async_session() as session:
@@ -684,7 +684,7 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
             else AsleepSignal(invocation_id=next(iter(tentacle.invocations))),
         )
         await settled(stream)
-    assert not app.awake_since
+    assert not app.active_reflexes
     assert not tentacle.pendings
     assert not tentacle.driven_sessions
     async with async_session() as session:

@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastmcp.server.http import StarletteWithLifespan
-from pydantic import AwareDatetime, SecretStr
+from pydantic import SecretStr
 from rich.color import Color
 from rich.style import Style
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -44,12 +44,14 @@ from octomate.managers.workspaces import MirrorManager, WorkspaceManager
 from octomate.mcp.base import KnownBearers
 from octomate.mcp.gateway import served_session
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
-from octomate.nerve import Nerves
+from octomate.nerve import AgentTopic, Nerves
+from octomate.reflex import ActiveReflex
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.mcp import OAuthMcp
 from octomate.schemas.oauth import DirectHttpOAuthCallbackTransport
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import ProfileInfo, User
+from octomate.signals import AsleepSignal
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
@@ -148,16 +150,34 @@ class Octomate(FastAPI):
     # the typed views below are readings of this dict, taken fresh each time: a
     # router builder reads `channels` while `connect` is still mounting.
     tentacles: dict[str, Tentacle] = field(default_factory=dict)
-    # Accepted reflexes by original surface: admission state and live activity time.
-    # TODO: Move admission locking to shared coordination before supporting core
-    # replicas; this in-memory map cannot enforce one reflex per thread across them.
-    awake_since: dict[ThreadKey, AwareDatetime] = field(
+    # Accepted reflexes by original surface: admission, executor and activity time.
+    # TODO: Move admission, executor ownership and accepted stop intent to shared
+    # coordination before supporting core replicas or independent agent workers.
+    # Only this core has the full active-reflex map; interrupt routing and handoff
+    # currently rely on its process-local state and single event loop.
+    active_reflexes: dict[ThreadKey, ActiveReflex] = field(
         default_factory=dict, init=False
     )
     # The next console color for a tentacle with no brand of its own.
     log_styles: Iterator[Style] = field(
         default_factory=log_styles, init=False, repr=False
     )
+
+    def interrupt_thread(self, thread: ThreadKey) -> bool:
+        """Request the active executor to stop; return false for an idle thread."""
+        # TODO: Move admission, executor ownership and accepted stop intent to shared
+        # coordination before supporting core replicas or independent agent workers.
+        # Only this core has the full active-reflex map; interrupt routing and handoff
+        # currently rely on its process-local state and single event loop.
+        active = self.active_reflexes.get(thread)
+        if active is None:
+            return False
+        if not active.interrupt_requested:
+            self.nerves.signals.dispatch(
+                AgentTopic(active.agent_id), AsleepSignal(thread=thread)
+            )
+            active.interrupt_requested = True
+        return True
 
     def __post_init__(self) -> None:
         super().__init__(

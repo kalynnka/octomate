@@ -1,0 +1,155 @@
+"""The console requests interruption through the existing agent signal path."""
+
+import asyncio
+from unittest.mock import Mock, call
+
+import httpx2
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
+from uuid_utils.compat import uuid7
+
+from octomate import Octomate
+from octomate.auth import current_user
+from octomate.config import OctomateConfig
+from octomate.config.channels import TrunklineChannelConfig
+from octomate.events import ReflexAsleepEvent
+from octomate.nerve import AgentTopic, ThreadTopic
+from octomate.schemas.segments import TextSegment
+from octomate.schemas.thread import Thread, ThreadKey
+from octomate.schemas.triage import SummonDecision
+from octomate.schemas.user import User
+from octomate.signals import AsleepSignal
+from octomate.tentacles.trunkline.base import TrunklineDirective, TrunklineTentacle
+from tests.agent.core.test_inbound_run import WaitingAgent
+from tests.support.agents import FakeAgent
+from tests.support.nerve import listening
+from tests.support.users import a_user, an_owned_profile, auth_config
+
+
+@pytest.fixture
+async def case(
+    in_memory_engine: AsyncEngine,
+) -> tuple[Octomate, TrunklineTentacle, User, Thread, WaitingAgent]:
+    app = Octomate(config=OctomateConfig(auth=auth_config()))
+    owner = await a_user()
+    app.dependency_overrides[current_user] = lambda: owner
+    app.connect(
+        FakeAgent(
+            id="first",
+            reception_summon=SummonDecision(
+                agent_id="second",
+                model="test",
+                reason="Handoff",
+                hint="Continue",
+                brief="Finish the work",
+            ),
+        )
+    )
+    agent = app.connect(WaitingAgent(id="second"))
+    channel = app.connect(
+        TrunklineTentacle(
+            "trunkline", app, config=TrunklineChannelConfig(agents=["first", "second"])
+        )
+    )
+    await channel.probe()
+    thread = await app.threads.ensure(
+        ThreadKey(
+            channel_tentacle_id=channel.id,
+            chat_type="thread",
+            chat_id=str(owner.id),
+            channel_thread_id=uuid7().hex,
+        )
+    )
+    return app, channel, owner, thread, agent
+
+
+@pytest.mark.parametrize("route", ["first:", "second:"])
+async def test_interrupt_settles_the_receiving_agent_after_handoff(
+    case: tuple[Octomate, TrunklineTentacle, User, Thread, WaitingAgent],
+    route: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, channel, owner, thread, agent = case
+    async with (
+        listening(app),
+        app.nerves.events.subscribe(ThreadTopic(thread.key)) as events,
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"X-Octomate-Request": "1"},
+        ) as client,
+        asyncio.timeout(5),
+    ):
+        await channel.handle_directive(
+            TrunklineDirective(
+                user=owner,
+                thread_id=thread.channel_thread_id or "",
+                text="Work",
+                model=route,
+            )
+        )
+        await agent.entered.wait()
+        dispatched = Mock(wraps=app.nerves.signals.dispatch)
+        delivered = Mock(wraps=app.nerves.signals.deliver)
+        monkeypatch.setattr(app.nerves.signals, "dispatch", dispatched)
+        monkeypatch.setattr(app.nerves.signals, "deliver", delivered)
+        response = await client.post(f"/api/trunkline/threads/{thread.id}/interrupt")
+        assert response.status_code == 202, response.text
+        assert dispatched.call_args_list == [
+            call(AgentTopic(agent.id), AsleepSignal(thread=thread.key))
+        ]
+        delivered.assert_not_called()
+        async for impulse in events:
+            if isinstance(impulse.event, ReflexAsleepEvent):
+                assert impulse.event.outcome == "cancelled"
+                break
+    assert agent.closed.is_set()
+    assert thread.key not in app.active_reflexes
+
+
+@pytest.mark.parametrize(
+    ("reason", "status"),
+    [
+        ("idle", 409),
+        ("unknown", 404),
+        ("other-owner", 404),
+        ("native", 409),
+        ("signed-out", 401),
+        ("missing-header", 403),
+    ],
+)
+async def test_interrupt_preserves_thread_authorization_and_read_only_boundaries(
+    case: tuple[Octomate, TrunklineTentacle, User, Thread, WaitingAgent],
+    reason: str,
+    status: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, _, owner, thread, _ = case
+    if reason == "native":
+        thread = await app.threads.ensure(
+            thread.key.model_copy(update={"channel_thread_id": uuid7().hex}),
+            native=True,
+            owner_id=owner.id,
+        )
+    await app.threads.record_outbound(
+        thread,
+        agent_tentacle_id="second",
+        segments=[TextSegment(data={"text": "Existing conversation"})],
+        sender=an_owned_profile("trunkline", str(owner.id), user=owner),
+    )
+    if reason == "other-owner":
+        visitor = await a_user("visitor")
+        app.dependency_overrides[current_user] = lambda: visitor
+    if reason == "signed-out":
+        del app.dependency_overrides[current_user]
+    identifier = uuid7() if reason == "unknown" else thread.id
+    dispatched = Mock(wraps=app.nerves.signals.dispatch)
+    monkeypatch.setattr(app.nerves.signals, "dispatch", dispatched)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app),
+        base_url="http://test",
+        headers={} if reason == "missing-header" else {"X-Octomate-Request": "1"},
+    ) as client:
+        response = await client.post(f"/api/trunkline/threads/{identifier}/interrupt")
+    assert response.status_code == status, response.text
+    dispatched.assert_not_called()

@@ -23,6 +23,7 @@ from octomate.events import (
 )
 from octomate.fibers import Fiber, MemoryFiber, ReplayFiber
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, ThreadTopic
+from octomate.reflex import ActiveReflex
 from octomate.reflex.graph import ReflexGraphResult
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
@@ -149,11 +150,13 @@ async def awake_on(octomate: Octomate, address: ChannelAddress) -> AsyncGenerato
     """A reflex awake on the thread at `address` for the block, doing nothing."""
 
     thread = ThreadKey.model_validate(address)
-    octomate.awake_since[thread] = now_utc()
+    octomate.active_reflexes[thread] = ActiveReflex(
+        now_utc(), next(iter(octomate.agents))
+    )
     try:
         yield
     finally:
-        octomate.awake_since.pop(thread)
+        octomate.active_reflexes.pop(thread)
         async with octomate.nerves.events.publish(address) as events:
             await events.send(Impulse(ReflexAsleepEvent(outcome="completed"), address))
 
@@ -226,7 +229,7 @@ async def interrupt_and_wait(
         assert all(not task.cancelling() for task in tasks)
     assert not agent.invocations
     assert not agent.reflexes
-    assert thread not in host.awake_since
+    assert thread not in host.active_reflexes
 
 
 async def kick_and_wait(

@@ -875,16 +875,16 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         """Execute a received awake signal with this agent's graph and resources."""
         # Graph nodes depend on AgentTentacle; load them after this class exists.
         from octomate.reflex.graph import run_reflex
-        from octomate.reflex.state import ReflexDeps, ReflexState
+        from octomate.reflex.state import ActiveReflex, ReflexDeps, ReflexState
 
         host = self.octomate
         thread = ThreadKey.model_validate(origin)
         if isinstance(signal, DeferredActionBatchResponse):
             async with self.nerves.events.subscribe(ThreadTopic(thread)) as events:
-                while thread in host.awake_since:
+                while thread in host.active_reflexes:
                     await events.receive()
         continuation = isinstance(signal, ContinueSignal)
-        if not continuation and thread in host.awake_since:
+        if not continuation and thread in host.active_reflexes:
             if isinstance(signal, CommandSignal):
                 refusal = CommandError(status="busy", message=str(StillAwake()))
                 async with self.nerves.events.publish(origin) as events:
@@ -927,7 +927,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         else:
             raise ValueError("Unsupported awake signal")
         if not continuation:
-            host.awake_since[thread] = now_utc()
+            host.active_reflexes[thread] = ActiveReflex(now_utc(), self.id)
         async with self.nerves.events.publish(origin, retain=True) as impulses:
             return await run_reflex(
                 signal,

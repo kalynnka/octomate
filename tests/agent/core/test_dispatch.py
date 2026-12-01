@@ -386,7 +386,7 @@ async def test_a_second_kick_on_an_awake_thread_is_refused() -> None:
     # Asleep again, the thread takes the next kick, and holds nothing after it.
     await kicked(octomate, signal)
     assert len(entry.turns) == 2
-    assert octomate.awake_since == {}
+    assert octomate.active_reflexes == {}
 
 
 async def test_a_kick_retains_what_it_says_for_as_long_as_it_is_awake() -> None:
@@ -1033,4 +1033,4 @@ async def test_status_outcomes_survive_failed_or_cancelled_lifecycle(
             "finalization": ["completed"],
         }[phase]
     )
-    assert not app.awake_since
+    assert not app.active_reflexes

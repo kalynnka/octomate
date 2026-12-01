@@ -309,6 +309,16 @@ def build_trunkline_router(
     ) -> ThreadOperations:
         return await session.operations
 
+    @router.post("/threads/{thread_id}/interrupt", status_code=202, response_model=None)
+    async def interrupt_thread(
+        thread: Annotated[Thread, Depends(accessible_thread)],
+    ) -> None:
+        """Request interruption; the live socket reports when cleanup finishes."""
+        if thread.kind == "native_thread":
+            raise HTTPException(409, "Synced native sessions are read-only.")
+        if not octomate.interrupt_thread(thread.key):
+            raise HTTPException(409, "This thread has no active run.")
+
     @router.get(
         "/threads/{thread_id}/channels/{channel_id}/addresses",
         summary="List one level of a connected channel's destinations",
@@ -765,7 +775,8 @@ def build_trunkline_router(
             raise HTTPException(status_code=409, detail=f"batch already {batch.status}")
         if (
             batch.response_mode == "resume"
-            and ThreadKey.model_validate(batch.source_address) in octomate.awake_since
+            and ThreadKey.model_validate(batch.source_address)
+            in octomate.active_reflexes
         ):
             # The kick would wait out the turn running there, holding this
             # request open for as long.
