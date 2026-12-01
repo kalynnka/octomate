@@ -186,7 +186,7 @@ export function SummonRoute({ routes, route, efforts, effort, open, reason, onOp
                   type="button"
                   data-gateway-option=""
                   aria-pressed={on}
-                  title={offered.claim.ability}
+                  title={offered.meta.description}
                   onClick={() => onRoute(agent, offered.model)}
                   className="hov-border-accent"
                   style={{
@@ -213,7 +213,7 @@ export function SummonRoute({ routes, route, efforts, effort, open, reason, onOp
                   type="button"
                   data-gateway-option=""
                   aria-pressed={picked}
-                  title={one.claim.ability}
+                  title={one.meta.description}
                   onClick={() => onRoute(route.agent_id, one.model)}
                   className="hov-border-accent"
                   style={{
@@ -227,8 +227,8 @@ export function SummonRoute({ routes, route, efforts, effort, open, reason, onOp
               )
             })}
           </span>
-          <span style={{ ...mono(8), color: 'var(--fg-3)', padding: '0 12px 8px', ...ellipsis }}>{route.claim.ability}</span>
-          <EffortSlider supported={efforts} preset={route.claim.default_effort} effort={effort} onEffort={onEffort} />
+          <span style={{ ...mono(8), color: 'var(--fg-3)', padding: '0 12px 8px', ...ellipsis }}>{route.meta.description}</span>
+          <EffortSlider supported={efforts} preset={route.meta.default_effort} effort={effort} onEffort={onEffort} />
           </>}
         </span>
       )}

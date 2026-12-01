@@ -433,7 +433,7 @@ def build_trunkline_router(
     @router.get("/agents")
     async def list_agents() -> list[AgentInfo]:
         """The registered agents with their catalogs — every model each one can be
-        routed to, what that route claims to be for, and the effort levels it takes.
+        routed to, its model description, and the effort levels it takes.
 
         `GET /routes` answers the composer's question, which is narrower: the ids a
         directive may name, with the entry agent's default alone. This answers the
@@ -690,7 +690,7 @@ def build_trunkline_router(
             str | None,
             Body(
                 embed=True,
-                description="A level the thread's route claims, as GET /agents lists them. "
+                description="A level the thread's route supports, as GET /agents lists them. "
                 "Null clears it: nothing is declared and the runtime's own default decides.",
             ),
         ] = None,

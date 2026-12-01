@@ -25,8 +25,8 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
-from octomate.schemas.triage import Claim
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.codex import CodexTentacle
 from octomate.tentacles.trunkline import TrunklineTentacle
@@ -390,7 +390,7 @@ async def test_fork_copies_history_settings_and_preserves_source(
     await agent.conversations.set_effort(original, "high")
     await agent.conversations.set_permission_mode(original, "user_review")
     model = next(iter(agent.models))
-    agent.claims = {model: Claim(ability="Test model", efforts=("high",))}
+    agent.model_meta = {model: ModelMeta(description="Test model", efforts=("high",))}
     agent.routes = agent.build_routes()
     context = replace(context, model=model, permission_mode="user_review")
     source_thread = await agent.threads.get(original.thread_id)

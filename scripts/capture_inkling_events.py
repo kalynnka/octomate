@@ -55,10 +55,10 @@ from octomate.mcp.server import octomate_mcp
 from octomate.providers import ProviderRegistry
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import ImageSegment, MessageSegment
 from octomate.schemas.triage import (
     AgentRoute,
-    Claim,
 )
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelTentacle
@@ -320,7 +320,7 @@ async def capture_case(
             AgentRoute(
                 agent_id="claude",
                 model=subagent_model,
-                claim=Claim(ability="coding work in a real repository"),
+                meta=ModelMeta(description="coding work in a real repository"),
             )
         ]
         channels = {dm_channel.id: dm_channel}
@@ -332,7 +332,7 @@ async def capture_case(
             AgentRoute(
                 agent_id=accomplice.id,
                 model=subagent_model,
-                claim=Claim(ability="independent analysis for capture tests"),
+                meta=ModelMeta(description="independent analysis for capture tests"),
             )
         ]
     session = OctomateSession(

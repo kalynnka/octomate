@@ -252,7 +252,7 @@ function RouteSelector() {
             <span style={{ display: 'block', background: 'var(--surface-sunken)' }}>
               <EffortSlider
                 supported={nativeEffort.efforts}
-                preset={effortRoute?.claim.default_effort ?? null}
+                preset={effortRoute?.meta.default_effort ?? null}
                 effort={nativeEffort.effort}
                 onEffort={(ntEffort) => setNtRoute({ ntEffort })}
               />
@@ -596,7 +596,7 @@ export function Composer() {
           : !catalog.data || catalog.data.status === 'loading' ? `discovering ${agentName} commands…`
             : catalog.data.message ?? (catalog.data.limitations.join(' · ')
               || (catalog.data.status === 'ready' && !catalog.data.descriptors.length ? 'No native commands are available in this context.' : null))
-  // `/effort` moves this conversation along the scale its route claims.
+  // `/effort` moves this conversation along the scale its route supports.
   const { data: agents } = useAgents(true, false)
   const owner = agents?.find((one) => one.id === agentName)
   const sessionRoute = modelRoute(owner, ntOn ? newRoute?.model ?? null : lastSes?.model ?? null)
@@ -609,7 +609,7 @@ export function Composer() {
       : !ntOn && !lastSes ? 'This thread has no conversation to set it on.'
       : !agents ? 'Reading the levels this route takes…'
         : !sessionRoute ? 'The runtime model is not available in the model catalog.'
-          : sessionRoute.claim.efforts.length ? undefined : `${agentName} takes no effort levels.`,
+          : sessionRoute.meta.efforts.length ? undefined : `${agentName} takes no effort levels.`,
   }
   const line = !mode && !quote && !pastes.length && (ntOn || detail) && !running && !hidden ? readCommand(composerText, commands, closed) : null
   const pickedCommand = line?.phase === 'name' ? line.matches[0]?.command : line?.command
@@ -622,11 +622,11 @@ export function Composer() {
   const surfaceValue = (row: DestinationRow) => (row.open ? `${row.key}/` : row.key)
   const agentOptions = summonRoutes
     .filter((one, index) => summonRoutes.findIndex((other) => other.agent_id === one.agent_id) === index)
-    .map((one) => ({ value: one.agent_id, about: one.claim.ability }))
+    .map((one) => ({ value: one.agent_id, about: one.meta.description }))
   const typedArguments = line?.phase === 'argument' ? commandArguments(line).values : {}
   const agent = 'agent' in typedArguments ? matching(typedArguments.agent, agentOptions)[0]?.argument.value : undefined
   const agentRoutes = summonRoutes.filter((one) => one.agent_id === agent)
-  const modelOptions = agentRoutes.map((one) => ({ value: one.model, about: one.claim.ability }))
+  const modelOptions = agentRoutes.map((one) => ({ value: one.model, about: one.meta.description }))
   const model = typedArguments.model ? matching(typedArguments.model, modelOptions)[0]?.argument.value : undefined
   const agentRoute = pickRoute(agentRoutes, agent ?? null, model ?? (form.agent === agent ? form.model : null))
   const agentScale = routeEffort(agentRoute, 'auto')
@@ -663,7 +663,7 @@ export function Composer() {
     if (!command.command.native && command.command.name === 'summon') {
       const picked = commandArguments(command, { agent: agentOptions }).values.agent
       if (!picked) return
-      const models = summonRoutes.filter((one) => one.agent_id === picked).map((one) => ({ value: one.model, about: one.claim.ability }))
+      const models = summonRoutes.filter((one) => one.agent_id === picked).map((one) => ({ value: one.model, about: one.meta.description }))
       const typedModel = commandArguments(command).values.model
       const model = typedModel ? matching(typedModel, models)[0]?.argument.value : undefined
       const pickedRoute = pickRoute(summonRoutes, picked, model ?? (form.agent === picked ? form.model : null))
@@ -842,7 +842,7 @@ export function Composer() {
             } : null}
             effort={line.phase === 'argument' && levelling ? {
               supported: scale.efforts,
-              preset: sessionRoute?.claim.default_effort ?? null,
+              preset: sessionRoute?.meta.default_effort ?? null,
               level,
               current: scale.effort,
               route: ntOn ? modelChip : lastSes?.route ?? agentName,

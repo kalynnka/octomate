@@ -80,11 +80,11 @@ class ProviderRegistry:
             self.provider_defaults(provider_name), model.settings
         )
         match provider_name:
-            case "openai-responses":
+            case "openai":
                 return OpenAIResponsesModel(
                     model_name, provider=provider, settings=merged
                 )
-            case "openai" | "openai-chat" | "deepseek":
+            case "openai-chat" | "deepseek":
                 return OpenAIChatModel(model_name, provider=provider, settings=merged)
             case "google" | "google-cloud":
                 return GoogleModel(model_name, provider=provider, settings=merged)
@@ -102,7 +102,7 @@ class ProviderRegistry:
         an absent provider block still contributes them. Providers without
         provider-specific settings contribute nothing."""
         match name:
-            case "openai" | "openai-chat" | "openai-responses":
+            case "openai" | "openai-chat":
                 return (self.config.openai or OpenAIProviderConfig()).settings
             case "anthropic":
                 return (self.config.anthropic or AnthropicProviderConfig()).settings
@@ -113,7 +113,7 @@ class ProviderRegistry:
 
     def build_provider(self, name: str) -> Provider[Any]:
         match name:
-            case "openai" | "openai-chat" | "openai-responses":
+            case "openai" | "openai-chat":
                 cfg = self.config.openai or OpenAIProviderConfig()
                 return OpenAIProvider(
                     **present(api_key=cfg.api_key, base_url=cfg.base_url)

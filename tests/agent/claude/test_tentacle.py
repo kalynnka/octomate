@@ -42,7 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config.agents import Claim, ClaudeCodeConfig
+from octomate.config.agents import ClaudeCodeConfig
 from octomate.events import SubagentSettledEvent, SubagentStartedEvent
 from octomate.managers.gateway import OctomateSession
 from octomate.nerve import Nerves
@@ -1008,7 +1008,7 @@ async def test_the_catalog_names_each_model_by_what_it_runs(
             "anthropic:claude-sonnet-5-5": "claude-sonnet-5-5",
         }
         # Two names for one model are one entry, described by the first.
-        assert tentacle.claims["anthropic:claude-opus-5-5"].ability == (
+        assert tentacle.model_meta["anthropic:claude-opus-5-5"].description == (
             "Opus 5.5 · Best for everyday, complex tasks"
         )
 
@@ -1173,17 +1173,6 @@ async def test_completed_run_releases_its_client(
     # on its own — no manual deregistration.
     gc.collect()
     assert len(tentacle.ink.live_clients) == 0
-
-
-def test_missing_metadata_can_be_configured() -> None:
-    claim = Claim(ability="acme monorepo work", efforts=("high",))
-    tentacle = _tentacle(
-        FakeConversationManager(),
-        config=ClaudeCodeConfig(claims={"anthropic:haiku": claim}),
-    )
-
-    assert tentacle.claims == {"anthropic:haiku": claim}
-    assert ClaudeCodeConfig().claims == {}
 
 
 async def test_a_registered_gateway_mounts_the_in_process_server(

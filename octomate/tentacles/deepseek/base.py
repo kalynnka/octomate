@@ -61,7 +61,7 @@ from pydantic_ai.toolsets import AbstractToolset
 from rich.style import Style
 from uuid_utils.compat import uuid7
 
-from octomate.config.agents import Claim, DeepseekConfig
+from octomate.config.agents import DeepseekConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
@@ -82,6 +82,7 @@ from octomate.schemas.commands import (
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.messages import ModelRequest
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
@@ -250,7 +251,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         )
         self.bridge_contexts = {}
         self.pendings = {}
-        self.claims = dict(config.claims)
         self.gateway = config.gateway
         self.models = {}
         self.default_provider = None
@@ -728,27 +728,23 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 failure.message,
             )
         models: dict[str, Model | str] = {}
-        claims: dict[str, Claim] = {}
+        model_meta: dict[str, ModelMeta] = {}
         for provider in catalog.groups:
             for model in provider.models:
                 key = f"{provider.id}:{model.id}"
-                configured = self.config.claims.get(key)
                 efforts = (
                     tuple(effort.id for effort in model.reasoning.efforts)
                     if model.reasoning is not None
-                    else configured.efforts
-                    if configured is not None
                     else ()
                 )
                 models[key] = key
-                claims[key] = Claim(
-                    model.description
-                    or (configured.ability if configured else model.name),
+                model_meta[key] = ModelMeta(
+                    model.description or model.name,
                     efforts,
                 )
         if not models:
             raise ValueError("DeepSeek Harness advertised no available models")
-        self.set_model_catalog(models, claims)
+        self.set_model_catalog(models, model_meta)
         self.default_model = f"{catalog.default.provider}:{catalog.default.model}"
         self.default_provider = catalog.default.provider
 

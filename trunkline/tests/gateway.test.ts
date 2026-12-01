@@ -38,8 +38,8 @@ const room: ChannelAddress = {
   metadata: { name: 'general', server: 'Community' },
 }
 const routes: ApiAgentRoute[] = [
-  { agent_id: 'claude', model: 'sonnet', claim: { ability: 'Code review', efforts: ['low', 'high'], default_effort: null } },
-  { agent_id: 'claude', model: 'haiku', claim: { ability: 'Quick answers', efforts: [], default_effort: null } },
+  { agent_id: 'claude', model: 'sonnet', meta: { description: 'Code review', efforts: ['low', 'high'], default_effort: null } },
+  { agent_id: 'claude', model: 'haiku', meta: { description: 'Quick answers', efforts: [], default_effort: null } },
 ]
 const compact: ApiCommandDescriptor = { id: 'claude:compact', name: 'compact', description: 'Summarize the conversation to free context.', argument_hint: '[instructions]', requires_conversation: true, unavailable_reason: null, accepts_attachments: null }
 const cost: ApiCommandDescriptor = { id: 'claude:cost', name: 'cost', description: 'Token usage and spend for this session.', argument_hint: null, requires_conversation: true, unavailable_reason: null, accepts_attachments: null }
@@ -179,12 +179,12 @@ test('the effort scale only ever lands on a level the route takes', () => {
   assert.equal(forms.pickRoute(routes, 'claude', 'haiku'), routes[1])
   assert.equal(forms.pickRoute(routes, null, null), routes[0])
   assert.deepEqual(forms.routeEffort(routes[0], 'auto'), { efforts: ['auto', 'low', 'high'], effort: 'auto' })
-  const known = { ...routes[0], claim: { ...routes[0].claim, default_effort: 'high' as const } }
+  const known = { ...routes[0], meta: { ...routes[0].meta, default_effort: 'high' as const } }
   assert.deepEqual(forms.routeEffort(known, 'auto'), { efforts: ['low', 'high'], effort: 'high' })
   // A level picked on another route is kept where this one takes it, else the new route's default.
   assert.deepEqual(forms.routeEffort(known, 'low'), { efforts: ['low', 'high'], effort: 'low' })
   assert.deepEqual(forms.routeEffort(known, 'xhigh'), { efforts: ['low', 'high'], effort: 'high' })
-  const native = { ...routes[0], claim: { ability: 'Native', efforts: ['none', 'max', 'ultra', 'plugin-effort'], default_effort: null } }
+  const native = { ...routes[0], meta: { description: 'Native', efforts: ['none', 'max', 'ultra', 'plugin-effort'], default_effort: null } }
   assert.deepEqual(forms.routeEffort(native, 'ultra'), { efforts: ['auto', 'none', 'max', 'ultra', 'plugin-effort'], effort: 'ultra' })
   assert.equal(forms.routeEffort(native, 'xhigh').effort, 'auto')
 })
@@ -411,15 +411,15 @@ test('the summon route offers only the supplied routes and a real effort slider'
   assert.ok(open.includes('model runs low–high'))
   assert.ok(open.includes('>Auto<'))
   // A route that says what it runs at by default starts there, and Auto is gone.
-  const known = { ...routes[0], claim: { ...routes[0].claim, default_effort: 'high' as const } }
+  const known = { ...routes[0], meta: { ...routes[0].meta, default_effort: 'high' as const } }
   const preset = renderToStaticMarkup(createElement(SummonRoute, { routes: [known], route: known, ...forms.routeEffort(known, 'auto'), open: true, onOpen() {}, onRoute() {}, onEffort() {} }))
   assert.ok(preset.includes('aria-valuetext="high · agent default"'))
   assert.ok(preset.includes('max="1"'))
   assert.ok(!preset.includes('>Auto<'))
-  const native = { ...routes[0], claim: { ability: 'Native', efforts: ['none', 'max', 'ultra', 'plugin-effort'], default_effort: null } }
+  const native = { ...routes[0], meta: { description: 'Native', efforts: ['none', 'max', 'ultra', 'plugin-effort'], default_effort: null } }
   const nativeScale = renderToStaticMarkup(createElement(SummonRoute, { routes: [native], route: native, ...forms.routeEffort(native, 'ultra'), open: true, onOpen() {}, onRoute() {}, onEffort() {} }))
   assert.ok(nativeScale.includes('aria-valuetext="ultra"'))
-  for (const name of native.claim.efforts) assert.ok(nativeScale.includes(`>${name}<`))
+  for (const name of native.meta.efforts) assert.ok(nativeScale.includes(`>${name}<`))
   assert.ok(!nativeScale.includes('>xhigh<'))
   const none = renderToStaticMarkup(createElement(SummonRoute, { routes: [], route: undefined, efforts: ['auto'], effort: 'auto', open: true, onOpen() {}, onRoute() {}, onEffort() {} }))
   assert.match(none, /<button[^>]*disabled=""/)
@@ -544,7 +544,7 @@ test('summon completes optional native effort names and defaults only when effor
     const line = read(typed)
     assert.equal(commands.completion(line, commands.commandArguments(line, { effort }).matches, 0), suffix)
   }
-  const route = { ...routes[0], claim: { ...routes[0].claim, default_effort: 'high' } }
+  const route = { ...routes[0], meta: { ...routes[0].meta, default_effort: 'high' } }
   for (const typed of ['claude', 'claude ', 'claude --effort low']) {
     const args = commands.commandArguments(read(typed)).values
     const { effort } = forms.routeEffort(route, args.effort || 'auto')
@@ -588,7 +588,7 @@ test('the command finder groups sources, marks availability and shows the route 
   assert.ok(levels.includes('auto → high · claude · sonnet'))
   assert.ok(!levels.includes('<kbd'))
   const offered = [{ value: 'claude', about: 'Code review' }, { value: 'codex', about: 'Refactors' }]
-  const known = { ...routes[0], claim: { ...routes[0].claim, default_effort: 'high' as const } }
+  const known = { ...routes[0], meta: { ...routes[0].meta, default_effort: 'high' as const } }
   const summon = panel('/summon cl', {
     matches: commands.matching('cl', offered), offered: 2,
     route: { routes: [known, routes[1]], route: known, ...forms.routeEffort(known, 'auto'), onModel() {}, onEffort() {} },
@@ -787,7 +787,7 @@ test('an effort set from the composer lands on the conversation and says so', as
   assert.equal(useConsole.getState().detail?.sessions[0].effort, 'high')
   assert.ok(useConsole.getState().notices.some((one) => one.tone === 'info' && one.text === 'effort → high · claude · sonnet'))
 
-  fetch.mock.mockImplementation(async () => Response.json({ detail: "claude (sonnet) does not take effort 'xhigh'; it claims low/high" }, { status: 422 }))
+  fetch.mock.mockImplementation(async () => Response.json({ detail: "claude (sonnet) does not take effort 'xhigh'; it supports low/high" }, { status: 422 }))
   await useConsole.getState().actions.setEffort('xhigh')
   assert.equal(useConsole.getState().detail?.sessions[0].effort, 'high')
   assert.ok(useConsole.getState().notices.some((one) => one.tone === 'error' && one.text.includes('does not take effort')))
@@ -950,7 +950,7 @@ test('effort choices match the native default and unambiguous runtime model name
     driven_sessions: 0, native_sessions: 0,
   }
   for (const name of [null, 'test-model', 'openai:test-model']) {
-    assert.deepEqual(forms.modelRoute(agent, name)?.claim.efforts, ['low', 'high'])
+    assert.deepEqual(forms.modelRoute(agent, name)?.meta.efforts, ['low', 'high'])
   }
   assert.equal(forms.modelRoute(agent, 'unknown'), undefined)
   assert.equal(forms.modelRoute({ ...agent, default_model: null }, null), undefined)

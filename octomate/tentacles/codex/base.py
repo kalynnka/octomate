@@ -100,7 +100,7 @@ from rich.style import Style
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
-from octomate.config.agents import Claim, CodexConfig
+from octomate.config.agents import CodexConfig
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
@@ -133,6 +133,7 @@ from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.files import Jsonl
 from octomate.schemas.mcp import McpAppInvocation, McpAppResultMeta
 from octomate.schemas.messages import ModelRequest, ModelResponse
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
@@ -365,7 +366,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         self.conversation_locks = SessionLocks()
         self.bridge_contexts = {}
         self.pendings = {}
-        self.claims = dict(config.claims)
         self.gateway = config.gateway
         self.models = {}
         self.provider = "openai"
@@ -1289,10 +1289,9 @@ class CodexTentacle(AgentTentacle[str, None]):
     async def discover_models(self) -> None:
         catalog = await self.ink.models()
         models: dict[str, Model | str] = {}
-        claims: dict[str, Claim] = {}
+        model_meta: dict[str, ModelMeta] = {}
         for model in catalog.models:
             key = f"{catalog.provider}:{model.model}"
-            configured = self.config.claims.get(key)
             efforts = tuple(
                 option.reasoning_effort.value
                 for option in model.supported_reasoning_efforts
@@ -1303,13 +1302,12 @@ class CodexTentacle(AgentTentacle[str, None]):
                 or model.default_reasoning_effort
             ).value
             models[key] = model.model
-            claims[key] = Claim(
-                model.description
-                or (configured.ability if configured else model.display_name),
+            model_meta[key] = ModelMeta(
+                model.description or model.display_name,
                 efforts,
                 next((effort for effort in efforts if effort == default), None),
             )
-        self.set_model_catalog(models, claims)
+        self.set_model_catalog(models, model_meta)
         self.default_model = (
             f"{catalog.provider}:{catalog.default_model}"
             if catalog.default_model is not None

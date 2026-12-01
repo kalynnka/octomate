@@ -29,9 +29,9 @@ from octomate.mcp.server import (
 )
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.triage import (
     AgentRoute,
-    Claim,
     SummonDecision,
 )
 from octomate.schemas.user import UserProfile
@@ -52,7 +52,7 @@ from tests.tools.test_mcp import ENCRYPTION_KEY, an_upstream, upstream_of
 CLAUDE_ROUTE = AgentRoute(
     agent_id="claude",
     model="opus",
-    claim=Claim(ability="coding work", efforts=("medium", "high")),
+    meta=ModelMeta(description="coding work", efforts=("medium", "high")),
 )
 
 SUMMON_ARGUMENTS = {

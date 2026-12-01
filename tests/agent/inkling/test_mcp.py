@@ -35,9 +35,10 @@ from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.nerve import Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.messages import ModelRequest
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.thread import ThreadKey
-from octomate.schemas.triage import AgentRoute, Claim
+from octomate.schemas.triage import AgentRoute
 from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.inkling.agent import Agent
 from octomate.tentacles.inkling.base import InklingOutput
@@ -312,7 +313,7 @@ async def test_mcp_accomplices_leave_parent_run_attribution_to_core_persistence(
                 AgentRoute(
                     agent_id="claude",
                     model="opus",
-                    claim=Claim(ability="audit", efforts=()),
+                    meta=ModelMeta(description="audit", efforts=()),
                 )
             ]
         },
@@ -395,7 +396,7 @@ async def test_mcp_accomplices_link_to_the_run_that_returns_their_tool_result(
                 AgentRoute(
                     agent_id="helper",
                     model="test",
-                    claim=Claim(ability="audit", efforts=()),
+                    meta=ModelMeta(description="audit", efforts=()),
                 )
             ]
         },

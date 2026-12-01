@@ -174,6 +174,10 @@ class StepPersistence[DepsT](BaseStepPersistence[DepsT]):
         self, ctx: RunContext[DepsT], *, result: AgentRunResult[OutputT]
     ) -> AgentRunResult[OutputT]:
         conversation = result.conversation
+        if self.archive.checkpoint is not None:
+            # Upstream's conversation includes the full archive; our store has
+            # already archived compaction and must carry the compacted context.
+            conversation.messages = list(result.all_messages())
         await self.archive.record_run(
             result.run_id, conversation, model_name=result.response.model_name
         )

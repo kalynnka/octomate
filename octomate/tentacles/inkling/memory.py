@@ -4,16 +4,16 @@ import asyncio
 
 from pydantic_ai.workspaces import WorkspaceBackend
 from pydantic_ai_harness.memory import (
-    FileStore,
+    FileMemoryStore,
     MemoryMutation,
     MemoryOperation,
 )
 
 
-class HabitatMemoryStore(FileStore):
+class HabitatMemoryStore(FileMemoryStore):
     """Serialize mutations across transports opening the same owner's volume.
 
-    Upstream FileStore coordinates one instance. Invocations need separate
+    Upstream FileMemoryStore coordinates one instance. Invocations need separate
     backends because their habitats have independent lifetimes. The config
     volume supplies their shared lock; upstream owns versions and receipts.
     """

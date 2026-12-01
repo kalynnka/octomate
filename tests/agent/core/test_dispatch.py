@@ -39,10 +39,10 @@ from octomate.prompts import untagged
 from octomate.reflex.state import RECAP_HEADER, ReflexDeps, ReflexRuntime
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Kick, ThreadKey, ThreadMessage
 from octomate.schemas.triage import (
-    Claim,
     SummonDecision,
 )
 from octomate.schemas.user import User, UserProfile
@@ -555,7 +555,7 @@ async def test_reception_model_is_resolved_from_agent() -> None:
     claude = FakeAgent(
         id="claude",
         models={"openai:gpt-4o-mini": "pro-m"},
-        claims={"openai:gpt-4o-mini": Claim(ability="fake agent")},
+        model_meta={"openai:gpt-4o-mini": ModelMeta(description="fake agent")},
     )
     channel = FakeChannelTentacle(
         config=ChannelConfig(

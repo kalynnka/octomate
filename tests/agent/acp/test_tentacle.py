@@ -252,7 +252,7 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
         thread.id, conversation_address=thread.key.address(sender.channel_user_id)
     )
     async with agent:
-        assert {route.model: route.claim.efforts for route in agent.info.routes} == {
+        assert {route.model: route.meta.efforts for route in agent.info.routes} == {
             "fast": ("low", "medium", "high"),
             "careful": ("high", "max"),
         }

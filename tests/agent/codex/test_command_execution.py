@@ -51,8 +51,8 @@ from octomate.schemas.commands import (
 from octomate.schemas.compactions import Compaction
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest as StoredModelRequest
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
-from octomate.schemas.triage import Claim
 from octomate.schemas.user import UserProfile
 from octomate.signals import CommandSignal
 from octomate.tentacles.codex import CodexTentacle
@@ -191,9 +191,9 @@ async def test_runs_apply_saved_effort(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.claims = {
-        model: Claim(
-            ability="Test model",
+    agent.model_meta = {
+        model: ModelMeta(
+            description="Test model",
             efforts=("high", "none", "max", "ultra", "future-effort"),
         )
     }
@@ -256,8 +256,8 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
     agent.set_model_catalog(
         {"openai:test-model": "test-model", "openai:previous": "previous"},
         {
-            "openai:test-model": Claim("Default", efforts=("low",)),
-            "openai:previous": Claim("Previous", efforts=("high",)),
+            "openai:test-model": ModelMeta("Default", efforts=("low",)),
+            "openai:previous": ModelMeta("Previous", efforts=("high",)),
         },
     )
     await agent.conversations.record_agent_run(
@@ -282,7 +282,7 @@ async def test_command_rejects_effort_unsupported_by_current_model(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.claims = {model: Claim(ability="Test model", efforts=("low",))}
+    agent.model_meta = {model: ModelMeta(description="Test model", efforts=("low",))}
     agent.routes = agent.build_routes()
     context = replace(context, model=model)
     await agent.conversations.set_effort(conversation, "high")
@@ -857,7 +857,7 @@ async def test_reasoning_saves_host_effort_without_a_run(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.claims = {model: Claim(ability="Test", efforts=("high",))}
+    agent.model_meta = {model: ModelMeta(description="Test", efforts=("high",))}
     agent.routes = agent.build_routes()
     await agent.conversations.set_effort(conversation, "high")
     events = [
@@ -888,7 +888,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.claims = {model: Claim(ability="Test", efforts=("high",))}
+    agent.model_meta = {model: ModelMeta(description="Test", efforts=("high",))}
     agent.routes = agent.build_routes()
     await agent.conversations.set_effort(conversation, "high")
     await agent.conversations.set_external_id(conversation, "existing")
@@ -1486,7 +1486,7 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
     start = AsyncMock(return_value=FakeTurn())
     monkeypatch.setattr(agent.ink, "start_command", start)
     model = next(iter(agent.models))
-    agent.claims = {model: Claim(ability="Review", efforts=("medium",))}
+    agent.model_meta = {model: ModelMeta(description="Review", efforts=("medium",))}
     agent.routes = agent.build_routes()
     context = replace(context, model=model)
     await agent.conversations.set_effort(conversation, "medium")

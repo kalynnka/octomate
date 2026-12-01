@@ -12,7 +12,6 @@ from octomate.config.agents.codex import (
 from octomate.config.agents.common import (
     AgentConfig,
     AgentRouteModelName,
-    Claim,
 )
 from octomate.config.agents.deepseek import (
     ConfigPath,
@@ -31,7 +30,6 @@ from octomate.config.agents.inkling import (
 __all__ = [
     "AgentConfig",
     "AgentRouteModelName",
-    "Claim",
     "ClaudeCodeConfig",
     "CodexConfig",
     "CodexPersonality",
