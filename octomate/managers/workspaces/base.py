@@ -228,6 +228,25 @@ class WorkspaceManager(Manager):
         mirror = await self.mirrors.sync(project)
         await tree.materialize(mirror)
 
+    async def projects_for(self, thread: Thread, owner_id: UUID7) -> list[Project]:
+        """Read the enabled selection in primary-first order, checking every owner."""
+        project = await self.projects.get(owner_id, thread=thread)
+        if project is None:
+            return []
+        projects = [project]
+        async with asyncio.TaskGroup() as tasks:
+            selections = [
+                tasks.create_task(self.projects.get(owner_id, project_id=additional.id))
+                for additional in await thread.additional_projects
+            ]
+        for selection in selections:
+            selected = selection.result()
+            if selected is None:
+                raise FileNotFoundError("Project not found")
+            if selected.enabled:
+                projects.append(selected)
+        return projects
+
     async def save(self, thread: Thread, owner_id: UUID7) -> None:
         """Save this owner's finished turn in every enabled selected project:
         a validated snapshot imported into each project's mirror as its tree's
@@ -249,21 +268,7 @@ class WorkspaceManager(Manager):
         already answered; failing it now would report a delivered answer as an
         error, and the next turn saves the same work again.
         """
-        project = await self.projects.get(owner_id, thread=thread)
-        if project is None:
-            return
-        projects = [project]
-        async with asyncio.TaskGroup() as tasks:
-            selections = [
-                tasks.create_task(self.projects.get(owner_id, project_id=additional.id))
-                for additional in await thread.additional_projects
-            ]
-        for selection in selections:
-            selected = selection.result()
-            if selected is None:
-                raise FileNotFoundError("Project not found")
-            if selected.enabled:
-                projects.append(selected)
+        projects = await self.projects_for(thread, owner_id)
         async with asyncio.TaskGroup() as tasks:
             for project in projects:
                 tasks.create_task(self.save_tree(thread.id, project, owner_id))
@@ -421,15 +426,25 @@ class WorkspaceManager(Manager):
         never holds them. Ignored directories are not: they are dependencies and
         build output, which whatever runs in the landed tree makes again.
         """
-        project = await self.projects.get(owner_id, thread=source)
-        if project is None:
+        projects = await self.projects_for(source, owner_id)
+        if not projects:
             return
+        destination = await self.projects_for(thread, owner_id)
+        if [item.id for item in destination] != [item.id for item in projects]:
+            raise ValueError("A handoff requires the same project selection")
         await self.save(source, owner_id)
-        origin = await self.volumes.find(owner_id, source.id, project.id)
-        landing = await self.resolve(thread.id, project, owner_id)
-        volume = landing.volume
-        if not isinstance(volume, GitVolume):
-            raise ValueError("A project handoff requires a Git working volume")
+        landing = await self.resolve(
+            thread.id, projects[0], owner_id, additional_projects=projects[1:]
+        )
+        async with asyncio.TaskGroup() as tasks:
+            for project, volume in zip(projects, landing.project_trees, strict=True):
+                tasks.create_task(self.carry_tree(source.id, project, volume, owner_id))
+
+    async def carry_tree(
+        self, source_id: UUID7, project: Project, volume: GitVolume, owner_id: UUID7
+    ) -> None:
+        """Copy one saved project and its ignored files into an independent tree."""
+        origin = await self.volumes.find(owner_id, source_id, project.id)
         mirror = (await self.mirrors.resolve(project)).path
         if origin is not None and await run_git(
             "ls-remote", str(mirror), origin.snapshot_ref, isolated=True
@@ -458,10 +473,10 @@ class WorkspaceManager(Manager):
                 cwd=mirror,
                 isolated=True,
             )
-        landed = await self.prepare(landing)
+        await self.prepare_tree(project, volume)
         if origin is None or not origin.path.is_dir():
             return
-        await copy_ignored(origin.path, landed)
+        await copy_ignored(origin.path, volume.path)
 
     async def dismiss(self, thread: Thread, owner_id: UUID7) -> bool:
         """Release this owner's tree on their agent's word that the work in it is
@@ -477,12 +492,21 @@ class WorkspaceManager(Manager):
             "workspace.dismiss", thread_id=str(thread.id), released=False
         ) as span:
             await self.save(thread, owner_id)
-            project = await self.projects.get(owner_id, thread=thread)
-            if project is None:
-                return False
-            volume = await self.volumes.find(owner_id, thread.id, project.id)
-            if volume is None or not volume.path.is_dir():
-                return False
-            released = await self.reclaim(volume)
+            projects = await self.projects_for(thread, owner_id)
+            async with asyncio.TaskGroup() as tasks:
+                lookups = [
+                    tasks.create_task(
+                        self.volumes.find(owner_id, thread.id, project.id)
+                    )
+                    for project in projects
+                ]
+            volumes = [task.result() for task in lookups]
+            async with asyncio.TaskGroup() as tasks:
+                releases = [
+                    tasks.create_task(self.reclaim(volume))
+                    for volume in volumes
+                    if volume is not None and volume.path.is_dir()
+                ]
+            released = any(task.result() for task in releases)
             span.set_attribute("released", released)
             return released

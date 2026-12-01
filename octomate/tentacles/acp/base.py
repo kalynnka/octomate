@@ -355,6 +355,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             text = "\n".join(parts)
         if not text.strip():
             raise ValueError("ACP requires a non-empty text prompt")
+        if invocation.project_context:
+            text = f"{invocation.project_context}\n\n{text}"
         effort = await self.resolve_effort(conversation, model=model, effort=effort)
         sender = await self.octomate.users.profile(
             address.channel_tentacle_id, address.user_id
@@ -407,7 +409,11 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             )
 
         async with (
-            workspace(invocation.habitat, str(invocation.cwd)) as client_workspace,
+            workspace(
+                invocation.habitat,
+                str(invocation.cwd),
+                additional_dirs=tuple(map(str, invocation.additional_dirs)),
+            ) as client_workspace,
             AsyncExitStack() as credentials,
             NativeAcpClient.connect(
                 provider,
@@ -446,7 +452,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             if conversation.external_id is None:
                 native = await client.new_session(
                     schema.NewSessionRequest(
-                        cwd=str(invocation.cwd), mcp_servers=[*mcp_servers]
+                        cwd=str(invocation.cwd),
+                        additional_directories=list(
+                            map(str, invocation.additional_dirs)
+                        )
+                        or None,
+                        mcp_servers=[*mcp_servers],
                     )
                 )
                 session_id = native.session_id
@@ -462,6 +473,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         schema.LoadSessionRequest(
                             session_id=session_id,
                             cwd=str(invocation.cwd),
+                            additional_directories=list(
+                                map(str, invocation.additional_dirs)
+                            )
+                            or None,
                             mcp_servers=[*mcp_servers],
                         ),
                         schema.LoadSessionResponse,
@@ -477,6 +492,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         schema.ResumeSessionRequest(
                             session_id=session_id,
                             cwd=str(invocation.cwd),
+                            additional_directories=list(
+                                map(str, invocation.additional_dirs)
+                            )
+                            or None,
                             mcp_servers=[*mcp_servers],
                         ),
                         schema.ResumeSessionResponse,

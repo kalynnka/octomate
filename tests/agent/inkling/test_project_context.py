@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from pydantic_ai.capabilities import LocalWorkspace, Toolset
+from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import (
     AgentInfo,
@@ -24,6 +25,7 @@ from pydantic_ai.models.function import (
 )
 from pydantic_ai.tools import DeferredToolRequests
 from pydantic_ai.toolsets import ApprovalRequiredToolset
+from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.filesystem import FileSystemToolset
 from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.shell import ShellToolset
@@ -363,3 +365,55 @@ async def test_a_run_outside_every_project_records_its_temporary_directory() -> 
     [run] = await runs_of(octomate, thread)
     assert run.cwd is not None
     assert not run.cwd.exists()
+
+
+async def test_file_tools_cover_selected_projects_and_reject_other_trees(
+    tmp_path: Path,
+) -> None:
+    projects = [
+        a_project(a_repo(tmp_path / name, name), owner_id=OWNER_ID)
+        for name in ("primary", "additional")
+    ]
+    octomate = Octomate()
+    octomate.workspaces.projects = await a_registry(*projects)
+    thread = await octomate.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="thread", chat_id="multi"),
+        project=projects[0],
+        additional_projects=projects[1:],
+        owner_id=OWNER_ID,
+    )
+    scripted = Scripted()
+    await inkling_run(octomate, thread, scripted)
+    assert '"name": "additional"' in scripted.instructions[0]
+    tentacle = InklingTentacle(
+        "inkling",
+        octomate,
+        auth=octomate.auth,
+        habitats=octomate.habitats["native"],
+        agent=scripted.agent(),
+    )
+    async with invocation_for(
+        tentacle, conversation_address=ADDRESS, thread_id=thread.id, owner_id=OWNER_ID
+    ) as invocation:
+        capability = tentacle.workspace_capabilities(invocation)[3]
+        assert isinstance(capability, Toolset)
+        assert isinstance(capability.toolset, ApprovalRequiredToolset)
+        tools = capability.toolset.wrapped
+        assert isinstance(tools, FileSystemToolset)
+        backend = LocalWorkspaceBackend(str(invocation.cwd))
+        additional = invocation.workspace.additional_checkouts[0].path
+        (additional / "proof.txt").write_text("second project")
+        assert "second project" in await tools.read_file(
+            str(additional / "proof.txt"), workspace=backend
+        )
+        await tools.write_file(
+            str(additional / "written.txt"), "updated", workspace=backend
+        )
+        assert (additional / "written.txt").read_text() == "updated"
+        unrelated = additional.parent / "unselected"
+        unrelated.mkdir()
+        (unrelated / "secret.txt").write_text("private")
+        (additional / "escape").symlink_to(unrelated, target_is_directory=True)
+        for path in (unrelated / "secret.txt", additional / "escape/secret.txt"):
+            with pytest.raises(ModelRetry, match="allowed pattern"):
+                await tools.read_file(str(path), workspace=backend)

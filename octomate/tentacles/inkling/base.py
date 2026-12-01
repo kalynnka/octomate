@@ -12,6 +12,8 @@ import logging
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from dataclasses import dataclass, field, replace
+from glob import escape
+from os.path import commonpath
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar, Self, get_args, overload
@@ -34,7 +36,7 @@ from pydantic_ai.agent.abstract import (
     AgentMetadata,
     RunOutputDataT,
 )
-from pydantic_ai.capabilities import LocalWorkspace, Toolset
+from pydantic_ai.capabilities import Capability, LocalWorkspace, Toolset
 from pydantic_ai.conversation import ConversationTypeAdapter
 from pydantic_ai.exceptions import RunCancelled
 from pydantic_ai.mcp import MCPToolset
@@ -430,26 +432,40 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     def workspace_capabilities(
         self, invocation: Invocation
     ) -> list[AgentCapability[None]]:
-        """What a run gets in its invocation's workspace: the project's instructions, as
-        that fork carries them, and the tools to act in it. A run in no project gets
-        none of these and is a conversation.
-
-        Every one is rooted at the workspace, and nothing widens that: the project's
-        own root is the person's checkout, and a run reaches it only through what its
-        thread commits. `extra_roots` are left out too — a settings tree is not where
-        a repo keeps its `AGENTS.md`, and a second root is a second place to write.
-        `RepoContext`'s walk-up stays off (`home_dir=None`), so an ancestor's
-        instructions never load; the operator's own `~/.claude/CLAUDE.md` is what
-        that protects.
-        """
+        """Use upstream file-tool patterns to restrict access to the selected trees."""
+        roots = [str(invocation.cwd), *map(str, invocation.additional_dirs)]
+        root = Path(commonpath(roots))
+        patterns = (
+            [
+                pattern
+                for path in roots
+                for pattern in (
+                    escape(str(Path(path).relative_to(root))),
+                    escape(str(Path(path).relative_to(root))) + "/**",
+                )
+            ]
+            if invocation.additional_dirs
+            else []
+        )
         return [
             HabitatWorkspace[None](invocation)
             if isinstance(invocation.habitat, ManagedHabitat)
             else LocalWorkspace[None](str(invocation.cwd)),
+            *(
+                [
+                    Capability[None](
+                        id="workspace-projects", instructions=invocation.project_context
+                    )
+                ]
+                if invocation.additional_dirs
+                else []
+            ),
             RepoContext[None](expose_inventory_tool=True),
             Toolset(
                 ApprovalRequiredToolset(
-                    wrapped=FileSystem[None](root_dir=str(invocation.cwd)).get_toolset()
+                    wrapped=FileSystem[None](
+                        root_dir=root, allowed_patterns=patterns
+                    ).get_toolset()
                 )
             ),
             Toolset(
@@ -1067,7 +1083,12 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             await handling.__aenter__()
             try:
                 workspace = (
-                    invocation.habitat.scope(Path(invocation.cwd))
+                    invocation.habitat.scope(
+                        Path(invocation.cwd),
+                        additional_dirs=tuple(
+                            Path(path) for path in invocation.additional_dirs
+                        ),
+                    )
                     if invocation.project is not None
                     and isinstance(invocation.habitat, WorkspaceHabitat)
                     else nullcontext(invocation.habitat)

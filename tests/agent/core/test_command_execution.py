@@ -156,7 +156,7 @@ async def context(
         session.add(user)
         await session.commit()
     address = ChannelAddress("im", "thread", "chat", "user", "thread")
-    thread = await app.threads.ensure(address)
+    thread = await app.threads.ensure(address, owner_id=user.id)
     await app.threads.record_inbound(
         MessageEvent(
             tentacle_id=address.channel_tentacle_id,
@@ -636,7 +636,7 @@ async def test_execution_checks_access_and_selection_after_discovery(
             replace(context.conversation), "plan"
         )
     elif change == "workspace":
-        project = a_project(tmp_path / "project")
+        project = a_project(tmp_path / "project", owner_id=context.user_id)
         app.workspaces.projects = await a_registry(project)
         await app.threads.bind(context.conversation.thread_id, project)
     else:

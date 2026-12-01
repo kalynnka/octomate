@@ -1,6 +1,7 @@
 """Each selected project keeps its own tree and snapshot within one workspace."""
 
 import asyncio
+import json
 from contextlib import AsyncExitStack, nullcontext
 from pathlib import Path
 
@@ -9,12 +10,15 @@ import pytest
 from anyio.lowlevel import checkpoint
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from octomate.config.habitat import NativeHabitatConfig
 from octomate.config.mirrors import GitIdentity
 from octomate.database import async_session
+from octomate.managers.habitat import HabitatManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerve
+from octomate.schemas.conversation import Conversation
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.volumes import GitVolume, UnregisteredProjectError, Volume
@@ -370,3 +374,75 @@ async def test_failed_sync_cancels_other_project_work(
     assert str(raised.value.exceptions[0]) == "sync failed"
     assert cancelled.is_set()
     assert all(volume.storage.uses == 0 for volume in workspace.volumes)
+
+
+async def test_handoff_copies_every_tree_and_dismisses_them_independently(
+    composition: tuple[WorkspaceManager, Thread, list[Project]],
+) -> None:
+    manager, source, projects = composition
+    target = await ThreadManager(users=UserManager(), nerve=Nerve()).ensure(
+        ThreadKey(
+            channel_tentacle_id="test", chat_type="thread", chat_id="destination"
+        ),
+        project=projects[0],
+        additional_projects=projects[1:],
+        owner_id=PROJECT_OWNER_ID,
+    )
+    async with manager.open(
+        source.id, projects[0], PROJECT_OWNER_ID, additional_projects=projects[1:]
+    ) as original:
+        for tree in original.project_trees:
+            (tree.path / "new.txt").write_text(str(tree.project_id))
+            (tree.path / ".gitignore").write_text(".env\n")
+            (tree.path / ".env").write_text(f"ignored-{tree.project_id}")
+    await manager.carry(source, target, PROJECT_OWNER_ID)
+    async with manager.open(
+        target.id, projects[0], PROJECT_OWNER_ID, additional_projects=projects[1:]
+    ) as landing:
+        for before, after in zip(
+            original.project_trees, landing.project_trees, strict=True
+        ):
+            assert before.id != after.id
+            assert before.path != after.path
+            assert (after.path / "new.txt").read_text() == str(before.project_id)
+            assert (after.path / ".env").read_text() == f"ignored-{before.project_id}"
+            (after.path / "new.txt").write_text("destination work")
+            assert (before.path / "new.txt").read_text() == str(before.project_id)
+    assert await manager.dismiss(target, PROJECT_OWNER_ID)
+    assert all(not tree.path.exists() for tree in landing.project_trees)
+    assert all(tree.path.exists() for tree in original.project_trees)
+    assert all(not (project.root / "new.txt").exists() for project in projects)
+
+
+async def test_invocation_reopens_the_saved_selection(
+    composition: tuple[WorkspaceManager, Thread, list[Project]],
+) -> None:
+    manager, thread, projects = composition
+    habitat = HabitatManager(
+        config=NativeHabitatConfig(), nerve=Nerve(), workspaces=manager
+    )
+    conversation = Conversation(thread_id=thread.id, agent_tentacle_id="test")
+    async with habitat.invoke(
+        thread=thread, conversation=conversation, owner_id=PROJECT_OWNER_ID
+    ) as first:
+        assert [project.id for project in first.workspace.projects] == [
+            project.id for project in projects
+        ]
+        assert first.cwd == first.workspace.volume.path
+        assert first.additional_dirs == [first.workspace.additional_checkouts[0].path]
+        assert json.loads(first.project_context.split("\n", 1)[1]) == [
+            {"name": project.name, "path": str(path)}
+            for project, path in zip(
+                projects, [first.cwd, *first.additional_dirs], strict=True
+            )
+        ]
+        (first.workspace.additional_checkouts[0].path / "continued.txt").write_text(
+            "first turn"
+        )
+    async with habitat.invoke(
+        thread=thread, conversation=conversation, owner_id=PROJECT_OWNER_ID
+    ) as resumed:
+        assert resumed.additional_dirs == first.additional_dirs
+        assert (
+            resumed.workspace.additional_checkouts[0].path / "continued.txt"
+        ).read_text() == "first turn"

@@ -26,11 +26,13 @@ class Workspace:
     identity: GitIdentity | None = None  # Identity used when checkpointing Git volumes.
 
     project: Project | None = None
+    additional_projects: list[Project] = field(default_factory=list)
+
     volume: Volume  # The harness's working directory.
+    additional_checkouts: list[GitVolume] = field(default_factory=list)
+
     cache: Volume | None = None  # The registered owner's package cache.
     home: Volume | None = None  # The registered owner's persistent agent home.
-    additional_projects: list[Project] = field(default_factory=list)
-    additional_checkouts: list[GitVolume] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.additional_projects and self.project is None:

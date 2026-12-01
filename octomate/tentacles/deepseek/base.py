@@ -1048,6 +1048,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         # dsh has no instructions channel on session/prompt, so run-level
         # instructions (a spawner's framing, mostly) travel inside the prompt —
         # marked, because everything else in there is what somebody said.
+        if invocation.project_context:
+            prompt_text = f"{invocation.project_context}\n\n{prompt_text}"
         if isinstance(instructions, str) and instructions:
             prompt_text = f"{tagged('instructions', instructions)}\n\n{prompt_text}"
 

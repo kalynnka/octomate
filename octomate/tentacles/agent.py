@@ -1098,14 +1098,21 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
             if source.transcript_file_id is None:
                 raise ValueError("The session transcript has not been uploaded yet")
             await self.files.get(source.transcript_file_id, owner_id=owner_id)
-        project = await self.projects.get(owner_id, thread=source_thread)
+        selected = await self.workspaces.projects_for(source_thread, owner_id)
+        project = selected[0] if selected else None
         if (
             not driven
             and project is not None
             and not await anyio.Path(project.root).is_dir()
         ):
             project = None
-        thread = await threads.ensure(destination, project=project, owner_id=owner_id)
+            selected = []
+        thread = await threads.ensure(
+            destination,
+            project=project,
+            owner_id=owner_id,
+            additional_projects=selected[1:],
+        )
         if thread.id == source_thread.id:
             raise ValueError("A fork requires an independent destination thread")
         target = await self.conversations.ensure(thread.id, agent_tentacle_id=self.id)
@@ -1133,7 +1140,9 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
                 target_conversation_id=target.id,
             )
         else:
-            workspace = await self.workspaces.resolve(thread.id, project, owner_id)
+            workspace = await self.workspaces.resolve(
+                thread.id, project, owner_id, additional_projects=selected[1:]
+            )
             await self.fork_transcript(
                 source, target, owner_id=owner_id, cwd=workspace.path
             )

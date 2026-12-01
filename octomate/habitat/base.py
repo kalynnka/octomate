@@ -217,6 +217,7 @@ class WorkspaceHabitat(ManagedHabitat):
         self,
         cwd: Path,
         *,
+        additional_dirs: tuple[Path, ...] = (),
         read_only: bool = False,
         read_paths: tuple[Path, ...] = (),
         state_paths: tuple[Path, ...] = (),

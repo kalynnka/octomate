@@ -108,6 +108,8 @@ class Terminal:
 class AcpWorkspace:
     habitat: ManagedHabitat
     cwd: str
+    additional_dirs: tuple[str, ...] = field(default=(), kw_only=True)
+
     session_id: str | None = None
     terminals: dict[str, Terminal] = field(default_factory=dict)
 
@@ -119,7 +121,10 @@ class AcpWorkspace:
         resolved = await self.habitat.request(
             FileRequest(kind="realpath", path=path), DirectoryResponse, workdir=self.cwd
         )
-        if not PurePosixPath(resolved.path).is_relative_to(self.cwd):
+        if not any(
+            PurePosixPath(resolved.path).is_relative_to(root)
+            for root in (self.cwd, *self.additional_dirs)
+        ):
             raise acp.RequestError.invalid_params(
                 {"reason": "Path is outside the session workspace"}
             )
@@ -241,12 +246,16 @@ class AcpWorkspace:
 
 
 @asynccontextmanager
-async def workspace(habitat: Habitat, cwd: str) -> AsyncGenerator[AcpWorkspace | None]:
+async def workspace(
+    habitat: Habitat, cwd: str, *, additional_dirs: tuple[str, ...] = ()
+) -> AsyncGenerator[AcpWorkspace | None]:
     if not isinstance(habitat, WorkspaceHabitat):
         yield None
         return
-    async with habitat.scope(Path(cwd)) as scoped:
-        client = AcpWorkspace(scoped, str(scoped.root))
+    async with habitat.scope(
+        Path(cwd), additional_dirs=tuple(Path(path) for path in additional_dirs)
+    ) as scoped:
+        client = AcpWorkspace(scoped, str(scoped.root), additional_dirs=additional_dirs)
         try:
             yield client
         finally:

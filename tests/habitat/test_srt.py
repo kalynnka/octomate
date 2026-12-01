@@ -270,6 +270,8 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
 ) -> None:
     monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
     workspace = habitat.root / "work"
+    additional = habitat.root / "second"
+    additional.mkdir(parents=True)
     state = habitat.root / "home" / "harness"
     workspace.mkdir(parents=True)
     state.mkdir(parents=True)
@@ -279,6 +281,7 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
         async with habitat.scope(
             workspace,
             read_only=read_only,
+            additional_dirs=(additional,),
             read_paths=(Path("/trusted-runtime"),),
             state_paths=(state,),
         ) as scoped:
@@ -290,7 +293,11 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
             policy = json.loads((settings / "settings.json").read_text())
             writable = [entry["path"] for entry in policy["filesystem"]["allowWrite"]]
             assert (str(workspace) in writable) is not read_only
+            assert (str(additional) in writable) is not read_only
             assert str(state) in writable
+            assert json.loads(scoped.command_prefix()[-1])["additional_dirs"] == [
+                str(additional)
+            ]
             assert str(habitat.root) not in writable
             assert Path("/trusted-runtime") in scoped.config.read_paths
             assert habitat.config.read_paths == []
@@ -301,7 +308,7 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
     assert await anyio.Path(state / "history").read_text() == "retained"
 
 
-@pytest.mark.parametrize("escape", ["workspace", "state"])
+@pytest.mark.parametrize("escape", ["workspace", "state", "additional"])
 async def test_workspace_scope_rejects_another_owner(
     habitat: SrtHabitat, tmp_path: Path, escape: str
 ) -> None:
@@ -311,5 +318,8 @@ async def test_workspace_scope_rejects_another_owner(
         async with habitat.scope(
             tmp_path / "outside" if escape == "workspace" else workspace,
             state_paths=(tmp_path / "outside" if escape == "state" else state,),
+            additional_dirs=(
+                tmp_path / "outside" if escape == "additional" else workspace,
+            ),
         ):
             pytest.fail("An outside path must not create an execution scope")

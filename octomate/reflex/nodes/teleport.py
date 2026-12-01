@@ -151,23 +151,25 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
 
         project = self.request.project
         carried = (
-            await ctx.deps.workspaces.projects.get(state.owner_id, thread=source)
+            await ctx.deps.workspaces.projects_for(source, state.owner_id)
             if project is None and landed.id != source.id
-            else None
+            else []
         )
         if project is not None:
             state.thread = await self.bind(ctx, landed, project)
             sentence = (
                 f"Continuing the conversation here, in the workspace of {project!r}."
             )
-        elif carried is not None:
+        elif carried:
             # The conversation was about a project, and its history is of work in
             # that tree: the thread it lands in is about the same one, as it stands.
-            state.thread = await ctx.deps.thread_manager.bind(landed.id, carried)
+            state.thread = await ctx.deps.thread_manager.bind(
+                landed.id, carried[0], additional_projects=carried[1:]
+            )
             await ctx.deps.workspaces.carry(source, state.thread, state.owner_id)
             sentence = (
                 "Continuing the conversation here, in a workspace of "
-                f"{carried.name!r} that holds your work as you left it."
+                f"{carried[0].name!r} that holds your work as you left it."
             )
         # The agent resumes in another directory either way — a new thread's own
         # workspace, or the project's — and a runtime session may be filed under

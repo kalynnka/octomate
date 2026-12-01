@@ -390,6 +390,7 @@ class CodexInk(AgentInk):
         personality: Personality | None,
         sandbox: Sandbox,
         environment: TurnEnvironmentParams | None = None,
+        additional_dirs: list[str] | None = None,
     ) -> tuple[AsyncThread, str | None]:
         """Read native liveness and apply the calling conversation's MCP identity."""
         if not self.running:
@@ -449,6 +450,16 @@ class CodexInk(AgentInk):
         thread_config = await self.thread_config(
             cwd, mcp_bearer, conversation_id, client=client
         )
+        if additional_dirs:
+            thread_config["permissions"] = {
+                WORKSPACE_PROFILE_NAME: {
+                    "filesystem": {
+                        ":minimal": "read",
+                        ":workspace_roots": {".": "write"},
+                        **dict.fromkeys(additional_dirs, "write"),
+                    }
+                }
+            }
         if thread_id is not None and provider_changed:
             policy, reviewer = (
                 _approval_mode_settings(approval_mode)

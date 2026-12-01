@@ -182,7 +182,7 @@ async def app(
 async def conversation(
     app: Octomate, user: User, agent: DiscoveringAgent, address: ChannelAddress
 ) -> Conversation:
-    thread = await app.threads.ensure(address)
+    thread = await app.threads.ensure(address, owner_id=user.id)
     await app.threads.record_inbound(
         MessageEvent(
             tentacle_id=address.channel_tentacle_id,

@@ -1796,6 +1796,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 for part in (
                     self.config.developer_instructions,
                     instructions if isinstance(instructions, str) else None,
+                    invocation.project_context,
                 )
                 if part
             )
@@ -1874,6 +1875,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 api_key_id=api_key.runtime_nonce if api_key is not None else None,
                 mcp_bearer=api_key.bearer if api_key is not None else None,
                 cwd=run_cwd,
+                additional_dirs=list(map(str, invocation.additional_dirs)),
                 approval_mode=approval_mode,
                 base_instructions=self.config.base_instructions,
                 developer_instructions=developer_instructions,

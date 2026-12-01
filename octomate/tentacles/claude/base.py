@@ -1263,6 +1263,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             part
             for part in (
                 instructions if isinstance(instructions, str) else None,
+                invocation.project_context,
                 octomate_instructions() if octomate_session is not None else None,
             )
             if part
@@ -1319,12 +1320,14 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         options = ClaudeAgentOptions(
             cwd=run_cwd,
             settings=settings,
-            # A project's other roots are directories this work legitimately spans —
-            # a settings tree, a sibling checkout — so Claude may reach them too.
-            # A sandbox mounts the owner's storage alone, so they are not there.
-            add_dirs=[str(root) for root in project.extra_roots]
-            if project and not managed
-            else [],
+            add_dirs=[
+                *map(str, invocation.additional_dirs),
+                *(
+                    [str(root) for root in project.extra_roots]
+                    if project and not managed
+                    else []
+                ),
+            ],
             model=cli_model,
             effort=claude_effort_adapter.validate_python(effort)
             if effort is not None

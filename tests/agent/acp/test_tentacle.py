@@ -145,13 +145,23 @@ async def test_custom_harness_discovers_selects_and_reopens(
     sender = await app.users.native_profile(agent.id, user.username)
     assert sender is not None
     sender = await app.users.ensure_profile(agent.id, sender)
+    projects = [
+        a_project(tmp_path / name, owner_id=user.id)
+        for name in ("primary", "additional")
+    ]
+    for project in projects:
+        project.root.mkdir()
+    app.workspaces.projects = await a_registry(*projects)
     thread = await app.threads.ensure(
         ThreadKey(
             channel_tentacle_id=agent.id,
             chat_type="thread",
             chat_id=str(user.id),
             channel_thread_id=uuid7().hex,
-        )
+        ),
+        project=projects[0],
+        additional_projects=projects[1:],
+        owner_id=user.id,
     )
     async with agent:
         assert set(agent.models) == (
@@ -177,6 +187,21 @@ async def test_custom_harness_discovers_selects_and_reopens(
                     interactive=False,
                 )
             assert result.output == "custom harness answer"
+            requests = [
+                json.loads(line)["message"]
+                for line in (tmp_path / "custom-requests.jsonl")
+                .read_text()
+                .splitlines()
+            ]
+            session_request = next(
+                item
+                for item in requests
+                if item["method"] in {"session/new", "session/load", "session/resume"}
+            )
+            assert session_request["params"]["cwd"] == str(invocation.cwd)
+            assert session_request["params"]["additionalDirectories"] == list(
+                map(str, invocation.additional_dirs)
+            )
         with pytest.raises(ValueError, match="does not serve model"):
             agent.resolve_model("unknown")
     async with async_session() as session:

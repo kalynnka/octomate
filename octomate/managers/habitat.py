@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -138,6 +139,32 @@ class Invocation:
         return self.habitat.path(self.volume)
 
     @property
+    def additional_dirs(self) -> list[Path | PurePosixPath]:
+        """Additional project checkouts, resolved inside this invocation's habitat."""
+        return [
+            self.habitat.path(volume) for volume in self.workspace.additional_checkouts
+        ]
+
+    @property
+    def project_context(self) -> str:
+        """Selected project names and guest paths, primary first, for the harness."""
+        if not self.additional_dirs:
+            return ""
+        return (
+            "Workspace projects (the first is the primary working directory):\n"
+            + json.dumps(
+                [
+                    {"name": project.name, "path": str(path)}
+                    for project, path in zip(
+                        self.workspace.projects,
+                        [self.cwd, *self.additional_dirs],
+                        strict=True,
+                    )
+                ]
+            )
+        )
+
+    @property
     def thread_id(self) -> UUID7:
         return self.workspace.thread_id
 
@@ -197,23 +224,28 @@ class HabitatManager:
             user_id=owner_id,
             provider=self.config.provider,
         ):
-            projects = self.workspaces.projects
+            selected = (
+                await self.workspaces.projects_for(thread, owner_id)
+                if owner_id is not None
+                else []
+            )
+            project = selected[0] if selected else None
             if isinstance(self.config, NativeHabitatConfig):
                 if thread.project_id is not None and owner_id is None:
                     raise UnregisteredProjectError(
                         "A project workspace requires a registered user"
                     )
-                project = (
-                    await projects.get(owner_id, thread=thread)
-                    if owner_id is not None
-                    else None
-                )
                 habitat = NativeHabitat(config=self.config)
                 await habitat.prepare()
                 try:
                     async with (
                         habitat.resources,
-                        self.workspaces.open(thread.id, project, owner_id) as workspace,
+                        self.workspaces.open(
+                            thread.id,
+                            project,
+                            owner_id,
+                            additional_projects=selected[1:],
+                        ) as workspace,
                     ):
                         yield Invocation(
                             id=invocation_id,
@@ -227,13 +259,14 @@ class HabitatManager:
                 return
             if owner_id is None:
                 raise HabitatError("Running in a sandbox requires a registered user")
-            project = await projects.get(owner_id, thread=thread)
             scope = InvocationScope(
                 user_id=owner_id, conversation_id=conversation.id, thread_id=thread.id
             )
             # Release the sandbox lease before the workspace it mounts.
             async with (
-                self.workspaces.open(thread.id, project, owner_id) as workspace,
+                self.workspaces.open(
+                    thread.id, project, owner_id, additional_projects=selected[1:]
+                ) as workspace,
                 self.enter(scope, invocation_id) as residence,
             ):
                 yield Invocation(

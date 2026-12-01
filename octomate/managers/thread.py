@@ -933,7 +933,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             thread = await session.get(
                 Thread,
                 target.id,
-                options=[selectinload(Thread["conversations"]).noload("*")],
+                options=[
+                    selectinload(Thread["conversations"]).noload("*"),
+                    selectinload(Thread["additional_projects"]),
+                ],
             )
             if thread is None:
                 raise ValueError(f"unknown thread {target.id}")

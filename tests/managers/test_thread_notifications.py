@@ -175,7 +175,7 @@ async def test_committed_listing_changes_notify_participants(
 ) -> None:
     alice = await a_user("alice", profiles={"im": "alice"})
     message = await app.threads.record_inbound(prompt("alice", "opening"))
-    thread = await app.threads.ensure(KEY)
+    thread = await app.threads.ensure(KEY, owner_id=alice.id)
     async with app.nerves.events.subscribe(UserTopic(alice.id)) as live:
         match change:
             case "rename":
@@ -190,7 +190,7 @@ async def test_committed_listing_changes_notify_participants(
                     sender=UserProfile(channel_user_id="bot"),
                 )
             case "project":
-                project = a_project(tmp_path / "project")
+                project = a_project(tmp_path / "project", owner_id=alice.id)
                 await a_registry(project)
                 await app.threads.bind(thread.id, project)
             case "handoff":

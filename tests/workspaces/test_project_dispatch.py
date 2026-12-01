@@ -520,3 +520,43 @@ async def test_a_turn_whose_work_cannot_be_saved_says_so_and_carries_on(
         str((await volume_for(octomate.workspaces, thread.id, OWNER_ID)).path)
         in caplog.text
     )
+
+
+async def test_claude_and_codex_receive_every_selected_checkout(tmp_path: Path) -> None:
+    projects = [
+        a_project(repo(tmp_path / name), owner_id=OWNER_ID)
+        for name in ("primary", "additional")
+    ]
+    octomate = Octomate(conversations=FakeConversationManager())
+    octomate.workspaces.projects = await a_registry(*projects)
+    thread = await octomate.threads.ensure(
+        ThreadKey(
+            channel_tentacle_id="im",
+            chat_type="thread",
+            chat_id="multi",
+            channel_thread_id="t1",
+        ),
+        project=projects[0],
+        additional_projects=projects[1:],
+        owner_id=OWNER_ID,
+    )
+    options = await claude_run(octomate, thread)
+    workspace = await octomate.workspaces.resolve(
+        thread.id, projects[0], OWNER_ID, additional_projects=projects[1:]
+    )
+    additional = str(workspace.additional_checkouts[0].path)
+    assert options.cwd == str(workspace.path)
+    assert options.add_dirs == [additional]
+    assert await codex_run(octomate, thread) == str(workspace.path)
+    call = FakeCodex.thread_calls[-1]
+    assert call.config is not None
+    assert call.config["permissions"] == {
+        "octomate-workspace": {
+            "filesystem": {
+                ":minimal": "read",
+                ":workspace_roots": {".": "write"},
+                additional: "write",
+            }
+        }
+    }
+    assert additional in (call.developer_instructions or "")
