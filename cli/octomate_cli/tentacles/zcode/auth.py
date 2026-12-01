@@ -114,7 +114,12 @@ class Credentials:
         if secret and secret_file:
             raise ValueError("Configure only one ZCode credential secret source")
         if secret_file:
-            secret = await anyio.Path(secret_file).read_text()
+            try:
+                secret = await anyio.Path(secret_file).read_text()
+            except OSError:
+                raise ValueError(
+                    "Cannot read ZCode credential secret; provision the user's config volume"
+                ) from None
         if secret is not None:
             if not 32 <= len(secret.encode()) <= 4096:
                 raise ValueError("ZCode credential secret must contain 32-4096 bytes")

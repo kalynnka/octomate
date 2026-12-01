@@ -167,3 +167,13 @@ async def test_logout_while_token_is_issued_discards_token(
         await account.initialize()
         with pytest.raises(ValueError, match="login changed"):
             await account.headers(account.provider_id)
+
+
+async def test_missing_user_secret_fails_without_keychain_fallback(
+    credential_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZCODE_CREDENTIAL_SECRET", "")
+    monkeypatch.setenv("ZCODE_CREDENTIAL_SECRET_FILE", str(tmp_path / "missing-secret"))
+    with pytest.raises(ValueError, match="provision the user's config volume"):
+        await Credentials(credential_file).read()
+    assert not (tmp_path / "missing-secret").exists()

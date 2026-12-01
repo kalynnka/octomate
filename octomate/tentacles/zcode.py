@@ -12,7 +12,7 @@ from octomate.tentacles.acp.base import AcpAgentTentacle
 if TYPE_CHECKING:
     from octomate.base import Octomate
     from octomate.managers.auth import AuthManager
-    from octomate.managers.habitat import HabitatManager
+    from octomate.managers.habitat import HabitatManager, Invocation
 
 
 class ZcodeTentacle(AcpAgentTentacle):
@@ -64,3 +64,25 @@ class ZcodeTentacle(AcpAgentTentacle):
                 ),
             ),
         )
+
+    def runtime_environment(self, invocation: Invocation) -> dict[str, str]:
+        """Use only the user's pre-provisioned config volume for mutable state."""
+        env = super().runtime_environment(invocation)
+        config = invocation.workspace.volumes.get("config")
+        if config is None:
+            raise ValueError("ZCode requires a user configuration volume")
+        root = invocation.habitat.path(config)
+        env.update(
+            HOME=str(root),
+            USERPROFILE=str(root),
+            XDG_CONFIG_HOME=str(root / ".config"),
+            ZCODE_DATA_BASE_DIR=str(root),
+            ZCODE_STORAGE_DIR=str(root / ".zcode"),
+            ZCODE_PERSONAL_PROVIDER_CONFIG_FILE=str(
+                root / ".zcode/v2/provider_config.json"
+            ),
+            ZCODE_CREDENTIALS_FILE=str(root / ".zcode/v2/credentials.json"),
+            ZCODE_CREDENTIAL_SECRET="",
+            ZCODE_CREDENTIAL_SECRET_FILE=str(root / ".zcode/credential-secret"),
+        )
+        return env

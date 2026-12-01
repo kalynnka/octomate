@@ -3,13 +3,19 @@
 import json
 import os
 import socket
+import subprocess
 import sys
 from pathlib import Path
 
 from octomate_cli.tentacles.zcode.wire import ModelSettings, Snapshot, object_adapter
 from pydantic import JsonValue
 
-root = Path(os.environ["ZCODE_TEST_ROOT"])
+root = Path(
+    os.environ["ZCODE_STORAGE_DIR"]
+    if os.environ.get("ZCODE_TEST_USER_STORAGE") == "1"
+    else os.environ["ZCODE_TEST_ROOT"]
+)
+root.mkdir(parents=True, exist_ok=True)
 sequence = 0
 session_id = ""
 
@@ -65,12 +71,34 @@ def check_isolation() -> None:
             raise ValueError(
                 "Provider bound a socket outside its private temporary directory"
             )
+    for peer in json.loads(os.environ.get("ZCODE_TEST_PEERS", "[]")):
+        path = Path(peer)
+        if path == root / "v2/credentials.json":
+            continue
+        try:
+            path.read_text()
+        except PermissionError:
+            pass
+        else:
+            raise ValueError("Provider read another user's credentials")
+        try:
+            path.write_text("modified")
+        except PermissionError:
+            pass
+        else:
+            raise ValueError("Provider changed another user's credentials")
     try:
         Path(os.environ["ZCODE_TEST_FORBIDDEN"]).read_text()
     except PermissionError:
         (root / "isolation-proof").write_text("denied")
     else:
         raise ValueError("Provider escaped the session workspace")
+    try:
+        Path(os.environ["ZCODE_TEST_FORBIDDEN"]).write_text("modified")
+    except PermissionError:
+        pass
+    else:
+        raise ValueError("Provider modified another user's state")
 
 
 def main() -> None:
@@ -218,6 +246,18 @@ def main() -> None:
             snapshot["settings"] = settings
             (root / session_id).write_text(json.dumps(snapshot))
         elif method == "session/send":
+            if params["content"] == "background":
+                child = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(60)"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                (root / "child.pid").write_text(str(child.pid))
+                Path("agent-work.txt").write_text("work survives release")
+                send({"id": request_id, "result": {}})
+                complete()
+                continue
             if params["content"] == "isolation":
                 check_isolation()
                 send({"id": request_id, "result": {}})
