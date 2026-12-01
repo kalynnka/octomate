@@ -228,7 +228,7 @@ async def controlled_thread(
 
 async def accessible_conversation_id(
     conversation_id: UUID7,
-    thread: Annotated[Thread, Depends(accessible_thread)],
+    thread: Annotated[Thread, Depends(controlled_thread)],
     conversations: Annotated[ConversationManager, Depends(conversation_manager)],
 ) -> UUID7:
     if await conversations.thread_id(conversation_id) != thread.id:
@@ -514,7 +514,7 @@ def build_trunkline_router(
         },
     )
     async def thread_model_messages(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
@@ -530,7 +530,7 @@ def build_trunkline_router(
 
     @router.get("/threads/{thread_id}/usage")
     async def thread_usage(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     ) -> RequestUsage:
         """Every token the thread's own conversations spent, summed over their
@@ -546,7 +546,7 @@ def build_trunkline_router(
         },
     )
     async def conversation_model_messages(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         conversation_id: Annotated[UUID7, Depends(accessible_conversation_id)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         cursor: str | None = None,
@@ -563,7 +563,7 @@ def build_trunkline_router(
 
     @router.get("/threads/{thread_id}/conversations/{conversation_id}/usage")
     async def conversation_usage(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         conversation_id: Annotated[UUID7, Depends(accessible_conversation_id)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     ) -> RequestUsage:
@@ -581,7 +581,7 @@ def build_trunkline_router(
         },
     )
     async def thread_conversations(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     ) -> list[Conversation]:
         """Subagent conversations included — they name their parent, so a reader
@@ -593,7 +593,7 @@ def build_trunkline_router(
 
     @router.get("/threads/{thread_id}/project")
     async def thread_project(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
     ) -> Project | None:
         """The project this thread's work is in; null for a thread no project
         claims. Frozen: it is set when the thread is created, from the directory
@@ -606,7 +606,7 @@ def build_trunkline_router(
         response_model_exclude={"__all__": {"requests"}},
     )
     async def thread_batches(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         deferred_actions: Annotated[
             DeferredActionManager, Depends(deferred_action_manager)
         ],
@@ -830,7 +830,7 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         thread_id: Annotated[
             UUID7 | None,
-            Query(description="A thread the user can read, by row id — any channel's."),
+            Query(description="A thread the user owns, by row id — any channel's."),
         ] = None,
         thread_key: Annotated[
             str | None,
@@ -876,9 +876,15 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
                 chat_id=str(user.id),
                 channel_thread_id=thread_key or None,
             )
+            thread = await threads.get(key, with_messages=False)
         else:
             await websocket.close(
                 code=1008, reason="Name the thread by its id or by its key, not both"
+            )
+            return
+        if thread is not None and thread.owner_id != user.id:
+            await websocket.close(
+                code=1008, reason="Only the thread owner may read execution details"
             )
             return
         await channel.siphon.watch(websocket, ThreadTopic(key), replay=replay)

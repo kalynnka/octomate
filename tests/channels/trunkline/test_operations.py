@@ -1,8 +1,10 @@
 """Authenticated thread actions share gateway policy and execute the real graph."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
 import httpx2
@@ -23,9 +25,11 @@ from octomate import Octomate
 from octomate.auth import current_user
 from octomate.config import ChannelConfig, DiscordChannelConfig
 from octomate.config.channels import TrunklineChannelConfig
+from octomate.database import async_session
+from octomate.events import RunActivityChangedEvent
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
-from octomate.nerve import Nerves, ThreadTopic
+from octomate.nerve import Impulse, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
@@ -37,8 +41,10 @@ from octomate.tentacles.discord.schema import DiscordAddress
 from octomate.tentacles.trunkline import TrunklineTentacle
 from octomate.tentacles.trunkline.base import TrunklineDirective
 from octomate.types.deferred import DeferredResponseMode
+from tests.channels.trunkline.test_web_app import ConsoleSocket
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
+from tests.support.managers import a_project
 from tests.support.nerve import listening, settled
 from tests.support.users import a_user, an_owned_profile
 
@@ -1117,3 +1123,138 @@ async def test_address_listing_says_why_it_cannot_list(
     other = await a_user("other")
     case.app.dependency_overrides[current_user] = lambda: other
     assert (await client.get(f"{path}/far/addresses")).status_code == 404
+
+
+@pytest.mark.parametrize("viewer", ["owner", "participant", "stranger", "unowned"])
+async def test_execution_details_require_the_owner(
+    case: Case,
+    client: httpx2.AsyncClient,
+    tmp_path: Path,
+    viewer: Literal["owner", "participant", "stranger", "unowned"],
+) -> None:
+    participant = await a_user("participant")
+    await case.app.threads.record_inbound(
+        MessageEvent(
+            tentacle_id=case.thread.channel_tentacle_id,
+            chat_type=case.thread.chat_type,
+            chat_id=case.thread.chat_id,
+            channel_thread_id=case.thread.channel_thread_id,
+            user_id="participant",
+            sender=UserProfile(channel_user_id="participant", user_id=participant.id),
+            segments=[TextSegment(data={"text": "Public participant message"})],
+        )
+    )
+    [conversation] = await case.app.conversations.for_thread(case.thread.id)
+    await case.app.conversations.record_external_run(
+        conversation,
+        run_id=str(uuid7()),
+        native_session_id="private-session",
+        messages=[ModelRequest(parts=[UserPromptPart("private-transcript-canary")])],
+        cwd=tmp_path / "private-workspace-canary",
+    )
+    project = a_project(tmp_path / "private-project-canary", owner_id=case.owner.id)
+    async with async_session() as session:
+        session.add(project)
+        await session.commit()
+    await case.app.threads.bind(case.thread.id, project)
+    await case.app.deferred_actions.create_batch(
+        conversation=conversation,
+        agent_tentacle_id=case.agent.id,
+        run_name="react",
+        source_address=case.thread.key.address(str(case.owner.id)),
+        target_address=case.thread.key.address(str(case.owner.id)),
+        target_mode="main",
+        decision=None,
+        requests=DeferredToolRequests(
+            approvals=[
+                ToolCallPart(
+                    tool_name="private-approval-canary", args={}, tool_call_id="work"
+                )
+            ]
+        ),
+        response_mode="resume",
+    )
+    match viewer:
+        case "owner":
+            user = case.owner
+            expected = 200
+        case "participant":
+            user = participant
+            expected = 403
+        case "stranger":
+            user = await a_user("stranger")
+            expected = 404
+        case "unowned":
+            user = case.owner
+            expected = 403
+            async with async_session() as session:
+                stored = await session.get(Thread, case.thread.id)
+                assert stored is not None
+                stored.owner_id = None
+                await session.commit()
+    case.app.dependency_overrides[current_user] = lambda: user
+    path = f"/api/trunkline/threads/{case.thread.id}"
+    for suffix, canary in (
+        ("conversations/messages", "private-transcript-canary"),
+        (f"conversations/{conversation.id}/messages", "private-transcript-canary"),
+        ("conversations", "private-workspace-canary"),
+        ("batches", "private-approval-canary"),
+        ("project", "private-project-canary"),
+        ("usage", "input_tokens"),
+        (f"conversations/{conversation.id}/usage", "input_tokens"),
+    ):
+        response = await client.get(f"{path}/{suffix}")
+        assert response.status_code == expected, (suffix, response.text)
+        assert (canary in response.text) is (viewer == "owner")
+    ledger = await client.get(f"{path}/messages")
+    assert ledger.status_code == (404 if viewer == "stranger" else 200)
+    if viewer != "stranger":
+        assert "Public participant message" in ledger.text
+        assert "Original history" in ledger.text
+        assert "private-transcript-canary" not in ledger.text
+
+
+@pytest.mark.parametrize("replay", [False, True])
+@pytest.mark.parametrize("by_key", [False, True])
+@pytest.mark.parametrize("ownership", ["owner", "participant", "unowned"])
+async def test_raw_socket_checks_ownership_before_subscribing_or_replaying(
+    case: Case,
+    replay: bool,
+    by_key: bool,
+    ownership: Literal["owner", "participant", "unowned"],
+) -> None:
+    if ownership != "owner":
+        other = await a_user("other-owner")
+        async with async_session() as session:
+            stored = await session.get(Thread, case.thread.id)
+            assert stored is not None
+            stored.owner_id = other.id if ownership == "participant" else None
+            await session.commit()
+    topic = ThreadTopic(case.thread.key)
+    event = RunActivityChangedEvent(
+        activity="using_tools", display_text="private-live-canary"
+    )
+    case.app.nerves.events.retained[topic] = [Impulse(event)]
+    query = (
+        f"thread_key={case.thread.channel_thread_id}"
+        if by_key
+        else f"thread_id={case.thread.id}"
+    )
+    socket = ConsoleSocket(case.app, f"{query}&replay={str(replay).lower()}")
+    try:
+        response = await asyncio.wait_for(socket.outbound.get(), 5)
+        if ownership != "owner":
+            assert response["type"] == "websocket.close"
+            assert response["code"] == 1008
+            assert topic not in case.app.nerves.events.subscribers
+            assert socket.outbound.empty()
+            return
+        assert response["type"] == "websocket.accept"
+        if not replay:
+            assert socket.outbound.empty()
+            case.app.nerves.events.deliver(topic, Impulse(event))
+        received = await asyncio.wait_for(socket.outbound.get(), 5)
+        assert "private-live-canary" in received["text"]
+    finally:
+        await socket.leave()
+    assert topic not in case.app.nerves.events.subscribers
