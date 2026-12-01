@@ -524,9 +524,8 @@ class ReflexDeps:
             or source_target.address is None
         ):
             return
-        # Pull every recorded chat-ledger row that has not been bound into a
-        # model request yet: rule-gated group messages, sleeping/not-kicked
-        # messages, and messages that stacked up behind an already-running turn.
+        # Tasks consume their pending ledger messages; a new group task takes
+        # its triggering request and receives earlier chat through the recap.
         messages = await self.thread_manager.pending_prompt_messages(
             state.thread,
             state.trigger_thread_message_id,
@@ -548,17 +547,21 @@ class ReflexDeps:
     async def chat_recap(self, state: ReflexState, earliest: ThreadMessage) -> str:
         """What was said in this chat room before the messages the turn must answer.
 
-        Only a kick in a dm or a group chat needs it: that runs in a thread of its
-        own, so its model context starts empty every time and the agent would answer
-        a chat it cannot see. A thread carries its own history in the conversation
-        and gets none of this — its context is already the whole of the work.
+        Only a new task invoked from a group main needs a preceding window. DMs
+        and platform subthreads retain their conversation history and consume all
+        pending messages as input, without a separate recap window.
 
         The chat is the parent's, so the rows come from there; how many, and how much
         of each, is the channel's to say.
         """
         thread = state.thread
         source_target = state.source_target
-        if thread is None or thread.parent_thread_id is None or source_target is None:
+        if (
+            thread is None
+            or thread.kind != "group"
+            or thread.parent_thread_id is None
+            or source_target is None
+        ):
             return ""
         recap = self.channel(source_target).config.recap
         if not recap.messages:

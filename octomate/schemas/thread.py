@@ -355,6 +355,11 @@ class Thread(BaseTransmuter):
     handoffs: RelationCollection[Handoff] = Relationships()
     conversations: RelationCollection[Conversation] = Relationships(exclude=True)
 
+    def require_owner(self, user_id: UUID7 | None) -> None:
+        """Authorize control of this task by its registered owner."""
+        if self.owner_id is None or self.owner_id != user_id:
+            raise PermissionError("Only the thread owner may control this task")
+
     @model_validator(mode="after")
     def kind_agrees_with_the_key(self) -> Self:
         """A tailed thread has a thread address; other surfaces match their chat type."""

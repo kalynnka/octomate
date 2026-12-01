@@ -327,17 +327,15 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         conversation over in place is still answering the same kick, and a second
         sub-thread would split one answer across two model contexts.
 
-        A persistent DM context requires its recorded owner,
+        An existing task requires its recorded owner,
         including after the platform profile is unlinked or linked to another user.
         """
         surface = await self.ensure(address_or_key, owner_id=owner_id)
         if current is not None and current.parent_thread_id == surface.id:
+            current.require_owner(owner_id)
             return current
-        if surface.kind == "dm":
-            if surface.owner_id != owner_id:
-                raise PermissionError("DM conversation belongs to another user")
-            return surface
-        if surface.kind in ATTRIBUTABLE_KINDS:
+        if surface.kind != "group":
+            surface.require_owner(owner_id)
             return surface
         return await self.open_sub_thread(surface, owner_id=owner_id)
 
@@ -847,7 +845,11 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     ThreadMessage["agent_tentacle_id"].is_(None),
                 ),
             ]
-            if fresh.source_cursor_message_id is not None:
+            if thread.kind == "group" and thread.parent_thread_id is not None:
+                # Earlier main-chat messages belong to the bounded recap, not
+                # an unbounded backlog of instructions for this new task.
+                expressions.append(ThreadMessage["id"] == trigger_message_id)
+            elif fresh.source_cursor_message_id is not None:
                 expressions.append(ThreadMessage["id"] > fresh.source_cursor_message_id)
             rows = await session.list(
                 ThreadMessage,

@@ -218,9 +218,7 @@ async def test_ingest_preserves_unlink_after_dm_owner_lookup(
     profile = await lookup_profile(channel.id, "alice")
     assert profile is not None
     assert profile.user_id is None
-    [signal] = octomate.kicks
-    assert isinstance(signal, UserMessageSignal)
-    assert signal.messages[0].sender.user_id is None
+    assert octomate.kicks == []
     thread = await a_loaded_thread(octomate.threads, _key())
     assert thread.owner_id == owner.id
     assert [message.message_text for message in thread.messages] == ["hello"]
@@ -248,6 +246,53 @@ async def test_group_mention_filter_records_unmentioned_events_before_ignore(
         octomate.threads, _key(chat_type="group", chat_id="lobby")
     )
     assert [message.message_text for message in thread.messages] == ["hello"]
+
+
+@pytest.mark.parametrize("chat_type", ["dm", "thread", "group"])
+async def test_owned_task_records_observers_without_dispatching_their_input(
+    channel: FakeChannelTentacle,
+    in_memory_engine: AsyncEngine,
+    chat_type: ChatType,
+) -> None:
+    owner = await a_user("alice", profiles={channel.id: "alice"})
+    await a_user("bob", profiles={channel.id: "bob"})
+    address = _key(
+        chat_type=chat_type,
+        chat_id="shared",
+        thread_id="t1" if chat_type == "thread" else None,
+    )
+    await channel.octomate.threads.ensure(address, owner_id=owner.id)
+    for sender in ("bob", "unlinked", "alice"):
+        await channel.ingest(
+            {
+                "message_id": sender,
+                "user_id": sender,
+                "chat_id": address.chat_id,
+                "chat_type": chat_type,
+                "thread_id": address.channel_thread_id or "",
+                "segments": [
+                    AtSegment(data=AtData(user_id="bot")),
+                    TextSegment(data={"text": sender}),
+                ],
+            }
+        )
+
+    octomate = channel.octomate
+    assert isinstance(octomate, FakeOctomate)
+    callers = []
+    for signal in octomate.kicks:
+        assert isinstance(signal, UserMessageSignal)
+        callers.append(signal.address.user_id)
+    assert callers == (
+        ["bob", "unlinked", "alice"] if chat_type == "group" else ["alice"]
+    )
+    thread = await a_loaded_thread(octomate.threads, address)
+    assert thread.owner_id == owner.id
+    assert [message.user_id for message in thread.messages] == [
+        "bob",
+        "unlinked",
+        "alice",
+    ]
 
 
 async def test_a_re_delivery_is_recorded_once_and_woken_once(

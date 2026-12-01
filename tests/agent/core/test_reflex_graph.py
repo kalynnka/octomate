@@ -2091,6 +2091,7 @@ async def test_awake_short_circuits_on_empty_prompt() -> None:
         chat_type="dm",
         chat_id="alice",
         user_id="alice",
+        sender=an_owned_profile(),
         segments=[],
     )
 
@@ -2317,6 +2318,7 @@ async def test_awake_raises_for_unknown_channel_or_agent() -> None:
         chat_type="dm",
         chat_id="alice",
         user_id="alice",
+        sender=an_owned_profile(channel_tentacle_id="ghost"),
         segments=[TextSegment(data={"text": "hi"})],
     )
 
@@ -2340,7 +2342,8 @@ async def test_resume_routes_reception_batch_to_run_reception() -> None:
     # The batch names the conversation the suspended run was in, which is how the
     # resume finds the thread it ran in — the suspender recorded exactly this.
     suspended = await conversations.ensure(
-        (await threads.enter(address)).id, agent_tentacle_id="other"
+        (await threads.enter(address, owner_id=an_owned_profile().user_id)).id,
+        agent_tentacle_id="other",
     )
     batch = FakeDeferredBatch(
         agent_tentacle_id="other",
@@ -2403,8 +2406,10 @@ async def test_resume_rebinds_the_suspended_run_user() -> None:
     address = _key(thread_id="hint-thread")
     threads = FakeThreadManager()
     conversations = FakeConversationManager()
+    profile = an_owned_profile(channel_tentacle_id="im", channel_user_id="alice")
     suspended = await conversations.ensure(
-        (await threads.enter(address)).id, agent_tentacle_id="other"
+        (await threads.enter(address, owner_id=profile.user_id)).id,
+        agent_tentacle_id="other",
     )
     batch = FakeDeferredBatch(
         agent_tentacle_id="other",
@@ -2424,8 +2429,6 @@ async def test_resume_rebinds_the_suspended_run_user() -> None:
         agent=agent,
         action_manager=FakeActionManager(batch=batch),
     )
-    profile = an_owned_profile(channel_tentacle_id="im", channel_user_id="alice")
-
     result = await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
         state=ReflexState(user_profile=profile),

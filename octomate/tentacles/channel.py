@@ -409,6 +409,12 @@ class ChannelTentacle(
                 )
                 return
             thread_message = await self.octomate.threads.record_inbound(event)
+            if (
+                thread.kind != "group"
+                and thread.owner_id is not None
+                and event.sender.user_id != thread.owner_id
+            ):
+                return
             if self.config.mention_only and event.shared:
                 # Only a surface others can read has to be addressed, and a thread an
                 # agent already owns counts as addressed — its next turn continues

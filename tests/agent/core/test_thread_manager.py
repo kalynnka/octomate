@@ -80,7 +80,7 @@ async def test_ensure_thread_ignores_sender_user_id() -> None:
     assert [message.user_id for message in fresh_thread.messages] == ["alice", "bob"]
 
 
-async def test_driven_thread_records_its_owner_without_restricting_participants() -> (
+async def test_driven_thread_requires_its_owner_but_retains_participant_history() -> (
     None
 ):
     alice = await a_user("alice", profiles={"slack": "alice"})
@@ -92,7 +92,9 @@ async def test_driven_thread_records_its_owner_without_restricting_participants(
     assert unclaimed.owner_id is None
     shared = await manager.enter(address("bob"), owner_id=bob.id)
     second = await manager.record_inbound(event("m2", "bob", "beta"))
-    continued = await manager.enter(address("alice"), owner_id=alice.id)
+    with pytest.raises(PermissionError, match="Only the thread owner"):
+        await manager.enter(address("alice"), owner_id=alice.id)
+    continued = await manager.enter(address("bob"), owner_id=bob.id)
     reloaded = await a_loaded_thread(
         ThreadManager(nerve=Nerve(), users=UserManager()), address("bob")
     )
@@ -115,7 +117,9 @@ async def test_each_room_invocation_records_its_own_owner() -> None:
     first = await manager.enter(room, owner_id=alice.id)
     second = await manager.enter(replace(room, user_id="bob"), owner_id=bob.id)
     surface = await manager.surface(second)
-    continuation = await manager.enter(room, current=second, owner_id=alice.id)
+    with pytest.raises(PermissionError, match="Only the thread owner"):
+        await manager.enter(room, current=second, owner_id=alice.id)
+    continuation = await manager.enter(room, current=second, owner_id=bob.id)
 
     assert first.id != second.id
     assert first.owner_id == alice.id
@@ -247,8 +251,16 @@ async def test_a_reply_may_share_the_id_of_the_message_it_answers() -> None:
 
 async def test_pending_prompt_messages_and_cursor_skip_active_agent_output() -> None:
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    thread = await manager.ensure(address())
+    owner = await a_user("alice", profiles={"slack": "alice"})
+    thread = await manager.enter(address(), owner_id=owner.id)
     human_message = await manager.record_inbound(event("m1", "alice", "human asks"))
+    await a_user("bob", profiles={"slack": "bob"})
+    participant_message = await manager.record_inbound(
+        event("observer", "bob", "do something else")
+    )
+    unlinked_message = await manager.record_inbound(
+        event("anonymous", "charlie", "unlinked input")
+    )
     bot_message = await manager.record_inbound(
         event("m2", "bot", "bot adds detail"),
         actor_kind="bot",
@@ -274,6 +286,8 @@ async def test_pending_prompt_messages_and_cursor_skip_active_agent_output() -> 
     )
     assert [message.id for message in pending] == [
         human_message.id,
+        participant_message.id,
+        unlinked_message.id,
         bot_message.id,
         other_agent_output.id,
         trigger.id,
@@ -294,11 +308,23 @@ async def test_pending_prompt_messages_and_cursor_skip_active_agent_output() -> 
         other_agent_output.id,
         trigger.id,
     ]
+    recorded = await manager.get(thread.id)
+    assert recorded is not None
+    assert {message.id for message in recorded.messages} == {
+        human_message.id,
+        participant_message.id,
+        unlinked_message.id,
+        bot_message.id,
+        own_output.id,
+        other_agent_output.id,
+        trigger.id,
+    }
 
 
 async def test_pending_prompt_messages_ensures_thread() -> None:
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    thread = await manager.ensure(address())
+    owner = await a_user("alice", profiles={"slack": "alice"})
+    thread = await manager.enter(address(), owner_id=owner.id)
     trigger = await manager.record_inbound(event("m1", "alice", "wake now"))
 
     pending = await ThreadManager(
@@ -976,11 +1002,18 @@ async def test_entering_a_thread_is_the_thread_itself() -> None:
     """A thread is a piece of work already, so nothing is opened inside it and the
     turn runs where it always did."""
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    owner = await a_user()
 
-    entered = await manager.enter(address())
+    entered = await manager.enter(address(), owner_id=owner.id)
 
     assert entered.parent_thread_id is None
     assert entered.id == (await manager.ensure(address())).id
+
+
+async def test_unregistered_caller_cannot_start_a_platform_task() -> None:
+    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    with pytest.raises(PermissionError, match="Only the thread owner"):
+        await manager.enter(address())
 
 
 async def test_dm_conversation_and_owner_survive_manager_restart() -> None:
@@ -1004,18 +1037,22 @@ async def test_dm_conversation_and_owner_survive_manager_restart() -> None:
 
 
 @pytest.mark.parametrize("registered", [False, True], ids=["unlinked", "other-user"])
-async def test_owned_dm_rejects_a_changed_caller(registered: bool) -> None:
+@pytest.mark.parametrize("chat_type", ["dm", "thread", "native_thread"])
+async def test_owned_task_rejects_a_changed_caller(
+    registered: bool, chat_type: str
+) -> None:
     owner = await a_user("alice")
     caller = await a_user("bob") if registered else None
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    thread = await manager.enter(chat_room(), owner_id=owner.id)
+    key = chat_room() if chat_type == "dm" else address()
+    thread = await manager.ensure(
+        key, owner_id=owner.id, native=chat_type == "native_thread"
+    )
     await ConversationManager().ensure(thread.id, agent_tentacle_id="claude")
 
     restarted = ThreadManager(nerve=Nerve(), users=UserManager())
-    with pytest.raises(
-        PermissionError, match="DM conversation belongs to another user"
-    ):
-        await restarted.enter(chat_room(), owner_id=caller.id if caller else None)
+    with pytest.raises(PermissionError, match="Only the thread owner"):
+        await restarted.enter(key, owner_id=caller.id if caller else None)
 
     stored = await restarted.get(thread.id, with_messages=False)
     assert stored is not None
