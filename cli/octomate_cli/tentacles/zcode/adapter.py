@@ -1,0 +1,672 @@
+"""Translate ZCode's resident app-server into an ACP v1 agent."""
+
+import asyncio
+import json
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import acp
+import anyio
+from acp import schema
+from acp.connection import Connection
+from acp.exceptions import RequestError
+from acp.utils import notify_model, request_model
+from pydantic import JsonValue, TypeAdapter, ValidationError
+from uuid_utils.compat import uuid7
+
+from octomate_cli.tentacles.zcode.auth import CodingPlan
+from octomate_cli.tentacles.zcode.wire import (
+    AuthRequest,
+    FailedEvent,
+    PermissionRequest,
+    RuntimeCapabilities,
+    Snapshot,
+    StreamingEvent,
+    ToolEvent,
+    UserInputRequest,
+    json_adapter,
+    object_adapter,
+    run_event_adapter,
+)
+
+elicitation_response_adapter = TypeAdapter(schema.CreateElicitationResponse)
+
+
+@dataclass
+class Session:
+    cwd: str
+    snapshot: Snapshot | None = None
+    completion: asyncio.Future[str] | None = None
+    last_sequence: int = -1
+    text_emitted: bool = False
+    tools: set[str] = field(default_factory=set)
+
+
+@dataclass
+class ZcodeAdapter:
+    backend: Connection | None = None
+    client: Connection | None = None
+    account: CodingPlan | None = None
+    initialized: bool = False
+    elicitation: bool = False
+    sessions: dict[str, Session] = field(default_factory=dict)
+
+    async def rpc(self, method: str, params: dict[str, JsonValue]) -> JsonValue:
+        if self.backend is None:
+            raise RuntimeError("ZCode app-server is not connected")
+        async with asyncio.timeout(60):
+            return json_adapter.validate_python(
+                await self.backend.send_request(method, params)
+            )
+
+    def session(self, session_id: str) -> Session:
+        if session_id not in self.sessions:
+            raise RequestError.invalid_params(
+                {"reason": "Session is not open on this connection"}
+            )
+        return self.sessions[session_id]
+
+    async def refresh(self, session_id: str) -> list[schema.SessionConfigOptionSelect]:
+        session = self.session(session_id)
+        if session.snapshot is None:
+            raise RuntimeError("ZCode session has no settings")
+        snapshot = Snapshot.model_validate(
+            await self.rpc("session/read", {"sessionId": session_id})
+        )
+        # session/read only describes the current model; create/resume supplies
+        # the complete catalog. A partial snapshot does not remove other models.
+        models = {
+            model.ref.id: model for model in session.snapshot.settings.model.available
+        }
+        models.update(
+            {model.ref.id: model for model in snapshot.settings.model.available}
+        )
+        snapshot.settings.model.available = list(models.values())
+        session.snapshot = snapshot
+        return self.options(snapshot)
+
+    def options(self, snapshot: Snapshot) -> list[schema.SessionConfigOptionSelect]:
+        settings = snapshot.settings
+        available = [
+            model for model in settings.model.available if model.disabled_reason is None
+        ]
+        if not available or settings.model.current is None:
+            raise RequestError.invalid_params(
+                {
+                    "reason": "ZCode advertised no available default model; configure a provider or sign in"
+                }
+            )
+        if settings.model.current.id not in {model.ref.id for model in available}:
+            raise RequestError.invalid_params(
+                {
+                    "reason": "ZCode's default model is unavailable; select an available model in ZCode"
+                }
+            )
+        modes = ["build", "edit", "plan", "guarded", "yolo"]
+        result = [
+            schema.SessionConfigOptionSelect(
+                id="mode",
+                name="Permissions",
+                category="mode",
+                type="select",
+                current_value=settings.mode.current,
+                options=[
+                    schema.SessionConfigSelectOption(value=mode, name=mode)
+                    for mode in modes
+                ],
+            )
+        ]
+        result.append(
+            schema.SessionConfigOptionSelect(
+                id="model",
+                name="Model",
+                category="model",
+                type="select",
+                current_value=settings.model.current.id,
+                options=[
+                    schema.SessionConfigSelectOption(
+                        value=m.ref.id, name=m.label, description=m.description
+                    )
+                    for m in available
+                ],
+            )
+        )
+        thoughts = settings.thought_level
+        if thoughts.enabled and thoughts.current is not None:
+            result.append(
+                schema.SessionConfigOptionSelect(
+                    id="thought_level",
+                    name="Thinking",
+                    category="thought_level",
+                    type="select",
+                    current_value=thoughts.current,
+                    options=[
+                        schema.SessionConfigSelectOption(
+                            value=level.value, name=level.label
+                        )
+                        for level in thoughts.available
+                    ],
+                )
+            )
+        return result
+
+    async def handle(
+        self, method: str, params: JsonValue | None, notification: bool
+    ) -> JsonValue | None:
+        if method == "initialize":
+            request = schema.InitializeRequest.model_validate(params)
+            if request.protocol_version != acp.PROTOCOL_VERSION:
+                raise RequestError.invalid_params({"reason": "ACP v1 is required"})
+            try:
+                RuntimeCapabilities.model_validate(
+                    await self.rpc("runtime/capabilities", {})
+                )
+            except ValidationError:
+                raise RequestError.invalid_params(
+                    {
+                        "reason": "ZCode requires app-server sessionLifecycleWorkspace support"
+                    }
+                ) from None
+            if self.account is not None:
+                try:
+                    account_config = await self.account.initialize()
+                except ValidationError:
+                    raise RequestError.invalid_params(
+                        {
+                            "reason": "ZCode login or provider configuration has an unsupported format"
+                        }
+                    ) from None
+                await self.rpc("provider/updateAccountConfig", account_config)
+            self.elicitation = (
+                request.client_capabilities is not None
+                and request.client_capabilities.elicitation is not None
+                and request.client_capabilities.elicitation.form is not None
+            )
+            self.initialized = True
+            return {
+                "protocolVersion": acp.PROTOCOL_VERSION,
+                "agentInfo": {"name": "octomate-zcode", "version": "0.1.0"},
+                "agentCapabilities": {
+                    "mcpCapabilities": {"http": True},
+                    "sessionCapabilities": {"resume": {}, "close": {}},
+                },
+            }
+        if not self.initialized:
+            raise RequestError.invalid_request({"reason": "Initialize first"})
+        if method in {"session/new", "session/resume"}:
+            return await self.open_session(method, params)
+        if method == "session/prompt":
+            return await self.prompt(schema.PromptRequest.model_validate(params))
+        if method == "session/cancel":
+            request = schema.CancelNotification.model_validate(params)
+            self.session(request.session_id)
+            await self.rpc("session/stop", {"sessionId": request.session_id})
+            return None
+        if method == "session/set_config_option":
+            return await self.configure(
+                schema.SetSessionConfigOptionSelectRequest.model_validate(params)
+            )
+        if method == "session/close":
+            request = schema.CloseSessionRequest.model_validate(params)
+            session = self.session(request.session_id)
+            if session.completion is not None:
+                raise RequestError.invalid_request(
+                    {"reason": "Cancel the active turn before closing"}
+                )
+            await self.rpc("session/close", {"sessionId": request.session_id})
+            del self.sessions[request.session_id]
+            return {}
+        raise RequestError.method_not_found(method)
+
+    async def open_session(self, method: str, params: JsonValue | None) -> JsonValue:
+        request = (
+            schema.NewSessionRequest.model_validate(params)
+            if method == "session/new"
+            else schema.ResumeSessionRequest.model_validate(params)
+        )
+        if not Path(request.cwd).is_absolute():
+            raise RequestError.invalid_params({"reason": "Workspace must be absolute"})
+        if request.additional_directories:
+            raise RequestError.invalid_params(
+                {"reason": "Additional workspace directories are not supported"}
+            )
+        if any(
+            not isinstance(server, schema.HttpMcpServer)
+            for server in request.mcp_servers or []
+        ):
+            raise RequestError.invalid_params({"reason": "Only HTTP MCP is supported"})
+        session_id = (
+            str(uuid7())
+            if isinstance(request, schema.NewSessionRequest)
+            else request.session_id
+        )
+        if session_id in self.sessions:
+            raise RequestError.invalid_params({"reason": "Session is already open"})
+        cwd = str(await anyio.Path(request.cwd).resolve())
+        self.sessions[session_id] = Session(cwd=cwd)
+        payload: dict[str, JsonValue] = {
+            "sessionId": session_id,
+            "workspace": {"workspacePath": cwd, "workspaceKey": cwd},
+            "mcpServers": [
+                {
+                    "type": "http",
+                    "name": server.name,
+                    "url": server.url,
+                    "headers": [
+                        {"name": h.name, "value": h.value} for h in server.headers
+                    ],
+                }
+                for server in request.mcp_servers or []
+                if isinstance(server, schema.HttpMcpServer)
+            ],
+        }
+        if isinstance(request, schema.NewSessionRequest):
+            payload.update(mode="build", titleGenerationEnabled=False)
+        try:
+            snapshot = Snapshot.model_validate(
+                await self.rpc(
+                    "session/create"
+                    if isinstance(request, schema.NewSessionRequest)
+                    else "session/resume",
+                    payload,
+                )
+            )
+            if (
+                snapshot.session.session_id != session_id
+                or await anyio.Path(snapshot.session.workspace.workspace_path).resolve()
+                != await anyio.Path(request.cwd).resolve()
+            ):
+                raise ValueError("ZCode returned a session for another workspace")
+            self.sessions[session_id].snapshot = snapshot
+            await self.rpc(
+                "session/subscribe",
+                {
+                    "sessionId": session_id,
+                    "deliveryKind": "desktop-continuous",
+                    "includeSnapshot": False,
+                },
+            )
+        except BaseException:
+            del self.sessions[session_id]
+            raise
+        result: dict[str, JsonValue] = {
+            "configOptions": [
+                json_adapter.validate_python(
+                    option.model_dump(mode="json", by_alias=True, exclude_none=True)
+                )
+                for option in self.options(snapshot)
+            ]
+        }
+        if isinstance(request, schema.NewSessionRequest):
+            result["sessionId"] = session_id
+        return result
+
+    async def configure(
+        self, request: schema.SetSessionConfigOptionSelectRequest
+    ) -> JsonValue:
+        session = self.session(request.session_id)
+        if session.completion is not None:
+            raise RequestError.invalid_request(
+                {"reason": "Configuration cannot change during a turn"}
+            )
+        if session.snapshot is None:
+            raise RuntimeError("ZCode session has no settings")
+        option = next(
+            (o for o in self.options(session.snapshot) if o.id == request.config_id),
+            None,
+        )
+        if option is None or not any(
+            isinstance(o, schema.SessionConfigSelectOption) and o.value == request.value
+            for o in option.options
+        ):
+            raise RequestError.invalid_params({"reason": "Unknown configuration value"})
+        payload: dict[str, JsonValue] = {"sessionId": request.session_id}
+        if request.config_id == "model":
+            selected = next(
+                m
+                for m in session.snapshot.settings.model.available
+                if m.ref.id == request.value
+            )
+            selection = selected.ref.model_dump(
+                mode="json", by_alias=True, exclude_none=True
+            )
+            if (
+                selected.ref.options is None
+                and selected.reasoning is not None
+                and selected.reasoning.default_level is not None
+            ):
+                selection["options"] = {
+                    "reasoningLevel": selected.reasoning.default_level
+                }
+            payload["model"] = selection
+            method = "session/setModel"
+        elif request.config_id == "mode":
+            payload["mode"] = request.value
+            method = "session/setMode"
+        else:
+            payload["thoughtLevel"] = request.value
+            method = "session/setThoughtLevel"
+        await self.rpc(method, payload)
+        return {
+            "configOptions": [
+                json_adapter.validate_python(
+                    option.model_dump(mode="json", by_alias=True, exclude_none=True)
+                )
+                for option in await self.refresh(request.session_id)
+            ]
+        }
+
+    async def prompt(self, request: schema.PromptRequest) -> JsonValue:
+        session = self.session(request.session_id)
+        if session.completion is not None:
+            raise RequestError.invalid_request(
+                {"reason": "The session already has an active turn"}
+            )
+        if any(
+            not isinstance(block, schema.TextContentBlock) for block in request.prompt
+        ):
+            raise RequestError.invalid_params(
+                {"reason": "ZCode ACP currently accepts text prompts"}
+            )
+        text = "\n".join(
+            block.text
+            for block in request.prompt
+            if isinstance(block, schema.TextContentBlock)
+        )
+        if not text.strip():
+            raise RequestError.invalid_params({"reason": "Prompt must contain text"})
+        session.completion = asyncio.get_running_loop().create_future()
+        session.text_emitted = False
+        session.tools.clear()
+        try:
+            await self.rpc(
+                "session/send", {"sessionId": request.session_id, "content": text}
+            )
+            return {"stopReason": await session.completion}
+        finally:
+            if not session.completion.done():
+                session.completion.cancel()
+            elif not session.completion.cancelled():
+                # Sending and child-exit monitoring can fail concurrently.
+                session.completion.exception()
+            session.completion = None
+
+    async def backend_message(
+        self, method: str, params: JsonValue | None, notification: bool
+    ) -> JsonValue | None:
+        if notification:
+            if method == "session/event":
+                try:
+                    await self.event(params)
+                except ValidationError:
+                    self.disconnected("ZCode emitted an invalid session event")
+            return None
+        payload = object_adapter.validate_python(params)
+        if method == "session/readReplyLanguage":
+            return {"language": None}
+        if method == "session/requestRuntimePreferences":
+            return {
+                "nativeSearchEnhancementsEnabled": False,
+                "askUserQuestionAutoResolutionEnabled": False,
+                "memoryEnabled": False,
+                "agentAlwaysBackgroundEnabled": False,
+            }
+        if method == "interaction/requestOfficialMcpAuthHeaders":
+            return {"ok": False, "reason": "official_auth_unavailable"}
+        if method == "interaction/requestProviderRuntimeHeaders":
+            request = AuthRequest.model_validate(payload)
+            session = self.session(request.session_id)
+            if (
+                self.account is None
+                or request.account_access.account_type != self.account.family
+                or await anyio.Path(request.workspace.workspace_path).resolve()
+                != Path(session.cwd)
+            ):
+                raise RequestError.invalid_request(
+                    {"reason": "ZCode requested an unconfigured account or workspace"}
+                )
+            try:
+                return await self.account.headers(
+                    request.provider_id,
+                    request.expected_account_scope,
+                    request.rejected_project_token_fingerprint,
+                )
+            except ValidationError:
+                raise RequestError.invalid_params(
+                    {"reason": "ZCode account returned an invalid credential response"}
+                ) from None
+        if method == "interaction/requestPermission":
+            return await self.permission(PermissionRequest.model_validate(payload))
+        if method == "interaction/requestUserInput":
+            return await self.question(UserInputRequest.model_validate(payload))
+        logging.getLogger(__name__).warning("Unsupported ZCode callback: %s", method)
+        raise RequestError.method_not_found(method)
+
+    async def update(
+        self,
+        session_id: str,
+        update: schema.AgentMessageChunk
+        | schema.AgentThoughtChunk
+        | schema.ToolCallStart
+        | schema.ToolCallProgress,
+    ) -> None:
+        if self.client is None:
+            raise RuntimeError("ACP client is not connected")
+        await notify_model(
+            self.client,
+            "session/update",
+            schema.SessionNotification(session_id=session_id, update=update),
+        )
+
+    async def event(self, params: JsonValue | None) -> None:
+        payload = object_adapter.validate_python(params)
+        if payload.get("type") not in {
+            "model.streaming",
+            "tool.updated",
+            "turn.completed",
+            "turn.failed",
+        }:
+            return
+        event = run_event_adapter.validate_python(payload)
+        session = self.sessions.get(event.session_id)
+        if (
+            session is None
+            or session.completion is None
+            or session.completion.done()
+            or event.seq <= session.last_sequence
+        ):
+            return
+        session.last_sequence = event.seq
+        if isinstance(event, StreamingEvent):
+            if (
+                event.payload.kind not in {"text_delta", "reasoning_delta"}
+                or not event.payload.delta
+            ):
+                return
+            update = (
+                acp.update_agent_thought_text(event.payload.delta)
+                if event.payload.kind == "reasoning_delta"
+                else acp.update_agent_message_text(event.payload.delta)
+            )
+            session.text_emitted |= event.payload.kind == "text_delta"
+            await self.update(event.session_id, update)
+        elif isinstance(event, ToolEvent):
+            await self.tool(event, session)
+        elif isinstance(event, FailedEvent):
+            session.completion.set_exception(
+                RequestError.internal_error({"reason": event.payload.error.message})
+            )
+        else:
+            if not session.text_emitted and event.payload.response:
+                await self.update(
+                    event.session_id,
+                    acp.update_agent_message_text(event.payload.response),
+                )
+            if event.payload.result_type not in {"success", "cancelled"}:
+                session.completion.set_exception(
+                    RequestError.internal_error({"reason": event.payload.result_type})
+                )
+            else:
+                session.completion.set_result(
+                    "cancelled"
+                    if event.payload.result_type == "cancelled"
+                    else "end_turn"
+                )
+
+    async def tool(self, event: ToolEvent, session: Session) -> None:
+        tool = event.payload
+        if tool.tool_call_id is None:
+            return
+        status: schema.ToolCallStatus = (
+            "completed"
+            if tool.kind == "result"
+            else "failed"
+            if tool.kind == "error"
+            else "in_progress"
+        )
+        content: list[
+            schema.ContentToolCallContent
+            | schema.FileEditToolCallContent
+            | schema.TerminalToolCallContent
+        ] = []
+        if tool.result is not None:
+            content.append(
+                schema.ContentToolCallContent(
+                    type="content",
+                    content=acp.text_block(json.dumps(tool.result, ensure_ascii=False)),
+                )
+            )
+        if tool.error is not None:
+            content.append(
+                schema.ContentToolCallContent(
+                    type="content", content=acp.text_block(tool.error.message)
+                )
+            )
+        if tool.tool_call_id not in session.tools:
+            session.tools.add(tool.tool_call_id)
+            await self.update(
+                event.session_id,
+                schema.ToolCallStart(
+                    session_update="tool_call",
+                    tool_call_id=tool.tool_call_id,
+                    title=tool.tool_name or "ZCode tool",
+                    status=status,
+                    raw_input=tool.input,
+                    content=content,
+                ),
+            )
+        else:
+            await self.update(
+                event.session_id,
+                schema.ToolCallProgress(
+                    session_update="tool_call_update",
+                    tool_call_id=tool.tool_call_id,
+                    status=status,
+                    raw_output=tool.result,
+                    content=content or None,
+                ),
+            )
+
+    async def permission(self, request: PermissionRequest) -> JsonValue:
+        self.session(request.session_id)
+        if self.client is None:
+            raise RuntimeError("ACP client is not connected")
+        kinds: dict[str, schema.PermissionOptionKind] = {
+            "allow_once": "allow_once",
+            "allow_always": "allow_always",
+            "deny": "reject_once",
+        }
+        options = [
+            schema.PermissionOption(
+                option_id=o.option_id, name=o.name, kind=kinds[o.kind]
+            )
+            for o in request.options
+            if o.kind in kinds
+        ]
+        response = await request_model(
+            self.client,
+            "session/request_permission",
+            schema.RequestPermissionRequest(
+                session_id=request.session_id,
+                tool_call=schema.ToolCallUpdate(
+                    tool_call_id=request.tool_call_id,
+                    title=request.tool_name,
+                    raw_input=request.input,
+                    content=[
+                        schema.ContentToolCallContent(
+                            type="content", content=acp.text_block(request.reason)
+                        )
+                    ],
+                ),
+                options=options,
+            ),
+            schema.RequestPermissionResponse,
+        )
+        if isinstance(response.outcome, schema.AllowedOutcome):
+            selected = next(
+                (
+                    o
+                    for o in request.options
+                    if o.option_id == response.outcome.option_id
+                ),
+                None,
+            )
+            if selected is None:
+                raise RequestError.invalid_params(
+                    {"reason": "Unknown permission option"}
+                )
+            return selected.response
+        return {"decision": "deny", "reason": "Permission request cancelled"}
+
+    async def question(self, request: UserInputRequest) -> JsonValue:
+        self.session(request.session_id)
+        if not self.elicitation or self.client is None:
+            return {
+                "action": "cancel",
+                "reason": "ACP client does not support form elicitation",
+            }
+        form = request.form_schema
+        if form is None:
+            properties: dict[str, JsonValue] = {}
+            for index, question in enumerate(request.questions):
+                item: dict[str, JsonValue] = {
+                    "type": "string",
+                    "title": question.question,
+                    "enum": [option.value for option in question.options],
+                }
+                properties[f"answer_{index}"] = (
+                    {"type": "array", "title": question.question, "items": item}
+                    if question.multi_select
+                    else item
+                )
+            form = {
+                "type": "object",
+                "properties": properties,
+                "required": list(properties),
+            }
+        response = await self.client.send_request(
+            "elicitation/create",
+            {
+                "sessionId": request.session_id,
+                "mode": "form",
+                "message": request.prompt or "ZCode needs your input",
+                "requestedSchema": form,
+            },
+        )
+        result = elicitation_response_adapter.validate_python(response)
+        return json_adapter.validate_python(
+            result.model_dump(
+                mode="json",
+                by_alias=True,
+                exclude_none=True,
+                include={"action", "content"},
+            )
+        )
+
+    def disconnected(
+        self, reason: str = "ZCode app-server disconnected during the turn"
+    ) -> None:
+        for session in self.sessions.values():
+            if session.completion is not None and not session.completion.done():
+                session.completion.set_exception(ConnectionError(reason))

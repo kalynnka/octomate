@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -2043,6 +2043,7 @@ wheels = [
 name = "octomate"
 version = "0.1.0"
 source = { editable = "." }
+default-groups = "all"
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "aiohttp" },
@@ -2106,7 +2107,7 @@ docs = [
 ]
 sandbox = [
     { name = "agent-client-protocol" },
-    { name = "octomate-cli", extra = ["claude", "codex"] },
+    { name = "octomate-cli", extra = ["claude", "codex", "zcode"] },
     { name = "pydantic-ai-harness", extra = ["code-mode"] },
     { name = "pydantic-ai-slim", extra = ["anthropic", "bedrock", "google", "mcp", "openai"] },
 ]
@@ -2173,7 +2174,7 @@ docs = [
 ]
 sandbox = [
     { name = "agent-client-protocol" },
-    { name = "octomate-cli", extras = ["claude", "codex"], editable = "cli" },
+    { name = "octomate-cli", extras = ["claude", "codex", "zcode"], editable = "cli" },
     { name = "pydantic-ai-harness", extras = ["code-mode"] },
     { name = "pydantic-ai-slim", extras = ["anthropic", "bedrock", "google", "mcp", "openai"] },
 ]
@@ -2205,10 +2206,18 @@ claude = [
 codex = [
     { name = "openai-codex" },
 ]
+zcode = [
+    { name = "agent-client-protocol" },
+    { name = "certifi" },
+    { name = "cryptography" },
+]
 
 [package.metadata]
 requires-dist = [
+    { name = "agent-client-protocol", marker = "extra == 'zcode'", specifier = ">=0.11,<0.12" },
+    { name = "certifi", marker = "extra == 'zcode'", specifier = ">=2025.1.31" },
     { name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = ">=0.2.187" },
+    { name = "cryptography", marker = "extra == 'zcode'", specifier = ">=48" },
     { name = "httpx2", specifier = ">=2" },
     { name = "octomate-protocol", editable = "protocol" },
     { name = "openai-codex", marker = "extra == 'codex'", specifier = ">=0.171.0" },
@@ -2223,7 +2232,7 @@ requires-dist = [
     { name = "watchfiles", specifier = ">=1.1.1" },
     { name = "websockets", specifier = ">=15" },
 ]
-provides-extras = ["claude", "codex"]
+provides-extras = ["claude", "codex", "zcode"]
 
 [[package]]
 name = "octomate-protocol"

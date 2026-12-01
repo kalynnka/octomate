@@ -116,7 +116,7 @@ select = [
 [dependency-groups]
 sandbox = [
     "agent-client-protocol",
-    "octomate-cli[claude,codex]",
+    "octomate-cli[claude,codex,zcode]",
     "pydantic-ai-slim[anthropic,bedrock,google,mcp,openai]",
     "pydantic-ai-harness[code-mode]",
 ]

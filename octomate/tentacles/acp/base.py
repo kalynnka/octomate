@@ -10,6 +10,7 @@ from contextlib import (
     aclosing,
     asynccontextmanager,
 )
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, ClassVar, Self
 
@@ -50,7 +51,7 @@ from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
 )
-from octomate.habitat import Habitat, HostedHabitat
+from octomate.habitat import Habitat, HostedHabitat, WorkspaceHabitat
 from octomate.managers.habitat import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME
@@ -129,7 +130,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     async def __aenter__(self) -> Self:
         """Discover a harness catalog without prompting or creating Octomate history."""
-        if self.habitats.config.type == HabitatType.workspace:
+        if (
+            self.habitats.config.type == HabitatType.workspace
+            and self.config.provider.execution == "host"
+        ):
             logger.warning(
                 "ACP agent %s uses a workspace habitat: only filesystem and terminal "
                 "operations delegated to the client are confined. The provider and "
@@ -137,6 +141,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 "confirm provider support or choose a native or hosted habitat.",
                 self.id,
             )
+
+        await self.discover_models()
+        return await super().__aenter__()
+
+    async def discover_models(self) -> None:
+        """Replace the catalog only after the complete discovery succeeds."""
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool
@@ -157,16 +167,21 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 session = await client.new_session(
                     schema.NewSessionRequest(cwd=cwd, mcp_servers=[])
                 )
-                self.permission_modes = session.permission_modes
-                self.provider_permission_mode = session.permission_mode
-                if self.config.permission_mode is not None:
-                    self.check_permission_mode(self.config.permission_mode)
-                self.models = (
+                permission_modes = session.permission_modes
+                if (
+                    self.config.permission_mode is not None
+                    and self.config.permission_mode
+                    not in {mode.value for mode in permission_modes}
+                ):
+                    raise ValueError(
+                        f"The ACP provider does not offer mode {self.config.permission_mode!r}"
+                    )
+                models: dict[str, Model | str] = (
                     {option.value: option.value for option in session.models}
                     if session.model_option is not None
                     else {"default": "default"}
                 )
-                self.default_model = (
+                default_model = (
                     session.model_option.current_value
                     if session.model_option is not None
                     else None
@@ -175,11 +190,15 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     option.value: option.description or option.name
                     for option in session.models
                 }
-                self.model_meta = {}
-                for model in self.models:
+                model_meta: dict[str, ModelMeta] = {}
+                for model in models:
                     await session.select_model(client.connection, model)
-                    self.model_meta[model] = ModelMeta(
-                        abilities.get(model, self.description), efforts=session.efforts
+                    model_meta[model] = ModelMeta(
+                        abilities.get(model, self.description),
+                        efforts=session.efforts,
+                        default_effort=session.effort_option.current_value
+                        if session.effort_option is not None
+                        else None,
                     )
                 capabilities = client.initialization.agent_capabilities
                 if (
@@ -194,7 +213,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         schema.CloseSessionRequest(session_id=session.session_id),
                         schema.CloseSessionResponse,
                     )
-        return await super().__aenter__()
+        self.permission_modes = permission_modes
+        self.provider_permission_mode = session.permission_mode
+        self.default_model = default_model
+        self.set_model_catalog(models, model_meta)
 
     @property
     def default_permission_mode(self) -> str | None:
@@ -366,11 +388,18 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         ] = asyncio.Queue()
         session_id: str | None = None
         env = invocation.environment
-        if isinstance(invocation.habitat, HostedHabitat):
+        state_paths: tuple[Path, ...] = ()
+        if isinstance(invocation.habitat, HostedHabitat) or (
+            provider.execution == "habitat"
+            and isinstance(invocation.habitat, WorkspaceHabitat)
+        ):
             config = invocation.workspace.volumes.get("config")
             if config is None:
                 raise ValueError("Managed ACP requires a configuration volume")
             env["HOME"] = str(invocation.habitat.path(config))
+            env["ZCODE_DATA_BASE_DIR"] = env["HOME"]
+            if isinstance(invocation.habitat, WorkspaceHabitat):
+                state_paths = (Path(env["HOME"]),)
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool
@@ -407,7 +436,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             )
 
         async with (
-            workspace(invocation.habitat, str(invocation.cwd)) as client_workspace,
+            workspace(
+                invocation.habitat, str(invocation.cwd), state_paths=state_paths
+            ) as client_workspace,
             AsyncExitStack() as credentials,
             NativeAcpClient.connect(
                 provider,
@@ -428,7 +459,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         else None,
                     ),
                 ),
-                habitat=invocation.habitat,
+                habitat=client_workspace.habitat
+                if provider.execution == "habitat" and client_workspace is not None
+                else invocation.habitat,
                 cwd=str(invocation.cwd),
                 env=env,
             ) as client,

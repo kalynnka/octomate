@@ -161,7 +161,7 @@ class OctomateConfig(BaseSettings):
         cls, tentacles: dict[str, TentacleConfigVariant]
     ) -> dict[str, TentacleConfigVariant]:
         """CLI harness IDs match their types; other fixed-route runtimes are unique."""
-        fixed_harnesses = {"claude", "codex", "deepseek"}
+        fixed_harnesses = {"claude", "codex", "deepseek", "zcode"}
         runtimes: set[str] = set()
         for tentacle_id, tentacle in tentacles.items():
             if tentacle.type in fixed_harnesses and tentacle_id != tentacle.type:

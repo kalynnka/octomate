@@ -19,6 +19,7 @@ from octomate.config import (
     InklingConfig,
     OAuthMcpConfig,
     OctomateConfig,
+    ZcodeConfig,
 )
 from octomate.config.channels import (
     DiscordChannelConfig,
@@ -38,6 +39,7 @@ from octomate.tentacles.codex import CodexTentacle
 from octomate.tentacles.deepseek import DeepseekTentacle
 from octomate.tentacles.inkling import build_inkling
 from octomate.tentacles.mcp import build_mcp
+from octomate.tentacles.zcode import ZcodeTentacle
 
 config = OctomateConfig()
 
@@ -154,6 +156,14 @@ def create_app() -> Octomate:
         match tentacle_config:
             case AcpChannelConfig():
                 tentacle = AcpChannelTentacle(id=id, octomate=octomate)
+            case ZcodeConfig():
+                tentacle = ZcodeTentacle(
+                    id=id,
+                    auth=octomate.auth,
+                    habitats=octomate.habitats[tentacle_config.habitat],
+                    octomate=octomate,
+                    config=tentacle_config,
+                )
             case AcpAgentConfig():
                 tentacle = AcpAgentTentacle(
                     id=id,

@@ -232,6 +232,10 @@ class SrtHabitat(WorkspaceHabitat):
                 "deniedDomains": self.config.denied_domains,
                 "strictAllowlist": False,
                 "allowLocalBinding": False,
+                # Resident harnesses use private Unix sockets for their own helpers.
+                "allowUnixSockets": [self.environment()["TMPDIR"]]
+                if self.scratch is not None
+                else [],
             },
             "filesystem": {
                 "denyRead": ["/"],

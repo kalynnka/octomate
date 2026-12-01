@@ -287,6 +287,7 @@ class NativeAcpClient:
             },
             habitat=habitat,
             cwd=cwd,
+            execute_in_habitat=provider.execution == "habitat",
         ) as connection:
             response = await request_model(
                 connection,

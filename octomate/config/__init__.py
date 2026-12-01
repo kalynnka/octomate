@@ -13,6 +13,7 @@ from octomate.config.agents import (
     DeepseekConfig,
     InklingConfig,
 )
+from octomate.config.agents.zcode import ZcodeConfig
 from octomate.config.artifacts import ArtifactConfig
 from octomate.config.auth import AuthConfig
 from octomate.config.base import (
@@ -92,6 +93,7 @@ __all__ = [  # noqa: RUF022
     "CodexConfig",
     "DeepseekConfig",
     "InklingConfig",
+    "ZcodeConfig",
     # models
     "AnthropicModelSettings",
     "BedrockModelSettings",
