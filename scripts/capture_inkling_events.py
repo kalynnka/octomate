@@ -197,7 +197,7 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--user-id",
         default="local",
-        help="Conversation user id used for this capture run.",
+        help="Registered username, or a linked Slack user id for --private.",
     )
     parser.add_argument(
         "--channel-thread-id",
@@ -249,7 +249,7 @@ async def capture(
             "capture-accomplice",
             host,
             auth=host.auth,
-            habitats=host.habitats,
+            habitats=host.habitats[inkling.habitat],
             models={model_config.name: registry.build_model(model_config)},
             conversation_manager=conversations,
         )
@@ -308,6 +308,14 @@ async def capture_case(
         channel_thread_id=channel_thread_id or None,
     )
 
+    profile = (
+        await host.users.profile(address.channel_tentacle_id, user_id)
+        if case.private
+        else await host.users.native_profile("capture", user_id)
+    )
+    if profile is None or profile.user_id is None:
+        raise RuntimeError("capture requires a registered user with a linked profile")
+
     count = 0
     thread = await threads.ensure(address)
     conversation = await conversations.ensure(thread.id, agent_tentacle_id="inkling")
@@ -339,6 +347,7 @@ async def capture_case(
         channel_routes={address.channel_tentacle_id: routes},
         current_agent_id="inkling",
         users=host.users,
+        user_profile=profile,
         threads=threads,
         workspaces=host.workspaces,
         channels=channels,
@@ -346,7 +355,7 @@ async def capture_case(
         thread_id=thread.id,
         conversation_id=conversation.id,
         conversation_address=address,
-        nerve=threads.nerve,
+        nerves=host.nerves,
     )
 
     async def resolve_session() -> OctomateSession:
@@ -355,8 +364,10 @@ async def capture_case(
     server = octomate_mcp(
         resolve_session,
         threads,
+        host.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=conversations,
+        skills=host.skills,
     )
     capabilities = OctomateTools.capabilities(
         MCPToolset(Client(server), process_tool_call=OctomateTools.call)
