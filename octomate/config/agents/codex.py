@@ -9,7 +9,7 @@ from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex.generated.v2_all import ReasoningEffort as CodexReasoningEffort
 from pydantic import ConfigDict, Field
 
-from octomate.config.agents.common import AgentConfig, Claim
+from octomate.config.agents.common import AgentConfig
 from octomate.types.permissions import CodexPermissionMode
 
 type CodexPersonality = Literal["none", "friendly", "pragmatic"]
@@ -56,11 +56,6 @@ class CodexConfig(AgentConfig):
         description=(
             "Default SDK runtime config used to launch the local Codex app-server."
         ),
-    )
-    claims: dict[str, Claim] = Field(
-        default_factory=dict,
-        description="Metadata for models whose harness omits descriptions or effort "
-        "capabilities. Keys are provider-qualified model names.",
     )
     permission_mode: CodexPermissionMode = Field(
         default="user_review",

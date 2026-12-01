@@ -24,7 +24,7 @@ from pydantic_ai.models.function import (
 )
 from pydantic_ai.tools import DeferredToolRequests
 from pydantic_ai.toolsets import ApprovalRequiredToolset
-from pydantic_ai_harness.filesystem import FileSystemToolset
+from pydantic_ai_harness.file_system import FileSystemToolset
 from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.shell import ShellToolset
 from sqlalchemy.ext.asyncio import AsyncEngine

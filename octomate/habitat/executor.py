@@ -19,7 +19,7 @@ from pydantic_ai.workspaces import (
     WorkspaceTimeoutError,
     WorkspaceUnavailableError,
 )
-from pydantic_ai.workspaces.local import _OUTPUT_DRAIN_GRACE
+from pydantic_ai.workspaces._host import _OUTPUT_DRAIN_GRACE
 
 EXECUTE_ENV: tuple[str, ...] = (
     "TMPDIR",

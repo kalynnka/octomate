@@ -87,7 +87,7 @@ from rich.style import Style
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
-from octomate.config.agents import Claim, ClaudeCodeConfig
+from octomate.config.agents import ClaudeCodeConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
@@ -113,6 +113,7 @@ from octomate.schemas.conversation import (
 )
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.messages import ModelRequest, ModelResponse
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
@@ -288,7 +289,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         self.config = config
         self.description = description or self.description
         self.pendings = {}
-        self.claims = dict(config.claims)
         self.gateway = config.gateway
         self.ink = ClaudeInk()
         self.inspection_lock = asyncio.Lock()
@@ -974,7 +974,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         if provider is None or provider == "firstParty":
             provider = "anthropic"
         models: dict[str, Model | str] = {}
-        claims: dict[str, Claim] = {}
+        model_meta: dict[str, ModelMeta] = {}
         aliases: dict[str, str] = {}
         for model in info.models:
             # Named by the model it runs, so a pinned conversation keeps that model
@@ -984,20 +984,17 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             aliases[model.value] = key
             if key in models:
                 continue
-            configured = self.config.claims.get(key)
+
             if model.supported_effort_levels is not None:
                 efforts: tuple[str, ...] = tuple(model.supported_effort_levels)
-            elif model.supports_effort is False:
-                efforts = ()
             else:
-                efforts = configured.efforts if configured else ()
+                efforts = ()
             models[key] = resolved
-            claims[key] = Claim(
-                model.description
-                or (configured.ability if configured else model.display_name),
+            model_meta[key] = ModelMeta(
+                model.description or model.display_name,
                 efforts,
             )
-        self.set_model_catalog(models, claims)
+        self.set_model_catalog(models, model_meta)
         self.model_aliases = aliases
         self.default_model = aliases.get("default")
 

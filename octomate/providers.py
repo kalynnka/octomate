@@ -12,7 +12,7 @@ from pydantic_ai.models import Model, parse_model_id
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.bedrock import BedrockConverseModel
 from pydantic_ai.models.google import GoogleModel
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers import Provider
 from pydantic_ai.providers.anthropic import AnthropicProvider
@@ -80,7 +80,11 @@ class ProviderRegistry:
             self.provider_defaults(provider_name), model.settings
         )
         match provider_name:
-            case "openai" | "openai-chat" | "deepseek":
+            case "openai":
+                return OpenAIResponsesModel(
+                    model_name, provider=provider, settings=merged
+                )
+            case "openai-chat" | "deepseek":
                 return OpenAIChatModel(model_name, provider=provider, settings=merged)
             case "google" | "google-cloud":
                 return GoogleModel(model_name, provider=provider, settings=merged)

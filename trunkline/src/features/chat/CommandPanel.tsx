@@ -255,7 +255,7 @@ export function CommandPanel({ id, line, matches, offered, total, agent, nativeN
           <span onClick={onSettled} style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
             <span style={{ ...heading, flexShrink: 0 }}>Effort</span>
             <span style={{ flex: 1, minWidth: 0, paddingTop: 2 }}>
-              <EffortSlider bare supported={route.efforts} preset={route.route.claim.default_effort} effort={route.effort} onEffort={route.onEffort} />
+              <EffortSlider bare supported={route.efforts} preset={route.route.meta.default_effort} effort={route.effort} onEffort={route.onEffort} />
             </span>
           </span>
         </div>

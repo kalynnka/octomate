@@ -187,8 +187,8 @@ export function addressRow(address: ChannelAddress, crumbs: Crumb[]): Destinatio
 /** What a route's effort scale offers and where it sits. A route that says what
  *  an unset effort runs at starts there with no Auto; the rest keep Auto. */
 export function routeEffort(route: ApiAgentRoute | undefined, held: EffortLevel) {
-  const claimed = route?.claim.efforts ?? []
-  const preset = route?.claim.default_effort ?? null
+  const claimed = route?.meta.efforts ?? []
+  const preset = route?.meta.default_effort ?? null
   const efforts: EffortLevel[] = preset ? claimed : ['auto', ...claimed]
   return { efforts, effort: efforts.includes(held) ? held : preset ?? 'auto' }
 }

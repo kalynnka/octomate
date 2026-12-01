@@ -9,10 +9,6 @@
 # default selections stay with the harness. Inkling needs a models list; its first model is
 # the default. Every model of an agent bound to a channel is available there.
 #
-# Claims describe routes and their supported thinking efforts. For harnesses,
-# configure a claim only for metadata the harness omits, keyed by provider:model.
-# Reported descriptions and effort capabilities take precedence over claims.
-#
 # A home that declares `tentacles:` replaces this whole block.
 
 # tentacles:
@@ -50,13 +46,6 @@
   #     - name: anthropic:claude-opus-5
   #       settings:
   #         thinking: high
-  #   claims:
-  #     "anthropic:claude-sonnet-5":
-  #       ability: General assistant for everyday questions, writing, and
-  #         coordinating multi-step work.
-  #     "anthropic:claude-opus-5":
-  #       ability: Heavyweight assistant for hard reasoning, deep analysis, and
-  #         long-form writing.
   #
   #   # Oversized tool returns are reduced by default: spilled past ~10k (lossless,
   #   # read back via `read_tool_result`), summarized past ~100k, and truncated if

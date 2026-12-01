@@ -14,7 +14,7 @@ from pydantic import (
     field_validator,
 )
 
-from octomate.config.agents.common import AgentConfig, Claim
+from octomate.config.agents.common import AgentConfig
 from octomate.types.permissions import DeepseekPermissionMode
 
 # A filesystem path from config, with `~` meaning what the person writing it meant:
@@ -107,11 +107,6 @@ class DeepseekConfig(AgentConfig):
             "a separate temporary DSH_HOME. Managed habitats instead keep durable "
             "DSH data under .dsh in the owner's configuration volume."
         ),
-    )
-    claims: dict[str, Claim] = Field(
-        default_factory=dict,
-        description="Metadata for models whose harness omits descriptions or effort "
-        "capabilities. Keys are provider-qualified model names.",
     )
     permission_mode: DeepseekPermissionMode = Field(
         default="workspace-write",

@@ -668,7 +668,9 @@ def subagent_run() -> ChannelScript:
                     {
                         "agent_id": "capture-accomplice",
                         "model": "deepseek:deepseek-v4-flash",
-                        "claim": {"ability": "independent analysis for capture tests"},
+                        "meta": {
+                            "description": "independent analysis for capture tests"
+                        },
                     }
                 ],
                 tool_call_id="call_inspect_subagents",

@@ -564,15 +564,15 @@ export interface ApiRoute {
   model: string | null
 }
 
-/** One model an agent can be routed to, with what that route claims to be for.
+/** One model an agent can be routed to, with its model description.
  *  `efforts` empty means the route takes no effort levels — not that it takes
  *  every one of them. `default_effort` is what a run with no effort set runs
  *  at, null when the runtime decides and does not say. */
 export interface ApiAgentRoute {
   agent_id: string
   model: string
-  claim: {
-    ability: string
+  meta: {
+    description: string
     efforts: EffortStep[]
     default_effort: EffortStep | null
   }

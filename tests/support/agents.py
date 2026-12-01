@@ -57,10 +57,10 @@ from octomate.managers.project import ProjectManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.triage import (
     DIRECT_TARGET,
     TELEPORT_DEFER_KIND,
-    Claim,
     DirectTarget,
     SchemeDecision,
     SchemeTarget,
@@ -212,12 +212,11 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     # The agent's side of the gateway switch, as a real tentacle reads it off its
     # config block.
     gateway: bool = True
-    # An unclaimed model is not routable, so the fake claims every model it
-    # ships by default; pass claims={} to fake an agent that advertises nothing.
-    claims: dict[AgentRouteModelName, Claim] = field(
+    # Model metadata supplies effort controls; empty metadata keeps models routable.
+    model_meta: dict[AgentRouteModelName, ModelMeta] = field(
         default_factory=lambda: {
-            model: Claim(
-                ability="fake agent",
+            model: ModelMeta(
+                description="fake agent",
                 efforts=("minimal", "low", "medium", "high", "xhigh"),
             )
             for model in (

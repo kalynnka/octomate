@@ -10,8 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import DeferredToolRequests
 
-from octomate.config.agents import AgentRouteModelName, Claim
+from octomate.config.agents import AgentRouteModelName
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.model import ModelMeta
 from octomate.types.json import JsonObject
 
 ResponseTargetMode = Literal["main", "sub"]
@@ -211,20 +212,18 @@ type GatewayAction = Literal["summon", "scheme", "teleport"]
 
 @dataclass(frozen=True)
 class AgentRoute:
-    """A summonable (agent, model) pair and the claim it advertises. Agents
-    advertise; the caller requests — the claim publishes the space this route
-    supports, and a caller picks a point in it."""
+    """A summonable (agent, model) pair with metadata from its model catalog."""
 
     agent_id: str
     model: AgentRouteModelName
-    claim: Claim
+    meta: ModelMeta
 
     @property
     def key(self) -> AgentRouteKey:
         return AgentRouteKey(agent_id=self.agent_id, model=self.model)
 
     def __str__(self) -> str:
-        return f"- agent_id={self.agent_id}, model={self.model!r}: {self.claim}"
+        return f"- agent_id={self.agent_id}, model={self.model!r}: {self.meta}"
 
 
 @dataclass(frozen=True)

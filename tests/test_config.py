@@ -36,7 +36,7 @@ from octomate.config.base import CONFIG_FILES, DEFAULTS_DIR, config_home
 from octomate.config.channels import SLACK_MCP_SCOPES, TrunklineChannelConfig
 from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.observability import LogfireConfig
-from octomate.schemas.triage import Claim
+from octomate.schemas.model import ModelMeta
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.claude.base import ClaudeTentacle
@@ -806,28 +806,18 @@ def test_logfire_instrumentation_defaults_off() -> None:
     assert not instrument.sqlalchemy
 
 
-def test_claim_does_not_assume_a_harness_effort_vocabulary() -> None:
-    assert Claim(ability="anything").efforts == ()
+def test_model_metadata_does_not_assume_a_harness_effort_vocabulary() -> None:
+    assert ModelMeta(description="anything").efforts == ()
 
 
-def test_agent_claims_override_parses_from_config() -> None:
-    config = CodexConfig.model_validate(
-        {
-            "claims": {
-                "gpt-5.5": {
-                    "ability": "Deep repository work in the acme monorepo.",
-                    "efforts": ["low", "medium", "high"],
-                }
-            },
-        }
-    )
-
-    assert config.claims == {
-        "gpt-5.5": Claim(
-            ability="Deep repository work in the acme monorepo.",
-            efforts=("low", "medium", "high"),
-        )
-    }
+@pytest.mark.parametrize(
+    "config_type", [ClaudeCodeConfig, CodexConfig, DeepseekConfig, InklingConfig]
+)
+def test_agent_configs_do_not_declare_claims(
+    config_type: type[ClaudeCodeConfig | CodexConfig | DeepseekConfig | InklingConfig],
+) -> None:
+    assert "claims" not in config_type.model_fields
+    assert "model_meta" not in config_type.model_fields
 
 
 def test_projects_are_not_deployment_configuration() -> None:
@@ -1118,7 +1108,7 @@ def test_harness_configs_discover_models(
     config_type: type[ClaudeCodeConfig | CodexConfig | DeepseekConfig],
 ) -> None:
     config = config_type()
-    assert config.claims == {}
+    assert "claims" not in config.model_dump()
 
 
 @pytest.mark.parametrize("config_type", [ClaudeCodeConfig, CodexConfig, DeepseekConfig])

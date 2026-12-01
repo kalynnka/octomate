@@ -116,8 +116,8 @@ Do NOT summon when:
 - No route clearly fits — handle it yourself or ask; never summon on a guess.
 
 When one fires, call `{inspect}` with `reveal="routes"` first to see the agents and what
-each is for. Every route carries a claim: its ability (what that agent+model is for)
-and the effort levels it accepts — pick the route whose ability covers the work. Set
+each is for. Each route includes model metadata: its description and accepted effort levels.
+Use that metadata to choose a model suited to the work. Set
 `effort` only when the user explicitly asked for a level; otherwise leave it unset so
 the agent's own default applies. Then `{summon}` — copying its `agent_id` and `model`
 exactly from that route, and writing a self-contained brief since the other agent may
@@ -242,7 +242,7 @@ COMMISSION_INSTRUCTION_TEMPLATE = """\
 Where `{summon}` hands the conversation away, `{commission}` does not: another agent works a
 self-contained task and the tool returns its report — the user sees only your reply.
 Call `{inspect}` with `reveal="routes"` and no `channel` to choose a route from this
-conversation's channel; the same claim and effort rules as `{summon}` apply.
+conversation's channel; the same model and effort rules as `{summon}` apply.
 Give the accomplice a short mnemonic `name`. The brief must stand alone: the
 accomplice cannot see this chat and has no user to ask, so include the goal, the
 relevant context, and what a finished result looks like. Several commissions in one
@@ -500,7 +500,7 @@ def mount_gateway(
                 message by its `#msg:<id>` handle and say what to search for instead
                 of pasting it. A brief over the size budget is refused, never trimmed.
             effort: How hard the agent should think, from the effort levels the
-                route's claim offers. Set it only when the user explicitly asked
+                model metadata offers. Set it only when the user explicitly asked
                 for a level; omitted, the agent's own default applies.
             destination: A parent address at which to create a new thread. Use
                 this channel's inspected routes and the requester's linked identity.
@@ -745,7 +745,7 @@ def mount_gateway(
                 goal, the relevant context and decisions, and what a
                 finished result looks like.
             effort: How hard the accomplice should think, from the levels the
-                route's claim offers. Set it only when the user
+                model metadata offers. Set it only when the user
                 explicitly asked for a level.
         """
         tool_call_id = parent_call(session)

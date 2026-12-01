@@ -17,9 +17,10 @@ from pydantic_ai.models.test import TestModel
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config.agents import Claim, ClaudeCodeConfig, CodexConfig, DeepseekConfig
+from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
 from octomate.config.agents.codex import CodexReasoningEffort
 from octomate.config.channels import TrunklineChannelConfig
+from octomate.schemas.model import ModelMeta
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.claude import ClaudeTentacle
 from octomate.tentacles.claude import ink as claude_ink
@@ -38,7 +39,7 @@ from tests.support.managers import FakeConversationManager
 
 
 @pytest.mark.parametrize("provider", [None, "firstParty", "bedrock"])
-async def test_claude_uses_native_metadata_before_config(
+async def test_claude_uses_native_model_metadata(
     monkeypatch: pytest.MonkeyPatch, provider: str | None
 ) -> None:
     client = AsyncMock()
@@ -58,19 +59,12 @@ async def test_claude_uses_native_metadata_before_config(
     client.__aenter__.return_value = client
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", MagicMock(return_value=client))
     prefix = "bedrock" if provider == "bedrock" else "anthropic"
-    configured = Claim("Configured fallback", efforts=("medium",))
     host = Octomate()
     tentacle = ClaudeTentacle(
         host,
         auth=host.auth,
         habitats=host.habitats["native"],
-        config=ClaudeCodeConfig(
-            claims={
-                f"{prefix}:future-model": configured,
-                f"{prefix}:default": configured,
-                f"{prefix}:small": configured,
-            }
-        ),
+        config=ClaudeCodeConfig(),
         commands=host.commands,
         projects=host.projects,
         threads=host.threads,
@@ -88,14 +82,14 @@ async def test_claude_uses_native_metadata_before_config(
         assert tentacle.resolve_model() is None
         assert tentacle.models[f"{prefix}:default"] == "default"
         assert tentacle.info.default_model == f"{prefix}:default"
-        assert tentacle.claims[f"{prefix}:future-model"] == Claim(
+        assert tentacle.model_meta[f"{prefix}:future-model"] == ModelMeta(
             "From the harness", efforts=("low", "high", "max")
         )
-        assert tentacle.claims[f"{prefix}:default"] == configured
-        assert tentacle.claims[f"{prefix}:small"].efforts == ()
-        assert [route.claim.efforts for route in tentacle.routes] == [
+        assert tentacle.model_meta[f"{prefix}:default"] == ModelMeta("Account default")
+        assert tentacle.model_meta[f"{prefix}:small"].efforts == ()
+        assert [route.meta.efforts for route in tentacle.routes] == [
             ("low", "high", "max"),
-            ("medium",),
+            (),
             (),
         ]
     client.query.assert_not_called()
@@ -215,9 +209,7 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
     tentacle = CodexTentacle(
         host,
         habitats=host.habitats["native"],
-        config=CodexConfig(
-            claims={f"{prefix}:future-model": Claim("Old metadata", efforts=("low",))}
-        ),
+        config=CodexConfig(),
         commands=host.commands,
         projects=host.projects,
         threads=host.threads,
@@ -242,12 +234,12 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
             == f"{prefix}:{configured_model or 'recommended'}"
         )
         assert tentacle.resolve_model() is None
-        assert tentacle.claims[f"{prefix}:future-model"] == Claim(
+        assert tentacle.model_meta[f"{prefix}:future-model"] == ModelMeta(
             "Native description",
             efforts=("none", "high", "max", "ultra", "future-effort"),
             default_effort="high",
         )
-        assert [route.claim.efforts for route in tentacle.routes] == [
+        assert [route.meta.efforts for route in tentacle.routes] == [
             ("none", "high", "max", "ultra", "future-effort"),
             ("none", "high", "max", "ultra", "future-effort"),
         ]
@@ -270,7 +262,7 @@ async def test_codex_reads_provider_configured_default_and_every_catalog_page(
         (CodexReasoningEffort.xhigh, None, None),
     ],
 )
-async def test_codex_claims_the_effort_a_turn_runs_at_by_default(
+async def test_codex_reports_the_effort_a_turn_runs_at_by_default(
     codex_catalog: AsyncMock,
     ours: CodexReasoningEffort | None,
     codex: str | None,
@@ -311,7 +303,7 @@ async def test_codex_claims_the_effort_a_turn_runs_at_by_default(
 
     await tentacle.discover_models()
 
-    assert tentacle.claims["openai:recommended"].default_effort == default
+    assert tentacle.model_meta["openai:recommended"].default_effort == default
 
 
 async def test_codex_empty_catalog_fails_without_fabricating_models(
@@ -365,7 +357,7 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
                         {
                             "id": "future-model",
                             "name": "Future",
-                            "description": "Native ability",
+                            "description": "Native description",
                             "reasoning": {
                                 "efforts": [
                                     {"id": "low"},
@@ -393,11 +385,11 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
         assert tentacle.info.default_model == "second:future-model"
         assert tentacle.default_model == "second:future-model"
         assert tentacle.resolve_model() is None
-        assert tentacle.claims["first:future-model"] == Claim(
-            "Native ability", efforts=("low", "max", "plugin-effort")
+        assert tentacle.model_meta["first:future-model"] == ModelMeta(
+            "Native description", efforts=("low", "max", "plugin-effort")
         )
         assert all(
-            route.claim.efforts == ("low", "max", "plugin-effort")
+            route.meta.efforts == ("low", "max", "plugin-effort")
             for route in tentacle.routes
         )
         async with invocation_for(
@@ -554,7 +546,7 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
     async with tentacle:
         names = ["source:included", "source:excluded"]
         assert list(tentacle.models) == names
-        assert list(tentacle.claims) == names
+        assert list(tentacle.model_meta) == names
         assert [route.model for route in tentacle.routes] == names
         assert tentacle.routes is tentacle.routes
         assert tentacle.default_model == (
@@ -576,7 +568,6 @@ async def test_harness_catalogs_expose_all_models_and_native_defaults(
 
 
 async def test_inkling_uses_the_shared_agent_lifecycle() -> None:
-    claim = Claim("Test agent", efforts=("medium",))
     host = Octomate()
     tentacle = InklingTentacle(
         "inkling",
@@ -584,7 +575,6 @@ async def test_inkling_uses_the_shared_agent_lifecycle() -> None:
         auth=host.auth,
         habitats=host.habitats["native"],
         models={"test": TestModel()},
-        claims={"test": claim},
     )
     async with tentacle as entered:
         assert entered is tentacle
@@ -592,6 +582,6 @@ async def test_inkling_uses_the_shared_agent_lifecycle() -> None:
         assert tentacle.resolve_model() == "test"
         routes = tentacle.routes
         assert len(routes) == 1
-        assert routes[0].claim is claim
+        assert routes[0].meta == ModelMeta("test")
         assert tentacle.routes is routes
     assert tentacle.routes == []

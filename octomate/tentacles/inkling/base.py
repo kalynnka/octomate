@@ -46,7 +46,7 @@ from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import AbstractToolset, ApprovalRequiredToolset
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.compaction import compact_now
-from pydantic_ai_harness.filesystem import FileSystem
+from pydantic_ai_harness.file_system import FileSystem
 from pydantic_ai_harness.memory import Memory
 from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.shell import LLM_API_KEY_ENV_PATTERNS, Shell
@@ -69,8 +69,8 @@ from octomate.schemas.commands import (
     CommandResult,
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MessageSegment, TextSegment
-from octomate.schemas.triage import Claim
 from octomate.schemas.user import UserProfile
 from octomate.telemetry import inkling_logfire
 from octomate.tentacles.agent import (
@@ -352,7 +352,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         conversation_manager: ConversationManager | None = None,
         deferred_resolver: DeferredResolver | None = None,
         description: str | None = None,
-        claims: Mapping[str, Claim] | None = None,
         permission_mode: InklingPermissionMode = "default",
         request_limit: int = 256,
         gateway: bool = True,
@@ -408,11 +407,10 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         self.conversations = self.conversation_manager
         self.deferred_resolver = deferred_resolver
         self.description = description or self.description
-        # Not `dict(...)`, which C416 asks for: each config's claims are keyed by that
-        # runtime's own narrower literal, and `Mapping`'s key is invariant — only the
-        # comprehension widens them to `AgentRouteModelName` without a cast.
-        self.claims = {  # noqa: C416
-            model: claim for model, claim in (claims or {}).items()
+        self.model_meta = {
+            name: ModelMeta.from_model(model)
+            for name, model in self.models.items()
+            if isinstance(model, Model)
         }
         self._exit_stack = AsyncExitStack()
         self.toolsets = list(toolsets or [])
@@ -954,11 +952,8 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         resolved_run_name = run_name or "react"
-        # Effort IS pydantic-ai's `thinking` scale; pass it through, layered over
-        # any run settings the caller passed. Nothing downgrades a grade the
-        # provider lacks — an OpenAI-compatible model sends the level on as
-        # `reasoning_effort` verbatim — so a route's `efforts` claim has to
-        # advertise only what its provider actually takes.
+        # Inkling exposes Pydantic AI's unified scale; the adapter translates it
+        # to native effort settings or token budgets for the selected model.
         if effort is not None:
             if callable(model_settings):
                 raise ValueError(
