@@ -22,6 +22,7 @@ from octomate.schemas.thread import (
     ThreadKey,
 )
 from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
+from tests.support.users import a_user
 
 SLACK_DM = ThreadKey(channel_tentacle_id="slack", chat_type="dm", chat_id="D1")
 SLACK_CHANNEL = ThreadKey(channel_tentacle_id="slack", chat_type="group", chat_id="C1")
@@ -63,9 +64,16 @@ async def inky(tmp_path: Path) -> Project:
 
 async def test_each_surface_is_recorded_as_what_it_is() -> None:
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    owner = await a_user("alice")
 
     kinds = [
-        (await manager.ensure(key, native=key in {CLAUDE_SESSION, CODEX_SESSION})).kind
+        (
+            await manager.ensure(
+                key,
+                native=key in {CLAUDE_SESSION, CODEX_SESSION},
+                owner_id=owner.id if key.chat_type == "dm" else None,
+            )
+        ).kind
         for key in (
             SLACK_DM,
             SLACK_CHANNEL,
@@ -88,7 +96,10 @@ async def test_each_surface_is_recorded_as_what_it_is() -> None:
 
 async def test_the_kind_is_on_the_row_a_later_reader_loads() -> None:
     """The point of the column: a later reader takes the kind off the row."""
-    await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(SLACK_DM)
+    owner = await a_user("alice")
+    await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(
+        SLACK_DM, owner_id=owner.id
+    )
 
     reloaded = await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(SLACK_DM)
 
@@ -150,7 +161,7 @@ async def test_a_dm_is_refused_a_project(tmp_path: Path) -> None:
         await manager.ensure(SLACK_DM, project=project)
 
     # Refused, not dropped — and no row written behind the caller's back.
-    assert (await manager.ensure(SLACK_DM)).project_id is None
+    assert await manager.get(SLACK_DM, with_messages=False) is None
 
 
 async def test_a_group_chat_is_refused_a_project(tmp_path: Path) -> None:
@@ -166,7 +177,7 @@ async def test_a_dm_that_already_exists_is_refused_too(tmp_path: Path) -> None:
     depend on which call came first."""
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
-    await manager.ensure(SLACK_DM)
+    await manager.ensure(SLACK_DM, owner_id=project.owner_id)
 
     with pytest.raises(ValueError, match="is a dm and cannot be attributed"):
         await manager.ensure(SLACK_DM, project=project)
@@ -222,7 +233,7 @@ async def test_a_dm_cannot_be_bound_either(tmp_path: Path) -> None:
     # the same room, and a DM outlives every project in it either way.
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
-    dm = await manager.ensure(SLACK_DM)
+    dm = await manager.ensure(SLACK_DM, owner_id=project.owner_id)
 
     with pytest.raises(ValueError, match="is a dm and cannot be attributed"):
         await manager.bind(dm.id, project)

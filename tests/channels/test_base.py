@@ -42,6 +42,7 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.schemas.todos import Todo
+from octomate.schemas.user import UserProfile
 from octomate.signals import UserMessageSignal
 from octomate.tentacles.channel import (
     ChannelOutput,
@@ -72,6 +73,7 @@ from tests.support.scenarios import (
     showcase,
     streamed_text,
 )
+from tests.support.users import a_user
 
 
 @pytest.fixture
@@ -143,8 +145,11 @@ async def test_ingest_dm_titles_follow_the_inspected_bot_name(
     previous_title: str | None,
 ) -> None:
     address = _key()
+    owner = await a_user("alice", profiles={channel.id: address.user_id})
     if previous_title is not None:
-        await channel.octomate.threads.ensure(address, title=previous_title)
+        await channel.octomate.threads.ensure(
+            address, title=previous_title, owner_id=owner.id
+        )
 
     for index, bot_name in enumerate(["Bot", "Renamed bot"]):
         channel.recording_ink.self_profile.name = bot_name
@@ -181,6 +186,46 @@ async def test_ingest_swallows_chromo_errors(
     assert "error in ingest" in caplog.text
 
 
+async def test_ingest_preserves_unlink_after_dm_owner_lookup(
+    channel: FakeChannelTentacle,
+    in_memory_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = await a_user("alice", profiles={channel.id: "alice"})
+    octomate = channel.octomate
+    assert isinstance(octomate, FakeOctomate)
+    lookup_profile = octomate.users.profile
+
+    async def unlink_after_lookup(
+        channel_tentacle_id: str, channel_user_id: str
+    ) -> UserProfile | None:
+        profile = await lookup_profile(channel_tentacle_id, channel_user_id)
+        assert profile is not None
+        await octomate.users.unlink_profile(owner, profile.id)
+        return profile
+
+    monkeypatch.setattr(octomate.users, "profile", unlink_after_lookup)
+    await channel.ingest(
+        {
+            "message_id": "m1",
+            "user_id": "alice",
+            "chat_id": "alice",
+            "chat_type": "dm",
+            "segments": [TextSegment(data={"text": "hello"})],
+        }
+    )
+
+    profile = await lookup_profile(channel.id, "alice")
+    assert profile is not None
+    assert profile.user_id is None
+    [signal] = octomate.kicks
+    assert isinstance(signal, UserMessageSignal)
+    assert signal.messages[0].sender.user_id is None
+    thread = await a_loaded_thread(octomate.threads, _key())
+    assert thread.owner_id == owner.id
+    assert [message.message_text for message in thread.messages] == ["hello"]
+
+
 async def test_group_mention_filter_records_unmentioned_events_before_ignore(
     in_memory_engine: AsyncEngine,
 ) -> None:
@@ -211,6 +256,7 @@ async def test_a_re_delivery_is_recorded_once_and_woken_once(
     """A platform re-sends on a missed ack. Answering twice is what the ledger's
     refusal is for — without it the second delivery is a second turn."""
     channel = FakeChannelTentacle(id="chan1")
+    await a_user("alice", profiles={channel.id: "alice"})
     delivery: RawMessage = {
         "message_id": "m42",
         "user_id": "alice",
@@ -406,6 +452,7 @@ async def test_submerge_downloads_images_and_rewrites_file(
     monkeypatch: pytest.MonkeyPatch,
     in_memory_engine: AsyncEngine,
 ) -> None:
+    await a_user("alice", profiles={channel.id: "alice"})
     monkeypatch.setattr(FakeChannelTentacle, "FILES_ROOT", tmp_path)
     channel.recording_ink.downloads["remote-image-address"] = DownloadedImage(
         data=b"png-bytes",

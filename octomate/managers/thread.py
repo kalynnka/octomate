@@ -197,6 +197,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         `owner_id` records the first registered caller without replacing one.
         Native intake additionally requires that owner; driven access is governed
         by its existing caller authorization, independently of this attribution.
+        DMs require an owner and never claim existing ownerless history.
         """
         if isinstance(address_or_key, ChannelAddress):
             key = ThreadKey.model_validate(address_or_key)
@@ -221,6 +222,11 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 raise ValueError("The thread already exists")
             if native and thread is not None and thread.kind != "native_thread":
                 raise ValueError("Native ingest cannot claim an ordinary thread")
+            if (
+                key.chat_type == "dm"
+                and (thread.owner_id if thread is not None else owner_id) is None
+            ):
+                raise ValueError("DM threads require a registered owner")
             if thread is None:
                 thread = Thread(
                     channel_tentacle_id=key.channel_tentacle_id,
@@ -265,11 +271,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
     ) -> Thread:
         """The thread one kick in `parent` does its work in.
 
-        A dm and a group chat have no end, so a conversation held against one would
-        accumulate for as long as the chat room does. Answering happens in a thread
-        of its own instead, and everything a thread already governs governs it — one
-        conversation per agent, runs continuing one by one. Only the chat everyone
-        sees stays on the chat room, which is what `surface` resolves back to.
+        Group turns use a separate model context while their visible messages stay
+        on the parent surface. Legacy DM work can also retain this shape; new DM
+        turns use the main conversation.
 
         Opened, never looked up: a sub-thread has no address of its own to be found
         by, and each kick wants its own. A redelivered event therefore opens a
@@ -281,6 +285,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 f"thread {parent.id} is already a sub-thread of "
                 f"{parent.parent_thread_id}: a chat room nests one level"
             )
+        if parent.kind == "dm" and parent.owner_id is None:
+            raise ValueError("DM threads require a registered owner")
         key = parent.key
         thread = Thread(
             channel_tentacle_id=key.channel_tentacle_id,
@@ -293,7 +299,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             channel_thread_id=key.channel_thread_id,
             kind=key.chat_type,
             parent_thread_id=parent.id,
-            owner_id=owner_id,
+            owner_id=parent.owner_id if parent.kind == "dm" else owner_id,
         )
         async with async_session() as session:
             session.add(thread)
@@ -312,19 +318,25 @@ class ThreadManager(Manager, Locks[ThreadKey]):
     ) -> Thread:
         """The thread a turn arriving at this surface does its work in.
 
-        A thread and a native thread are a piece of work already, so the turn runs in
-        the one the key names. A dm and a group chat are not — they have no end, and a
-        conversation held against one would accumulate for as long as the chat room
-        does — so the turn runs in a sub-thread opened inside the chat room instead.
+        DMs keep a continuous conversation on their main surface, just as platform
+        threads and native threads keep theirs. Group turns still open a separate
+        work sub-thread.
 
         `current` is the thread the turn is already in, and it is kept when this
         surface is the chat room that thread was opened in: an agent taking the
         conversation over in place is still answering the same kick, and a second
         sub-thread would split one answer across two model contexts.
+
+        A persistent DM context requires its recorded owner,
+        including after the platform profile is unlinked or linked to another user.
         """
         surface = await self.ensure(address_or_key, owner_id=owner_id)
         if current is not None and current.parent_thread_id == surface.id:
             return current
+        if surface.kind == "dm":
+            if surface.owner_id != owner_id:
+                raise PermissionError("DM conversation belongs to another user")
+            return surface
         if surface.kind in ATTRIBUTABLE_KINDS:
             return surface
         return await self.open_sub_thread(surface, owner_id=owner_id)
@@ -690,13 +702,18 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         Left out, the event's clock is used, and failing that the moment it arrived —
         the row is never undated, because an undated row has no place in the order.
         """
+        sender = await self.users.ensure_profile(event.tentacle_id, event.sender)
+        # Swap in the registry row (owner eagerly loaded) so the event's sender
+        # line resolves `user:{username}` through `event.sender.user`.
+        event.sender = sender
         thread = await self.ensure(
             ThreadKey(
                 channel_tentacle_id=event.tentacle_id,
                 chat_type=event.chat_type,
                 chat_id=event.chat_id,
                 channel_thread_id=event.channel_thread_id,
-            )
+            ),
+            owner_id=sender.user_id if event.chat_type == "dm" else None,
         )
         platform_message_id = event.message_id or None
         if platform_message_id is not None:
@@ -707,12 +724,6 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 return recorded
         if happened_at is None and event.timestamp > 0:
             happened_at = datetime.fromtimestamp(event.timestamp, UTC)
-        sender = await self.users.ensure_profile(
-            thread.channel_tentacle_id, event.sender
-        )
-        # Swap in the registry row (owner eagerly loaded) so the event's sender
-        # line resolves `user:{username}` through `event.sender.user`.
-        event.sender = sender
         message = ThreadMessage(
             thread_id=thread.id,
             platform_message_id=platform_message_id,
@@ -740,6 +751,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         reply_id: str = "",
         happened_at: datetime | None = None,
         sender: UserProfile,
+        owner_id: UUID7 | None = None,
         actor_kind: ChannelActorKind = "agent",
         message_text: str | None = None,
         raw: str = "",
@@ -751,7 +763,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         if isinstance(thread_or_address, Thread):
             thread = thread_or_address
         else:
-            thread = await self.ensure(thread_or_address)
+            thread = await self.ensure(
+                thread_or_address,
+                owner_id=owner_id if thread_or_address.chat_type == "dm" else None,
+            )
         sender = await self.users.ensure_profile(thread.channel_tentacle_id, sender)
         message = ThreadMessage(
             thread_id=thread.id,

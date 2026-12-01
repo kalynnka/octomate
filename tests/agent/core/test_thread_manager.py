@@ -131,6 +131,7 @@ async def test_group_titles_come_from_channel_but_subthreads_can_name(
     chat_type: ChatType,
 ) -> None:
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    await a_user("alice", profiles={"slack": "alice"})
     opening = event("group-message", "alice", "An opening line")
     opening.chat_type = chat_type
     opening.channel_thread_id = None
@@ -859,6 +860,7 @@ async def test_a_persons_history_is_every_thread_their_accounts_spoke_in() -> No
     account, her history holds both threads. Bob's own direct messages, where she
     never spoke, are his and not hers."""
     await a_user("alice", profiles={"slack": "alice", "lark": "ou_alice"})
+    await a_user("bob", profiles={"slack": "bob"})
     users = UserManager()
     manager = ThreadManager(nerve=Nerve(), users=users)
     await manager.record_inbound(event("m1", "alice", "alpha on slack"))
@@ -884,6 +886,7 @@ async def test_a_persons_history_is_every_thread_their_accounts_spoke_in() -> No
 
 
 async def test_chat_message_resolves_a_handle_within_a_persons_history() -> None:
+    await a_user("bob", profiles={"slack": "bob"})
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
     first = await manager.record_inbound(event("1710000000.000002", "alice", "first"))
     await manager.record_inbound(said("slack", "b1", "bob", "bob alone", 1710000001.0))
@@ -909,7 +912,8 @@ async def test_a_chat_room_can_hold_more_than_one_sub_thread() -> None:
     """The key that pins one row per chat would otherwise refuse the second: a
     sub-thread shares its chat room's address, having none of its own."""
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    parent = await manager.ensure(chat_room())
+    owner = await a_user()
+    parent = await manager.ensure(chat_room(), owner_id=owner.id)
 
     first = await manager.open_sub_thread(parent)
     second = await manager.open_sub_thread(parent)
@@ -926,7 +930,8 @@ async def test_a_sub_thread_shares_its_chat_rooms_address() -> None:
     `channel_thread_id` holds, so a made-up one would be posted at the platform —
     and sharing the chat room's is what makes a sub-thread's key resolve to it."""
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    parent = await manager.ensure(chat_room())
+    owner = await a_user()
+    parent = await manager.ensure(chat_room(), owner_id=owner.id)
 
     child = await manager.open_sub_thread(parent)
 
@@ -951,18 +956,20 @@ async def test_a_chat_room_is_one_row_however_its_address_is_spelled() -> None:
         channel_thread_id="",
     )
 
+    owner = await a_user()
+    await manager.ensure(chat_room(), owner_id=owner.id)
     assert blank.channel_thread_id is None
     assert blank == chat_room()
     assert (await manager.ensure(blank)).id == (await manager.ensure(chat_room())).id
 
 
-async def test_entering_a_chat_room_opens_a_sub_thread() -> None:
-    """What a kick in a dm or a group chat actually runs in."""
+async def test_entering_a_group_opens_a_sub_thread() -> None:
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    group = ThreadKey(channel_tentacle_id="slack", chat_type="group", chat_id="C9")
 
-    entered = await manager.enter(chat_room())
+    entered = await manager.enter(group)
 
-    assert entered.parent_thread_id == (await manager.ensure(chat_room())).id
+    assert entered.parent_thread_id == (await manager.ensure(group)).id
 
 
 async def test_entering_a_thread_is_the_thread_itself() -> None:
@@ -976,33 +983,107 @@ async def test_entering_a_thread_is_the_thread_itself() -> None:
     assert entered.id == (await manager.ensure(address())).id
 
 
-async def test_each_kick_in_a_chat_room_enters_its_own_sub_thread() -> None:
-    """The discontinuity this whole shape exists for: two kicks in one chat room
-    answer in two threads, and so in two model contexts."""
+async def test_dm_conversation_and_owner_survive_manager_restart() -> None:
+    owner = await a_user("alice")
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    conversations = ConversationManager()
+    first = await manager.enter(chat_room(), owner_id=owner.id)
+    conversation = await conversations.ensure(first.id, agent_tentacle_id="claude")
 
-    first = await manager.enter(chat_room())
-    second = await manager.enter(chat_room())
+    restarted = ThreadManager(nerve=Nerve(), users=UserManager())
+    stored = await restarted.get(first.id, with_messages=False)
+    assert stored is not None
+    assert stored.owner_id == owner.id
+    second = await restarted.enter(chat_room(), owner_id=owner.id)
+    resumed = await ConversationManager().ensure(second.id, agent_tentacle_id="claude")
 
-    assert first.id != second.id
-    assert first.parent_thread_id == second.parent_thread_id
+    assert first.id == second.id
+    assert second.parent_thread_id is None
+    assert second.owner_id == owner.id
+    assert resumed.id == conversation.id
 
 
-async def test_entering_the_chat_room_a_turn_is_in_keeps_its_sub_thread() -> None:
-    """An agent taking the conversation over in place is still answering the same
-    kick, and a second sub-thread would split one answer across two contexts."""
+@pytest.mark.parametrize("registered", [False, True], ids=["unlinked", "other-user"])
+async def test_owned_dm_rejects_a_changed_caller(registered: bool) -> None:
+    owner = await a_user("alice")
+    caller = await a_user("bob") if registered else None
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    entered = await manager.enter(chat_room())
+    thread = await manager.enter(chat_room(), owner_id=owner.id)
+    await ConversationManager().ensure(thread.id, agent_tentacle_id="claude")
 
-    again = await manager.enter(chat_room(), current=entered)
+    restarted = ThreadManager(nerve=Nerve(), users=UserManager())
+    with pytest.raises(
+        PermissionError, match="DM conversation belongs to another user"
+    ):
+        await restarted.enter(chat_room(), owner_id=caller.id if caller else None)
+
+    stored = await restarted.get(thread.id, with_messages=False)
+    assert stored is not None
+    assert stored.owner_id == owner.id
+    assert len(stored.conversations) == 1
+
+
+async def test_manager_refuses_to_create_an_ownerless_dm() -> None:
+    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    with pytest.raises(ValueError, match="DM threads require a registered owner"):
+        await manager.ensure(chat_room())
+    assert await manager.get(chat_room(), with_messages=False) is None
+
+
+@pytest.mark.parametrize("registered", [False, True])
+async def test_manager_does_not_claim_ownerless_dm_history(registered: bool) -> None:
+    caller = await a_user() if registered else None
+    thread = Thread(
+        kind="dm", chat_type="dm", chat_id="D9", channel_tentacle_id="slack"
+    )
+    async with async_session() as session:
+        session.add(thread)
+        await session.commit()
+    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    with pytest.raises(ValueError, match="DM threads require a registered owner"):
+        await manager.ensure(thread.key, owner_id=caller.id if caller else None)
+    async with async_session() as session:
+        stored = await session.get(Thread, thread.id)
+        assert stored is not None
+        assert stored.owner_id is None
+
+
+async def test_manager_refuses_a_child_of_an_ownerless_dm() -> None:
+    owner = await a_user()
+    parent = Thread(
+        kind="dm", chat_type="dm", chat_id="D9", channel_tentacle_id="slack"
+    )
+    async with async_session() as session:
+        session.add(parent)
+        await session.commit()
+    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    with pytest.raises(ValueError, match="DM threads require a registered owner"):
+        await manager.open_sub_thread(parent, owner_id=owner.id)
+    async with async_session() as session:
+        children = await session.list(
+            Thread, expressions=[Thread["parent_thread_id"] == parent.id]
+        )
+        assert not children
+
+
+async def test_dm_handoff_keeps_a_legacy_sub_thread() -> None:
+    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    owner = await a_user("alice")
+    parent = await manager.ensure(chat_room(), owner_id=owner.id)
+    entered = await manager.open_sub_thread(parent, owner_id=owner.id)
+
+    again = await manager.enter(chat_room(), current=entered, owner_id=owner.id)
 
     assert again.id == entered.id
+    assert again.parent_thread_id == parent.id
+    assert (await manager.enter(chat_room(), owner_id=owner.id)).id == parent.id
 
 
 async def test_a_chat_room_nests_one_level() -> None:
     """The rule that keeps `surface` a single hop rather than a walk."""
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    parent = await manager.ensure(chat_room())
+    owner = await a_user()
+    parent = await manager.ensure(chat_room(), owner_id=owner.id)
     child = await manager.open_sub_thread(parent)
 
     with pytest.raises(ValueError, match="nests one level"):
@@ -1013,7 +1094,8 @@ async def test_a_sub_threads_surface_is_its_chat_room() -> None:
     """The split this whole shape rests on: the work is the sub-thread's, the
     surface is the chat room, and one call says which is which."""
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    parent = await manager.ensure(chat_room())
+    owner = await a_user()
+    parent = await manager.ensure(chat_room(), owner_id=owner.id)
     child = await manager.open_sub_thread(parent)
 
     assert (await manager.surface(child)).id == parent.id
@@ -1025,7 +1107,8 @@ async def test_a_listing_names_chat_rooms_and_not_their_sub_threads() -> None:
     """A listing names the surfaces a person can open. A chat room's sub-threads
     are reached through it, and a busy one would otherwise bury every other."""
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    parent = await manager.ensure(chat_room())
+    owner = await a_user()
+    parent = await manager.ensure(chat_room(), owner_id=owner.id)
     await manager.open_sub_thread(parent)
     await manager.open_sub_thread(parent)
     work = await manager.ensure(address())
@@ -1040,7 +1123,8 @@ async def test_the_parent_relation_loads_the_chat_room_when_asked() -> None:
     children, and `raise_on_sql` keeps it off every read that did not ask: a listing
     that fetched each row's parent would read the same chat rooms over again."""
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    parent = await manager.ensure(chat_room())
+    owner = await a_user()
+    parent = await manager.ensure(chat_room(), owner_id=owner.id)
     child = await manager.open_sub_thread(parent)
 
     async with async_session() as session:

@@ -88,7 +88,9 @@ async def test_card_reaches_discord_with_its_own_ledger_id(
         "discord", UserProfile(channel_user_id="100", user_id=app_artifact.owner_id)
     )
     bot = UserProfile(channel_user_id="42")
-    thread = await host.threads.ensure(address)
+    thread = await host.threads.ensure(
+        address, owner_id=app_artifact.owner_id if address.chat_type == "dm" else None
+    )
     entry = await host.threads.record_artifact(
         thread.id, app_artifact, sender=bot, agent_tentacle_id="codex"
     )

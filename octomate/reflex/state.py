@@ -692,6 +692,7 @@ class ReflexRuntime:
             agent_tentacle_id=suspender.agent_tentacle_id,
             segments=event.segments,
             sender=channel.self_profile,
+            owner_id=ctx.state.owner_id,
         )
         sent = MessageSentEvent(
             segments=event.segments, destination=dm, thread_message_id=message.id

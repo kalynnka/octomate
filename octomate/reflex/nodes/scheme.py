@@ -75,7 +75,9 @@ class Scheme(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             )
             return End(ReflexResult(decision=None, target=origin))
 
-        dm_thread = await ctx.deps.thread_manager.ensure(dm_address)
+        dm_thread = await ctx.deps.thread_manager.ensure(
+            dm_address, owner_id=state.owner_id
+        )
         receiver = dm_thread.active_agent_tentacle_id
         # Resolved against the *target* channel: which agents serve a channel is that
         # channel's own config, so a cross-channel move lands on an agent configured

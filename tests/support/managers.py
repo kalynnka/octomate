@@ -170,12 +170,20 @@ async def the_sub_thread(chat_room: Thread) -> Thread:
     return rows[0]
 
 
+THREAD_OWNER_ID = uuid7()
+
+
 async def a_thread(chat_id: str = "chat") -> UUID7:
     """A persisted `threads` row to hang conversations off, idempotent per
     `chat_id`. A conversation's `thread_id` is a real foreign key, so a bare
     `uuid7()` names a parent that does not exist."""
+    async with async_session() as session:
+        if await session.get(User, THREAD_OWNER_ID) is None:
+            session.add(User(id=THREAD_OWNER_ID, username="thread-owner"))
+            await session.commit()
     thread = await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(
-        ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id=chat_id)
+        ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id=chat_id),
+        owner_id=THREAD_OWNER_ID,
     )
     return thread.id
 
@@ -607,6 +615,7 @@ class FakeThreadManager(ThreadManager):
         reply_id: str = "",
         happened_at: datetime | None = None,
         sender: UserProfile,
+        owner_id: UUID7 | None = None,
         actor_kind: ChannelActorKind = "agent",
         message_text: str | None = None,
         raw: str = "",
@@ -614,7 +623,10 @@ class FakeThreadManager(ThreadManager):
         if isinstance(thread_or_address, Thread):
             thread = thread_or_address
         else:
-            thread = await self.ensure(thread_or_address)
+            thread = await self.ensure(
+                thread_or_address,
+                owner_id=owner_id if thread_or_address.chat_type == "dm" else None,
+            )
         message = ThreadMessage(
             id=uuid7(),
             thread_id=thread.id,

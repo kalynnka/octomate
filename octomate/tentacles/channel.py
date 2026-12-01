@@ -383,11 +383,18 @@ class ChannelTentacle(
                 shared=event.shared,
             )
             title = None
+            owner_id = None
             if event.chat_type == "group":
                 title = event.chat_name or await self.ink.get_group_name(event.chat_id)
             elif event.chat_type == "dm":
                 title = self.self_profile.name or None
-            thread = await self.octomate.threads.ensure(address, title=title)
+                profile = await self.octomate.users.profile(self.id, event.user_id)
+                owner_id = profile.user_id if profile is not None else None
+            thread = await self.octomate.threads.ensure(
+                address,
+                title=title,
+                owner_id=owner_id,
+            )
             if event.message_id and await self.octomate.threads.find_message(
                 thread.id, event.message_id, "inbound"
             ):

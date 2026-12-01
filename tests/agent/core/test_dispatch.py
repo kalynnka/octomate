@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import UUID7
-from pydantic_ai.messages import ModelMessage, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.tools import DeferredToolRequests
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -59,7 +59,7 @@ from tests.support.channels import (
     NativeMessage,
     RecordingInk,
 )
-from tests.support.managers import a_loaded_thread, the_sub_thread
+from tests.support.managers import a_loaded_thread
 from tests.support.nerve import (
     awake_on,
     held,
@@ -178,9 +178,9 @@ class FailingSendInk(RecordingInk):
         raise RuntimeError("timeline presentation failed")
 
 
-async def test_entry_agent_answers_in_one_run_without_claiming_ownership() -> None:
+async def test_entry_agent_answers_in_main_conversation_without_a_handoff() -> None:
     # The collapsed dispatch: the channel default agent runs once (react) and
-    # answers — no separate triage screen, and a plain answer pins no owner.
+    # answers without recording an explicit handoff.
     octomate = Octomate()
     entry = FakeAgent(reception_output="handled")
     channel = FakeChannelTentacle(config=_entry_config(stream=False))
@@ -194,7 +194,7 @@ async def test_entry_agent_answers_in_one_run_without_claiming_ownership() -> No
 
     thread = await octomate.threads.ensure(_key())
     assert list(thread.handoffs) == []
-    assert thread.active_agent_tentacle_id is None
+    assert thread.active_agent_tentacle_id == entry.id
 
 
 async def test_first_registered_caller_owns_thread_but_another_can_continue() -> None:
@@ -640,6 +640,7 @@ async def _kicked_twice(
     recap: ChatRecapConfig | None = None,
     *,
     thread_id: str = "",
+    chat_type: ChatType = "dm",
 ) -> FakeAgent:
     """Two kicks on one surface, with the first one's messages settled behind the
     prompt cursor — which is the state a second kick actually arrives in."""
@@ -653,16 +654,25 @@ async def _kicked_twice(
     octomate.connect(channel)
 
     settled = _event(
-        message_id="m1", text="the auth bug is in login", thread_id=thread_id
+        message_id="m1",
+        text="the auth bug is in login",
+        thread_id=thread_id,
+        chat_type=chat_type,
     )
     first = await octomate.threads.record_inbound(settled)
     await kicked(
         octomate, UserMessageSignal([settled], trigger_thread_message_id=first.id)
     )
-    thread = await octomate.threads.ensure(_key(thread_id=thread_id))
+    thread = await octomate.threads.get(first.thread_id, with_messages=False)
+    assert thread is not None
     await octomate.threads.advance_prompt_cursor(thread, first.id)
 
-    asking = _event(message_id="m2", text="what did we decide", thread_id=thread_id)
+    asking = _event(
+        message_id="m2",
+        text="what did we decide",
+        thread_id=thread_id,
+        chat_type=chat_type,
+    )
     second = await octomate.threads.record_inbound(asking)
     await kicked(
         octomate, UserMessageSignal([asking], trigger_thread_message_id=second.id)
@@ -670,11 +680,8 @@ async def _kicked_twice(
     return entry
 
 
-async def test_a_chat_room_kick_sees_the_chat_before_it() -> None:
-    """A kick in a dm runs in a thread of its own, so its model context starts
-    empty — without the chat in front of the prompt it answers a chat it cannot
-    see."""
-    entry = await _kicked_twice()
+async def test_a_group_kick_sees_the_chat_before_it() -> None:
+    entry = await _kicked_twice(chat_type="group")
 
     prompt = str(entry.turns[-1].prompt)
     assert prompt.startswith("<chat_recap>")
@@ -689,19 +696,29 @@ async def test_a_chat_room_kick_sees_the_chat_before_it() -> None:
     assert len(entry.turns[-1].source_thread_message_ids) == 1
 
 
-async def test_a_thread_kick_gets_no_recap() -> None:
+@pytest.mark.parametrize("thread_id", ["", "t1"], ids=["dm", "thread"])
+async def test_a_continuing_conversation_gets_no_recap(thread_id: str) -> None:
     """A thread's context is the conversation it already carries, and repeating it
     in the prompt would send the same messages twice."""
-    entry = await _kicked_twice(thread_id="t1")
+    entry = await _kicked_twice(thread_id=thread_id)
 
     prompt = str(entry.turns[-1].prompt)
     assert "<chat_recap>" not in prompt
     assert "the auth bug is in login" not in prompt
+    assert entry.turns[0].conversation_id == entry.turns[1].conversation_id
+    assert entry.turns[0].thread_id == entry.turns[1].thread_id
+    assert len(entry.turns[1].source_thread_message_ids) == 1
+    assert (
+        entry.turns[1].source_thread_message_ids
+        != entry.turns[0].source_thread_message_ids
+    )
 
 
 async def test_the_recap_is_cut_at_the_configured_ceiling() -> None:
     """One pasted log would otherwise be the whole slice."""
-    entry = await _kicked_twice(ChatRecapConfig(messages=16, characters=11))
+    entry = await _kicked_twice(
+        ChatRecapConfig(messages=16, characters=11), chat_type="group"
+    )
 
     prompt = str(entry.turns[-1].prompt)
     assert "the auth bug\u2026" not in prompt
@@ -709,7 +726,7 @@ async def test_the_recap_is_cut_at_the_configured_ceiling() -> None:
 
 
 async def test_a_channel_can_turn_the_recap_off() -> None:
-    entry = await _kicked_twice(ChatRecapConfig(messages=0))
+    entry = await _kicked_twice(ChatRecapConfig(messages=0), chat_type="group")
 
     prompt = str(entry.turns[-1].prompt)
     assert "<chat_recap>" not in prompt
@@ -781,10 +798,8 @@ async def test_reception_records_and_binds_outbound_thread_message() -> None:
     await kicked(octomate, UserMessageSignal([_event(text="please answer")]))
 
     thread = await octomate.threads.ensure(_key())
-    # The chat everyone saw is the chat room's; the run that produced it happened
-    # in the sub-thread the kick opened, and so did the model messages.
     conversation = await octomate.conversations.ensure(
-        (await the_sub_thread(thread)).id, agent_tentacle_id="inkling"
+        thread.id, agent_tentacle_id="inkling"
     )
     model_message = (
         await octomate.conversations.search_messages(
@@ -805,6 +820,42 @@ async def test_reception_records_and_binds_outbound_thread_message() -> None:
     assert stored_message.model_messages[0].id == model_message.id
 
 
+async def test_dm_model_receives_previous_turn_once() -> None:
+    requests: list[list[ModelMessage]] = []
+
+    async def stream(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        requests.append(list(messages))
+        yield "noted"
+
+    app = Octomate()
+    agent = _inkling(app, "unused")
+    app.connect(agent)
+    app.connect(FakeChannelTentacle(config=_entry_config(stream=False)))
+    with agent.agent.override(model=FunctionModel(stream_function=stream)):
+        for message_id, prompt in (
+            ("m1", "remember the blue door"),
+            ("m2", "continue"),
+        ):
+            message = _event(message_id=message_id, text=prompt)
+            stored = await app.threads.record_inbound(message)
+            await kicked(
+                app, UserMessageSignal([message], trigger_thread_message_id=stored.id)
+            )
+
+    assert len(requests) == 2
+    prompts = [
+        str(part.content)
+        for message in requests[1]
+        for part in message.parts
+        if isinstance(part, UserPromptPart)
+    ]
+    assert sum("remember the blue door" in prompt for prompt in prompts) == 1
+    assert sum("#msg:m2:\ncontinue" in prompt for prompt in prompts) == 1
+    assert all("<chat_recap>" not in prompt for prompt in prompts)
+
+
 async def test_reception_persists_before_channel_presentation() -> None:
     octomate = Octomate()
     agent = _inkling(octomate, "still persisted")
@@ -818,7 +869,7 @@ async def test_reception_persists_before_channel_presentation() -> None:
 
     thread = await octomate.threads.ensure(_key())
     conversation = await octomate.conversations.ensure(
-        (await the_sub_thread(thread)).id, agent_tentacle_id="inkling"
+        thread.id, agent_tentacle_id="inkling"
     )
     model_message = (
         await octomate.conversations.search_messages(

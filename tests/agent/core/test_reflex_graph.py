@@ -1279,12 +1279,12 @@ async def test_a_handoff_row_names_the_turn_it_came_from() -> None:
     assert handoff.source_conversation_id == source.id
     assert handoff.source_run_id == "run-1"
     assert handoff.source_model_message_id == earlier.id
-    # The row pins who owns the chat, so it is the chat room's; the conversation
-    # that took over is the sub-thread's, which is where the turn ran.
     assert handoff.thread_id == thread.id
-    [sub_thread] = threads.sub_threads
-    receiver = await conversations.ensure(sub_thread.id, agent_tentacle_id="second")
-    assert handoff.target_conversation_id == receiver.id
+    assert threads.sub_threads == []
+    receiver = await conversations.ensure(thread.id, agent_tentacle_id="second")
+    assert (
+        handoff.target_conversation_id == receiver.id == second.turns[0].conversation_id
+    )
 
 
 def _group_key(thread_id: str = "") -> ChannelAddress:
@@ -2110,20 +2110,17 @@ async def test_awake_short_circuits_on_empty_prompt() -> None:
     assert im.sent == []
 
 
-def _chat_message(text: str = "hi") -> MessageEvent:
-    """A message in a dm — a chat room, so a kick on it answers in a sub-thread."""
+def _chat_message(address: ChannelAddress, message_id: str = "m1") -> MessageEvent:
     return MessageEvent(
         sender=an_owned_profile(),
-        tentacle_id="im",
-        message_id="m1",
-        chat_type="dm",
-        chat_id="alice",
-        user_id="alice",
-        # The empty string `_key` uses, so both spell the same chat room: a channel
-        # reporting no thread writes `""` where another writes NULL, and the two are
-        # different rows.
-        channel_thread_id="",
-        segments=[TextSegment(data={"text": text})],
+        tentacle_id=address.channel_tentacle_id,
+        message_id=message_id,
+        chat_type=address.chat_type,
+        chat_id=address.chat_id,
+        user_id=address.user_id,
+        channel_thread_id=address.channel_thread_id,
+        shared=address.shared,
+        segments=[TextSegment(data={"text": "hi"})],
     )
 
 
@@ -2174,16 +2171,14 @@ async def test_command_receipts_do_not_enter_room_recaps() -> None:
     assert await deps.render_chat([command], ceiling=500) == ""
 
 
-async def test_a_chat_room_kick_runs_in_a_sub_thread() -> None:
-    """A dm has no end, so the turn does not run against it: Awake opens a thread
-    inside it and the run — and so the conversation, and so the model context —
-    belongs to that."""
+async def test_a_group_kick_runs_in_a_sub_thread() -> None:
+    address = _group_key()
     agent = FakeAgent(id="other")
     threads = FakeThreadManager()
     conversations = FakeConversationManager()
 
     await _run(
-        Awake(signal=UserMessageSignal([_chat_message()])),
+        Awake(signal=UserMessageSignal([_chat_message(address)])),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
@@ -2197,17 +2192,15 @@ async def test_a_chat_room_kick_runs_in_a_sub_thread() -> None:
         ),
     )
 
-    chat_room = await threads.ensure(_key())
+    chat_room = await threads.ensure(address)
     [sub_thread] = threads.sub_threads
     assert sub_thread.parent_thread_id == chat_room.id
     assert agent.turns[0].thread_id == sub_thread.id
     assert conversations.ensured == [(sub_thread.id, "other")]
 
 
-async def test_two_kicks_in_a_chat_room_do_not_share_a_conversation() -> None:
-    """The discontinuity, end to end: each kick answers in its own thread, so one
-    agent holds two conversations in one chat room and neither carries the other's
-    history."""
+async def test_two_kicks_in_a_dm_reuse_the_main_conversation() -> None:
+    address = _key()
     agent = FakeAgent(id="other")
     threads = FakeThreadManager()
     conversations = FakeConversationManager()
@@ -2218,9 +2211,9 @@ async def test_two_kicks_in_a_chat_room_do_not_share_a_conversation() -> None:
         agent=agent,
     )
 
-    for _ in range(2):
+    for message_id in ("m1", "m2"):
         await _run(
-            Awake(signal=UserMessageSignal([_chat_message()])),
+            Awake(signal=UserMessageSignal([_chat_message(address, message_id)])),
             state=ReflexState(
                 user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
@@ -2229,24 +2222,29 @@ async def test_two_kicks_in_a_chat_room_do_not_share_a_conversation() -> None:
             deps=deps,
         )
 
-    first, second = threads.sub_threads
-    assert first.id != second.id
-    assert conversations.ensured == [(first.id, "other"), (second.id, "other")]
-    assert len(conversations.store) == 2
+    dm = await threads.ensure(address)
+    conversation = conversations.store[(dm.id, "other", "")]
+    assert threads.sub_threads == []
+    assert len(conversations.store) == 1
+    assert [turn.thread_id for turn in agent.turns] == [dm.id, dm.id]
+    assert [turn.conversation_id for turn in agent.turns] == [conversation.id] * 2
 
 
-async def test_a_chat_rooms_owner_survives_the_next_kick() -> None:
-    """A sub-thread is new every kick, so the owner a handoff pinned cannot live
-    there. It lives on the chat room, and Route reads it through the surface."""
+async def test_a_dm_handoff_routes_the_next_kick_to_its_conversation() -> None:
+    address = _key()
     entry = FakeAgent(id="other")
     owner = FakeAgent(id="second", reception_output="still mine")
     threads = FakeThreadManager()
-    chat_room = await threads.ensure(_key())
-    await threads.record_handoff(chat_room, to_agent_tentacle_id="second")
+    conversations = FakeConversationManager()
+    dm = await threads.ensure(address)
+    conversation = await conversations.ensure(dm.id, agent_tentacle_id="second")
+    await threads.record_handoff(
+        dm, to_agent_tentacle_id="second", target_conversation_id=conversation.id
+    )
 
     deps = _deps(
         threads=threads,
-        conversations=FakeConversationManager(),
+        conversations=conversations,
         channels={
             "im": FakeChannelTentacle(config=_two_reception_config(stream=False))
         },
@@ -2256,7 +2254,7 @@ async def test_a_chat_rooms_owner_survives_the_next_kick() -> None:
     deps.agents["second"] = owner
 
     result = await _run(
-        Awake(signal=UserMessageSignal([_chat_message()])),
+        Awake(signal=UserMessageSignal([_chat_message(address)])),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
@@ -2268,16 +2266,18 @@ async def test_a_chat_rooms_owner_survives_the_next_kick() -> None:
     assert isinstance(result, ReflexResult)
     assert result.decision is not None
     assert result.decision.agent_id == "second"
-    assert owner.turns[0].thread_id == threads.sub_threads[0].id
+    assert owner.turns[0].thread_id == dm.id
+    assert owner.turns[0].conversation_id == conversation.id
 
 
-async def test_a_resumed_deferral_returns_to_the_sub_thread_it_ran_in() -> None:
-    """The batch's address names the chat, which would start the answer over in a
-    fresh sub-thread. Its conversation names the thread the suspended run was
-    actually in, and that is what the resume continues."""
+async def test_a_resumed_dm_deferral_returns_to_its_legacy_sub_thread() -> None:
+    """The batch's address names the DM while its conversation names the legacy
+    sub-thread the resume must continue."""
     threads = FakeThreadManager()
     conversations = FakeConversationManager()
-    sub_thread = await threads.enter(_key())
+    owner = an_owned_profile()
+    dm = await threads.ensure(_key(), owner_id=owner.user_id)
+    sub_thread = await threads.open_sub_thread(dm, owner_id=owner.user_id)
     suspended = await conversations.ensure(sub_thread.id, agent_tentacle_id="other")
     batch = FakeDeferredBatch(
         agent_tentacle_id="other",
@@ -2292,11 +2292,7 @@ async def test_a_resumed_deferral_returns_to_the_sub_thread_it_ran_in() -> None:
 
     await _run(
         ResumeDeferred(awake=DeferredActionBatchResponse(batch_id=batch.id)),
-        state=ReflexState(
-            user_profile=an_owned_profile(
-                channel_tentacle_id="im", channel_user_id="alice"
-            ),
-        ),
+        state=ReflexState(user_profile=owner),
         deps=_deps(
             threads=threads,
             conversations=conversations,
@@ -2307,6 +2303,7 @@ async def test_a_resumed_deferral_returns_to_the_sub_thread_it_ran_in() -> None:
     )
 
     assert agent.turns[0].thread_id == sub_thread.id
+    assert agent.turns[0].conversation_id == suspended.id
     assert threads.sub_threads == [sub_thread]
 
 

@@ -31,6 +31,7 @@ from octomate.schemas.thread import (
 )
 from octomate.schemas.user import UserProfile
 from octomate.signals import AsleepSignal
+from tests.support.users import a_user
 
 
 @pytest.mark.parametrize(
@@ -50,12 +51,14 @@ from octomate.signals import AsleepSignal
 async def test_active_agent_uses_latest_root_conversation_or_handoff(
     key: ThreadKey,
 ) -> None:
+    owner_id = (await a_user("alice")).id if key.chat_type == "dm" else None
     thread = Thread(
         channel_tentacle_id=key.channel_tentacle_id,
         chat_type=key.chat_type,
         chat_id=key.chat_id,
         channel_thread_id=key.channel_thread_id,
         kind=key.chat_type,
+        owner_id=owner_id,
     )
     assert thread.active_agent_tentacle_id is None
     older = Conversation(thread_id=thread.id, agent_tentacle_id="codex")
