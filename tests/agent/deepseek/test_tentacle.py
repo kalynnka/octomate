@@ -1604,8 +1604,11 @@ async def test_nothing_serving_starts_a_dsh_on_the_configured_port(
     FakeDeepseekApi.reset()
     tentacle = _tentacle(
         FakeConversationManager(),
-        config=DeepseekConfig(
-            port=4090, browser_url=HttpUrl("https://dsh.example:8443")
+        config=DeepseekConfig.model_validate(
+            {
+                "native": {"port": 4090},
+                "browser_url": "https://dsh.example:8443",
+            }
         ),
     )
 

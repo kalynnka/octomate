@@ -113,11 +113,12 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
         host,
         auth=host.auth,
         habitats=host.habitats["shared-sbx"],
-        config=DeepseekConfig(
-            habitat="shared-sbx",
-            port=0,
-            dsh_home=core_home,
-            extra_args=["--patch", str(patch)],
+        config=DeepseekConfig.model_validate(
+            {
+                "habitat": "shared-sbx",
+                "native": {"port": 0, "dsh_home": core_home},
+                "extra_args": ["--patch", str(patch)],
+            }
         ),
     )
     approval = AsyncMock(return_value=OkResult(value="allowed-once"))

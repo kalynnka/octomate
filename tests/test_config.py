@@ -401,11 +401,36 @@ def test_deepseek_config_defaults_to_the_shipped_shape() -> None:
     config = DeepseekConfig()
 
     assert config.permission_mode == "workspace-write"
-    assert config.executable == "dsh"
+    assert config.native.executable == "dsh"
     # Octomate's runtime uses a separate port from native dsh's 3080.
-    assert (config.host, config.port) == ("127.0.0.1", 3081)
+    assert (config.native.host, config.native.port) == ("127.0.0.1", 3081)
     # dsh's own default home, expanded like any configured value.
-    assert config.dsh_home == Path("~/.dsh").expanduser()
+    assert config.native.dsh_home == Path("~/.dsh").expanduser()
+
+
+def test_deepseek_config_keeps_native_settings_nested() -> None:
+    config = DeepseekConfig.model_validate(
+        {
+            "native": {
+                "host": "localhost",
+                "port": 4090,
+                "executable": "/native/bin/dsh",
+                "dsh_home": "~/native-dsh",
+            }
+        }
+    )
+    assert config.model_dump(mode="json")["native"] == {
+        "host": "localhost",
+        "port": 4090,
+        "executable": "/native/bin/dsh",
+        "dsh_home": str(Path("~/native-dsh").expanduser()),
+    }
+
+
+@pytest.mark.parametrize("name", ["host", "port", "executable", "dsh_home"])
+def test_deepseek_config_rejects_flat_native_settings(name: str) -> None:
+    with pytest.raises(ValidationError, match="under native"):
+        DeepseekConfig.model_validate({name: "obsolete"})
 
 
 def test_deepseek_config_accepts_deployment_permission_names() -> None:
@@ -417,7 +442,7 @@ def test_deepseek_config_rejects_a_non_loopback_host() -> None:
     # The /api gateway has no auth and a started child binds loopback, so a
     # remote host is refused at load rather than failing at attach time.
     with pytest.raises(ValidationError, match="Input should be"):
-        DeepseekConfig.model_validate({"host": "dsh.example"})
+        DeepseekConfig.model_validate({"native": {"host": "dsh.example"}})
 
 
 @pytest.mark.parametrize(

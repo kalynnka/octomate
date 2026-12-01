@@ -267,11 +267,11 @@ def test_prepare_enables_selected_agents_and_routes_console(
     assert config.tentacles["trunkline"].agents == agents
     if "deepseek" in agents:
         assert isinstance(config.tentacles["deepseek"], DeepseekConfig)
-        assert config.tentacles["deepseek"].executable == "dsh"
-        assert config.tentacles["deepseek"].port == 3081
+        assert config.tentacles["deepseek"].native.executable == "dsh"
+        assert config.tentacles["deepseek"].native.port == 3081
         checklist = (preparation / "CONFIGURATION.md").read_text()
         assert "DSH (experimental)" in checklist
-        assert "tentacles.deepseek.executable" in checklist
+        assert "tentacles.deepseek.native" in checklist
         assert "Local plugins, hooks and MCPs are not loaded" in checklist
     assert not (preparation / "octomate.db").exists()
 

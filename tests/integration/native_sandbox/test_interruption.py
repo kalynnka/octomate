@@ -208,11 +208,15 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 host,
                 auth=host.auth,
                 habitats=host.habitats["native"],
-                config=DeepseekConfig(
-                    executable=executable,
-                    port=port,
-                    dsh_home=home,
-                    extra_args=["--patch", str(patch)],
+                config=DeepseekConfig.model_validate(
+                    {
+                        "native": {
+                            "executable": executable,
+                            "port": port,
+                            "dsh_home": home,
+                        },
+                        "extra_args": ["--patch", str(patch)],
+                    }
                 ),
             )
         else:

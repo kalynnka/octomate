@@ -391,12 +391,14 @@ class DeepseekInk(AgentInk):
             if env is None:
                 raise ValueError("A DSH habitat connection requires its environment")
         process = DeepseekProcess(
-            executable=self.config.executable,
-            port=0 if isinstance(habitat, WorkspaceHabitat) else self.config.port,
+            executable="dsh"
+            if isinstance(habitat, ManagedHabitat)
+            else self.config.native.executable,
+            port=0 if isinstance(habitat, ManagedHabitat) else self.config.native.port,
             extra_args=list(self.config.extra_args),
             dsh_home=Path(env["DSH_HOME"])
             if isinstance(habitat, ManagedHabitat) and env is not None
-            else self.config.dsh_home,
+            else self.config.native.dsh_home,
             ready_timeout=self.config.ready_timeout,
             browser_url=self.config.browser_url,
             habitat=habitat

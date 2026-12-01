@@ -8,6 +8,7 @@ from typing import Annotated, ClassVar, Literal
 from octomate_protocol.config import HabitatType
 from pydantic import (
     AfterValidator,
+    BaseModel,
     ConfigDict,
     Field,
     HttpUrl,
@@ -22,6 +23,49 @@ from octomate.types.permissions import DeepseekPermissionMode
 # than a home directory — a root like that matches nothing and quietly stops a session
 # being ingested.
 type ConfigPath = Annotated[Path, AfterValidator(Path.expanduser)]
+
+
+class DeepseekNativeConfig(BaseModel):
+    """Launch settings for native DSH runs and core catalog discovery."""
+
+    host: Literal["127.0.0.1", "localhost"] = Field(
+        default="127.0.0.1",
+        description=(
+            "Where a dsh serves `/api` — loopback only, enforced here: the "
+            "gateway uses HTTP, and a started child binds loopback, "
+            "so a remote host could neither be trusted nor answered."
+        ),
+    )
+    port: int = Field(
+        default=3081,
+        ge=0,
+        le=65535,
+        description=(
+            "Port for Octomate's native DSH child, separate from native DSH's 3080. "
+            "Use 0 for an OS-assigned port. Managed habitats always use an OS-assigned "
+            "port. An occupied port fails startup; existing runtimes are never attached."
+        ),
+    )
+    executable: str = Field(
+        default="dsh",
+        description=(
+            "Native DSH command to spawn `dsh web` — a name resolved on PATH or "
+            "an absolute path to a built dsh. Managed habitats resolve `dsh` "
+            "on their runtime's PATH instead."
+        ),
+    )
+    dsh_home: ConfigPath = Field(
+        default=Path("~/.dsh"),
+        # The default rides through ConfigPath's expanduser like any set value.
+        validate_default=True,
+        description=(
+            "Native DSH home whose settings.yaml, .credentials.yaml, sessions "
+            "and attachments are shared with Octomate's child. Its plugins, "
+            "hooks, MCPs and profile patches are not loaded. The child receives "
+            "a separate temporary DSH_HOME. Managed habitats instead keep durable "
+            "DSH data under .dsh in the owner's configuration volume."
+        ),
+    )
 
 
 class DeepseekConfig(AgentConfig):
@@ -50,23 +94,9 @@ class DeepseekConfig(AgentConfig):
         default=False,
         description="Record DeepSeek session events under the driving Logfire trace.",
     )
-    host: Literal["127.0.0.1", "localhost"] = Field(
-        default="127.0.0.1",
-        description=(
-            "Where a dsh serves `/api` — loopback only, enforced here: the "
-            "gateway uses HTTP, and a started child binds loopback, "
-            "so a remote host could neither be trusted nor answered."
-        ),
-    )
-    port: int = Field(
-        default=3081,
-        ge=0,
-        le=65535,
-        description=(
-            "Port for Octomate's native DSH child, separate from native DSH's 3080. "
-            "Use 0 for an OS-assigned port. Managed habitats always use an OS-assigned "
-            "port. An occupied port fails startup; existing runtimes are never attached."
-        ),
+    native: DeepseekNativeConfig = Field(
+        default_factory=DeepseekNativeConfig,
+        description="Launch settings for native DSH runs and core catalog discovery; managed runs use their habitat's executable, port and home.",
     )
     browser_url: HttpUrl | None = Field(
         default=None,
@@ -78,14 +108,6 @@ class DeepseekConfig(AgentConfig):
             "Configure the proxy separately; the child still binds loopback."
         ),
     )
-
-    executable: str = Field(
-        default="dsh",
-        description=(
-            "The dsh command to spawn `dsh web` — a name resolved on PATH or "
-            "an absolute path to a built dsh."
-        ),
-    )
     extra_args: list[str] = Field(
         default_factory=list,
         description=(
@@ -94,18 +116,6 @@ class DeepseekConfig(AgentConfig):
             "overlay managed by Octomate. A dsh that "
             "refuses one of these exits and fails the start — only octomate's "
             "own `--no-open` is dropped and retried."
-        ),
-    )
-    dsh_home: ConfigPath = Field(
-        default=Path("~/.dsh"),
-        # The default rides through ConfigPath's expanduser like any set value.
-        validate_default=True,
-        description=(
-            "Native DSH home whose settings.yaml, .credentials.yaml, sessions "
-            "and attachments are shared with Octomate's child. Its plugins, "
-            "hooks, MCPs and profile patches are not loaded. The child receives "
-            "a separate temporary DSH_HOME. Managed habitats instead keep durable "
-            "DSH data under .dsh in the owner's configuration volume."
         ),
     )
     permission_mode: DeepseekPermissionMode = Field(

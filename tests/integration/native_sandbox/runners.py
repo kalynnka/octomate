@@ -331,11 +331,15 @@ async def deepseek_runner(
         octomate,
         auth=octomate.auth,
         habitats=octomate.habitats["native"],
-        config=DeepseekConfig(
-            executable=executable,
-            port=port,
-            dsh_home=home,
-            extra_args=["--patch", str(patch)],
+        config=DeepseekConfig.model_validate(
+            {
+                "native": {
+                    "executable": executable,
+                    "port": port,
+                    "dsh_home": home,
+                },
+                "extra_args": ["--patch", str(patch)],
+            }
         ),
     )
 

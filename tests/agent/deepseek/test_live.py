@@ -107,11 +107,15 @@ async def test_real_harness_drives_resumes_and_reads_native_history(
         octomate,
         auth=octomate.auth,
         habitats=octomate.habitats["native"],
-        config=DeepseekConfig(
-            executable=executable,
-            port=port,
-            dsh_home=home,
-            extra_args=["--patch", str(patch)],
+        config=DeepseekConfig.model_validate(
+            {
+                "native": {
+                    "executable": executable,
+                    "port": port,
+                    "dsh_home": home,
+                },
+                "extra_args": ["--patch", str(patch)],
+            }
         ),
     )
     approvals: list[ApprovalRequestedFrame] = []
