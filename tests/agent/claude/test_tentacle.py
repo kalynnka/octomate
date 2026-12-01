@@ -192,6 +192,20 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     assert isinstance(options, ClaudeAgentOptions)
     assert invocation.environment
     assert invocation.environment.items() <= options.env.items()
+    config = invocation.workspace.volumes.get("config")
+    assert config is not None
+    memory = config.path / ".claude/memory"
+    assert memory.is_dir()
+    assert "CLAUDE_CONFIG_DIR" not in options.env
+    assert "HOME" not in options.env
+    assert "safe-mode" not in options.extra_args
+    assert str(memory) in options.add_dirs
+    assert options.settings is not None
+    settings = json.loads(options.settings)
+    assert settings["autoMemoryEnabled"] is True
+    assert settings["autoMemoryDirectory"] == str(memory)
+    assert str(memory) in settings["sandbox"]["filesystem"]["allowRead"]
+    assert str(memory) in settings["sandbox"]["filesystem"]["allowWrite"]
 
 
 @pytest.mark.parametrize("instrument", [False, True])

@@ -76,7 +76,7 @@ class SrtHabitat(WorkspaceHabitat):
                 root=root,
                 name=self.name,
                 read_only=read_only,
-                scratch=Path(scratch),
+                scratch=Path(await anyio.Path(scratch).resolve()),
                 state_paths=states,
             )
             try:
