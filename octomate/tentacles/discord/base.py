@@ -64,8 +64,10 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
         sub_thread=True, direct_message=True
     )
     client: discord.Client
-    ink: DiscordInk
-    chromo: DiscordChromo
+    # Channel construction fixes these concrete types for its lifetime.
+    # Use checker-independent ignores instead of duplicate attributes.
+    ink: DiscordInk  # type: ignore  # noqa: PGH003
+    chromo: DiscordChromo  # type: ignore  # noqa: PGH003
     gateway_task: asyncio.Task[None] | None
     ingest_tasks: set[asyncio.Task[None]]
     component_router: DiscordComponentRouter

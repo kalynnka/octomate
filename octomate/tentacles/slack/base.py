@@ -107,8 +107,10 @@ class SlackTentacle(
     upstream = "https://mcp.slack.com/mcp"
     instructions = SLACK_MCP_INSTRUCTIONS
     feelers: Feelers
-    ink: SlackInk
-    chromo: SlackChromo
+    # Channel construction fixes these concrete types for its lifetime.
+    # Use checker-independent ignores instead of duplicate attributes.
+    ink: SlackInk  # type: ignore  # noqa: PGH003
+    chromo: SlackChromo  # type: ignore  # noqa: PGH003
 
     @property
     def log_names(self) -> tuple[str, ...]:
