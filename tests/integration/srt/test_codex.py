@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
+import anyio
 import pytest
 from httpx2 import URL
 from openai_codex import AsyncThread
@@ -21,6 +22,7 @@ from openai_codex.generated.v2_all import (
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
+from octomate.habitat import NativeHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import Conversation
@@ -28,6 +30,7 @@ from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
 from octomate.tentacles.codex.ink import CodexInk
+from octomate.types.json import JsonObject
 from tests.integration.native_sandbox.conftest import sandbox_tree as sandbox_tree
 from tests.integration.native_sandbox.matrix import (
     SERVER_CANARY,
@@ -36,7 +39,11 @@ from tests.integration.native_sandbox.matrix import (
     SandboxTree,
     ToolOutcome,
 )
-from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
+from tests.integration.native_sandbox.provider import (
+    ProviderRequest,
+    ScriptedProvider,
+    local_provider,
+)
 from tests.integration.native_sandbox.test_boundaries import (
     test_server_environment_is_hidden as test_server_environment_is_hidden,
 )
@@ -51,6 +58,7 @@ pytestmark = pytest.mark.timeout(60)
 async def scenario(
     habitat: SrtHabitat,
     sandbox_tree: SandboxTree,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[CodexInk, Invocation, ScriptedProvider]]:
     await habitat.stop()
     habitat.root = sandbox_tree.workspace.parent
@@ -73,6 +81,16 @@ async def scenario(
         conversation=Conversation(thread_id=thread_id, agent_tentacle_id="codex"),
     )
     state = ScriptedProvider("responses", tool="exec_command")
+    respond = ScriptedProvider.events
+
+    def respond_to_probe(
+        provider: ScriptedProvider, request: ProviderRequest
+    ) -> list[JsonObject]:
+        if "Execute the synthetic probe once." not in request.model_dump_json():
+            return respond(replace(provider, outcome=ToolOutcome("done")), request)
+        return respond(provider, request)
+
+    monkeypatch.setattr(ScriptedProvider, "events", respond_to_probe)
     with local_provider(state) as url:
         runtime = RuntimeConfig(
             cwd=str(home),
@@ -138,6 +156,63 @@ async def run_probe(
         raise
     assert state.outcome is not None
     return state.outcome
+
+
+async def test_native_and_srt_resume_the_same_user_session(
+    scenario: tuple[CodexInk, Invocation, ScriptedProvider],
+) -> None:
+    ink, invocation, state = scenario
+    home = Path(invocation.environment["CODEX_HOME"])
+    await anyio.Path(home).mkdir(parents=True, exist_ok=True)
+    (home / "environments.toml").write_text("include_local = false\n")
+    config = home / "config.toml"
+    config.write_text('model="gpt-6-luna"\n')
+    memory = home / "memories/MEMORY.md"
+    memory.parent.mkdir()
+    memory.write_text("persistent-user-memory")
+    session_id = None
+    for habitat in (NativeHabitat(), invocation.habitat, NativeHabitat()):
+        current = replace(invocation, habitat=habitat)
+        assert Path(current.environment["CODEX_HOME"]) == home
+        async with ink.workspace(current, Sandbox.workspace_write) as environment:
+            thread, _ = await ink.open_thread(
+                habitat=current.habitat,
+                env=current.environment,
+                thread_id=session_id,
+                conversation_id=current.conversation.id,
+                api_key_id=None,
+                mcp_bearer=None,
+                cwd=str(current.cwd),
+                approval_mode=None,
+                base_instructions=None,
+                developer_instructions=None,
+                ephemeral=False,
+                model="gpt-6-luna",
+                model_provider="audit",
+                personality=None,
+                sandbox=Sandbox.workspace_write,
+                environment=environment,
+            )
+            if session_id is not None:
+                assert thread.id == session_id
+            outcome = await run_probe(
+                ink,
+                current,
+                state,
+                thread,
+                environment,
+                "printf retained > continuity; cat continuity"
+                if session_id is None
+                else "cat continuity",
+            )
+            assert "retained" in outcome.text, outcome.text
+            session_id = thread.id
+        client = await ink.pool.acquire(thread_id=session_id)
+        await client.close()
+        await ink.pool.notification_readers[client]
+        assert config.read_text() == 'model="gpt-6-luna"\n'
+        assert memory.read_text() == "persistent-user-memory"
+        assert not (home / "environments.toml").exists()
 
 
 async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(

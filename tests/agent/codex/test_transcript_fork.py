@@ -169,7 +169,19 @@ async def case(
     source = await octomate.conversations.get(source.id)
     fork = AsyncMock(return_value=str(uuid7()))
     monkeypatch.setattr(tentacle.ink, "fork_session", fork)
-    return ForkCase(tentacle, source, target, owner.id, prefix, pending, home, fork)
+    workspace = await octomate.workspaces.resolve(target.thread_id, None, owner.id)
+    home = workspace.home
+    assert home is not None
+    return ForkCase(
+        tentacle,
+        source,
+        target,
+        owner.id,
+        prefix,
+        pending,
+        home.path / ".codex",
+        fork,
+    )
 
 
 async def test_configured_owner_does_not_make_a_driven_thread_tailed(

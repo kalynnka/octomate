@@ -46,10 +46,10 @@ from pydantic_ai.toolsets import AbstractToolset
 from uuid_utils.compat import uuid7
 
 from octomate.config.acp import AcpAgentConfig
-from octomate.config.agents import Claim
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
+    RunReadyEvent,
 )
 from octomate.habitat import Habitat, HostedHabitat
 from octomate.managers.habitat import Invocation
@@ -57,6 +57,7 @@ from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, DeferredActionBatch
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
@@ -175,10 +176,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     option.value: option.description or option.name
                     for option in session.models
                 }
-                self.claims = {}
+                self.model_meta = {}
                 for model in self.models:
                     await session.select_model(client.connection, model)
-                    self.claims[model] = Claim(
+                    self.model_meta[model] = ModelMeta(
                         abilities.get(model, self.description), efforts=session.efforts
                     )
                 capabilities = client.initialization.agent_capabilities
@@ -844,7 +845,11 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         handling = interruption.handling(interrupt)
         await handling.__aenter__()
         try:
+            ready = False
             while (event := await updates.get()) is not None:
+                if not ready:
+                    ready = True
+                    yield RunReadyEvent()
                 if isinstance(event, ActionBatchEvent | ActionBatchAnsweredEvent):
                     yield event
                     continue

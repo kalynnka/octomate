@@ -30,11 +30,11 @@ from octomate.mcp.gateway import HANDOFF_INSTRUCTION, gateway_instructions
 from octomate.mcp.server import octomate_mcp
 from octomate.nerve import Nerve, Nerves
 from octomate.schemas.conversation import ChannelAddress, ChatType
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import (
     AgentRoute,
-    Claim,
     SchemeDecision,
     SummonDecision,
     TeleportDecision,
@@ -53,12 +53,12 @@ from tests.support.managers import (
 from tests.support.mcp import gateway_schemas
 from tests.support.users import a_user, an_owned_profile
 
-CLAUDE_CLAIM = Claim(ability="coding work", efforts=("medium", "high"))
-CLAUDE_ROUTE = AgentRoute(agent_id="claude", model="opus", claim=CLAUDE_CLAIM)
+CLAUDE_CLAIM = ModelMeta(description="coding work", efforts=("medium", "high"))
+CLAUDE_ROUTE = AgentRoute(agent_id="claude", model="opus", meta=CLAUDE_CLAIM)
 INKLING_ROUTE = AgentRoute(
     agent_id="inkling",
     model="deepseek:deepseek-chat",
-    claim=Claim(ability="current agent", efforts=("low", "medium", "high")),
+    meta=ModelMeta(description="current agent", efforts=("low", "medium", "high")),
 )
 
 
@@ -198,7 +198,7 @@ async def test_inspect_tool_returns_other_routes() -> None:
         AgentRoute(
             agent_id="claude",
             model="opus",
-            claim=CLAUDE_CLAIM,
+            meta=CLAUDE_CLAIM,
         )
     ]
     assert places == [ChannelAddress("im", "dm", "", "alice")]
@@ -243,7 +243,7 @@ async def test_a_native_session_cannot_be_summoned() -> None:
     """A summon hands the conversation over where it is, and a native session has
     nothing here to hand over: it teleports into a thread first."""
     threads = FakeThreadManager()
-    route = AgentRoute(agent_id="claude", model="test", claim=CLAUDE_CLAIM)
+    route = AgentRoute(agent_id="claude", model="test", meta=CLAUDE_CLAIM)
     session = OctomateSession(
         nerves=Nerves(),
         channel_routes={"far": [route]},

@@ -21,6 +21,7 @@ from claude_agent_sdk import (
     HookInput,
     PermissionResultDeny,
     ResultMessage,
+    SystemMessage,
     TextBlock,
     ToolPermissionContext,
     ToolResultBlock,
@@ -42,8 +43,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config.agents import Claim, ClaudeCodeConfig
-from octomate.events import SubagentSettledEvent, SubagentStartedEvent
+from octomate.config.agents import ClaudeCodeConfig
+from octomate.events import RunReadyEvent, SubagentSettledEvent, SubagentStartedEvent
 from octomate.managers.gateway import OctomateSession
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
@@ -192,6 +193,20 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     assert isinstance(options, ClaudeAgentOptions)
     assert invocation.environment
     assert invocation.environment.items() <= options.env.items()
+    home = invocation.workspace.home
+    assert home is not None
+    memory = home.path / ".claude/memory"
+    assert memory.is_dir()
+    assert "CLAUDE_CONFIG_DIR" not in options.env
+    assert "HOME" not in options.env
+    assert "safe-mode" not in options.extra_args
+    assert str(memory) in options.add_dirs
+    assert options.settings is not None
+    settings = json.loads(options.settings)
+    assert settings["autoMemoryEnabled"] is True
+    assert settings["autoMemoryDirectory"] == str(memory)
+    assert str(memory) in settings["sandbox"]["filesystem"]["allowRead"]
+    assert str(memory) in settings["sandbox"]["filesystem"]["allowWrite"]
 
 
 @pytest.mark.parametrize("instrument", [False, True])
@@ -199,6 +214,14 @@ async def test_run_stream_events_proxies_events_and_persists(
     monkeypatch: pytest.MonkeyPatch,
     instrument: bool,
 ) -> None:
+    receive = FakeClaudeClient.receive_response
+
+    async def initialized(client: FakeClaudeClient) -> AsyncIterator[Message]:
+        yield SystemMessage(subtype="init", data={"session_id": "sess-xyz"})
+        async for message in receive(client):
+            yield message
+
+    monkeypatch.setattr(FakeClaudeClient, "receive_response", initialized)
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", FakeClaudeClient)
     trace_environment = TraceEnvironment(
         "https://logfire.example/v1/traces", SecretStr("test-token")
@@ -224,6 +247,8 @@ async def test_run_stream_events_proxies_events_and_persists(
             events.append(event)
 
     # Live events proxied for the channel feelers, then a terminal result.
+    assert isinstance(events[0], RunReadyEvent)
+    assert sum(isinstance(event, RunReadyEvent) for event in events) == 1
     kinds = {type(e) for e in events}
     assert {PartStartEvent, FunctionToolCallEvent, FunctionToolResultEvent} <= kinds
     assert isinstance(events[-1], AgentRunResultEvent)
@@ -994,7 +1019,7 @@ async def test_the_catalog_names_each_model_by_what_it_runs(
             "anthropic:claude-sonnet-5-5": "claude-sonnet-5-5",
         }
         # Two names for one model are one entry, described by the first.
-        assert tentacle.claims["anthropic:claude-opus-5-5"].ability == (
+        assert tentacle.model_meta["anthropic:claude-opus-5-5"].description == (
             "Opus 5.5 · Best for everyday, complex tasks"
         )
 
@@ -1159,17 +1184,6 @@ async def test_completed_run_releases_its_client(
     # on its own — no manual deregistration.
     gc.collect()
     assert len(tentacle.ink.live_clients) == 0
-
-
-def test_missing_metadata_can_be_configured() -> None:
-    claim = Claim(ability="acme monorepo work", efforts=("high",))
-    tentacle = _tentacle(
-        FakeConversationManager(),
-        config=ClaudeCodeConfig(claims={"anthropic:haiku": claim}),
-    )
-
-    assert tentacle.claims == {"anthropic:haiku": claim}
-    assert ClaudeCodeConfig().claims == {}
 
 
 async def test_a_registered_gateway_mounts_the_in_process_server(

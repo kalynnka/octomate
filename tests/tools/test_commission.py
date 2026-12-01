@@ -38,10 +38,10 @@ from octomate.managers.gateway import (
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import (
     AgentRoute,
-    Claim,
 )
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.inkling.mcp import Accomplices
@@ -67,7 +67,7 @@ ADDRESS = ChannelAddress(
 CLAUDE_ROUTE = AgentRoute(
     agent_id="claude",
     model="opus",
-    claim=Claim(ability="coding work", efforts=("low", "medium", "high")),
+    meta=ModelMeta(description="coding work", efforts=("low", "medium", "high")),
 )
 
 

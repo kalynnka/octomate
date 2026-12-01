@@ -110,9 +110,9 @@ class Invocation:
         """Settings that point the harness at the owner's own volumes, as the
         habitat shows them.
 
-        Package managers keep their stores beneath the cache. A sandbox is
-        another machine, so its agents keep their configuration in the owner's
-        volume; a native run uses the host's own.
+        Package managers keep their stores beneath the cache. Codex keeps its
+        memory-bearing home in the home volume in every runtime; the other
+        native CLIs retain their host configuration and login.
         """
         settings: dict[str, str] = {}
         cache = self.workspace.cache
@@ -124,6 +124,8 @@ class Invocation:
                 npm_config_store_dir=str(path / "pnpm"),
             )
         home = self.workspace.home
+        if home is not None and isinstance(self.habitat, NativeHabitat):
+            settings["CODEX_HOME"] = str(self.habitat.path(home) / ".codex")
         if home is not None and isinstance(self.habitat, ManagedHabitat):
             path = self.habitat.path(home)
             settings.update(

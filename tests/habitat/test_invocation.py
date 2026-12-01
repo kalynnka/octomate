@@ -74,11 +74,14 @@ async def test_a_registered_owners_cache_outlives_their_chat_workspace(
         volume = workspace.cache
         assert volume is not None
         cache = volume.path
+        home = workspace.home
+        assert home is not None
         assert cache.is_dir()
         assert invocation.environment == {
             "UV_CACHE_DIR": str(cache / "uv"),
             "npm_config_cache": str(cache / "npm"),
             "npm_config_store_dir": str(cache / "pnpm"),
+            "CODEX_HOME": str(home.path / ".codex"),
         }
 
     assert not workspace.path.exists()

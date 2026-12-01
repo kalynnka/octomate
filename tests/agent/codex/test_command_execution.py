@@ -5,15 +5,16 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock
 
 import pytest
 from arcanus.materia.sqlalchemy import selectinload
-from openai_codex import AsyncTurnHandle, SkillInput, TextInput, TurnResult
+from openai_codex import AsyncThread, AsyncTurnHandle, SkillInput, TextInput, TurnResult
 from openai_codex._run import _collect_async_turn_result
 from openai_codex.api import ApprovalMode, Sandbox
-from openai_codex.errors import CodexError
+from openai_codex.errors import CodexError, InvalidRequestError
 from openai_codex.generated.v2_all import (
     Account,
     ApiKeyAccount,
@@ -27,7 +28,10 @@ from openai_codex.generated.v2_all import (
     SkillsListEntry,
     ThreadTokenUsage,
     ThreadTokenUsageUpdatedNotification,
+    Turn,
     TurnCompletedNotification,
+    TurnItemsView,
+    TurnStartedNotification,
     TurnStatus,
 )
 from openai_codex.models import Notification
@@ -41,7 +45,9 @@ from octomate import Octomate
 from octomate.config import ChannelConfig
 from octomate.config.agents import CodexConfig
 from octomate.database import async_session
+from octomate.events import RunReadyEvent
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.habitat import RunInterrupted
 from octomate.schemas.commands import (
     CommandContext,
     CommandError,
@@ -49,16 +55,22 @@ from octomate.schemas.commands import (
     CommandResult,
 )
 from octomate.schemas.compactions import Compaction
+from octomate.schemas.conversation import Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest as StoredModelRequest
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.thread import ThreadCommand
-from octomate.schemas.triage import Claim
 from octomate.schemas.user import UserProfile
 from octomate.signals import CommandSignal
 from octomate.tentacles.codex import CodexTentacle
 from octomate.tentacles.codex import ink as codex_ink
 from octomate.tentacles.codex import pool as codex_pool
-from octomate.tentacles.codex.schemas import ThreadSettingsUpdateResponse
+from octomate.tentacles.codex.schemas import (
+    ThreadSettingsUpdateResponse,
+    ThreadStartParams,
+    TurnStartParams,
+)
+from octomate.types.json import JsonObject
 from tests.agent.codex.test_adapter import token_breakdown
 from tests.agent.codex.test_tentacle import (
     KEY,
@@ -158,6 +170,39 @@ async def execution(
                 await app.commands.close()
 
 
+async def request_for(agent: CodexTentacle, context: CommandContext) -> AsyncMock:
+    """Select the same owner-scoped runtime used by native command execution."""
+    assert context.conversation is not None
+    async with invocation_for(
+        agent,
+        conversation_address=context.address,
+        thread_id=context.conversation.thread_id,
+        conversation_id=context.conversation.id,
+        owner_id=context.user_id,
+    ) as invocation:
+        client = await agent.ink.pool.acquire(
+            invocation.habitat, env=invocation.environment
+        )
+    request = client._client.request
+    assert isinstance(request, AsyncMock)
+    return request
+
+
+def turn_started(turn: FakeTurn) -> Notification:
+    return Notification(
+        method="turn/started",
+        payload=TurnStartedNotification(
+            thread_id="thread-new",
+            turn=Turn(
+                id=turn.id,
+                items=[],
+                items_view=TurnItemsView.full,
+                status=TurnStatus.in_progress,
+            ),
+        ),
+    )
+
+
 @pytest.mark.parametrize("command", [False, True])
 @pytest.mark.parametrize("model_selection", ["qualified", "bare", "default"])
 @pytest.mark.parametrize(
@@ -173,9 +218,9 @@ async def test_runs_apply_saved_effort(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.claims = {
-        model: Claim(
-            ability="Test model",
+    agent.model_meta = {
+        model: ModelMeta(
+            description="Test model",
             efforts=("high", "none", "max", "ultra", "future-effort"),
         )
     }
@@ -238,8 +283,8 @@ async def test_effort_uses_last_reported_model_instead_of_new_session_default(
     agent.set_model_catalog(
         {"openai:test-model": "test-model", "openai:previous": "previous"},
         {
-            "openai:test-model": Claim("Default", efforts=("low",)),
-            "openai:previous": Claim("Previous", efforts=("high",)),
+            "openai:test-model": ModelMeta("Default", efforts=("low",)),
+            "openai:previous": ModelMeta("Previous", efforts=("high",)),
         },
     )
     await agent.conversations.record_agent_run(
@@ -264,7 +309,7 @@ async def test_command_rejects_effort_unsupported_by_current_model(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.claims = {model: Claim(ability="Test model", efforts=("low",))}
+    agent.model_meta = {model: ModelMeta(description="Test model", efforts=("low",))}
     agent.routes = agent.build_routes()
     context = replace(context, model=model)
     await agent.conversations.set_effort(conversation, "high")
@@ -486,7 +531,7 @@ async def test_permission_update_applies_to_next_turn_on_the_same_thread(
             await anext(events)
             assert conversation.id in agent.live_turns
             await agent.set_permission_mode(conversation, "full_access")
-            request = agent.ink.pool.core_client._client.request
+            request = await request_for(agent, context)
             assert isinstance(request, AsyncMock)
             request.assert_awaited_with(
                 "thread/settings/update",
@@ -552,7 +597,7 @@ async def test_permission_update_resets_native_reviewer_on_an_idle_thread(
             conversation_address=context.address,
             invocation=invocation,
         )
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     await agent.set_permission_mode(conversation, mode)
@@ -583,7 +628,7 @@ async def test_unloaded_permission_selection_does_not_open_a_native_thread(
         await agent.conversations.set_external_id(conversation, "unloaded-thread")
         conversation = await agent.conversations.get(conversation.id)
         context = replace(context, conversation=conversation)
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     await agent.set_permission_mode(conversation, "full_access")
@@ -612,7 +657,7 @@ async def test_rejected_codex_permission_update_does_not_save_the_selection(
             conversation_address=context.address,
             invocation=invocation,
         )
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.side_effect = CodexError("permission update rejected")
     with pytest.raises(CodexError, match="permission update rejected"):
@@ -839,7 +884,7 @@ async def test_reasoning_saves_host_effort_without_a_run(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.claims = {model: Claim(ability="Test", efforts=("high",))}
+    agent.model_meta = {model: ModelMeta(description="Test", efforts=("high",))}
     agent.routes = agent.build_routes()
     await agent.conversations.set_effort(conversation, "high")
     events = [
@@ -870,7 +915,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
     conversation = context.conversation
     assert conversation is not None
     model = next(iter(agent.models))
-    agent.claims = {model: Claim(ability="Test", efforts=("high",))}
+    agent.model_meta = {model: ModelMeta(description="Test", efforts=("high",))}
     agent.routes = agent.build_routes()
     await agent.conversations.set_effort(conversation, "high")
     await agent.conversations.set_external_id(conversation, "existing")
@@ -878,7 +923,7 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
     context = replace(context, conversation=conversation)
     agent.ink.thread_bindings["existing"] = (conversation.id, None)
     FakeCodex.loaded_threads.add("existing")
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     async with invocation_for(
@@ -1258,7 +1303,7 @@ async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
     context = replace(context, conversation=conversation)
     agent.ink.thread_bindings["existing"] = (conversation.id, None)
     FakeCodex.loaded_threads.add("existing")
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     request.side_effect = [
@@ -1342,7 +1387,7 @@ async def test_builtin_arguments_are_rejected_without_native_effects(
     conversation = await agent.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
     agent.ink.thread_bindings["existing"] = (conversation.id, None)
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
     events = [
@@ -1468,7 +1513,7 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
     start = AsyncMock(return_value=FakeTurn())
     monkeypatch.setattr(agent.ink, "start_command", start)
     model = next(iter(agent.models))
-    agent.claims = {model: Claim(ability="Review", efforts=("medium",))}
+    agent.model_meta = {model: ModelMeta(description="Review", efforts=("medium",))}
     agent.routes = agent.build_routes()
     context = replace(context, model=model)
     await agent.conversations.set_effort(conversation, "medium")
@@ -1504,7 +1549,7 @@ async def test_review_streams_native_review_text_and_records_a_real_run(
     assert run.native_session_id == "thread-new"
     assert run.native_turn_id == "turn-1"
     assert run.name == "review"
-    request = agent.ink.pool.core_client._client.request
+    request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     settings = next(
         call.args[1]
@@ -1546,6 +1591,7 @@ async def test_signal_interrupts_the_native_turn(
     ready, stopped = asyncio.Event(), asyncio.Event()
 
     async def stream(turn: FakeTurn) -> AsyncIterator[Notification]:
+        yield turn_started(turn)
         yield FakeCodex.script[0]
         ready.set()
         await stopped.wait()
@@ -1588,3 +1634,186 @@ async def test_signal_interrupts_the_native_turn(
     resumed = await agent.conversations.get(saved.id)
     assert len(resumed.runs) == 2
     assert resumed.external_id == external_id
+
+
+@pytest.mark.parametrize("boundary", ["thread", "turn"])
+async def test_stop_during_startup_settles_before_the_next_run(
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+    boundary: Literal["thread", "turn"],
+) -> None:
+    agent, context, _ = execution
+    conversation = context.conversation
+    assert conversation is not None
+    start_thread, start_turn = FakeCodex.thread_start, FakeCodex.start_turn
+    ready = False
+    stop = True
+
+    async def thread_start(
+        client: FakeCodex, params: ThreadStartParams
+    ) -> SimpleNamespace:
+        result = await start_thread(client, params)
+        if stop and boundary == "thread":
+            await invocation.interruption.request()
+        return result
+
+    async def turn_start(
+        client: FakeCodex,
+        thread_id: str,
+        inputs: list[JsonObject],
+        *,
+        params: TurnStartParams,
+        for_handle: bool,
+    ) -> tuple[SimpleNamespace, FakeTurn]:
+        result = await start_turn(
+            client, thread_id, inputs, params=params, for_handle=for_handle
+        )
+        if stop and boundary == "turn":
+            await invocation.interruption.request()
+        return result
+
+    async def stream(turn: FakeTurn) -> AsyncIterator[Notification]:
+        nonlocal ready
+        assert not turn.interrupted
+        ready = True
+        yield turn_started(turn)
+        for event in FakeCodex.script:
+            yield event
+
+    async def interrupt(turn: FakeTurn) -> None:
+        if not ready:
+            raise InvalidRequestError(-32600, "no active turn to interrupt")
+        turn.interrupted = True
+
+    monkeypatch.setattr(FakeCodex, "thread_start", thread_start)
+    monkeypatch.setattr(FakeCodex, "start_turn", turn_start)
+    monkeypatch.setattr(FakeTurn, "stream", stream)
+    monkeypatch.setattr(FakeTurn, "interrupt", interrupt)
+    async with invocation_for(
+        agent,
+        conversation_address=context.address,
+        conversation=conversation,
+        thread_id=conversation.thread_id,
+        owner_id=context.user_id,
+    ) as invocation:
+        async with agent.run_stream_events(
+            "review", conversation_address=context.address, invocation=invocation
+        ) as output:
+            if boundary == "turn":
+                assert isinstance(await anext(output), RunReadyEvent)
+            with pytest.raises(RunInterrupted):
+                async for _ in output:
+                    pass
+        assert invocation.interruption.handler is None
+    assert len(FakeCodex.turns) == (0 if boundary == "thread" else 1)
+    assert all(turn.interrupted for turn in FakeCodex.turns)
+    assert not agent.live_turns
+    assert not agent.bridge_contexts
+    stop = False
+    saved = await agent.conversations.get(conversation.id)
+    external_id = saved.external_id
+    async with invocation_for(
+        agent,
+        conversation_address=context.address,
+        conversation=saved,
+        thread_id=saved.thread_id,
+        owner_id=context.user_id,
+    ) as invocation:
+        result = await agent.run(
+            "continue", conversation_address=context.address, invocation=invocation
+        )
+    resumed = await agent.conversations.get(saved.id)
+    assert result.output == "reviewed"
+    assert len(resumed.runs) == (1 if boundary == "thread" else 2)
+    assert resumed.external_id == external_id
+    assert not FakeCodex.turns[-1].interrupted
+
+
+@pytest.mark.parametrize("boundary", ["rpc", "completed"])
+async def test_stop_at_completion_consumes_the_terminal_notification(
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+    boundary: Literal["rpc", "completed"],
+) -> None:
+    agent, context, _ = execution
+    conversation = context.conversation
+    assert conversation is not None
+    terminal_consumed = False
+    sync_session_name = agent.sync_session_name
+    interrupt = AsyncMock(
+        side_effect=InvalidRequestError(-32600, "no active turn to interrupt")
+    )
+
+    async def stream(turn: FakeTurn) -> AsyncIterator[Notification]:
+        nonlocal terminal_consumed
+        if boundary == "rpc":
+            await invocation.interruption.request()
+        yield turn_started(turn)
+        for event in FakeCodex.script:
+            yield event
+        terminal_consumed = True
+
+    async def sync_name(conversation: Conversation, thread: AsyncThread) -> None:
+        if boundary == "completed":
+            await invocation.interruption.request()
+        await sync_session_name(conversation, thread)
+
+    monkeypatch.setattr(FakeTurn, "stream", stream)
+    monkeypatch.setattr(FakeTurn, "interrupt", interrupt)
+    monkeypatch.setattr(agent, "sync_session_name", sync_name)
+    async with invocation_for(
+        agent,
+        conversation_address=context.address,
+        conversation=conversation,
+        thread_id=conversation.thread_id,
+        owner_id=context.user_id,
+    ) as invocation:
+        with pytest.raises(RunInterrupted):
+            await agent.run(
+                "review", conversation_address=context.address, invocation=invocation
+            )
+        assert invocation.interruption.handler is None
+    assert terminal_consumed
+    assert interrupt.await_count == (1 if boundary == "rpc" else 0)
+    saved = await agent.conversations.get(conversation.id)
+    assert len(saved.runs) == 1
+    assert saved.runs[0].messages
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        (-32600, "thread runtime is no longer accepting interrupts"),
+        (-32602, "no active turn to interrupt"),
+    ],
+)
+async def test_unrelated_interrupt_errors_still_propagate(
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    message: str,
+) -> None:
+    agent, context, _ = execution
+    conversation = context.conversation
+    assert conversation is not None
+    error = InvalidRequestError(code, message)
+
+    async def stream(turn: FakeTurn) -> AsyncIterator[Notification]:
+        await invocation.interruption.request()
+        yield turn_started(turn)
+
+    monkeypatch.setattr(FakeTurn, "stream", stream)
+    monkeypatch.setattr(FakeTurn, "interrupt", AsyncMock(side_effect=error))
+    async with invocation_for(
+        agent,
+        conversation_address=context.address,
+        conversation=conversation,
+        thread_id=conversation.thread_id,
+        owner_id=context.user_id,
+    ) as invocation:
+        with pytest.raises(InvalidRequestError) as raised:
+            await agent.run(
+                "review", conversation_address=context.address, invocation=invocation
+            )
+        assert raised.value is error
+        assert invocation.interruption.handler is None

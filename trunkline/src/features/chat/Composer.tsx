@@ -252,7 +252,7 @@ function RouteSelector() {
             <span style={{ display: 'block', background: 'var(--surface-sunken)' }}>
               <EffortSlider
                 supported={nativeEffort.efforts}
-                preset={effortRoute?.claim.default_effort ?? null}
+                preset={effortRoute?.meta.default_effort ?? null}
                 effort={nativeEffort.effort}
                 onEffort={(ntEffort) => setNtRoute({ ntEffort })}
               />
@@ -439,6 +439,7 @@ export function Composer() {
   const syncCaret = (e: SyntheticEvent<HTMLTextAreaElement>) =>
     setCaretAt(e.currentTarget.selectionStart)
   const selThreadId = useConsole((s) => s.selThreadId)
+  const selConversationId = useConsole(s => s.selConversationId)
   const thread = useThreadSummary(selThreadId)
   const selChannel = useConsole((s) => s.selChannel)
   const detail = useConsole((s) => s.detail)
@@ -450,10 +451,12 @@ export function Composer() {
   const ntModel = useConsole((s) => s.ntModel)
   const ntEffort = useConsole((s) => s.ntEffort)
   const running = useConsole((s) => s.running)
+  const harnessReady = useConsole(s => s.readyThreads.includes(s.selThreadId))
+  const interrupting = useConsole(s => s.interruptingThreads.includes(s.selThreadId))
   const gatewayMode = useConsole((s) => s.gatewayMode)
   const ntRouteId = useConsole((s) => s.ntRouteId)
   const ntPermissionMode = useConsole((s) => s.ntPermissionMode)
-  const { removeQueued, setGatewayMode, gateway, setEffort, startNewThread, runCommand: runNative } = useConsole((s) => s.actions)
+  const { removeQueued, setGatewayMode, gateway, setEffort, startNewThread, interruptRun, runCommand: runNative } = useConsole((s) => s.actions)
   const username = useAuth((s) => s.user?.username ?? 'operator')
   const userId = useAuth((s) => s.user?.id)
 
@@ -463,6 +466,7 @@ export function Composer() {
   // in it; its display name is the same table the sidebar reads.
   const channel = channelMeta(selChannel)
   const nativeReadOnly = !ntOn && detail?.kind === 'native_thread'
+  const canInterrupt = running && !ntOn && !selConversationId && detail?.live && !nativeReadOnly
   const routeChip = `${channel.label.toLowerCase()}/${detail?.key ?? (thread?.key || thread?.tag) ?? '—'}`
   const modelChip = ntOn ? `${ntAgent} · ${ntModel}[${ntEffort}]` : (lastSes?.route ?? '')
   const [sesAgent, sesModel] = (lastSes?.route ?? '').split(' · ')
@@ -596,7 +600,7 @@ export function Composer() {
           : !catalog.data || catalog.data.status === 'loading' ? `discovering ${agentName} commands…`
             : catalog.data.message ?? (catalog.data.limitations.join(' · ')
               || (catalog.data.status === 'ready' && !catalog.data.descriptors.length ? 'No native commands are available in this context.' : null))
-  // `/effort` moves this conversation along the scale its route claims.
+  // `/effort` moves this conversation along the scale its route supports.
   const { data: agents } = useAgents(true, false)
   const owner = agents?.find((one) => one.id === agentName)
   const sessionRoute = modelRoute(owner, ntOn ? newRoute?.model ?? null : lastSes?.model ?? null)
@@ -609,7 +613,7 @@ export function Composer() {
       : !ntOn && !lastSes ? 'This thread has no conversation to set it on.'
       : !agents ? 'Reading the levels this route takes…'
         : !sessionRoute ? 'The runtime model is not available in the model catalog.'
-          : sessionRoute.claim.efforts.length ? undefined : `${agentName} takes no effort levels.`,
+          : sessionRoute.meta.efforts.length ? undefined : `${agentName} takes no effort levels.`,
   }
   const line = !mode && !quote && !pastes.length && (ntOn || detail) && !running && !hidden ? readCommand(composerText, commands, closed) : null
   const pickedCommand = line?.phase === 'name' ? line.matches[0]?.command : line?.command
@@ -622,11 +626,11 @@ export function Composer() {
   const surfaceValue = (row: DestinationRow) => (row.open ? `${row.key}/` : row.key)
   const agentOptions = summonRoutes
     .filter((one, index) => summonRoutes.findIndex((other) => other.agent_id === one.agent_id) === index)
-    .map((one) => ({ value: one.agent_id, about: one.claim.ability }))
+    .map((one) => ({ value: one.agent_id, about: one.meta.description }))
   const typedArguments = line?.phase === 'argument' ? commandArguments(line).values : {}
   const agent = 'agent' in typedArguments ? matching(typedArguments.agent, agentOptions)[0]?.argument.value : undefined
   const agentRoutes = summonRoutes.filter((one) => one.agent_id === agent)
-  const modelOptions = agentRoutes.map((one) => ({ value: one.model, about: one.claim.ability }))
+  const modelOptions = agentRoutes.map((one) => ({ value: one.model, about: one.meta.description }))
   const model = typedArguments.model ? matching(typedArguments.model, modelOptions)[0]?.argument.value : undefined
   const agentRoute = pickRoute(agentRoutes, agent ?? null, model ?? (form.agent === agent ? form.model : null))
   const agentScale = routeEffort(agentRoute, 'auto')
@@ -663,7 +667,7 @@ export function Composer() {
     if (!command.command.native && command.command.name === 'summon') {
       const picked = commandArguments(command, { agent: agentOptions }).values.agent
       if (!picked) return
-      const models = summonRoutes.filter((one) => one.agent_id === picked).map((one) => ({ value: one.model, about: one.claim.ability }))
+      const models = summonRoutes.filter((one) => one.agent_id === picked).map((one) => ({ value: one.model, about: one.meta.description }))
       const typedModel = commandArguments(command).values.model
       const model = typedModel ? matching(typedModel, models)[0]?.argument.value : undefined
       const pickedRoute = pickRoute(summonRoutes, picked, model ?? (form.agent === picked ? form.model : null))
@@ -842,7 +846,7 @@ export function Composer() {
             } : null}
             effort={line.phase === 'argument' && levelling ? {
               supported: scale.efforts,
-              preset: sessionRoute?.claim.default_effort ?? null,
+              preset: sessionRoute?.meta.default_effort ?? null,
               level,
               current: scale.effort,
               route: ntOn ? modelChip : lastSes?.route ?? agentName,
@@ -1261,25 +1265,28 @@ export function Composer() {
           <span style={{ marginLeft: 8, flexShrink: 0, display: 'inline-flex' }}>
             <button
               type="button"
-              onClick={() => line ? runCommand() : aui.composer.send()}
-              disabled={!canSubmit}
-              title={commandReason ?? (nativeReadOnly && !canSubmit ? 'Synced native sessions are read-only. Use gateway operations to continue elsewhere.' : undefined)}
+              onClick={() => canInterrupt ? void interruptRun() : line ? runCommand() : aui.composer.send()}
+              disabled={canInterrupt ? !harnessReady || interrupting : running || !canSubmit}
+              aria-label={canInterrupt ? interrupting ? 'Interrupt requested' : harnessReady ? 'Interrupt run' : 'Waiting for agent' : undefined}
+              title={canInterrupt ? harnessReady ? 'Stop the current run' : 'Waiting for the agent to start' : commandReason ?? (nativeReadOnly && !canSubmit ? 'Synced native sessions are read-only. Use gateway operations to continue elsewhere.' : undefined)}
               className="hov-panel"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
+                justifyContent: 'center',
                 gap: 5,
                 ...label(8.5, '.16em'),
-                height: 20, boxSizing: 'border-box', padding: '0 10px',
+                width: 62, height: 20, boxSizing: 'border-box', padding: '0 10px',
+                whiteSpace: 'nowrap',
                 border: '1px solid var(--color-accent)',
                 background: 'var(--color-accent)',
                 color: '#fff',
-                cursor: canSubmit ? 'pointer' : 'default',
-                opacity: canSubmit ? 1 : 0.55,
+                cursor: (canInterrupt ? harnessReady && !interrupting : !running && canSubmit) ? 'pointer' : 'default',
+                opacity: (canInterrupt ? harnessReady && !interrupting : !running && canSubmit) ? 1 : 0.55,
                 transition: 'background var(--motion-fast) linear, color var(--motion-fast) linear',
               }}
             >
-              Send ↵
+              {canInterrupt && (harnessReady || interrupting) ? 'Stop' : 'Send ↵'}
             </button>
           </span>
             </>

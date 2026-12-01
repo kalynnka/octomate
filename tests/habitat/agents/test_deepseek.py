@@ -139,7 +139,15 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
     )
     env = {"DSH_HOME": str(tmp_path / ".dsh")}
     async with DeepseekInk(
-        DeepseekConfig(port=0),
+        DeepseekConfig.model_validate(
+            {
+                "native": {
+                    "executable": "/native/bin/dsh",
+                    "port": 4090,
+                    "dsh_home": tmp_path / "native-dsh",
+                }
+            }
+        ),
         answer_interaction=AsyncMock(),
         invalidate_commands=lambda: None,
         native=False,
@@ -154,8 +162,13 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         other = await ink.acquire(second, env=env, session_id="other")
         assert other is not connections[0]
         assert len(processes) == 3  # core discovery plus the two habitats
-        if srt:
-            assert all(process.port == 0 for process in processes[1:])
+        assert processes[0].executable == "/native/bin/dsh"
+        assert processes[0].port == 4090
+        assert processes[0].dsh_home == tmp_path / "native-dsh"
+        for process in processes[1:]:
+            assert process.executable == "dsh"
+            assert process.port == 0
+            assert process.dsh_home == tmp_path / ".dsh"
         assert await ink.acquire(session_id="session-1") is connections[0]
         assert await ink.acquire(session_id="other") is other
         assert connections[0].client.base_url == HttpUrl("http://127.0.0.1:4002")

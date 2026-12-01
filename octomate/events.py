@@ -285,6 +285,12 @@ class RunStartedEvent(BaseModel):
     )
 
 
+class RunReadyEvent(BaseModel):
+    """The harness has started executing and can receive an interruption."""
+
+    event_kind: Literal["run_ready"] = "run_ready"
+
+
 RunActivity = Literal["working", "thinking", "using_tools", "writing", "compacting"]
 
 
@@ -624,6 +630,7 @@ type StreamEvents[OutputT] = (
     | SubagentStartedEvent
     | SubagentSettledEvent
     | HabitatPreparationEvent
+    | RunReadyEvent
     | RunActivityChangedEvent
 )
 
@@ -667,6 +674,7 @@ type WireEvent = (
     | ThreadEvent
     | CommandOutcomeEvent
     | RunStartedEvent
+    | RunReadyEvent
     | HabitatPreparationEvent
     | RunActivityChangedEvent
     | RunEndedEvent

@@ -60,6 +60,7 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import DeferredQuestion
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import (
     ImageData,
     ImageSegment,
@@ -70,7 +71,6 @@ from octomate.schemas.segments import (
 from octomate.schemas.thread import Thread, ThreadCommand, ThreadKey, ThreadMessage
 from octomate.schemas.triage import (
     AgentRoute,
-    Claim,
     SchemeDecision,
 )
 from octomate.schemas.user import UserProfile
@@ -326,7 +326,7 @@ def test_available_routes_skip_disconnected_reception_agents() -> None:
     other = FakeAgent(
         id="other",
         models={"test": "fake-model"},
-        claims={"test": Claim(ability="fake agent")},
+        model_meta={"test": ModelMeta(description="fake agent")},
     )
     workspaces = RecordingWorkspaceManager()
     deps = ReflexDeps(
@@ -347,40 +347,40 @@ def test_available_routes_skip_disconnected_reception_agents() -> None:
 
 
 def test_agent_routes_evict_models_the_agent_does_not_serve() -> None:
-    served = Claim(ability="fake agent")
+    served = ModelMeta(description="fake agent")
     agent = FakeAgent(
         models={"test": "fake-model"},
-        claims={"test": served, "haiku": Claim(ability="phantom")},
+        model_meta={"test": served, "haiku": ModelMeta(description="phantom")},
     )
 
-    assert agent.routes == [AgentRoute(agent_id="inkling", model="test", claim=served)]
+    assert agent.routes == [AgentRoute(agent_id="inkling", model="test", meta=served)]
 
 
 def test_installing_a_catalog_refreshes_cached_routes_and_efforts() -> None:
-    agent = FakeAgent(models={}, claims={})
+    agent = FakeAgent(models={}, model_meta={})
     assert agent.routes == []
-    claim = Claim("First catalog", efforts=("low",))
+    claim = ModelMeta("First catalog", efforts=("low",))
     agent.set_model_catalog({"provider:future": "future"}, {"provider:future": claim})
     routes = agent.routes
     assert len(routes) == 1
-    assert routes[0].claim is claim
+    assert routes[0].meta is claim
     assert agent.routes is routes
 
-    updated = Claim("Updated capabilities", efforts=("high",))
+    updated = ModelMeta("Updated capabilities", efforts=("high",))
     agent.set_model_catalog({"provider:future": "future"}, {"provider:future": updated})
     assert agent.routes is not routes
-    assert agent.routes[0].claim is updated
-    assert agent.routes[0].claim.efforts == ("high",)
+    assert agent.routes[0].meta is updated
+    assert agent.routes[0].meta.efforts == ("high",)
 
 
 async def test_agent_lifecycle_clears_routes_on_exit_and_prepares_them_on_entry() -> (
     None
 ):
-    claim = Claim("Test agent", efforts=("high",))
+    claim = ModelMeta("Test agent", efforts=("high",))
     agent = FakeAgent(
-        models={"test": "fake-model"}, claims={"test": claim}, octomate=Octomate()
+        models={"test": "fake-model"}, model_meta={"test": claim}, octomate=Octomate()
     )
-    assert agent.routes[0].claim is claim
+    assert agent.routes[0].meta is claim
 
     with pytest.raises(RuntimeError, match="failed turn"):
         async with agent:
@@ -389,15 +389,15 @@ async def test_agent_lifecycle_clears_routes_on_exit_and_prepares_them_on_entry(
 
     async with agent as entered:
         assert entered is agent
-        assert agent.routes[0].claim is claim
+        assert agent.routes[0].meta is claim
         assert agent.routes is agent.routes
     assert agent.routes == []
 
 
 def test_available_routes_are_the_exposed_agents_own_routes() -> None:
-    # All served models are available, even without claims. Duplicate bindings
+    # All served models are available, even without metadata. Duplicate bindings
     # do not duplicate an agent's catalog.
-    pro_claim = Claim(ability="deep work", efforts=("high",))
+    pro_claim = ModelMeta(description="deep work", efforts=("high",))
     channel = FakeChannelTentacle(
         id="chan1",
         config=ChannelConfig(
@@ -413,17 +413,17 @@ def test_available_routes_are_the_exposed_agents_own_routes() -> None:
     other = FakeAgent(
         id="other",
         models={"test": "fake-model"},
-        claims={"test": Claim(ability="fake agent")},
+        model_meta={"test": ModelMeta(description="fake agent")},
     )
     second = FakeAgent(
         id="second",
         models={"test": "fake-model", "deepseek:deepseek-v4-pro": "fake-model"},
-        claims={
-            "test": Claim(ability="fake agent"),
+        model_meta={
+            "test": ModelMeta(description="fake agent"),
             "deepseek:deepseek-v4-pro": pro_claim,
         },
     )
-    third = FakeAgent(id="third", models={"test": "fake-model"}, claims={})
+    third = FakeAgent(id="third", models={"test": "fake-model"}, model_meta={})
     workspaces = RecordingWorkspaceManager()
     deps = ReflexDeps(
         workspaces=workspaces,
@@ -444,12 +444,12 @@ def test_available_routes_are_the_exposed_agents_own_routes() -> None:
         ("second", "deepseek:deepseek-v4-pro"),
         ("third", "test"),
     ]
-    assert routes[2].claim == pro_claim
-    assert routes[3].claim.efforts == ()
+    assert routes[2].meta == pro_claim
+    assert routes[3].meta.efforts == ()
 
 
 def test_resolve_agent_honors_a_served_model_off_the_channel_list() -> None:
-    # A summoned model is claims-driven; resolve must not snap it back to the
+    # A summoned model is selected from the catalog; resolve must not snap it back to the
     # channel's entry model when the agent serves the requested one.
     channel = FakeChannelTentacle(
         id="chan1",
@@ -1121,7 +1121,7 @@ async def test_react_rejects_saved_effort_unsupported_by_current_model() -> None
     thread = _thread(address)
     agent = FakeAgent(
         id="other",
-        claims={"test": Claim(ability="Current model", efforts=("low",))},
+        model_meta={"test": ModelMeta(description="Current model", efforts=("low",))},
     )
     conversations = FakeConversationManager()
     stored = await conversations.ensure(thread.id, agent_tentacle_id=agent.id)

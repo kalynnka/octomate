@@ -33,7 +33,6 @@ from octomate import Octomate
 from octomate.auth import current_user
 from octomate.config import OctomateConfig
 from octomate.config.agents import CodexConfig, DeepseekConfig, InklingConfig
-from octomate.config.agents.common import Claim
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.database import async_session
 from octomate.events import (
@@ -47,6 +46,7 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.mcp import NoAuthMcp, OAuthMcp
 from octomate.schemas.messages import ModelRequest
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.oauth import OAuthConnection
 from octomate.schemas.segments import (
     MessageSegment,
@@ -1338,7 +1338,7 @@ async def test_first_directive_applies_effort_to_its_first_run(
     )
     await _register(octomate, agent)
     inkling = octomate.agents["inkling"]
-    inkling.claims = {RECEPTION_MODEL: Claim("Test", efforts=("high",))}
+    inkling.model_meta = {RECEPTION_MODEL: ModelMeta("Test", efforts=("high",))}
     inkling.routes = inkling.build_routes()
     async with (
         listening(octomate),
@@ -1373,7 +1373,9 @@ async def test_an_effort_set_mid_thread_stays_on_the_row_until_cleared(
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
     inkling = octomate.agents["inkling"]
-    inkling.claims = {RECEPTION_MODEL: Claim(ability="test", efforts=("high",))}
+    inkling.model_meta = {
+        RECEPTION_MODEL: ModelMeta(description="test", efforts=("high",))
+    }
     inkling.routes = inkling.build_routes()
     route = f"inkling{ROUTE_SEP}{RECEPTION_MODEL}"
 
@@ -1411,7 +1413,9 @@ async def test_an_effort_the_route_does_not_claim_is_refused(
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
     inkling = octomate.agents["inkling"]
-    inkling.claims = {RECEPTION_MODEL: Claim(ability="test", efforts=("low", "medium"))}
+    inkling.model_meta = {
+        RECEPTION_MODEL: ModelMeta(description="test", efforts=("low", "medium"))
+    }
     inkling.routes = inkling.build_routes()
     route = f"inkling{ROUTE_SEP}{RECEPTION_MODEL}"
 
@@ -1508,7 +1512,7 @@ async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(
     )
     tentacle.set_model_catalog(
         dict(tentacle.models),
-        {RECEPTION_MODEL: Claim("triage and reply", efforts=("low", "high"))},
+        {RECEPTION_MODEL: ModelMeta("triage and reply", efforts=("low", "high"))},
     )
 
     transport = httpx2.ASGITransport(app=octomate)
@@ -1527,8 +1531,8 @@ async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(
         {
             "agent_id": "inkling",
             "model": RECEPTION_MODEL,
-            "claim": {
-                "ability": "triage and reply",
+            "meta": {
+                "description": "triage and reply",
                 "efforts": ["low", "high"],
                 "default_effort": None,
             },
@@ -1536,7 +1540,7 @@ async def test_the_agents_endpoint_reports_each_routes_effort_vocabulary(
     ]
 
 
-async def test_a_route_claiming_no_efforts_says_so_rather_than_all_of_them(
+async def test_a_model_without_thinking_support_has_no_effort_controls(
     in_memory_engine: AsyncEngine,
 ) -> None:
     octomate = Octomate()
@@ -1554,13 +1558,9 @@ async def test_a_route_claiming_no_efforts_says_so_rather_than_all_of_them(
     ):
         [listed] = (await client.get("/api/trunkline/agents")).json()
 
-    # An unclaimed route falls back to the agent's blurb and an empty scale —
-    # "takes no effort levels", which is not "takes them all".
-    assert listed["routes"][0]["claim"]["efforts"] == []
-    assert (
-        listed["routes"][0]["claim"]["ability"]
-        == octomate.agents["inkling"].description
-    )
+    # Inkling serves the model's metadata even without configured descriptions.
+    assert listed["routes"][0]["meta"]["efforts"] == []
+    assert listed["routes"][0]["meta"]["description"] == "scripted"
 
 
 async def test_the_profile_endpoint_answers_identity_and_channels(

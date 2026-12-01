@@ -45,11 +45,11 @@ from octomate.mcp.server import octomate_mcp
 from octomate.nerve import Nerve, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MarkdownSegment, TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import (
     AgentRoute,
-    Claim,
     SchemeDecision,
     SummonDecision,
     TeleportDecision,
@@ -74,7 +74,7 @@ from tests.support.users import a_user, an_owned_profile
 CLAUDE_ROUTE = AgentRoute(
     agent_id="claude",
     model="opus",
-    claim=Claim(ability="coding work", efforts=("medium", "high")),
+    meta=ModelMeta(description="coding work", efforts=("medium", "high")),
 )
 
 SUMMON_ARGUMENTS = {
@@ -220,7 +220,7 @@ async def test_accomplices_run_and_resume_without_harness_specific_metadata(
                 AgentRoute(
                     agent_id=agent.id,
                     model=model,
-                    claim=Claim(ability="research", efforts=("high",)),
+                    meta=ModelMeta(description="research", efforts=("high",)),
                 )
             ]
         },

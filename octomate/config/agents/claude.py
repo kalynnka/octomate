@@ -7,7 +7,7 @@ from typing import ClassVar, Literal
 from octomate_protocol.config import HabitatType
 from pydantic import ConfigDict, Field
 
-from octomate.config.agents.common import AgentConfig, Claim
+from octomate.config.agents.common import AgentConfig
 from octomate.types.permissions import ClaudePermissionMode
 
 
@@ -36,11 +36,6 @@ class ClaudeCodeConfig(AgentConfig):
         default=False,
         description="Export native Claude OTLP spans to Octomate's Logfire project "
         "under the driving trace.",
-    )
-    claims: dict[str, Claim] = Field(
-        default_factory=dict,
-        description="Metadata for models whose harness omits descriptions or effort "
-        "capabilities. Keys are provider-qualified model names.",
     )
     permission_mode: ClaudePermissionMode = Field(
         default="default",

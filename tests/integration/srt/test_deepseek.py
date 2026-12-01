@@ -94,6 +94,13 @@ async def native_call(
     monkeypatch: pytest.MonkeyPatch,
     in_memory_engine: AsyncEngine,
 ) -> AsyncIterator[NativeCall]:
+    executable = os.environ.get("DSH_TEST_EXECUTABLE")
+    if executable is None:
+        pytest.skip("Set DSH_TEST_EXECUTABLE to run the real DeepSeek harness")
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    (binary / "dsh").symlink_to(executable)
+    monkeypatch.setenv("PATH", f"{binary}:{os.environ['PATH']}")
     monkeypatch.setenv(SERVER_CANARY, "synthetic-server-only")
     project = a_project(sandbox_tree.workspace, name="sandbox-audit")
     octomate = Octomate()

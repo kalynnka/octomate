@@ -64,7 +64,7 @@ export function watchThreads(onError: (message: string) => void, onReady?: () =>
             ...rows.filter(row => row.id !== updated.id), updated,
           ].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || b.id.localeCompare(a.id)))
           if (event.event_kind === 'thread_message_recorded' || event.event_kind === 'thread_handoff_recorded') {
-            await invalidateThreadConversations(event.thread_id, event.event_kind === 'thread_handoff_recorded' ? 'active' : 'none')
+            await invalidateThreadConversations(event.thread_id, event.event_kind === 'thread_handoff_recorded' || event.thread_id !== useConsole.getState().selThreadId ? 'active' : 'none')
           }
           if (event.event_kind === 'thread_project_bound') await useConsole.getState().actions.refreshThreadProject(event.thread_id)
         }).catch(fail)

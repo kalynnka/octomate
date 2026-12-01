@@ -33,7 +33,6 @@ from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import AgentRouteKey
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
-    AsleepSignal,
     DeferredActionBatchResponse,
     QuestionAnswer,
     StillAwake,
@@ -477,7 +476,10 @@ class AcpBroker:
     async def prompt(self, request: schema.PromptRequest) -> schema.PromptResponse:
         app = self.tentacle.octomate
         session = self.session(request.session_id)
-        if session.prompt_scope is not None or session.thread.key in app.awake_since:
+        if (
+            session.prompt_scope is not None
+            or session.thread.key in app.active_reflexes
+        ):
             raise StillAwake()
         segments = prompt_segments(request)
         if session.selection not in self.routes.values():
@@ -501,12 +503,7 @@ class AcpBroker:
             async with self.nerves.events.subscribe(
                 ThreadTopic(session.thread.key), replay=0
             ) as events:
-                if session.thread.key in app.awake_since:
-                    for agent_id in app.agents:
-                        self.nerves.signals.deliver(
-                            AgentTopic(agent_id),
-                            AsleepSignal(thread=session.thread.key),
-                        )
+                if app.interrupt_thread(session.thread.key):
                     async for impulse in events:
                         if isinstance(impulse.event, ReflexAsleepEvent):
                             break

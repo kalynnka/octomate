@@ -22,9 +22,10 @@ class SummarizingCompaction[DepsT](BaseSummarizingCompaction[DepsT]):
     async def before_model_request(
         self, ctx: RunContext[DepsT], request_context: ModelRequestContext
     ) -> ModelRequestContext:
+        before = replace(request_context, messages=list(request_context.messages))
         return await record_compaction(
             ctx,
-            request_context,
+            before,
             await super().before_model_request(ctx, request_context),
         )
 
@@ -36,9 +37,10 @@ class CompactOnRequest[DepsT](BaseCompactOnRequest[DepsT]):
     async def before_model_request(
         self, ctx: RunContext[DepsT], request_context: ModelRequestContext
     ) -> ModelRequestContext:
+        before = replace(request_context, messages=list(request_context.messages))
         return await record_compaction(
             ctx,
-            request_context,
+            before,
             await super().before_model_request(ctx, request_context),
         )
 

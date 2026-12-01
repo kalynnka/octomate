@@ -36,7 +36,7 @@ from octomate import Octomate
 from octomate.config import ChannelConfig
 from octomate.config.agents import DeepseekConfig
 from octomate.database import async_session
-from octomate.events import ActionBatchEvent
+from octomate.events import ActionBatchEvent, RunReadyEvent
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.deferred import DeferredActionManager
 from octomate.schemas.conversation import ChannelAddress, Conversation
@@ -594,6 +594,8 @@ async def test_run_stream_events_creates_session_proxies_events_and_persists(
             async for event in stream:
                 events.append(event)
 
+    assert isinstance(events[0], RunReadyEvent)
+    assert sum(isinstance(event, RunReadyEvent) for event in events) == 1
     assert any(isinstance(event, PartStartEvent) for event in events)
     assert isinstance(events[-1], AgentRunResultEvent)
     assert events[-1].result.output == "done"
@@ -1602,8 +1604,11 @@ async def test_nothing_serving_starts_a_dsh_on_the_configured_port(
     FakeDeepseekApi.reset()
     tentacle = _tentacle(
         FakeConversationManager(),
-        config=DeepseekConfig(
-            port=4090, browser_url=HttpUrl("https://dsh.example:8443")
+        config=DeepseekConfig.model_validate(
+            {
+                "native": {"port": 4090},
+                "browser_url": "https://dsh.example:8443",
+            }
         ),
     )
 

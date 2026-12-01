@@ -1,6 +1,7 @@
 """The real SDK router over a scripted process's habitat stdio."""
 
 import asyncio
+import json
 import os
 import sys
 from dataclasses import replace
@@ -28,7 +29,12 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig as AgentCodexConfig
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.habitat import HabitatError, ManagedHabitat
+from octomate.habitat import (
+    HabitatError,
+    ManagedHabitat,
+    NativeHabitat,
+    WorkspaceHabitat,
+)
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
@@ -52,6 +58,117 @@ class ProcessInfo(BaseModel):
 
 class EchoResponse(BaseModel):
     text: str
+
+
+async def test_workspace_preserves_and_rejects_persistent_executor_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
+    config = tmp_path / "environments.toml"
+    config.write_text("include_local = true\n")
+    pool = codex_pool.CodexClientPool(
+        CodexConfig(), handler=AsyncMock(), instrument=False, handle_request=AsyncMock()
+    )
+    pool.watch_notifications = AsyncMock()
+    with pytest.raises(HabitatError, match="no persistent environments"):
+        await pool.acquire(
+            Mock(spec=WorkspaceHabitat, id="workspace"),
+            env={"CODEX_HOME": str(tmp_path)},
+        )
+    assert config.read_text() == "include_local = true\n"
+
+
+async def test_native_clients_isolate_memory_and_preserve_user_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", SharedCodex)
+    source = tmp_path / "operator"
+    source.mkdir()
+    config = CodexConfig(
+        launch_args_override=(
+            sys.executable,
+            str(Path(__file__).parents[2] / "agent/codex/fixtures/stdio_sbx.py"),
+            "--debug=false",
+            "exec",
+            "sbx",
+            "codex",
+        ),
+        env={
+            "CODEX_TEST_LOG": str(tmp_path / "process.json"),
+            "CODEX_HOME": str(source),
+        },
+    )
+    ink = CodexInk(
+        AgentCodexConfig(runtime=config),
+        agent_id="codex",
+        mcp_url=URL("http://127.0.0.1:9000/mcp"),
+        handler=AsyncMock(return_value={}),
+    )
+    ink.pool.watch_notifications = partial(
+        ink.watch_runtime, invalidate_commands=Mock()
+    )
+    homes = [tmp_path / str(uuid7()) / "config/.codex" for _ in range(2)]
+    for home in homes:
+        home.mkdir(parents=True)
+        (home / "auth.json").write_text('{"OPENAI_API_KEY":"synthetic-user-login"}')
+        (home / "config.toml").write_text('model="user-model"\n')
+    try:
+        first = await ink.pool.acquire(
+            NativeHabitat(), env={"CODEX_HOME": str(homes[0])}
+        )
+        later = await ink.pool.acquire(
+            NativeHabitat(), env={"CODEX_HOME": str(homes[0])}
+        )
+        other = await ink.pool.acquire(
+            NativeHabitat(), env={"CODEX_HOME": str(homes[1])}
+        )
+        assert first is later
+        assert first is not other
+        assert first is not ink.pool.core_client
+        probes = [
+            await client._client.request("probe", {}, response_model=ProcessInfo)
+            for client in (first, other)
+        ]
+        assert probes[0].pid != probes[1].pid
+        assert [probe.environment["CODEX_HOME"] for probe in probes] == list(
+            map(str, homes)
+        )
+        for home, client in zip(homes, (first, other), strict=True):
+            assert not (home / "auth.json").is_symlink()
+            assert (
+                home / "auth.json"
+            ).read_text() == '{"OPENAI_API_KEY":"synthetic-user-login"}'
+            assert (home / "config.toml").read_text() == 'model="user-model"\n'
+            assert not (home / "config.toml").is_symlink()
+            assert (
+                f"sqlite_home={json.dumps(str(home))}"
+                in client.transport.config.config_overrides
+            )
+            assert "features.memories=true" in client.transport.config.config_overrides
+            assert (
+                "memories.generate_memories=true"
+                in client.transport.config.config_overrides
+            )
+            assert (
+                "memories.use_memories=true" in client.transport.config.config_overrides
+            )
+        (homes[0] / "memories").mkdir()
+        (homes[0] / "memories/MEMORY.md").write_text("alice-only")
+        assert not (homes[1] / "memories/MEMORY.md").exists()
+        thread = await first._client.request(
+            "thread/start", {}, response_model=ThreadStartResponse
+        )
+        assert await ink.pool.acquire(thread_id=thread.thread.id) is first
+        with pytest.raises(ValueError, match="already open in another habitat"):
+            await ink.pool.acquire(
+                NativeHabitat(),
+                env={"CODEX_HOME": str(homes[1])},
+                thread_id=thread.thread.id,
+            )
+    finally:
+        await ink.close()
+    assert first.transport.closing
+    assert other.transport.closing
 
 
 @pytest.mark.parametrize("method", ["thread/start", "thread/resume", "thread/fork"])

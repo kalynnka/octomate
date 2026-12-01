@@ -29,7 +29,8 @@ from octomate.managers.gateway import GatewayRefusal, OctomateSession
 from octomate.managers.steps import StepStore
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
-from octomate.schemas.triage import AgentRoute, Claim
+from octomate.schemas.model import ModelMeta
+from octomate.schemas.triage import AgentRoute
 from octomate.tentacles.inkling import InklingTentacle
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
@@ -154,7 +155,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
                     AgentRoute(
                         agent_id="child",
                         model="scripted",
-                        claim=Claim(ability="work", efforts=()),
+                        meta=ModelMeta(description="work", efforts=()),
                     )
                 ]
             },

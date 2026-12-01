@@ -189,7 +189,7 @@ async def run_reflex(
                     )
             finally:
                 if deps.executor is not None:
-                    deps.agent(deps.executor).octomate.awake_since.pop(
+                    deps.agent(deps.executor).octomate.active_reflexes.pop(
                         ThreadKey.model_validate(origin), None
                     )
                 await deps.impulses.send(

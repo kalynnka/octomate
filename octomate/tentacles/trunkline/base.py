@@ -463,7 +463,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
         )
         # Refused before anything is written, so the next turn has no row of it to
         # answer. The receiving agent enforces admission for concurrent publications.
-        if ThreadKey.model_validate(address) in self.octomate.awake_since:
+        if ThreadKey.model_validate(address) in self.octomate.active_reflexes:
             raise StillAwake()
         projects = await self.chosen_projects(directive.user.id, directive.projects)
         thread = await self.octomate.threads.ensure(

@@ -307,6 +307,16 @@ def build_trunkline_router(
     ) -> ThreadOperations:
         return await session.operations
 
+    @router.post("/threads/{thread_id}/interrupt", status_code=202, response_model=None)
+    async def interrupt_thread(
+        thread: Annotated[Thread, Depends(accessible_thread)],
+    ) -> None:
+        """Request interruption; the live socket reports when cleanup finishes."""
+        if thread.kind == "native_thread":
+            raise HTTPException(409, "Synced native sessions are read-only.")
+        if not octomate.interrupt_thread(thread.key):
+            raise HTTPException(409, "This thread has no active run.")
+
     @router.get(
         "/threads/{thread_id}/channels/{channel_id}/addresses",
         summary="List one level of a connected channel's destinations",
@@ -431,7 +441,7 @@ def build_trunkline_router(
     @router.get("/agents")
     async def list_agents() -> list[AgentInfo]:
         """The registered agents with their catalogs — every model each one can be
-        routed to, what that route claims to be for, and the effort levels it takes.
+        routed to, its model description, and the effort levels it takes.
 
         `GET /routes` answers the composer's question, which is narrower: the ids a
         directive may name, with the entry agent's default alone. This answers the
@@ -689,7 +699,7 @@ def build_trunkline_router(
             str | None,
             Body(
                 embed=True,
-                description="A level the thread's route claims, as GET /agents lists them. "
+                description="A level the thread's route supports, as GET /agents lists them. "
                 "Null clears it: nothing is declared and the runtime's own default decides.",
             ),
         ] = None,
@@ -764,7 +774,8 @@ def build_trunkline_router(
             raise HTTPException(status_code=409, detail=f"batch already {batch.status}")
         if (
             batch.response_mode == "resume"
-            and ThreadKey.model_validate(batch.source_address) in octomate.awake_since
+            and ThreadKey.model_validate(batch.source_address)
+            in octomate.active_reflexes
         ):
             # The kick would wait out the turn running there, holding this
             # request open for as long.

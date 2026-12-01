@@ -4,7 +4,6 @@
  * uid) so the timeline can jump to them.
  */
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { flushSync } from 'react-dom'
 import { answerText, botLabel } from '@/lib/api/fold'
 import { markdownText } from '@/lib/markdown'
 import type { AgentBlock, AskAnswer, LedgerItem, MessageReply, QueueChip, ToolDetail } from '@/lib/api/types'
@@ -334,15 +333,10 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
   const list = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const pinnedTop = useRef(0)
-  const [rowCount, setRowCount] = useState(8)
-  const [dragHeight, setDragHeight] = useState<number | null>(null)
-  const rowHeights = useRef<number[]>([])
   const [rowsHeight, setRowsHeight] = useState<number | null>(null)
   const [revealed, setRevealed] = useState<HTMLElement | null>(null)
   const [revealHeight, setRevealHeight] = useState<number | null>(null)
   const revealedOpen = useConsole(s => revealed !== null && s.open[revealed.id.slice(3)] !== false)
-  const drag = useRef<{ pointer: number; y: number; move(y: number): void; finish(): void; cancel(): void } | null>(null)
-  useEffect(() => () => drag.current?.cancel(), [])
   useLayoutEffect(() => {
     if (!open) return
     const items = list.current!
@@ -351,23 +345,22 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
       if (!rows.length) return
       const zoom = Number(getComputedStyle(document.documentElement).zoom) || 1
       const bottom = rows[rows.length - 1].getBoundingClientRect().bottom
-      rowHeights.current = rows.map((row, index) =>
+      const rowHeights = rows.map((row, index) =>
         Math.round((bottom - (index === 0 ? items.getBoundingClientRect().top : row.getBoundingClientRect().top)) / zoom * 100) / 100).reverse()
-      setRowsHeight(rowHeights.current[Math.min(rowCount, rows.length) - 1])
+      setRowsHeight(rowHeights[Math.min(8, rows.length) - 1])
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(items)
     rows.forEach(row => observer.observe(row))
     return () => observer.disconnect()
-  }, [open, group.items.length, rowCount])
+  }, [open, group.items.length])
   useLayoutEffect(() => {
     if (!follow.current || !viewport.current) return
     viewport.current.scrollTop = viewport.current.scrollHeight
     pinnedTop.current = viewport.current.scrollTop
   }, [rowsHeight])
   useLayoutEffect(() => {
-    if (!open) drag.current?.cancel()
     if (!open || !revealedOpen) {
       setRevealed(null)
       setRevealHeight(null)
@@ -409,7 +402,7 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
   }, [open])
   const content = group.items.map(item => <LedgerRow key={item.uid} item={item} cardMax="100%" />)
   const style = { '--trk-trace-max': cardMax,
-    '--trk-trace-rows-height': (dragHeight ?? rowsHeight) === null ? undefined : `${dragHeight ?? rowsHeight}px`,
+    '--trk-trace-rows-height': rowsHeight === null ? undefined : `${rowsHeight}px`,
     '--trk-trace-reveal-height': revealHeight === null ? undefined : `${revealHeight}px` } as CSSProperties
   const tools = group.items.filter(item => item.kind === 'tool')
   const thinking = group.items.some(item => item.kind === 'think' && item.thinking)
@@ -437,79 +430,6 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
         }}>
           <div className="trk-trace-items" ref={list}>{content}</div>
         </div>
-        <button type="button" className="trk-trace-resize" aria-label="Resize activity group"
-          title="Drag to resize · release to snap to rows · ↑↓ one row · double-click for 8 rows"
-          onPointerDown={event => {
-            if (!event.isPrimary || event.button !== 0) return
-            const pane = viewport.current!
-            const log = document.getElementById('trk-chatlog')!
-            const zoom = Number(getComputedStyle(document.documentElement).zoom) || 1
-            let pointerY = event.clientY
-            let requestedHeight = pane.clientHeight
-            let frame = 0
-            let last = performance.now()
-            const current = { pointer: event.pointerId, y: event.clientY, move(y: number): void {
-              current.y = y
-              cancelAnimationFrame(frame)
-              resize(performance.now())
-            }, finish() {
-              const heights = rowHeights.current
-              const nearest = heights.reduce((best, value, index) =>
-                Math.abs(value - requestedHeight) < Math.abs(heights[best] - requestedHeight) ? index : best, 0)
-              follow.current = true
-              flushSync(() => { setRowCount(nearest + 1); setDragHeight(null) })
-              pane.scrollTop = pane.scrollHeight
-              pinnedTop.current = pane.scrollTop
-              log.scrollTop += Math.max(0, pane.getBoundingClientRect().bottom - log.getBoundingClientRect().bottom + 8) / zoom
-              current.cancel()
-            }, cancel() {
-              cancelAnimationFrame(frame)
-              drag.current = null
-              setDragHeight(null)
-              requestAnimationFrame(() => requestAnimationFrame(() => {
-                if (drag.current || log.getAttribute('data-resizing-trace') !== key) return
-                log.dispatchEvent(new Event('ledger-jump'))
-                log.removeAttribute('data-resizing-trace')
-              }))
-            } }
-            drag.current = current
-            log.setAttribute('data-resizing-trace', key)
-            log.dispatchEvent(new Event('ledger-jump'))
-            follow.current = true
-            flushSync(() => { setRevealed(null); setDragHeight(requestedHeight) })
-            const resize = (now: number) => {
-              if (drag.current !== current) return
-              const bounds = log.getBoundingClientRect()
-              const heights = rowHeights.current
-              const step = Math.min(24, Math.max(0, current.y - bounds.bottom) / zoom * .3) * Math.min(now - last, 32) / (1000 / 60)
-              requestedHeight = Math.max(heights[0], Math.min(heights[heights.length - 1],
-                requestedHeight + (current.y - pointerY) / zoom + step))
-              pointerY = current.y
-              follow.current = true
-              flushSync(() => setDragHeight(requestedHeight))
-              if (drag.current !== current) return
-              pane.scrollTop = pane.scrollHeight
-              pinnedTop.current = pane.scrollTop
-              log.scrollTop += Math.max(0, pane.getBoundingClientRect().bottom - bounds.bottom + 8) / zoom
-              last = now
-              frame = requestAnimationFrame(resize)
-            }
-            frame = requestAnimationFrame(resize)
-            event.preventDefault()
-            event.currentTarget.setPointerCapture(event.pointerId)
-          }}
-          onPointerMove={event => {
-            if (drag.current?.pointer === event.pointerId) drag.current.move(event.clientY)
-          }}
-          onLostPointerCapture={() => drag.current?.finish()}
-          onDoubleClick={() => { follow.current = true; setRevealed(null); setRowCount(8) }}
-          onKeyDown={event => {
-            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-            event.preventDefault()
-            follow.current = true
-            setRevealed(null)
-            setRowCount(Math.max(1, Math.min(group.items.length, rowCount + (event.key === 'ArrowDown' ? 1 : -1))))
-          }} />
       </div>
     </details>
   )
@@ -607,7 +527,7 @@ function PlanRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'plan
                   flex: 1,
                   color: s.status === 'done' ? 'var(--fg-3)' : 'var(--fg-1)',
                   ...(s.status === 'done'
-                    ? { textDecorationLine: 'line-through', textDecorationColor: 'var(--color-border)' }
+                    ? { textDecorationLine: 'line-through', textDecorationColor: 'var(--fg-2)', textDecorationThickness: '2px' }
                     : {}),
                 }}
               >
@@ -910,7 +830,7 @@ function SubRow({ item, cardMax }: { item: Extract<LedgerItem, { kind: 'sub' }>;
   const channel = useConsole(s => s.selChannel)
   const { selectThread } = useConsole(s => s.actions)
   const status = item.status ?? 'completed'
-  const sessions = useNestedSessions(threadId, Boolean(threadId), false)
+  const sessions = useNestedSessions(threadId, Boolean(threadId))
   const child = sessions.data?.find(session => session.invocationId === item.invocationId)
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState<string>()
@@ -1083,10 +1003,14 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
     return (
       <div id={`pm-${item.uid}`} className="lt-entry" style={{ '--i': i ?? 0, maxWidth: cardMax } as CSSProperties}>
         {!ansOpen ? (
-          <div
+          <button
+            type="button"
+            aria-expanded={false}
             onClick={() => setAnsOpen(true)}
             className="lt-fade-in hov-card-hover"
             style={{
+              width: '100%',
+              textAlign: 'left',
               border: '1px solid var(--line-divider)',
               borderLeft: '3px solid var(--color-sage)',
               background: 'var(--card-bg)',
@@ -1099,23 +1023,23 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
           >
             <span style={{ ...label(9, '.12em'), color: 'var(--color-sage)', flexShrink: 0 }}>✓ answered · {operator}</span>
             <span style={{ flex: 1, minWidth: 0, ...serif(12.5), fontStyle: 'italic', color: 'var(--fg-1)', ...ellipsis }}>
-              {answers.map((answer) => `“${answer}”`).join(' · ')}
+              {item.questions.map((question, qi) => `${question.body} — “${answers[qi]}”`).join(' · ')}
             </span>
             <span style={{ ...mono(10), ...ghost3, flexShrink: 0 }}>▸</span>
             <span style={{ ...mono(8), ...ghost3, flexShrink: 0 }}>{item.resolvedT}</span>
-          </div>
+          </button>
         ) : (
           <div className="lt-fade-in" style={{ border: '1px solid var(--line-divider)', borderLeft: '3px solid var(--color-sage)', background: 'var(--card-bg)', padding: '9px 12px 10px' }}>
-            <div onClick={() => setAnsOpen(false)} style={{ display: 'flex', alignItems: 'baseline', gap: 9, cursor: 'pointer' }}>
+            <button type="button" aria-expanded={true} onClick={() => setAnsOpen(false)} style={{ display: 'flex', alignItems: 'baseline', gap: 9, width: '100%', padding: 0, border: 0, background: 'transparent', textAlign: 'left', cursor: 'pointer' }}>
               <span style={{ ...label(9, '.12em'), color: 'var(--color-sage)' }}>✓ answered · {operator}</span>
               <span style={{ flex: 1 }} />
               <span style={{ ...mono(10), ...ghost3 }}>▾</span>
               <span style={{ ...mono(8), ...ghost3 }}>{item.resolvedT}</span>
-            </div>
+            </button>
             {item.questions.map((q, qi) => (
               <div key={qi} style={{ marginTop: 6 }}>
-                {!single && <div style={{ ...serif(12), lineHeight: 1.6, color: 'var(--fg-3)' }}>{q.body}</div>}
-                <p style={{ margin: single ? '6px 0 0' : '2px 0 0', ...serif(13), lineHeight: 1.7, fontStyle: 'italic', color: 'var(--fg-1)' }}>“{answers[qi]}”</p>
+                <div style={{ ...serif(12), lineHeight: 1.6, color: 'var(--fg-2)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{q.body}</div>
+                <p style={{ margin: '2px 0 0', ...serif(13), lineHeight: 1.7, fontStyle: 'italic', color: 'var(--fg-1)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>“{answers[qi]}”</p>
               </div>
             ))}
             <div style={{ marginTop: 8, ...microMeta, color: 'var(--fg-3)' }}>{item.via}</div>

@@ -87,10 +87,11 @@ from rich.style import Style
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
-from octomate.config.agents import Claim, ClaudeCodeConfig
+from octomate.config.agents import ClaudeCodeConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
+    RunReadyEvent,
     SubagentSettledEvent,
     SubagentStartedEvent,
 )
@@ -113,6 +114,7 @@ from octomate.schemas.conversation import (
 )
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.messages import ModelRequest, ModelResponse
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
@@ -288,7 +290,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         self.config = config
         self.description = description or self.description
         self.pendings = {}
-        self.claims = dict(config.claims)
         self.gateway = config.gateway
         self.ink = ClaudeInk()
         self.inspection_lock = asyncio.Lock()
@@ -974,7 +975,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         if provider is None or provider == "firstParty":
             provider = "anthropic"
         models: dict[str, Model | str] = {}
-        claims: dict[str, Claim] = {}
+        model_meta: dict[str, ModelMeta] = {}
         aliases: dict[str, str] = {}
         for model in info.models:
             # Named by the model it runs, so a pinned conversation keeps that model
@@ -984,20 +985,17 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             aliases[model.value] = key
             if key in models:
                 continue
-            configured = self.config.claims.get(key)
+
             if model.supported_effort_levels is not None:
                 efforts: tuple[str, ...] = tuple(model.supported_effort_levels)
-            elif model.supports_effort is False:
-                efforts = ()
             else:
-                efforts = configured.efforts if configured else ()
+                efforts = ()
             models[key] = resolved
-            claims[key] = Claim(
-                model.description
-                or (configured.ability if configured else model.display_name),
+            model_meta[key] = ModelMeta(
+                model.description or model.display_name,
                 efforts,
             )
-        self.set_model_catalog(models, claims)
+        self.set_model_catalog(models, model_meta)
         self.model_aliases = aliases
         self.default_model = aliases.get("default")
 
@@ -1244,6 +1242,12 @@ class ClaudeTentacle(AgentTentacle[str, None]):
 
         project = invocation.project
         managed = isinstance(invocation.habitat, ManagedHabitat)
+        home_volume = invocation.workspace.home
+        memory_dir = (
+            invocation.habitat.path(home_volume) / ".claude/memory"
+            if home_volume is not None
+            else None
+        )
         run_cwd = str(invocation.cwd)
         octomate_session = self.octomate.gateway.get(conversation.id)
         # The turn's server, mounted in process with the session closed over —
@@ -1352,7 +1356,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             },
             mcp_servers=mcp_servers,
             extra_args={
-                **({} if managed else {"safe-mode": None}),
+                **({} if managed or memory_dir is not None else {"safe-mode": None}),
                 "thinking-display": "summarized",
             },
             strict_mcp_config=True,
@@ -1366,7 +1370,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             # routing contract riding along when the turn mounts it.
             system_prompt=(
                 SystemPromptPreset(type="preset", preset="claude_code", append=appended)
-                if appended
+                if appended or memory_dir is not None
                 else None
             ),
             # Native Claude clients hide sdk-py transcripts from history. Tag these
@@ -1409,6 +1413,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         prompt_text,
                         options=options,
                         habitat=invocation.habitat,
+                        memory_dir=memory_dir,
                         conversation_id=conversation.id,
                         should_interrupt=lambda: (
                             octomate_session is not None
@@ -1431,6 +1436,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         self.record_retained_summaries, invocation, boundaries
                     )
                 async for message in messages:
+                    if isinstance(message, SystemMessage) and message.subtype == "init":
+                        yield RunReadyEvent()
                     if isinstance(
                         message,
                         ActionBatchEvent

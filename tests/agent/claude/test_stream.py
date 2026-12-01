@@ -551,7 +551,7 @@ def test_lines_over_the_socket_commit_and_the_next_welcome_resumes() -> None:
         ] == ["run_started", "run_ended"] * 2
         assert all(impulse.address == SESSION_ADDRESS for impulse in impulses)
         assert all(impulse.origin == key for impulse in impulses)
-        assert not tentacle.octomate.awake_since
+        assert not tentacle.octomate.active_reflexes
         with client.websocket_connect(CLAUDE_STREAM_PATH, headers=AUTH) as websocket:
             websocket.send_text(hello_json())
             welcome = server_message_adapter.validate_json(websocket.receive_text())

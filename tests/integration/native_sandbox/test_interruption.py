@@ -210,11 +210,15 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 host,
                 auth=host.auth,
                 habitats=host.habitats["native"],
-                config=DeepseekConfig(
-                    executable=executable,
-                    port=port,
-                    dsh_home=home,
-                    extra_args=["--patch", str(patch)],
+                config=DeepseekConfig.model_validate(
+                    {
+                        "native": {
+                            "executable": executable,
+                            "port": port,
+                            "dsh_home": home,
+                        },
+                        "extra_args": ["--patch", str(patch)],
+                    }
                 ),
             )
         else:
@@ -369,7 +373,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
         assert len({run.id for run in resumed.runs}) == expected_runs * 2
         assert not agent.invocations
         assert not agent.reflexes
-        assert not host.awake_since
+        assert not host.active_reflexes
         async with async_session() as session:
             kicks = await session.list(
                 Kick, expressions=[Kick["thread_id"] == thread.id]

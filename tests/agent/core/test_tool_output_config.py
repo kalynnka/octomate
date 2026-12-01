@@ -24,7 +24,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai_harness.tool_output_limits import (
     READ_TOOL_NAME,
     Band,
-    LocalFileStore,
+    LocalFileOverflowStore,
     Spill,
     Summarize,
     ToolOutputLimits,
@@ -172,7 +172,7 @@ async def test_the_largest_band_a_return_reaches_claims_it(
             Band(over=20_000, action=Summarize()),
             Band(over=100_000, action=Spill()),
         ],
-        store=LocalFileStore(base_dir=tmp_path),
+        store=LocalFileOverflowStore(base_dir=tmp_path),
     )
 
     returned = await fetch_through(limits, size)
@@ -181,7 +181,7 @@ async def test_the_largest_band_a_return_reaches_claims_it(
         "spilled"
         if READ_TOOL_NAME in returned
         else "summarized"
-        if returned == "a summary"
+        if returned.startswith("[summary of ") and returned.endswith("\na summary")
         else "truncated"
         if len(returned) < size
         else "untouched"

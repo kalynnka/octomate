@@ -1,6 +1,7 @@
 """Retained Codex connections, notification readers, and thread routing."""
 
 import asyncio
+import json
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from functools import partial
@@ -9,17 +10,24 @@ from pathlib import PurePosixPath
 import anyio
 from openai_codex import CodexConfig
 
-from octomate.habitat import Habitat, ManagedHabitat, WorkspaceHabitat
+from octomate.habitat import (
+    Habitat,
+    HabitatError,
+    ManagedHabitat,
+    NativeHabitat,
+    WorkspaceHabitat,
+)
 from octomate.telemetry import codex_logfire
 from octomate.tentacles.codex.client import RequestHandler, SharedCodex
 from octomate.types.json import JsonObject
 
 
 class CodexClientPool:
-    """Own one core client and one client per managed habitat."""
+    """Own core discovery and clients scoped to a managed habitat or native user home."""
 
     core_client: SharedCodex
-    habitat_clients: dict[str, SharedCodex]  # Indexed by habitat name.
+    # Indexed by habitat ID or native user home.
+    habitat_clients: dict[str, SharedCodex]
     thread_routes: dict[
         str, SharedCodex
     ]  # References to clients, including closed ones.
@@ -113,18 +121,28 @@ class CodexClientPool:
         """Select an existing thread's client, a habitat client, or core discovery."""
         if habitat is None and thread_id is not None:
             return self.thread_routes.get(thread_id, self.core_client)
-        if not isinstance(habitat, ManagedHabitat):
+        native_home = (
+            env.get("CODEX_HOME")
+            if isinstance(habitat, NativeHabitat) and env is not None
+            else None
+        )
+        if not isinstance(habitat, ManagedHabitat) and native_home is None:
             client = self.core_client
             if thread_id is not None:
                 self.bind_thread(client, thread_id)
             return client
         if self.watch_notifications is None:
             raise RuntimeError("Codex runtime is not running")
+        name = (
+            habitat.id
+            if isinstance(habitat, ManagedHabitat)
+            else f"native:{native_home}"
+        )
         async with self.creation_lock:
-            existing = self.habitat_clients.get(habitat.id)
+            existing = self.habitat_clients.get(name)
             codex_logfire.info(
                 "Acquire Codex client in {habitat}",
-                habitat=habitat.id,
+                habitat=name,
                 reused=existing is not None and not existing.transport.closing,
                 thread_id=thread_id,
             )
@@ -138,17 +156,45 @@ class CodexClientPool:
             if env is None:
                 raise ValueError("A new habitat client requires its environment")
             cwd = str(PurePosixPath(env["CODEX_HOME"]).parent)
-            if isinstance(habitat, WorkspaceHabitat):
+            overrides = (
+                *self.core_client.transport.config.config_overrides,
+                f"sqlite_home={json.dumps(env['CODEX_HOME'])}",
+                "features.memories=true",
+                "memories.generate_memories=true",
+                "memories.use_memories=true",
+            )
+            if isinstance(habitat, NativeHabitat | WorkspaceHabitat):
                 home = anyio.Path(env["CODEX_HOME"])
                 await home.mkdir(parents=True, exist_ok=True)
-                await (home / "environments.toml").write_text("include_local = false\n")
+                environments = home / "environments.toml"
+                # Earlier workspace clients persisted their process-only policy here.
+                if (
+                    await environments.exists()
+                    and await environments.read_text() == "include_local = false\n"
+                ):
+                    await environments.unlink()
+                if (
+                    isinstance(habitat, WorkspaceHabitat)
+                    and await environments.exists()
+                ):
+                    raise HabitatError(
+                        "Workspace Codex requires no persistent environments.toml; "
+                        "its executor is provided by the habitat"
+                    )
             config = replace(
                 self.core_client.transport.config,
                 codex_bin=self.core_client.transport.config.codex_bin
-                if isinstance(habitat, WorkspaceHabitat)
+                if isinstance(habitat, WorkspaceHabitat | NativeHabitat)
                 else self.guest_binary,
                 cwd=cwd,
-                env={**(self.core_client.transport.config.env or {}), **env},
+                env={
+                    **(self.core_client.transport.config.env or {}),
+                    **env,
+                    "CODEX_EXEC_SERVER_URL": "none"
+                    if isinstance(habitat, WorkspaceHabitat)
+                    else "",
+                },
+                config_overrides=overrides,
             )
 
             async def handle(method: str, params: JsonObject | None) -> JsonObject:
@@ -166,11 +212,11 @@ class CodexClientPool:
                 config,
                 handler=handle,
                 instrument=self.instrument,
-                habitat=habitat,
+                habitat=habitat if isinstance(habitat, ManagedHabitat) else None,
             )
             client.transport.thread_opened = partial(self.bind_thread, client)
             self.notification_readers[client] = await self.start_client(client)
-            self.habitat_clients[habitat.id] = client
+            self.habitat_clients[name] = client
             if existing is not None:
                 self.notification_readers.pop(existing)
             if thread_id is not None:

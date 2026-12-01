@@ -72,10 +72,11 @@ from octomate.schemas.commands import (
     CommandOutcomeEvent,
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.project import Project
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import Thread, ThreadKey
-from octomate.schemas.triage import AgentRoute, Claim
+from octomate.schemas.triage import AgentRoute
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
     AsleepSignal,
@@ -380,8 +381,8 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
     # Subclasses refine this default; overridable at init.
     description: str = "General-purpose agent for handling user requests."
 
-    # Routing metadata supplied by the harness, or config when it is unavailable.
-    claims: Mapping[AgentRouteModelName, Claim] = MappingProxyType({})
+    # Model metadata supplied by the runtime.
+    model_meta: Mapping[AgentRouteModelName, ModelMeta] = MappingProxyType({})
 
     # Whether this agent's driven turns offer the gateway spells; the only switch,
     # read by `ReflexDeps.gateway_agents`. Subclasses assign it from their config
@@ -520,13 +521,14 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
             AgentRoute(
                 agent_id=self.id,
                 model=model,
-                claim=self.claims.get(model) or Claim(self.description, efforts=()),
+                meta=self.model_meta.get(model)
+                or ModelMeta(self.description, efforts=()),
             )
             for model in self.models
         ]
 
     async def __aenter__(self) -> Self:
-        """Enter after the subclass has prepared its models and claims."""
+        """Enter after the subclass has prepared its models and metadata."""
         self.routes = self.build_routes()
         signals = MemoryFiber[Signal]()
         self.resources.enter_context(
@@ -618,17 +620,17 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
             raise ValueError(f"{mode!r} is not one of {self.id}'s modes")
 
     def check_effort(self, model: AgentRouteModelName | None, effort: str) -> None:
-        """Reject a level the route for `model` does not claim."""
+        """Reject a level the route for `model` does not support."""
         model = self.resolve_model(model or self.default_model)
         if model is None:
             raise ValueError(
                 "The runtime's model is unknown; select a model to set effort"
             )
         route = next((route for route in self.routes if route.model == model), None)
-        efforts = route.claim.efforts if route is not None else ()
+        efforts = route.meta.efforts if route is not None else ()
         if effort not in efforts:
             raise ValueError(
-                f"{self.id} ({model}) does not take effort {effort!r}; it claims "
+                f"{self.id} ({model}) does not take effort {effort!r}; it supports "
                 f"{'/'.join(efforts) or 'none'}"
             )
 
@@ -729,10 +731,10 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
     models: dict[AgentRouteModelName, Model | str]
 
     async def discover_models(self) -> None:
-        """Refresh models and claims once the harness connection is ready.
+        """Refresh models and metadata once the harness connection is ready.
 
         Harnesses call this during entry and install results with set_model_catalog.
-        Agents with config-supplied catalogs keep their existing models and claims.
+        Agents with config-supplied catalogs keep their existing models and metadata.
         """
 
     async def discover_commands(
@@ -873,16 +875,16 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         """Execute a received awake signal with this agent's graph and resources."""
         # Graph nodes depend on AgentTentacle; load them after this class exists.
         from octomate.reflex.graph import run_reflex
-        from octomate.reflex.state import ReflexDeps, ReflexState
+        from octomate.reflex.state import ActiveReflex, ReflexDeps, ReflexState
 
         host = self.octomate
         thread = ThreadKey.model_validate(origin)
         if isinstance(signal, DeferredActionBatchResponse):
             async with self.nerves.events.subscribe(ThreadTopic(thread)) as events:
-                while thread in host.awake_since:
+                while thread in host.active_reflexes:
                     await events.receive()
         continuation = isinstance(signal, ContinueSignal)
-        if not continuation and thread in host.awake_since:
+        if not continuation and thread in host.active_reflexes:
             if isinstance(signal, CommandSignal):
                 refusal = CommandError(status="busy", message=str(StillAwake()))
                 async with self.nerves.events.publish(origin) as events:
@@ -925,7 +927,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         else:
             raise ValueError("Unsupported awake signal")
         if not continuation:
-            host.awake_since[thread] = now_utc()
+            host.active_reflexes[thread] = ActiveReflex(now_utc(), self.id)
         async with self.nerves.events.publish(origin, retain=True) as impulses:
             return await run_reflex(
                 signal,
@@ -1025,10 +1027,10 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         )
 
     def set_model_catalog(
-        self, models: dict[str, Model | str], claims: dict[str, Claim]
+        self, models: dict[str, Model | str], model_meta: dict[str, ModelMeta]
     ) -> None:
         self.models = models
-        self.claims = claims
+        self.model_meta = model_meta
         self.routes = self.build_routes()
 
     async def user_capabilities(

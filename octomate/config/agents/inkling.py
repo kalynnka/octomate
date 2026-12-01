@@ -7,10 +7,9 @@ from typing import Annotated, ClassVar, Literal
 
 from octomate_protocol.config import HabitatType
 from pydantic import BaseModel, Field
-from pydantic_ai.models import KnownModelName
 from pydantic_ai_harness.tool_output_limits import TruncationStrategy
 
-from octomate.config.agents.common import AgentConfig, Claim
+from octomate.config.agents.common import AgentConfig
 from octomate.config.models import ModelConfig
 from octomate.types.permissions import InklingPermissionMode
 
@@ -151,11 +150,6 @@ class InklingConfig(AgentConfig):
         description="Maximum model requests in one Inkling run.",
     )
 
-    claims: dict[KnownModelName | str, Claim] = Field(
-        default_factory=dict,
-        description="Optional per-model descriptions and supported thinking efforts. "
-        "Every configured model is available to bound channels.",
-    )
     tool_output: ToolOutputConfig = Field(
         default_factory=ToolOutputConfig,
         description="How oversized tool returns are cut down before they reach — and "

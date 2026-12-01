@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { after, afterEach, before, beforeEach, mock, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createServer, type ViteDevServer } from 'vite'
+import { QueryObserver } from '@tanstack/react-query'
 import type { ApiHandoff, ApiProject, ApiThread, ThreadEvent } from '../src/lib/api/events.ts'
 import type { ThreadDetail } from '../src/lib/api/types.ts'
 import { installLiveSocket, LiveSocket } from './liveSocket.ts'
@@ -132,6 +133,32 @@ test('an unseen thread is fetched once while subsequent events wait for that row
   assert.equal(rows()[0].title, 'New title')
   assert.equal(fetch.mock.callCount(), 1)
 })
+
+for (const selected of [false, true]) {
+  test(`a recorded message refreshes mounted conversation metadata and titles only for a background thread (selected: ${selected})`, async () => {
+    useConsole.setState({ selThreadId: selected ? thread.id : 'other' })
+    mock.method(api, 'listThreads', async () => [thread])
+    const reads: string[] = []
+    const subscriptions = ['thread-conversations', 'subagent-titles'].map(key => {
+      const queryKey = [key, thread.id]
+      queryClient.setQueryData(queryKey, [])
+      const observer = new QueryObserver(queryClient, {
+        queryKey, staleTime: Infinity, queryFn: async () => { reads.push(key); return [] },
+      })
+      return observer.subscribe(() => {})
+    })
+    try {
+      stop = watchThreads(error => errors.push(error))
+      await tick()
+      LiveSocket.last().deliver({ event_kind: 'thread_message_recorded', thread_id: thread.id, message_id: 'message', updated_at: thread.updated_at })
+      await tick()
+      assert.deepEqual(reads.sort(), selected ? [] : ['subagent-titles', 'thread-conversations'])
+      assert.deepEqual(errors, [])
+    } finally {
+      for (const unsubscribe of subscriptions) unsubscribe()
+    }
+  })
+}
 
 for (const viewing of ['open', 'cached', 'switched away', 'uncached']) {
   test(`a project binding refreshes workspace metadata (${viewing}) without replacing history or live output`, async () => {

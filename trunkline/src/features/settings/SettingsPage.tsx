@@ -160,7 +160,7 @@ const agentColumns: TableColumn<ApiAgentInfo>[] = [
     render: (a) => (
       <Stacked>
         {a.routes.map((m) => (
-          <Effort key={m.model} efforts={m.claim.efforts} />
+          <Effort key={m.model} efforts={m.meta.efforts} />
         ))}
       </Stacked>
     ),

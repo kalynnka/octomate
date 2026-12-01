@@ -203,10 +203,11 @@ async def test_with_nothing_declared_claude_runs_in_a_workspace_of_its_own() -> 
 
     options = await claude_run(octomate, thread)
 
-    assert options.cwd == str(
-        (await octomate.workspaces.resolve(thread.id, None, OWNER_ID)).path
-    )
-    assert options.add_dirs == []
+    workspace = await octomate.workspaces.resolve(thread.id, None, OWNER_ID)
+    home = workspace.home
+    assert home is not None
+    assert options.cwd == str(workspace.path)
+    assert options.add_dirs == [str(home.path / ".claude/memory")]
 
 
 async def test_with_nothing_declared_codex_runs_in_a_workspace_of_its_own() -> None:
@@ -343,9 +344,18 @@ async def test_a_project_extra_root_is_reachable(tmp_path: Path) -> None:
         a_project(inky, extra_roots=[settings], owner_id=OWNER_ID)
     )
 
-    options = await claude_run(octomate, await a_thread(octomate, "chat", "inky"))
+    thread = await a_thread(octomate, "chat", "inky")
+    options = await claude_run(octomate, thread)
+    workspace = await octomate.workspaces.resolve(
+        thread.id, await octomate.projects.get(OWNER_ID, thread=thread), OWNER_ID
+    )
+    home = workspace.home
+    assert home is not None
 
-    assert options.add_dirs == [str(settings)]
+    assert options.add_dirs == [
+        str(settings),
+        str(home.path / ".claude/memory"),
+    ]
 
 
 async def test_a_second_run_in_the_same_conversation_stays_in_the_workspace(
@@ -546,7 +556,11 @@ async def test_claude_and_codex_receive_every_selected_checkout(tmp_path: Path) 
     )
     additional = str(workspace.additional_checkouts[0].path)
     assert options.cwd == str(workspace.path)
-    assert options.add_dirs == [additional]
+    assert workspace.home is not None
+    assert options.add_dirs == [
+        additional,
+        str(workspace.home.path / ".claude/memory"),
+    ]
     assert await codex_run(octomate, thread) == str(workspace.path)
     call = FakeCodex.thread_calls[-1]
     assert call.config is not None

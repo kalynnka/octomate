@@ -39,10 +39,10 @@ from octomate.prompts import untagged
 from octomate.reflex.state import RECAP_HEADER, ReflexDeps, ReflexRuntime
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
+from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Kick, ThreadKey, ThreadMessage
 from octomate.schemas.triage import (
-    Claim,
     SummonDecision,
 )
 from octomate.schemas.user import User, UserProfile
@@ -386,7 +386,7 @@ async def test_a_second_kick_on_an_awake_thread_is_refused() -> None:
     # Asleep again, the thread takes the next kick, and holds nothing after it.
     await kicked(octomate, signal)
     assert len(entry.turns) == 2
-    assert octomate.awake_since == {}
+    assert octomate.active_reflexes == {}
 
 
 async def test_a_kick_retains_what_it_says_for_as_long_as_it_is_awake() -> None:
@@ -555,7 +555,7 @@ async def test_reception_model_is_resolved_from_agent() -> None:
     claude = FakeAgent(
         id="claude",
         models={"openai:gpt-4o-mini": "pro-m"},
-        claims={"openai:gpt-4o-mini": Claim(ability="fake agent")},
+        model_meta={"openai:gpt-4o-mini": ModelMeta(description="fake agent")},
     )
     channel = FakeChannelTentacle(
         config=ChannelConfig(
@@ -1033,4 +1033,4 @@ async def test_status_outcomes_survive_failed_or_cancelled_lifecycle(
             "finalization": ["completed"],
         }[phase]
     )
-    assert not app.awake_since
+    assert not app.active_reflexes

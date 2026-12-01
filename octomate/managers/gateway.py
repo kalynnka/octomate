@@ -543,7 +543,7 @@ class OctomateSession:
             user_id=profile.channel_user_id,
         )
 
-    def claimed_route(
+    def resolve_route(
         self,
         agent_id: str,
         model: str,
@@ -553,7 +553,7 @@ class OctomateSession:
         offered: list[AgentRoute] | None = None,
     ) -> AgentRoute:
         """The offered route for (agent_id, model), with the requested effort
-        validated against its claim — the shared gatekeeping of `summon` and
+        validated against its model metadata — the shared gatekeeping of `summon` and
         `commission`. Both arrive as free strings, so this is where an unrouteable
         pair is caught; callers build from the returned route, never from the args.
 
@@ -576,11 +576,11 @@ class OctomateSession:
                 f"model={model!r}). Copy an agent_id and model exactly "
                 f"from one of these routes:\n{available}"
             )
-        if effort is not None and effort not in route.claim.efforts:
+        if effort is not None and effort not in route.meta.efforts:
             raise GatewayRefusal(
                 f"Route (agent_id={agent_id!r}, model={model!r}) does "
-                f"not accept effort {effort!r}; it claims "
-                f"{'/'.join(route.claim.efforts)}. Pick one of those, or omit "
+                f"not accept effort {effort!r}; it supports "
+                f"{'/'.join(route.meta.efforts)}. Pick one of those, or omit "
                 f"effort."
             )
         return route
@@ -812,7 +812,7 @@ class OctomateSession:
             routes = await self.inspect(
                 "routes", channel=destination.channel_tentacle_id
             )
-        route = self.claimed_route(
+        route = self.resolve_route(
             agent_id, model, effort, spell="summon", offered=routes
         )
         decision = SummonDecision(
@@ -1078,7 +1078,7 @@ class OctomateSession:
                 f"Cannot commission yourself {self.current_agent_id!r}. "
                 f'Call `{GatewayTool.INSPECT}` with `reveal="routes"` to choose a valid route.'
             )
-        route = self.claimed_route(agent_id, model, effort, spell="commission")
+        route = self.resolve_route(agent_id, model, effort, spell="commission")
         run_model = agents[agent_id].models.get(route.model)
         if run_model is None:
             raise GatewayRefusal(

@@ -531,7 +531,7 @@ async def test_a_native_scheme_kicks_exactly_one_handoff() -> None:
                 },
             )
         await asyncio.gather(
-            *(finished(octomate, key) for key in list(octomate.awake_since))
+            *(finished(octomate, key) for key in list(octomate.active_reflexes))
         )
 
     assert result.data.startswith("Taking this to")

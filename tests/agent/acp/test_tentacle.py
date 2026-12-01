@@ -21,6 +21,7 @@ from octomate.events import (
     ActionBatchEvent,
     ReflexAsleepEvent,
     RunEndedEvent,
+    RunReadyEvent,
     RunResultEvent,
     RunStartedEvent,
 )
@@ -202,6 +203,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
             assert session_request["params"]["additionalDirectories"] == list(
                 map(str, invocation.additional_dirs)
             )
+            assert "replayed history" not in result.output
         with pytest.raises(ValueError, match="does not serve model"):
             agent.resolve_model("unknown")
     async with async_session() as session:
@@ -234,7 +236,6 @@ async def test_custom_harness_discovers_selects_and_reopens(
         for line in (tmp_path / "custom-requests.jsonl").read_text().splitlines()
     ]
     assert messages[1]["method"] == f"session/{reopen}"
-    assert "replayed history" not in result.output
     assert not agent.routes
 
 
@@ -277,7 +278,7 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
         thread.id, conversation_address=thread.key.address(sender.channel_user_id)
     )
     async with agent:
-        assert {route.model: route.claim.efforts for route in agent.info.routes} == {
+        assert {route.model: route.meta.efforts for route in agent.info.routes} == {
             "fast": ("low", "medium", "high"),
             "careful": ("high", "max"),
         }
@@ -415,7 +416,7 @@ async def test_public_endpoint_drives_custom_harness(
         assert conversation.agent_tentacle_id == "custom"
         assert run.model_name == "careful"
         assert len(await session.list(ThreadMessage)) == 2
-    assert not app.awake_since
+    assert not app.active_reflexes
     assert not agent.pendings
 
 
@@ -580,8 +581,9 @@ async def test_reflex_owns_dispatch_and_history(
     assert results[-1].output == "x" * 100_000
     assert kick.call_count == 2  # The prompt and its live approval; no broker kick.
     assert sum(isinstance(event, RunStartedEvent) for event in seen) == 1
+    assert sum(isinstance(event, RunReadyEvent) for event in seen) == 1
     assert sum(isinstance(event, RunEndedEvent) for event in seen) == 1
-    assert not app.awake_since
+    assert not app.active_reflexes
     assert not tentacle.pendings
     assert not tentacle.driven_sessions
     async with async_session() as session:
@@ -710,7 +712,7 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
             else AsleepSignal(invocation_id=next(iter(tentacle.invocations))),
         )
         await settled(stream)
-    assert not app.awake_since
+    assert not app.active_reflexes
     assert not tentacle.pendings
     assert not tentacle.driven_sessions
     async with async_session() as session:

@@ -655,6 +655,68 @@ test('a watch reopened on a run still going shows the thread read again and the 
   assert.equal(useConsole.getState().running, true)
 })
 
+test('interrupt requests are deduplicated and an idle reconnect clears their pending state', async () => {
+  const id = 'interrupt-reconnect'
+  mock.method(api, 'getThreadDetail', async () => ({ ...detail, key: id, live: true, kind: 'thread' }))
+  const request = mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL) => new Response(null, { status: 202 }))
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', id)
+  const lost = LiveSocket.last()
+  lost.deliver({ event_kind: 'reflex_awake' })
+  await actions.interruptRun()
+  assert.equal(request.mock.callCount(), 0, 'core admission is not harness readiness')
+  lost.deliver({ event_kind: 'run_started', address: {
+    channel_tentacle_id: 'trunkline', chat_type: 'thread', chat_id: 'owner', user_id: 'owner', channel_thread_id: id, shared: false,
+  } })
+  await actions.interruptRun()
+  assert.equal(request.mock.callCount(), 0, 'run_started precedes harness startup')
+  lost.deliver({ event_kind: 'run_ready' })
+  await Promise.all([actions.interruptRun(), actions.interruptRun()])
+  assert.equal(request.mock.callCount(), 1)
+  assert.equal(String(request.mock.calls[0].arguments[0]), `/api/trunkline/threads/${id}/interrupt`)
+  assert.equal(useConsole.getState().running, true)
+  assert.deepEqual(useConsole.getState().interruptingThreads, [id])
+  lost.close()
+  await tick()
+  await actions.resumeLiveUpdates()
+  assert.equal(useConsole.getState().running, false)
+  assert.deepEqual(useConsole.getState().interruptingThreads, [])
+  assert.ok(!useConsole.getState().readyThreads.includes(id))
+  LiveSocket.last().deliver({ event_kind: 'reflex_awake' }, { event_kind: 'run_ready' })
+  await actions.interruptRun()
+  assert.equal(request.mock.callCount(), 2)
+  LiveSocket.last().deliver({ event_kind: 'reflex_asleep' })
+  assert.deepEqual(useConsole.getState().interruptingThreads, [])
+  assert.ok(!useConsole.getState().readyThreads.includes(id))
+})
+
+test('each watched run needs its own readiness and reconnect replays it', async () => {
+  const id = 'harness-readiness'
+  mock.method(api, 'getThreadDetail', async () => ({ ...detail, key: id, live: true, kind: 'thread' }))
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', id)
+  const watching = LiveSocket.last()
+  const started: WireEvent = { event_kind: 'run_started', address: {
+    channel_tentacle_id: 'trunkline', chat_type: 'thread', chat_id: 'owner', user_id: 'owner', channel_thread_id: id, shared: false,
+  } }
+  watching.deliver({ event_kind: 'reflex_awake' }, started, { event_kind: 'run_ready' })
+  assert.ok(useConsole.getState().readyThreads.includes(id))
+  watching.deliver({ event_kind: 'run_ended' }, started)
+  assert.equal(useConsole.getState().running, true)
+  assert.ok(!useConsole.getState().readyThreads.includes(id))
+  watching.deliver({ event_kind: 'run_ready' })
+  watching.close()
+  await tick()
+  const resumed = actions.resumeLiveUpdates()
+  const replaying = await socketOn(`thread_id=${id}`)
+  assert.ok(!useConsole.getState().readyThreads.includes(id))
+  replaying.deliver({ event_kind: 'reflex_awake' }, started, { event_kind: 'run_ready' })
+  await resumed
+  assert.ok(useConsole.getState().readyThreads.includes(id))
+  replaying.deliver({ event_kind: 'reflex_asleep' })
+  assert.ok(!useConsole.getState().readyThreads.includes(id))
+})
+
 test('a run that outlives its socket is watched again from its start, in place of what that socket left', async () => {
   const live: ThreadDetail = { ...detail, key: 'outlived', live: true, sendKey: 'outlived-key' }
   const read = mock.method(api, 'getThreadDetail', async () => live)
