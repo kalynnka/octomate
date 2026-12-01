@@ -151,9 +151,15 @@ class RecordingSignals[SignalT](Nerve[SignalT]):
 
 
 class CallbackActions(DeferredActionManager):
-    """Persisted routing metadata for callback-only unit tests."""
+    """Admitted routing metadata for callback-only unit tests."""
 
-    async def get_batch(self, batch_id: UUID7) -> DeferredActionBatch:
+    async def get_batch(
+        self,
+        batch_id: UUID7,
+        *,
+        channel_tentacle_id: str | None = None,
+        user_id: str | None = None,
+    ) -> DeferredActionBatch:
         address = ChannelAddress("im", "dm", "alice", "alice")
         return DeferredActionBatch(
             id=batch_id,

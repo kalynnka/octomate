@@ -300,7 +300,11 @@ class SlackTentacle(
         actions = action_value["approvals"]
         page = max(0, min(action_value["page"], len(actions) - 1))
         approved_action = actions[page]
-        batch = await self.octomate.deferred_actions.get_batch(action_value["batch_id"])
+        batch = await self.octomate.deferred_actions.get_batch(
+            action_value["batch_id"],
+            channel_tentacle_id=self.id,
+            user_id=action_body["user"]["id"],
+        )
         self.nerves.signals.dispatch(
             AgentTopic(batch.agent_tentacle_id),
             DeferredActionBatchResponse(
@@ -328,7 +332,11 @@ class SlackTentacle(
         action_value = action_body["actions"][0]["value"]
         actions = action_value["questions"]
         answers = collect_answers(action_body["state"], actions)
-        batch = await self.octomate.deferred_actions.get_batch(action_value["batch_id"])
+        batch = await self.octomate.deferred_actions.get_batch(
+            action_value["batch_id"],
+            channel_tentacle_id=self.id,
+            user_id=action_body["user"]["id"],
+        )
         self.nerves.signals.dispatch(
             AgentTopic(batch.agent_tentacle_id),
             DeferredActionBatchResponse(

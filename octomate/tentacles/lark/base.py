@@ -302,7 +302,11 @@ class LarkTentacle(
             )
 
         async def publish_response(response: DeferredActionBatchResponse) -> None:
-            batch = await self.octomate.deferred_actions.get_batch(response.batch_id)
+            batch = await self.octomate.deferred_actions.get_batch(
+                response.batch_id,
+                channel_tentacle_id=self.id,
+                user_id=response.responder_id,
+            )
             self.nerves.signals.dispatch(AgentTopic(batch.agent_tentacle_id), response)
 
         if action in {

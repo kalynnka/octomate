@@ -122,7 +122,7 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
             ),
         )
         self.component_router = DiscordComponentRouter(
-            self.octomate, nerves=self.nerves
+            self.octomate, nerves=self.nerves, channel_tentacle_id=self.id
         )
         self.component_router.bind(self.client)
         self.client.add_dynamic_items(
