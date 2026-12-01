@@ -33,7 +33,7 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
       if (path.endsWith('/threads')) return route.fulfill({ json: [thread] })
       if (path.endsWith('/thread-a')) return route.fulfill({ json: thread })
-      if (path.endsWith('/project')) return route.fulfill({ json: null })
+      if (path.endsWith('/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
       if (path.endsWith('/permissions') || path.endsWith('/usage')) return route.fulfill({ json: {} })
       if (path.endsWith('/operations')) return route.fulfill({ json: {

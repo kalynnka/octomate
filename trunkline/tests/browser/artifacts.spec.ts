@@ -141,7 +141,7 @@ test('page refresh keeps an early-saved artifact after its originating tool card
     if (path === '/api/trunkline/threads/thread') return route.fulfill({ json: thread })
     const items = path.endsWith('/conversations/messages') ? [...messages].reverse() : [artifact]
     if (path.endsWith('/messages')) return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: null } })
-    if (path.endsWith('/project')) return route.fulfill({ json: null })
+    if (path.endsWith('/projects')) return route.fulfill({ json: [] })
     if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/operations')) return route.fulfill({ json: { source: null, barred: {}, teleport: { destinations: [], here: null, routes: {} }, summon: { destinations: [], here: null, routes: {} } } })

@@ -216,10 +216,9 @@ export function invalidateThreadConversations(id: string, refetchType: 'none' | 
   return queryClient.invalidateQueries({ queryKey: threadConversations(id).queryKey, refetchType })
 }
 
-/** Null both when the thread is unknown and when no project claims it — the
- *  console renders the same "unattributed" strip either way. */
-export const fetchThreadProject = (id: string) =>
-  threadRead<ApiProject | null>(id, '/project')
+/** Saved project selection, primary first; empty for an unbound thread. */
+export const fetchThreadProjects = (id: string) =>
+  threadRead<ApiProject[]>(id, '/projects')
 
 /** Feelers the thread is still blocked on. */
 export const fetchThreadBatches = (id: string) =>

@@ -42,7 +42,7 @@ for (const width of [1280, 390]) {
         runs: [{ id: 'run', kind: 'octomate', conversation_id: 'conversation', name: null, model_name: null,
           permission_mode: null, cwd: '/work/chat', parent_run_id: null, parent_tool_call_id: null, started_at: timestamp }],
       }] })
-      if (path.endsWith('/project')) return route.fulfill({ json: null })
+      if (path.endsWith('/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/thread-a/messages')) {
         const end = Number(url.searchParams.get('cursor') ?? rows.length)
         return route.fulfill({ json: { items: rows.slice(end - 40, end).reverse(), total: rows.length, has_more: end > 40, next_cursor: String(end - 40) } })

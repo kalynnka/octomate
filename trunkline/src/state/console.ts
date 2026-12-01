@@ -19,11 +19,12 @@ import type {
   ThreadDetail,
 } from '@/lib/api/types'
 import { api, resolveBatch, sendDirective } from '@/lib/api'
-import { castGateway, executeCommand, invalidateThreadConversations, fetchThreadProject, fetchThreads, watchThread } from '@/lib/api/client'
+import { castGateway, executeCommand, invalidateThreadConversations, fetchThreadProjects, fetchThreads, watchThread } from '@/lib/api/client'
 import type {
   ActionBatchAnsweredEvent,
   ActionBatchUpdatedEvent,
   ApiCommandDescriptor,
+  ApiProject,
   BatchResponseBody,
   ChannelAddress,
   CommandContextBody,
@@ -366,7 +367,7 @@ export interface ConsoleActions {
   ): void
   setNtMenu(menu: ConsoleState['ntMenu'], pos?: { top: number; right: number }): void
   /** file the thread being created under a project, or under none */
-  setNtProject(name: string | null): void
+  setNtProjects(projects: ApiProject[]): void
   /** step the working agent's approval posture one along its own vocabulary */
   cyclePermissionMode(): Promise<void>
   /** choose a mode for the draft or persist it on the current conversation */
@@ -447,7 +448,7 @@ interface ConsoleState {
   ntRouteId: string | null
   /** the project a new thread will be filed under; null is a real answer —
    *  the thread is then a chat, in no project at all */
-  ntProject: string | null
+  ntProjects: ApiProject[]
   /** the approval posture a new thread's first directive carries; null declares
    *  nothing and leaves the agent's configured default deciding. Held here only
    *  while the thread has no conversation row to hold it */
@@ -1106,10 +1107,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       if (queryClient.isFetching({ queryKey, exact: true })) {
         await queryClient.fetchQuery({ queryKey, queryFn: () => api.getThreadDetail(thId), staleTime: 0, retry: false })
       }
-      const project = await fetchThreadProject(thId)
+      const projects = await fetchThreadProjects(thId) ?? []
       const update = (detail: ThreadDetail | undefined): ThreadDetail | undefined => {
         if (!detail?.reads) return detail
-        const reads = { ...detail.reads, project, thread: { ...detail.reads.thread, project_id: project?.id ?? null } }
+        const reads = { ...detail.reads, projects, thread: { ...detail.reads.thread, project_id: projects[0]?.id ?? null } }
         const fresh = liveThreadDetail(reads)
         return { ...detail, reads, project: fresh.project, vscode: fresh.vscode }
       }
@@ -1881,7 +1882,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         ntOn: true,
         ntStarted: false,
         ntTitle: '',
-        ntProject: null,
+        ntProjects: [],
         ntPermissionMode: null,
         ntEffort: 'auto',
         ntMenu: null,
@@ -1915,7 +1916,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       set((s) => ({ ntMenu: s.ntMenu === menu ? null : menu, ...(pos ? { ntMenuPos: pos } : {}) }))
     },
     closeNtMenu: () => set({ ntMenu: null }),
-    setNtProject: (name: string | null) => set({ ntProject: name }),
+    setNtProjects: (projects: ApiProject[]) => set({ ntProjects: projects }),
 
     /**
      * Step the working agent's approval posture one along its own vocabulary —
@@ -2027,11 +2028,11 @@ export const useConsole = create<ConsoleState>()((set, get) => {
           actions.reportThreadError(s.selThreadId, `No Trunkline route is available for ${context.agent_id}.`)
           return
         }
-        const project = s.ntOn ? s.ntProject : s.detail?.project?.name ?? null
+        const projects = s.ntOn ? s.ntProjects : s.detail?.reads?.projects ?? []
         if (!s.ntOn || s.ntStarted || control === 'new_thread') actions.startNewThread()
         set({
           ntMenu: control === 'model' ? 'sel' : control === 'new_thread' ? null : 'proj',
-          ntProject: control === 'new_thread' ? null : project,
+          ntProjects: control === 'new_thread' ? [] : projects,
           ntAgent: route.agent,
           ntModel: route.model ?? 'Harness default',
           ntRouteId: route.id,
@@ -2086,14 +2087,14 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const routeId = started ? undefined : (s.ntRouteId ?? undefined)
       // Same rule for the project: a thread's is frozen when the row is written,
       // so only the directive that creates it carries one.
-      const project = started ? undefined : (s.ntProject ?? undefined)
+      const projects = started ? undefined : s.ntProjects.map(project => project.id)
       // The posture is not frozen — it rides every directive of this flow, since
       // the console holds it until the thread is reopened and its conversation
       // starts answering for it.
       const posture = s.ntPermissionMode ?? undefined
       const effort = !started && s.ntEffort !== 'auto' ? s.ntEffort : undefined
       void runLive(threadId, { key: threadId }, () =>
-        sendDirective(threadId, { text: body, message_id: messageId, model: routeId, project, permission_mode: posture, effort }),
+        sendDirective(threadId, { text: body, message_id: messageId, model: routeId, projects, permission_mode: posture, effort }),
       )
 
     },
@@ -2163,7 +2164,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     ntOn: false,
     ntStarted: false,
     ntTitle: '',
-    ntProject: null,
+    ntProjects: [],
     ntPermissionMode: null,
     ntAgent: 'claude',
     ntModel: 'opus-4.1',

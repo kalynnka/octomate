@@ -208,7 +208,7 @@ test('a new thread adopts its saved identity without a transition or replacing i
     ledger: [{ kind: 'user', uid: 'persisted-prompt', text: 'hello', t: '', who: 'operator' }],
   } satisfies ThreadDetail))
   const transition = mock.method(document, 'startViewTransition')
-  useConsole.setState({ ntOn: true, ntStarted: false, ntRouteId: 'codex:', ntProject: null, ntPermissionMode: null, ntEffort: 'high', selThreadId: 'THR-NEW', live: [], running: false })
+  useConsole.setState({ ntOn: true, ntStarted: false, ntRouteId: 'codex:', ntProjects: [], ntPermissionMode: null, ntEffort: 'high', selThreadId: 'THR-NEW', live: [], running: false })
   const actions = useConsole.getState().actions
   actions.sendDirective('hello')
   const prompt = useConsole.getState().live.find((item) => item.kind === 'user')
@@ -255,7 +255,7 @@ const said = (id: string): ApiThreadMessage => ({
 const opened = (unbound: ApiThreadMessage[], cursor: string | null) =>
   liveThreadDetail({
     thread, modelMessages: [], unbound, cursors: { model: null, unbound: cursor }, totals: { model: 0, unbound: 4 },
-    conversations: [], project: null, batches: [], usage: {},
+    conversations: [], projects: [], batches: [], usage: {},
   })
 const older = (id: string, cursor: string | null): OlderPage => ({
   read: 'unbound', page: { items: [said(id)], total: 4, next_cursor: cursor ?? 'end', has_more: cursor !== null },

@@ -137,7 +137,7 @@ for (const viewing of ['open', 'cached', 'switched away', 'uncached']) {
   test(`a project binding refreshes workspace metadata (${viewing}) without replacing history or live output`, async () => {
     const selected = viewing !== 'cached'
     const detail = liveThreadDetail({
-      thread: { ...thread, active_agent_tentacle_id: 'codex' }, modelMessages: [], unbound: [], conversations: [], project: null, batches: [], usage: {},
+      thread: { ...thread, active_agent_tentacle_id: 'codex' }, modelMessages: [], unbound: [], conversations: [], projects: [], batches: [], usage: {},
       cursors: { model: 'older', unbound: null }, totals: { model: 10, unbound: 0 },
     })
     detail.ledger.push({ kind: 'user', uid: 'saved', t: '', who: 'Owner', text: 'Already loaded history' })
@@ -153,14 +153,14 @@ for (const viewing of ['open', 'cached', 'switched away', 'uncached']) {
     LiveSocket.last().deliver({ event_kind: 'thread_project_bound', thread_id: thread.id, project_id: 'project', updated_at: thread.updated_at })
     await tick()
     assert.equal(fetch.mock.callCount(), 1)
-    assert.equal(fetch.mock.calls[0].arguments[0], `/api/trunkline/threads/${thread.id}/project`)
+    assert.equal(fetch.mock.calls[0].arguments[0], `/api/trunkline/threads/${thread.id}/projects`)
     if (viewing === 'switched away') useConsole.setState({ selThreadId: 'other', detail: other })
-    resolve(Response.json(project))
+    resolve(Response.json([project]))
     await tick()
     const cached = queryClient.getQueryData<ThreadDetail>(['thread-detail', thread.id])!
     assert.deepEqual(cached.project, { name: project.name, path: project.root, cwd: undefined })
     assert.equal(cached.vscode?.dir, project.root)
-    assert.equal(cached.reads?.project?.id, project.id)
+    assert.equal(cached.reads?.projects[0]?.id, project.id)
     assert.equal(cached.reads?.thread.project_id, project.id)
     assert.equal(cached.ledger, detail.ledger)
     assert.equal(cached.reads?.cursors.model, 'older')
@@ -178,14 +178,14 @@ test('a binding received during the initial detail read refreshes the workspace 
     queryFn: () => new Promise(done => { resolve = done }),
   })
   mock.method(api, 'listThreads', async () => [thread])
-  const fetch = mock.method(globalThis, 'fetch', async () => Response.json(project))
+  const fetch = mock.method(globalThis, 'fetch', async () => Response.json([project]))
   stop = watchThreads(error => errors.push(error))
   await tick()
   LiveSocket.last().deliver({ event_kind: 'thread_project_bound', thread_id: thread.id, project_id: project.id, updated_at: thread.updated_at })
   await tick()
   assert.equal(fetch.mock.callCount(), 0)
   resolve(liveThreadDetail({
-    thread, modelMessages: [], unbound: [], conversations: [], project: null, batches: [], usage: {},
+    thread, modelMessages: [], unbound: [], conversations: [], projects: [], batches: [], usage: {},
     cursors: { model: null, unbound: null }, totals: { model: 0, unbound: 0 },
   }))
   useConsole.setState({ selThreadId: thread.id, detail: await pending })

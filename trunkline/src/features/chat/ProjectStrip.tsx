@@ -11,6 +11,7 @@ import { ellipsis, label, mono } from '@/components/text'
  */
 export function ProjectStrip() {
   const project = useConsole((s) => s.detail?.project)
+  const projects = useConsole((s) => s.detail?.reads?.projects)
   const vscode = useConsole((s) => s.detail?.vscode)
   const vsLaunch = useConsole((s) => s.vsLaunch)
   const { vsOpen } = useConsole((s) => s.actions)
@@ -44,9 +45,9 @@ export function ProjectStrip() {
         ⌗
       </span>
       <TextSwap
-        title={project ? 'project directory — fixed when the thread was opened, from where its session ran' : 'no project claims this directory — the session ran here all the same'}
+        title={project ? `Projects: ${projects?.map(selected => selected.name).join(', ') ?? project.name} — primary: ${project.name}` : 'no project claims this directory — the session ran here all the same'}
         style={{ ...(project ? { ...mono(9, 700), letterSpacing: '.08em', color: 'var(--fg-1)' } : { ...label(8, '.12em'), color: 'var(--fg-3)' }), whiteSpace: 'nowrap', flexShrink: 0 }}
-      >{project?.name ?? 'no project'}</TextSwap>
+      >{project ? `${project.name}${projects && projects.length > 1 ? ` +${projects.length - 1}` : ''}` : 'no project'}</TextSwap>
       <TextSwap style={{ ...mono(8.5), color: 'var(--fg-3)', ...ellipsis, minWidth: 0, flexShrink: 1 }}>{dir}</TextSwap>
       {project?.cwd && (
         <span

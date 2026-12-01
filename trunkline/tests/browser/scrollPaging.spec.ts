@@ -44,7 +44,7 @@ for (const width of [1280, 390]) {
         return route.fulfill({ json: { items: messages.slice(end - 40, end).reverse(), total: 120, has_more: end > 40, next_cursor: String(end - 40) } })
       }
       if (path.endsWith('/thread-a/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
-      if (path.endsWith('/thread-a/project')) return route.fulfill({ json: null })
+      if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/thread-a/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
       if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents',

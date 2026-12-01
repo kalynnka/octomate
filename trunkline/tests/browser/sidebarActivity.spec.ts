@@ -65,7 +65,7 @@ for (const width of [1280, 390]) {
       const thread = threads.find(thread => path === `/api/trunkline/threads/${thread.id}`)
       if (thread) return route.fulfill({ json: thread })
       if (path.endsWith('/conversations/messages') || path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
-      if (path.endsWith('/project')) return route.fulfill({ json: null })
+      if (path.endsWith('/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/operations')) return route.fulfill({ json: operations })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })

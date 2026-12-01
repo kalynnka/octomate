@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AssistantRuntimeProvider } from '@assistant-ui/react'
 import { createServer, type ViteDevServer } from 'vite'
-import type { ApiAgentInfo, ApiAgentRoute, ApiCommandDescriptor, ApiThread, ChannelAddress, CommandOutcomeEvent, GatewayEvent, GatewayRequest, OperationAvailability, ThreadOperations, WireEvent } from '../src/lib/api/events.ts'
+import type { ApiAgentInfo, ApiAgentRoute, ApiCommandDescriptor, ApiProject, ApiThread, ChannelAddress, CommandOutcomeEvent, GatewayEvent, GatewayRequest, OperationAvailability, ThreadOperations, WireEvent } from '../src/lib/api/events.ts'
 import { LiveSocket, installLiveSocket } from './liveSocket.ts'
 
 let server: ViteDevServer
@@ -848,9 +848,11 @@ for (const action of ['model', 'project', 'new_thread', 'worktree'] as const) {
     test(`${action} opens its shared control from ${existing ? 'an existing thread' : 'a draft'} without executing`, async () => {
       const fetch = mock.method(globalThis, 'fetch', async () => { throw new Error('must not execute or create a thread') })
       queryClient.setQueryData(['routes'], { routes: [{ id: 'claude:sonnet', agent: 'claude', model: 'sonnet' }] })
-      useConsole.setState({ ntOn: !existing, ntStarted: false, ntProject: 'sample', ntMenu: null, ntRouteId: null, composer: 'keep my draft', detail: existing ? {
+      const projects: ApiProject[] = [{ id: 'sample-id', name: 'sample', root: '/sample', origin: '', extra_roots: [], description: null, enabled: true }]
+      useConsole.setState({ ntOn: !existing, ntStarted: false, ntProjects: projects, ntMenu: null, ntRouteId: null, composer: 'keep my draft', detail: existing ? {
         key: 'source', live: true, sendKey: 'source-key', msgCount: 0, sessions: [session], ledger: [], ctxK: 0,
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheRate: null }, project: { name: 'sample', path: '/sample' },
+        reads: { thread: destination, conversations: [], modelMessages: [], unbound: [], cursors: { model: null, unbound: null }, totals: { model: 0, unbound: 0 }, projects, batches: [], usage: {} },
       } : null })
       const name = action === 'new_thread' ? 'task' : action
       await useConsole.getState().actions.runCommand({ agent_id: 'claude', address: here, model: 'sonnet' }, { ...status, id: `builtin:${name}`, name, unavailable_reason: 'No runtime command endpoint.' }, '')
@@ -858,7 +860,7 @@ for (const action of ['model', 'project', 'new_thread', 'worktree'] as const) {
       assert.equal(state.ntOn, true)
       assert.equal(state.ntStarted, false)
       assert.equal(state.ntMenu, action === 'model' ? 'sel' : action === 'new_thread' ? null : 'proj')
-      assert.equal(state.ntProject, action === 'new_thread' ? null : 'sample')
+      assert.deepEqual(state.ntProjects, action === 'new_thread' ? [] : projects)
       assert.equal(state.ntRouteId, 'claude:sonnet')
       assert.equal(state.ntModel, 'sonnet')
       assert.equal(state.ntAgent, 'claude')
@@ -960,14 +962,14 @@ test('effort choices match the native default and unambiguous runtime model name
 for (const effort of ['high', 'auto']) {
   test(`the first message carries effort ${effort} without pinning the harness model`, async () => {
     const fetch = mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? live(result) : Response.json([]))
-    useConsole.setState({ ntOn: true, ntStarted: false, ntEffort: effort, ntRouteId: 'codex:', ntProject: null, ntPermissionMode: null })
+    useConsole.setState({ ntOn: true, ntStarted: false, ntEffort: effort, ntRouteId: 'codex:', ntProjects: [], ntPermissionMode: null })
     useConsole.getState().actions.sendNewThread('hello')
     for (let at = 0; at < 200 && useConsole.getState().running; at++) await new Promise((resolve) => setTimeout(resolve, 0))
     const sent = fetch.mock.calls.find((call) => call.arguments[1]?.method === 'POST')
     assert.ok(sent)
     const { message_id, ...body } = JSON.parse(String(sent.arguments[1]?.body))
     assert.match(message_id, /^[a-f0-9]+$/)
-    assert.deepEqual(body, { text: 'hello', model: 'codex:', ...(effort === 'auto' ? {} : { effort }) })
+    assert.deepEqual(body, { text: 'hello', model: 'codex:', projects: [], ...(effort === 'auto' ? {} : { effort }) })
     assert.equal(useConsole.getState().running, false)
   })
 }
@@ -976,4 +978,16 @@ test('changing a model clears the previous models effort selection', () => {
   useConsole.setState({ ntAgent: 'codex', ntModel: 'first', ntEffort: 'high' })
   useConsole.getState().actions.setNtRoute({ ntModel: 'second' })
   assert.equal(useConsole.getState().ntEffort, 'auto')
+})
+
+test('the first directive carries all selected IDs in primary-first order', async () => {
+  const fetch = mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? live(result) : Response.json([]))
+  const projects: ApiProject[] = ['primary', 'additional'].map(name => ({ id: `${name}-id`, name, root: `/${name}`, origin: '', extra_roots: [], description: null, enabled: true }))
+  useConsole.setState({ ntOn: true, ntStarted: false, ntEffort: 'auto', ntRouteId: 'codex:', ntProjects: projects, ntPermissionMode: null })
+  useConsole.getState().actions.sendNewThread('work on both')
+  for (let at = 0; at < 200 && useConsole.getState().running; at++) await new Promise(resolve => setTimeout(resolve, 0))
+  const sent = fetch.mock.calls.find(call => call.arguments[1]?.method === 'POST')
+  assert.ok(sent)
+  assert.deepEqual(JSON.parse(String(sent.arguments[1]?.body)).projects, ['primary-id', 'additional-id'])
+  assert.equal(useConsole.getState().ntStarted, true)
 })

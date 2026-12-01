@@ -48,7 +48,7 @@ for (const width of [1280, 390]) {
       if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/messages')) return route.fulfill({ json: { items: [...messages].reverse(), total: messages.length, has_more: false, next_cursor: null } })
       if (path.endsWith('/thread-a/conversations/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
-      if (path.endsWith('/thread-a/project')) return route.fulfill({ json: null })
+      if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/thread-a/usage')) return route.fulfill({ json: {} })
       if (path === '/api/trunkline/health') return route.fulfill({ json: { ok: true } })
       if (path === '/api/trunkline/permissions') return route.fulfill({ json: {} })
