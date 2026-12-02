@@ -1,7 +1,6 @@
 {
     "python.analysis.autoImportCompletions": true,
     "python.analysis.autoFormatStrings": true,
-    "python.languageServer": "Pylance",
     "python.analysis.typeCheckingMode": "basic",
     "python.analysis.extraPaths": ["."],
     "python.analysis.indexing": true,

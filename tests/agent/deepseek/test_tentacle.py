@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import ClassVar, Literal, cast
 from unittest.mock import AsyncMock
@@ -48,7 +48,6 @@ from octomate.schemas.deferred import (
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import TextSegment
-from octomate.schemas.user import UserProfile
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.signals import DeferredActionBatchResponse, UserMessageSignal
 from octomate.tentacles.deepseek import DeepseekTentacle
@@ -75,7 +74,7 @@ from tests.support.managers import (
     RecordingSuspender,
 )
 from tests.support.nerve import interrupt_and_wait, kick_and_wait
-from tests.support.users import a_user
+from tests.support.users import a_user, an_owned_profile
 
 KEY = ChannelAddress(
     channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
@@ -417,15 +416,23 @@ async def test_cancelled_deepseek_approval_expires_its_cards() -> None:
 
 
 @pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("chat_type", ["dm", "thread"])
 async def test_driven_names_are_persisted_and_revised(
     monkeypatch: pytest.MonkeyPatch,
     in_memory_engine: AsyncEngine,
     resumed: bool,
+    chat_type: Literal["dm", "thread"],
 ) -> None:
     patch_gateway(monkeypatch)
     FakeDeepseekApi.reset(turn_events())
     octomate = Octomate()
-    thread_id = (await octomate.threads.enter(KEY)).id
+    owner = await a_user("alice")
+    address = replace(
+        KEY,
+        chat_type=chat_type,
+        channel_thread_id="task" if chat_type == "thread" else None,
+    )
+    thread_id = (await octomate.threads.enter(address, owner_id=owner.id)).id
     conversation = await octomate.conversations.ensure(
         thread_id, agent_tentacle_id="deepseek"
     )
@@ -450,7 +457,10 @@ async def test_driven_names_are_persisted_and_revised(
                 value={"kind": "sequenced", "asOfSeq": 5, "values": {"title": name}}
             )
             async with invocation_for(
-                tentacle, conversation_address=KEY, thread_id=thread_id
+                tentacle,
+                conversation_address=address,
+                thread_id=thread_id,
+                owner_id=owner.id,
             ) as invocation:
                 if resumed:
                     monkeypatch.setattr(
@@ -459,7 +469,7 @@ async def test_driven_names_are_persisted_and_revised(
                         AsyncMock(return_value=invocation.workspace.path),
                     )
                 result = await tentacle.run(
-                    "work", conversation_address=KEY, invocation=invocation
+                    "work", conversation_address=address, invocation=invocation
                 )
             assert result.output == "done"
             if name and name.strip():
@@ -468,7 +478,7 @@ async def test_driven_names_are_persisted_and_revised(
             thread = await octomate.threads.get(thread_id, with_messages=False)
             assert thread is not None
             assert stored.name == expected
-            assert thread.title == expected
+            assert thread.title == (expected if chat_type == "thread" else None)
     assert calls_of("session/projections") == [{"sessionId": session_id}] * len(names)
     assert len(calls_of("session/create")) == (0 if resumed else 1)
 
@@ -482,7 +492,9 @@ async def test_driven_child_name_does_not_rename_parent_thread(
         value={"values": {"title": "Child work"}}
     )
     octomate = Octomate()
-    thread_id = (await octomate.threads.enter(KEY)).id
+    owner = await a_user("alice")
+    address = replace(KEY, chat_type="thread", channel_thread_id="task")
+    thread_id = (await octomate.threads.enter(address, owner_id=owner.id)).id
     thread = await octomate.threads.get(thread_id, with_messages=False)
     assert thread is not None
     await octomate.threads.rename(thread, "Parent work")
@@ -506,14 +518,15 @@ async def test_driven_child_name_does_not_rename_parent_thread(
         tentacle,
         invocation_for(
             tentacle,
-            conversation_address=KEY,
+            conversation_address=address,
             thread_id=thread_id,
             conversation_id=child.id,
+            owner_id=owner.id,
         ) as invocation,
     ):
         await tentacle.run(
             "work",
-            conversation_address=KEY,
+            conversation_address=address,
             invocation=invocation,
         )
     assert (
@@ -1985,7 +1998,7 @@ async def test_shared_thread_cannot_resume_dsh_in_the_previous_owners_tree(
     FakeDeepseekApi.reset(turn_events())
     app = Octomate()
     first, second = await a_user("alice"), await a_user("bob")
-    thread = await app.threads.ensure(KEY)
+    thread = await app.threads.ensure(KEY, owner_id=first.id)
     agent = DeepseekTentacle(
         app,
         auth=app.auth,
@@ -2047,12 +2060,13 @@ async def test_signal_interrupts_the_native_turn(
     host.connect(
         MainOnlyChannelTentacle(config=ChannelConfig(type="fake", agents=[agent.id]))
     )
+    owner = await a_user("alice")
     message = MessageEvent(
         tentacle_id="im",
         chat_type="dm",
         chat_id="alice",
         user_id="alice",
-        sender=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        sender=an_owned_profile(user=owner),
         segments=[TextSegment(data={"text": "Work"})],
     )
     async with agent:
@@ -2074,6 +2088,7 @@ async def test_signal_interrupts_the_native_turn(
             conversation_address=KEY,
             thread_id=saved.thread_id,
             conversation_id=saved.id,
+            owner_id=owner.id,
         ) as invocation:
             result = await agent.run(
                 "Continue", conversation_address=KEY, invocation=invocation

@@ -38,6 +38,7 @@ from octomate.schemas.segments import FileData, FileSegment, TextSegment
 from octomate.schemas.thread import Thread, ThreadCommand, ThreadMessage
 from octomate.schemas.user import User, UserProfile
 from octomate.schemas.volumes.storage import HostDirectory
+from octomate.signals import CommandSignal
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.codex.catalog import APP_COMMANDS
 from octomate.tentacles.deferred import DeferredSuspender
@@ -46,7 +47,8 @@ from octomate.types.permissions import PermissionMode
 from tests.agent.core.test_command_manager import DiscoveringAgent
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import RecordingSuspender, a_project, a_registry
-from tests.support.users import an_owned_profile
+from tests.support.nerve import kicked
+from tests.support.users import a_user, an_owned_profile
 
 
 @dataclass
@@ -156,7 +158,7 @@ async def context(
         session.add(user)
         await session.commit()
     address = ChannelAddress("im", "thread", "chat", "user", "thread")
-    thread = await app.threads.ensure(address)
+    thread = await app.threads.ensure(address, owner_id=user.id)
     await app.threads.record_inbound(
         MessageEvent(
             tentacle_id=address.channel_tentacle_id,
@@ -180,6 +182,37 @@ async def context(
         model="test",
         permission_mode=agent.default_permission_mode,
     )
+
+
+async def test_signal_admission_rejects_a_participant_before_catalog_discovery(
+    app: Octomate, agent: ExecutingAgent, context: CommandContext
+) -> None:
+    bob = await a_user("bob")
+    address = replace(context.address, user_id="bob")
+    await app.threads.record_inbound(
+        MessageEvent(
+            tentacle_id=address.channel_tentacle_id,
+            chat_type=address.chat_type,
+            chat_id=address.chat_id,
+            channel_thread_id=address.channel_thread_id,
+            user_id="bob",
+            sender=UserProfile(channel_user_id="bob", user_id=bob.id),
+        )
+    )
+    with pytest.raises(PermissionError, match="Only the thread owner"):
+        await kicked(
+            app,
+            CommandSignal(
+                replace(context, user_id=bob.id, address=address),
+                CommandIntent(command_id="skill"),
+                delivery_id="foreign-command",
+            ),
+        )
+    assert not agent.calls
+    assert not agent.intents
+    assert not app.gateway.sessions
+    async with async_session() as session:
+        assert await session.count(ThreadCommand) == 0
 
 
 async def test_direct_execution_preserves_input_and_invalidates_catalogs(

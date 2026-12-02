@@ -533,9 +533,7 @@ async def test_reflex_owns_dispatch_and_history(
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,
-            UserMessageSignal(
-                [message], agent_id=tentacle.id, trigger_thread_message_id=inbound.id
-            ),
+            UserMessageSignal([message], agent_id=tentacle.id, trigger_message=inbound),
         )
         seen = []
         async for impulse in stream:
@@ -670,9 +668,7 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,
-            UserMessageSignal(
-                [message], agent_id=tentacle.id, trigger_thread_message_id=inbound.id
-            ),
+            UserMessageSignal([message], agent_id=tentacle.id, trigger_message=inbound),
         )
         async for impulse in stream:
             if isinstance(impulse.event, ActionBatchEvent):
@@ -715,7 +711,7 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
         await publish_signal(
             app,
             UserMessageSignal(
-                [continued], agent_id=tentacle.id, trigger_thread_message_id=inbound.id
+                [continued], agent_id=tentacle.id, trigger_message=inbound
             ),
         )
         async for impulse in stream:

@@ -109,7 +109,7 @@ class DiscordApprovalButton(
                 approved=self.approved,
                 settle_message=settle_message,
             )
-        except DiscordActionUnavailable as error:
+        except (DiscordActionUnavailable, PermissionError) as error:
             await interaction.followup.send(str(error), ephemeral=True)
 
 

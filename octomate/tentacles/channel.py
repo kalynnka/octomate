@@ -40,6 +40,7 @@ from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import ImageSegment, MessageSegment
+from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.signals import UserMessageSignal
 from octomate.telemetry import channel_logfire
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+DMStrategy = Literal["continuous", "thread"]
 ThreadStrategy = Literal["main_only", "flat_thread"]
 type ChannelOutput = str | Sequence[MessageSegment] | DeferredToolRequests | None
 MessageT = TypeVar("MessageT")
@@ -76,7 +78,7 @@ RawT = TypeVar("RawT")
 class ChannelSurfaces:
     """Which places this channel can open, as opposed to how it routes them.
 
-    `thread_strategy` says how an inbound *threaded* message is routed; these say what
+    `thread_strategy` says how an inbound message is routed; these say what
     the platform can be asked to create. They are separate because a channel can want
     thread routing without having threads: the dev UI declares `flat_thread` to skip
     triage and can open nothing.
@@ -236,7 +238,9 @@ class ChannelTentacle(
     """
 
     FILES_ROOT: ClassVar[Path] = Path(".octomate/files")
-    # How an inbound *threaded* message is routed, not what the bot can open:
+    # Whether a top-level DM continues its session or opens a task thread.
+    dm_strategy: ClassVar[DMStrategy] = "continuous"
+    # How inbound messages are routed, not what the bot can open:
     # `flat_thread` means a message carrying a thread_id continues that thread without
     # triage (reflex.Route). Vercel declares it and can open nothing — see `surfaces`.
     thread_strategy: ClassVar[ThreadStrategy] = "main_only"
@@ -383,11 +387,18 @@ class ChannelTentacle(
                 shared=event.shared,
             )
             title = None
+            owner_id = None
             if event.chat_type == "group":
                 title = event.chat_name or await self.ink.get_group_name(event.chat_id)
             elif event.chat_type == "dm":
                 title = self.self_profile.name or None
-            thread = await self.octomate.threads.ensure(address, title=title)
+                profile = await self.octomate.users.profile(self.id, event.user_id)
+                owner_id = profile.user_id if profile is not None else None
+            thread = await self.octomate.threads.ensure(
+                address,
+                title=title,
+                owner_id=owner_id,
+            )
             if event.message_id and await self.octomate.threads.find_message(
                 thread.id, event.message_id, "inbound"
             ):
@@ -402,15 +413,38 @@ class ChannelTentacle(
                 )
                 return
             thread_message = await self.octomate.threads.record_inbound(event)
+            if (
+                thread.kind != "group"
+                and thread.owner_id is not None
+                and event.sender.user_id != thread.owner_id
+            ):
+                return
             if self.config.mention_only and event.shared:
                 # Only a surface others can read has to be addressed, and a thread an
                 # agent already owns counts as addressed — its next turn continues
-                # work that is already this agent's. A group main pins no owner, so
-                # there it stays the mention.
+                # work that is already this agent's. A group main requires a
+                # mention or a quote of an agent reply or task entry.
+                quoted = (
+                    await self.octomate.threads.find_message(
+                        thread.id, event.reply_id, None
+                    )
+                    if event.chat_type == "group" and event.reply_id
+                    else None
+                )
                 addressed = (
                     event.is_at(self.self_profile.channel_user_id)
                     or event.replies_to(self.self_profile.channel_user_id)
-                    or thread.active_agent_tentacle_id is not None
+                    or (
+                        thread.kind != "group"
+                        and thread.active_agent_tentacle_id is not None
+                    )
+                    or (
+                        quoted is not None
+                        and (
+                            quoted.actor_kind == "agent"
+                            or await self.octomate.threads.is_task_entry(quoted.id)
+                        )
+                    )
                 )
                 if not addressed:
                     # Warn, not debug: this is a message nobody will answer, and the
@@ -424,8 +458,15 @@ class ChannelTentacle(
                     )
                     return
             self.nerves.signals.dispatch(
-                AgentTopic(thread.active_agent_tentacle_id or self.agent_ids[0]),
-                UserMessageSignal([event], trigger_thread_message_id=thread_message.id),
+                AgentTopic(
+                    (
+                        thread.active_agent_tentacle_id
+                        if thread.kind != "group"
+                        else None
+                    )
+                    or self.agent_ids[0]
+                ),
+                UserMessageSignal([event], trigger_message=thread_message),
             )
         except Exception:
             # The active `ingest` span carries the full error: one from before the turn
@@ -532,10 +573,24 @@ class ChannelTentacle(
             raise ValueError("This address cannot contain a thread.")
         return prepared
 
-    async def start_thread(self, address: ChannelAddress, hint: str) -> ChannelAddress:
-        """Open an isolated destination, refusing to reuse an existing chat."""
+    async def start_thread(
+        self,
+        address: ChannelAddress,
+        hint: str,
+        *,
+        root_message: ThreadMessage | None = None,
+    ) -> ChannelAddress:
+        """Open a destination, optionally rooted at the triggering platform message."""
         if not self.accepts_sub_thread(address):
             raise ValueError("This destination cannot create a thread.")
+        if root_message is not None:
+            if not root_message.platform_message_id:
+                raise ValueError("The thread root needs a platform message ID")
+            return replace(
+                address,
+                chat_type="thread",
+                channel_thread_id=root_message.platform_message_id,
+            )
         parent = address
         if address.chat_type == "dm" and not address.chat_id:
             if not address.user_id:

@@ -683,6 +683,7 @@ def mount_gateway(
             agent_tentacle_id=session.current_agent_id,
             segments=segments,
             sender=channel.self_profile,
+            owner_id=session.owner_id,
         )
         sent = MessageSentEvent(
             segments=segments, destination=target, thread_message_id=message.id

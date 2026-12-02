@@ -281,6 +281,30 @@ async def test_foreign_account_cannot_load_list_or_prompt(client: TestClient) ->
         assert "not attached" in str(prompt(socket, session_id))
 
 
+@pytest.mark.parametrize("method", ["session/load", "session/resume"])
+async def test_reopen_requires_the_stored_owner_not_only_the_chat_address(
+    client: TestClient, method: str
+) -> None:
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        session_id = new_session(socket)
+    other = await a_user("bob")
+    async with async_session() as session:
+        thread = await session.get(Thread, UUID(session_id))
+        assert thread is not None
+        thread.owner_id = other.id
+        await session.commit()
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        result = rpc(
+            socket,
+            method,
+            {"sessionId": session_id, "cwd": "/", "mcpServers": []},
+        )
+        assert "Only the thread owner" in str(result)
+        assert "not attached" in str(prompt(socket, session_id))
+
+
 @pytest.mark.parametrize("path", ["/api/acp/claude", "/api/acp/codex"])
 def test_provider_routes_are_removed(client: TestClient, path: str) -> None:
     with pytest.raises(WebSocketDisconnect), client.websocket_connect(path):

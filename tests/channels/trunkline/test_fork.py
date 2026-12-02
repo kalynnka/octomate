@@ -293,7 +293,7 @@ async def test_a_native_session_lands_on_its_project_only_where_it_is_served(
 
 
 async def test_thread_access_does_not_grant_transcript_ownership(
-    case: ForkCase, client: httpx2.AsyncClient
+    case: ForkCase, client: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = case.tentacle.octomate
     other = await a_user("participant")
@@ -310,23 +310,23 @@ async def test_thread_access_does_not_grant_transcript_ownership(
     app.dependency_overrides[current_user] = lambda: other
     visible = await client.get(f"/api/trunkline/threads/{case.source.thread_id}")
     assert visible.status_code == 200
-    async with app.nerves.events.subscribe(ThreadTopic(await source_key(case))) as live:
-        response = await client.post(
-            f"/api/trunkline/threads/{case.source.thread_id}/teleport",
-            json={
-                "destination": {
-                    "channel_tentacle_id": "trunkline",
-                    "chat_type": "thread",
-                    "chat_id": str(other.id),
-                    "user_id": str(other.id),
-                },
-                "hint": "Continue here",
+    kick = Mock()
+    monkeypatch.setattr(app.nerves.signals, "dispatch", kick)
+    response = await client.post(
+        f"/api/trunkline/threads/{case.source.thread_id}/teleport",
+        json={
+            "destination": {
+                "channel_tentacle_id": "trunkline",
+                "chat_type": "thread",
+                "chat_id": str(other.id),
+                "user_id": str(other.id),
             },
-        )
-        assert response.status_code == 202
-        kinds = [event["event_kind"] for event in await settled(live)]
-    # Refused before anything moves: the transcript is its owner's alone.
-    assert "run_error" in kinds
+            "hint": "Continue here",
+        },
+    )
+    assert response.status_code == 403
+    assert "Only the thread owner" in response.text
+    kick.assert_not_called()
     case.fork.assert_not_awaited()
     listed = await app.threads.list_threads(user_id=other.id)
     assert [thread.id for thread in listed] == [case.source.thread_id]

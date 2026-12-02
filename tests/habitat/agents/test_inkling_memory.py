@@ -40,6 +40,7 @@ from octomate.tentacles.inkling.memory import HabitatMemoryStore
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
 from tests.support.managers import a_project
+from tests.support.users import a_user
 
 
 @pytest.mark.parametrize("project", [False, True])
@@ -52,7 +53,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
     native: bool,
 ) -> None:
     app = Octomate()
-    alice, bob = uuid7(), uuid7()
+    alice, bob = (await a_user("alice")).id, (await a_user("bob")).id
     captures: list[str] = []
     offered: list[set[str]] = []
 
@@ -106,7 +107,8 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
                 channel_tentacle_id="im",
                 chat_type="dm",
                 chat_id=str(index),
-            )
+            ),
+            owner_id=owner,
         )
         conversation = await app.conversations.ensure(
             thread.id, agent_tentacle_id="inkling"
