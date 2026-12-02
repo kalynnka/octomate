@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import DeferredToolRequests
 
+from octomate.database import async_session
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
@@ -27,6 +28,7 @@ from octomate.managers.conversation import ConversationManager
 from octomate.nerve import ChannelTopic, Impulse
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import DeferredActionBatch
+from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.discord.feelers.actions import DiscordComponentRouter
 from octomate.tentacles.discord.feelers.approvals import DiscordApprovalFeeler
@@ -44,7 +46,7 @@ from octomate.types.deferred import DeferredBatchStatus
 from octomate.types.json import JsonObject
 from tests.support.channels import FakeChannelTentacle
 from tests.support.deferred import CardUpdateScenario, replay_card_updates
-from tests.support.managers import a_thread
+from tests.support.managers import THREAD_OWNER_ID, a_thread
 from tests.support.nerve import drawing
 
 Mode = Literal["outside", "streaming", "quiet"]
@@ -96,6 +98,15 @@ async def batch(
     conversation = await ConversationManager().ensure(
         await a_thread(), agent_tentacle_id="inkling"
     )
+    async with async_session() as session:
+        session.add(
+            UserProfile(
+                channel_tentacle_id=channel.id,
+                channel_user_id="100",
+                user_id=THREAD_OWNER_ID,
+            )
+        )
+        await session.commit()
     manager = channel.octomate.deferred_actions
     batch = await manager.create_batch(
         conversation=conversation,
@@ -374,8 +385,8 @@ async def test_invalid_drafts_stay_editable_with_values_and_feedback(
     else:
         assert '"default": true' in text
         _, answers = await DiscordComponentRouter(
-            channel.octomate, nerves=channel.nerves
-        ).load_questions(batch.id)
+            channel.octomate, nerves=channel.nerves, channel_tentacle_id=channel.id
+        ).load_questions(batch.id, responder_id="100")
         assert answers == {region.id: ["eu"]}
 
 
@@ -481,8 +492,8 @@ async def test_partial_answers_keep_the_remaining_controls(
         assert "Question 1 of 2" in payloads[1]
         assert region.id.hex in payloads[1]
         actions, _ = await DiscordComponentRouter(
-            channel.octomate, nerves=channel.nerves
-        ).load_questions(batch.id)
+            channel.octomate, nerves=channel.nerves, channel_tentacle_id=channel.id
+        ).load_questions(batch.id, responder_id="100")
         assert [action.id for action in actions] == [region.id, other.id]
     else:
         assert "Anything else?" in payloads[1]

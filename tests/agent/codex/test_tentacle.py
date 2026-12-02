@@ -628,7 +628,9 @@ async def test_driven_names_are_persisted_and_revised_without_reading_turns(
     sdk_thread_id = "prior-thread" if resumed else "thread-new"
     reset_fake_codex(text_script("done", thread_id=sdk_thread_id))
     octomate = Octomate()
-    thread_id = (await octomate.threads.enter(KEY)).id
+    address = replace(KEY, chat_type="thread", channel_thread_id="task")
+    owner = await a_user("alice")
+    thread_id = (await octomate.threads.enter(address, owner_id=owner.id)).id
     conversation = await octomate.conversations.ensure(
         thread_id, agent_tentacle_id="codex"
     )
@@ -660,10 +662,10 @@ async def test_driven_names_are_persisted_and_revised_without_reading_turns(
         for name in names:
             FakeCodex.thread_name = name
             async with invocation_for(
-                tentacle, conversation_address=KEY, thread_id=thread_id
+                tentacle, conversation_address=address, thread_id=thread_id
             ) as invocation:
                 result = await tentacle.run(
-                    "work", conversation_address=KEY, invocation=invocation
+                    "work", conversation_address=address, invocation=invocation
                 )
             assert result.output == "done"
             if name and name.strip():
@@ -689,7 +691,9 @@ async def test_driven_child_name_does_not_rename_parent_thread(
     reset_fake_codex(text_script("done", thread_id="thread-new"))
     FakeCodex.thread_name = "Child work"
     octomate = Octomate()
-    thread_id = (await octomate.threads.enter(KEY)).id
+    address = replace(KEY, chat_type="thread", channel_thread_id="task")
+    owner = await a_user("alice")
+    thread_id = (await octomate.threads.enter(address, owner_id=owner.id)).id
     thread = await octomate.threads.get(thread_id, with_messages=False)
     assert thread is not None
     await octomate.threads.rename(thread, "Parent work")
@@ -721,14 +725,14 @@ async def test_driven_child_name_does_not_rename_parent_thread(
         tentacle,
         invocation_for(
             tentacle,
-            conversation_address=KEY,
+            conversation_address=address,
             thread_id=thread_id,
             conversation_id=child.id,
         ) as invocation,
     ):
         await tentacle.run(
             "work",
-            conversation_address=KEY,
+            conversation_address=address,
             invocation=invocation,
         )
     assert (
@@ -1015,7 +1019,7 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     monkeypatch.setattr(FakeCodex, "thread_fork", fork, raising=False)
     octomate = Octomate()
     owner = await a_user("alice")
-    thread = await octomate.threads.ensure(KEY)
+    thread = await octomate.threads.ensure(KEY, owner_id=owner.id)
     tentacle = CodexTentacle(
         octomate,
         habitats=octomate.habitats["native"],
@@ -1046,8 +1050,7 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     )
     state.owner_id = owner.id
     deps = ReflexDeps(
-        agents={"codex": tentacle},
-        channels={"im": channel},
+        tentacles={"im": channel, "codex": tentacle},
         conversation_manager=octomate.conversations,
         thread_manager=octomate.threads,
         action_manager=octomate.deferred_actions,
@@ -3625,7 +3628,7 @@ async def test_async_questions_continue_and_answers_resume_the_same_thread(
         "im", octomate, config=ChannelConfig(type="fake", agents=["codex"])
     )
     octomate.connect(channel)
-    thread_id = (await octomate.threads.ensure(KEY)).id
+    thread_id = (await octomate.threads.ensure(KEY, owner_id=user.id)).id
     tentacle = CodexTentacle(
         octomate,
         habitats=octomate.habitats["native"],

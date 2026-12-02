@@ -1249,12 +1249,10 @@ async def test_inspect_browses_a_channel_one_level_at_a_time(
         await capability.inspect("destinations", channel="im")
 
 
-async def test_a_native_call_binds_only_a_session_its_caller_wrote(
+async def test_a_native_call_binds_only_an_owned_session_its_caller_wrote(
     in_memory_engine: None,
 ) -> None:
-    """A native call says which session it came from; the session binds to that
-    session's thread only when the caller has written to it, so naming someone
-    else's session, or one never uploaded, finds nothing to move."""
+    """Uploaded history requires ownership as well as ledger participation."""
     owner = await a_user("luhui")
     users = UserManager()
     threads = ThreadManager(nerve=Nerve(), users=users)
@@ -1263,6 +1261,7 @@ async def test_a_native_call_binds_only_a_session_its_caller_wrote(
     written = await threads.ensure(
         ThreadKey(channel_tentacle_id="claude", chat_type="thread", chat_id="sess-1"),
         native=True,
+        owner_id=owner.id,
     )
     await ConversationManager().ensure(written.id, agent_tentacle_id="coding")
     await threads.ensure(
@@ -1300,3 +1299,27 @@ async def test_a_native_call_binds_only_a_session_its_caller_wrote(
         "claude", "thread", "sess-1", profile.channel_user_id
     )
     assert session.teleport_unavailable is None
+
+    other = await a_user("bob")
+    participant = await users.native_profile("claude", other.username)
+    assert participant is not None
+    await threads.record_outbound(
+        written,
+        agent_tentacle_id="claude",
+        segments=[TextSegment(data={"text": "participant history"})],
+        sender=participant,
+    )
+    assert await threads.get(written.id, user_id=other.id) is not None
+    visitor = OctomateSession(
+        nerves=Nerves(),
+        channel_routes={},
+        current_agent_id="claude",
+        users=users,
+        user_profile=participant,
+        native=True,
+        threads=threads,
+        workspaces=a_workspace_manager(),
+    )
+    with pytest.raises(PermissionError, match="Only the thread owner"):
+        await visitor.attach_native_thread("sess-1")
+    assert visitor.thread_id is None

@@ -140,7 +140,7 @@ async def test_real_harness_drives_resumes_and_reads_native_history(
     address = ChannelAddress(
         channel_tentacle_id="im", chat_type="thread", chat_id="smoke", user_id="smoke"
     )
-    thread = (await octomate.threads.enter(address)).id
+    thread = (await octomate.threads.ensure(address)).id
     async with asyncio.timeout(90), tentacle:
         async with (
             invocation_for(

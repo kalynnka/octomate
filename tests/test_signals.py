@@ -13,6 +13,7 @@ from octomate.nerve import InvocationTopic, Nerves
 from octomate.schemas.commands import CommandContext, CommandIntent
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
+from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.triage import SchemeDecision, SummonDecision, TeleportDecision
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
@@ -72,7 +73,14 @@ def awake(request: pytest.FixtureRequest) -> Signal:
                         sender=profile,
                     )
                 ],
-                trigger_thread_message_id=uuid7(),
+                trigger_message=ThreadMessage(
+                    thread_id=uuid7(),
+                    sender_id=profile.id,
+                    direction="inbound",
+                    actor_kind="human",
+                    platform_message_id="entry",
+                    reply_id="quoted",
+                ),
                 agent_id="agent",
             )
         case "command" | "new_command":
@@ -157,6 +165,9 @@ def test_existing_awakes_round_trip_without_translation(awake: Signal) -> None:
     assert signal_adapter.dump_json(received) == encoded
     if isinstance(received, UserMessageSignal):
         assert received.address == ADDRESS
+        assert received.trigger_message is not None
+        assert received.trigger_message.platform_message_id == "entry"
+        assert received.trigger_message.reply_id == "quoted"
         assert received
     if isinstance(received, CommandSignal):
         assert received.context.cwd == Path("/habitat/workspace")

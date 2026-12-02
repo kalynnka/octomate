@@ -43,7 +43,7 @@ from octomate.mcp.gateway import (
 )
 from octomate.mcp.server import octomate_mcp
 from octomate.nerve import Nerve, Nerves, ThreadTopic
-from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MarkdownSegment, TextSegment
@@ -734,24 +734,35 @@ async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
     """A driven turn answering alice in a sub-thread. Her history is the chat she
     spoke in, bob's replies there included; bob's own direct messages are not."""
     await a_user("alice", profiles={"im": "alice"})
+    await a_user("bob", profiles={"im": "bob"})
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
 
-    def said(message_id: str, chat_id: str, user_id: str, text: str) -> MessageEvent:
+    def said(
+        message_id: str,
+        chat_id: str,
+        user_id: str,
+        text: str,
+        *,
+        chat_type: ChatType = "group",
+    ) -> MessageEvent:
         return MessageEvent(
             tentacle_id="im",
             message_id=message_id,
-            chat_type="dm",
+            chat_type=chat_type,
             chat_id=chat_id,
             user_id=user_id,
+            shared=chat_type == "group",
             sender=UserProfile(channel_user_id=user_id, name=user_id.title()),
             segments=[TextSegment(data={"text": text})],
         )
 
-    await threads.record_inbound(said("m1", "alice", "alice", "find the auth bug"))
+    await threads.record_inbound(said("m1", "room", "alice", "find the auth bug"))
     await threads.record_inbound(
-        said("m2", "alice", "bob", "the bug is in login, " + "x" * 500)
+        said("m2", "room", "bob", "the bug is in login, " + "x" * 500)
     )
-    await threads.record_inbound(said("b1", "bob", "bob", "a bug of my own"))
+    await threads.record_inbound(
+        said("b1", "bob", "bob", "a bug of my own", chat_type="dm")
+    )
     alice = await threads.users.profile("im", "alice")
     assert alice is not None
     session = OctomateSession(

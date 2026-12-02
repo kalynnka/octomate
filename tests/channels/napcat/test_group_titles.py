@@ -7,6 +7,7 @@ from octomate.config import NapcatChannelConfig
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.napcat import NapcatTentacle
 from tests.support.channels import FakeOctomate
+from tests.support.users import a_user
 
 pytestmark = pytest.mark.usefixtures("in_memory_engine")
 
@@ -15,6 +16,7 @@ pytestmark = pytest.mark.usefixtures("in_memory_engine")
 async def test_inbound_group_messages_save_the_platform_name(
     previous_title: str | None,
 ) -> None:
+    await a_user(profiles={"napcat": "3003"})
     octomate = FakeOctomate()
     channel = NapcatTentacle(
         "napcat",

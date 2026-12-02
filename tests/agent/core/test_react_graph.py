@@ -512,6 +512,7 @@ async def test_a_run_addressed_by_conversation_id_lands_there() -> None:
 async def test_run_agent_binds_request_sources_and_advances_cursor(
     in_memory_engine: AsyncEngine,
 ) -> None:
+    await a_thread(chat_id="test")
     address = _key()
     thread_manager = ThreadManager(nerve=Nerve(), users=UserManager())
     first = await thread_manager.record_inbound(_event("m1", "first detail"))
@@ -589,6 +590,7 @@ async def test_deferred_resume_loop_skips_source_binding(
     # A deferred tool resolved in-process loops back to RunAgent with results and
     # no user prompt. The prompt-source binding belongs to the user-prompt turn;
     # the loop-back must skip it, not crash on the missing user ModelRequest.
+    await a_thread(chat_id="test")
     address = _key()
     thread_manager = ThreadManager(nerve=Nerve(), users=UserManager())
     trigger = await thread_manager.record_inbound(_event("m1", "please ask"))

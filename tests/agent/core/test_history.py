@@ -35,6 +35,7 @@ from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from tests.support.managers import a_thread
+from tests.support.users import a_user
 
 
 def _send_args(*texts: str) -> dict[str, Any]:
@@ -158,9 +159,10 @@ def _event(message_id: str, user_id: str, text: str) -> MessageEvent:
     return MessageEvent(
         tentacle_id="dev_ui",
         message_id=message_id,
-        chat_type="dm",
-        chat_id="alice",
+        chat_type="group",
+        chat_id="room",
         user_id=user_id,
+        shared=True,
         sender=UserProfile(channel_user_id=user_id, name=user_id.title()),
         segments=[TextSegment(data={"text": text})],
     )
@@ -327,6 +329,7 @@ async def test_a_receiver_reads_every_thread_its_user_spoke_in() -> None:
     included — while bob's own direct messages, where she never spoke, are not
     hers; read as bob, they are, and so is the chat he replied in."""
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    await a_user("bob", profiles={"dev_ui": "bob"})
     await threads.record_inbound(_event("m1", "alice", "find the auth bug"))
     await threads.record_inbound(_event("m2", "bob", "the bug is in login"))
     own = await threads.record_inbound(

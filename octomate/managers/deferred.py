@@ -7,9 +7,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from arcanus import RelationCollection
-from arcanus.materia.sqlalchemy import noload
+from arcanus.materia.sqlalchemy import lazyload, noload
 from pydantic import UUID7
 from pydantic_ai.tools import DeferredToolRequests
+from sqlalchemy import select, true
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
@@ -24,7 +25,9 @@ from octomate.schemas.deferred import (
     DeferredApproval,
     DeferredQuestion,
 )
+from octomate.schemas.thread import Thread
 from octomate.schemas.triage import ResponseTargetMode, SummonDecision
+from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import deferred_logfire
 from octomate.types.deferred import DeferredBatchStatus, DeferredResponseMode
@@ -134,11 +137,39 @@ class DeferredActionManager(Manager):
     async def get_batch(
         self,
         batch_id: UUID7,
+        *,
+        channel_tentacle_id: str | None = None,
+        user_id: str | None = None,
     ) -> DeferredActionBatch:
+        """Load a batch's actions after checking any supplied channel user owns it."""
+        allowed = true()
+        if channel_tentacle_id is not None or user_id is not None:
+            allowed = (
+                select(UserProfile["id"])
+                .where(
+                    UserProfile["channel_tentacle_id"] == channel_tentacle_id,
+                    UserProfile["channel_user_id"] == user_id,
+                    UserProfile["user_id"] == Thread["owner_id"],
+                    Thread["id"] == Conversation["thread_id"],
+                    Conversation["id"] == DeferredActionBatch["conversation_id"],
+                )
+                .exists()
+            )
+        statement = (
+            select(DeferredActionBatch, allowed)
+            .where(DeferredActionBatch["id"] == batch_id)
+            .options(
+                lazyload(DeferredActionBatch["questions"]),
+                lazyload(DeferredActionBatch["approvals"]),
+            )
+        )
         async with async_session() as session:
-            batch = await session.get(DeferredActionBatch, batch_id)
-            if batch is None:
+            result = (await session.execute(statement)).one_or_none()
+            if result is None:
                 raise ValueError(f"unknown deferred action batch {batch_id}")
+            batch, permitted = result
+            if not permitted:
+                raise PermissionError("Only the thread owner may answer this request")
             await batch.questions
             await batch.approvals
             return batch
