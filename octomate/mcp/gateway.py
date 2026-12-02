@@ -272,6 +272,10 @@ def spoken[**SpellP, SpellT](
     return cast
 
 
+class InactiveTurn(ToolError):
+    """A driven client has no active turn authorizing gateway operations."""
+
+
 def served_session(octomate: Octomate) -> Callable[[], Awaitable[OctomateSession]]:
     """The session a call served over HTTP runs against.
 
@@ -300,9 +304,10 @@ def served_session(octomate: Octomate) -> Callable[[], Awaitable[OctomateSession
                 ) from None
             session = octomate.gateway.get(conversation_id)
             if session is None:
-                raise ToolError(
+                raise InactiveTurn(
                     f"No turn of conversation {named} is at the gateway; a session "
-                    "reaches it only while the run that opened it is in flight."
+                    "reaches it only while the run that opened it is in flight.",
+                    log_level=logging.INFO,
                 )
             kicker = await octomate.users.get(session.owner_id)
             if kicker is None or kicker.username != principal:

@@ -58,7 +58,7 @@ async def test_loaded_volume_prepares_and_retains_its_storage(
     assert (storage.path / "package.whl").read_text() == "cached"
 
 
-async def test_preparation_creates_volume_roots_and_preserves_existing_state(
+async def test_mounting_open_volumes_preserves_existing_state(
     tmp_path: Path,
 ) -> None:
     owner_id = uuid7()
@@ -69,28 +69,31 @@ async def test_preparation_creates_volume_roots_and_preserves_existing_state(
         owner_id=owner_id, usage="cache", storage=HostDirectory(tmp_path / "cache")
     )
     habitat = NativeHabitat()
-    await habitat.prepare(home)
-    transcript = home.path / "session.jsonl"
-    transcript.write_text("retained history")
+    async with home():
+        await habitat.prepare(home)
+        transcript = home.path / "session.jsonl"
+        transcript.write_text("retained history")
 
-    await habitat.prepare(home, cache)
+    async with home(), cache():
+        await habitat.prepare(home, cache)
 
-    assert cache.path.is_dir()
-    assert transcript.read_text() == "retained history"
+        assert cache.path.is_dir()
+        assert transcript.read_text() == "retained history"
 
 
-async def test_preparation_reports_a_blocked_volume_root(tmp_path: Path) -> None:
+async def test_volume_entry_reports_a_blocked_root(tmp_path: Path) -> None:
     obstruction = tmp_path / "home"
     obstruction.write_text("keep")
     volume = Volume(owner_id=uuid7(), usage="home", storage=HostDirectory(obstruction))
 
-    with pytest.raises(OSError, match="Could not prepare volume directory"):
-        await NativeHabitat().prepare(volume)
+    with pytest.raises(FileExistsError):
+        async with volume():
+            pytest.fail("A blocked volume was opened")
 
     assert obstruction.read_text() == "keep"
 
 
-async def test_directory_preparation_uses_only_the_destination_mount(
+async def test_mount_preparation_uses_only_the_habitat_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     volume = Volume(
@@ -98,12 +101,22 @@ async def test_directory_preparation_uses_only_the_destination_mount(
     )
     habitat = NativeHabitat()
     monkeypatch.setattr(habitat, "path", lambda volume: PurePosixPath("/guest/home"))
-    run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
+    run = AsyncMock(
+        return_value=CommandResult(stdout="/guest/home\n", stderr="", exit_code=0)
+    )
     monkeypatch.setattr(habitat, "run", run)
 
     await habitat.prepare(volume)
 
-    run.assert_awaited_once_with(["mkdir", "-p", "--", "/guest/home"], workdir="/guest")
+    run.assert_awaited_once()
+    command = run.call_args.args[0]
+    assert command[4:] == [
+        "/guest/home",
+        "/guest/.mounts",
+        f"/guest/.mounts/{volume.id}",
+    ]
+    assert run.call_args.kwargs["workdir"] == "/guest/home"
+    assert habitat.mounts["home"] == PurePosixPath("/guest/home")
     assert not volume.path.exists()
 
 

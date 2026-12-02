@@ -75,12 +75,18 @@ async def wait_for_child(task: asyncio.Task[str], path: Path) -> None:
             await asyncio.sleep(0.02)
 
 
+@pytest.fixture
+def commission_timeout() -> float:
+    return 5
+
+
 @pytest.mark.parametrize("separate", [False, True], ids=["shared", "separate"])
 @pytest.mark.parametrize("ending", ["complete", "cancel", "timeout", "failure"])
 async def test_child_lifecycle_preserves_peer_and_parentage(
     host: Octomate,
     tmp_path: Path,
     commission_config: HabitatConfig,
+    commission_timeout: float,
     separate: bool,
     ending: str,
 ) -> None:
@@ -182,7 +188,7 @@ async def test_child_lifecycle_preserves_peer_and_parentage(
                 parent_id=invocation.conversation.id,
                 parent_run_id="parent-run",
                 parent_tool_call_id="commission-call",
-                commission_timeout=5 if ending == "timeout" else 60,
+                commission_timeout=commission_timeout if ending == "timeout" else 60,
                 name="worker",
                 agent_id="child",
                 model="scripted",

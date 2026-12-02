@@ -103,7 +103,8 @@ class Habitat(ABC):
         preparations: list[asyncio.Task[CommandResult]] = []
         async with asyncio.TaskGroup() as tasks:
             for volume in volumes:
-                path = volume.path.parent / ".mounts" / str(volume.id)
+                source = self.path(volume)
+                path = source.parent / ".mounts" / str(volume.id)
                 preparations.append(
                     tasks.create_task(
                         self.run(
@@ -112,11 +113,11 @@ class Habitat(ABC):
                                 "-c",
                                 script,
                                 "mount-volume",
-                                str(volume.path),
+                                str(source),
                                 str(path.parent),
                                 str(path),
                             ],
-                            workdir=str(volume.path),
+                            workdir=str(source),
                         )
                     )
                 )

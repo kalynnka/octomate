@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import monotonic
+from unittest.mock import AsyncMock
 
 import pytest
 import sh
@@ -20,6 +21,7 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
+from tests.habitat.test_contracts import IMAGE
 from tests.integration.sbx import remove_sandbox
 from tests.support.managers import a_workspace_manager
 
@@ -74,9 +76,42 @@ async def sample_load(sandbox: SbxHabitat, pids: set[int]) -> float:
         )
         while not load.done():
             sample = await host_usage()
-            peak_rss_mib = max(peak_rss_mib, sum(sample[pid].rss_mib for pid in pids))
+            peak_rss_mib = max(
+                peak_rss_mib, sum(sample[pid].rss_mib for pid in pids & sample.keys())
+            )
             await asyncio.sleep(0.25)
     return peak_rss_mib
+
+
+async def test_load_sampling_allows_a_process_to_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = SbxHabitat(
+        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), root=tmp_path
+    )
+    sampled = asyncio.Event()
+
+    async def load(*args: str) -> bytes:
+        await sampled.wait()
+        return b""
+
+    snapshots = iter(
+        [
+            {1: HostUsage("shim", 20, 0), 2: HostUsage("sbx", 10, 0)},
+            {1: HostUsage("shim", 25, 0)},
+        ]
+    )
+
+    async def usage() -> dict[int, HostUsage]:
+        sample = next(snapshots)
+        if 2 not in sample:
+            sampled.set()
+        return sample
+
+    monkeypatch.setattr(sandbox, "control", AsyncMock(side_effect=load))
+    monkeypatch.setattr(__name__ + ".host_usage", usage)
+
+    assert await sample_load(sandbox, {1, 2}) == 30
 
 
 @pytest.mark.timeout(600)
@@ -122,6 +157,7 @@ async def test_single_user_resource_cost(
             sampled = monotonic()
             await asyncio.sleep(5)
             idle_end = await host_usage()
+            pids.intersection_update(idle_end)
             idle_cpu_percent = (
                 100
                 * sum(
@@ -168,7 +204,7 @@ async def test_single_user_resource_cost(
             "guest": guest.model_dump(),
             "synthetic_load_mib": 256,
             "loaded_host_peak_rss_mib": peak_rss_mib,
-            "scope": "new sbx attachment and VM shim RSS; excludes shared daemon, disk and real agent workloads",
+            "scope": "surviving new sbx attachment and VM shim RSS; requires no concurrent sbx workloads; excludes shared daemon, disk and real agent workloads",
         }
         output = tmp_path / "sandbox-resources.json"
         output.write_text(json.dumps(report, indent=2) + "\n")
