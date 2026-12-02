@@ -29,7 +29,6 @@ export function NewThreadStrip() {
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isPending, isError } = useProjects(query)
   const projects = data?.pages.flatMap(page => page.items)
   const chosen = ntProjects[0]
-  const selectionLabel = chosen ? `${chosen.name}${ntProjects.length > 1 ? ` +${ntProjects.length - 1}` : ''}` : 'no project'
   const searching = search.trim() !== query || isPending
   const open = ntMenu === 'proj' && !ntStarted
   useEffect(() => {
@@ -106,9 +105,12 @@ export function NewThreadStrip() {
             zIndex: 76,
           }}
         >
-          <span style={{ ...ellipsis, minWidth: 0, flex: 1, textAlign: 'left', color: chosen ? 'var(--color-accent)' : 'var(--fg-2)' }}>
-            <TextSwap style={ellipsis}>{selectionLabel}</TextSwap>
-          </span>
+          <TextSwap style={{ ...ellipsis, minWidth: 0, flex: 1, textAlign: 'left', color: chosen ? 'var(--color-accent)' : 'var(--fg-2)' }}>
+            {chosen?.name ?? 'no project'}
+          </TextSwap>
+          {ntProjects.length > 1 && (
+            <TextSwap style={{ flexShrink: 0, color: 'var(--color-accent)' }}>{` +${ntProjects.length - 1}`}</TextSwap>
+          )}
           {!ntStarted && (
             <span style={{ fontSize: 7, flexShrink: 0, color: 'var(--fg-3)', lineHeight: 1, marginTop: 1 }}>▾</span>
           )}
