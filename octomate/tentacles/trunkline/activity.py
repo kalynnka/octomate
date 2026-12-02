@@ -103,7 +103,8 @@ async def watch_activity(
     ) -> None:
         async with nerve.subscribe(ThreadTopic(key), backlog=4096) as impulses:
             agent = octomate.agents.get(key.channel_tentacle_id)
-            running = key in octomate.awake_since or (
+            active = octomate.active_reflexes.get(key)
+            running = active is not None or (
                 agent is not None and key in agent.native_running_threads
             )
             narrator = StatusNarrator()
@@ -114,7 +115,7 @@ async def watch_activity(
                 )
                 if running
                 else RunEndedEvent(),
-                started_at=octomate.awake_since.get(key),
+                started_at=active.started_at if active is not None else None,
             )
             async with sending:
                 await websocket.send_text(previous.model_dump_json(exclude_none=True))
@@ -123,8 +124,12 @@ async def watch_activity(
             async for impulse in impulses:
                 if impulse.replay:
                     continue
+                active = octomate.active_reflexes.get(key)
                 update = ActivityUpdate.from_event(
-                    identity, impulse.event, narrator, octomate.awake_since.get(key)
+                    identity,
+                    impulse.event,
+                    narrator,
+                    active.started_at if active is not None else None,
                 )
                 heartbeat = isinstance(
                     impulse.event,

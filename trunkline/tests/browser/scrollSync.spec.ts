@@ -14,7 +14,7 @@ for (const zoom of [0.9, 1.3]) {
         for (const source of ['chat', 'timeline'] as const) {
           const pane = document.createElement('div')
           pane.id = source === 'chat' ? 'trk-chatlog' : 'trk-timeline'
-          pane.style.cssText = 'height:400px;width:300px;padding:0;overflow:auto;flex-shrink:0'
+          pane.style.cssText = 'height:400px;width:300px;padding:0;overflow:auto;overflow-anchor:none;flex-shrink:0'
           const content = document.createElement('div')
           content.style.padding = '100px 0 500px'
           for (let index = 0; index < 20; index++) {

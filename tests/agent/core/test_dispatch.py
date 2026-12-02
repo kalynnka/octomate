@@ -280,8 +280,8 @@ async def test_summon_here_transmits_current_dm_ownership() -> None:
     for turn in claude.turns:
         assert turn.session is not None
         assert turn.session.user_profile.user_id == GATEWAY_OWNER.id
-        assert [volume.id for volume in turn.invocation.workspace.entries] == [
-            volume.id for volume in original.entries
+        assert [volume.id for volume in turn.invocation.workspace.volumes] == [
+            volume.id for volume in original.volumes
         ]
 
 
@@ -426,7 +426,7 @@ async def test_a_second_kick_on_an_awake_thread_is_refused() -> None:
     # Asleep again, the thread takes the next kick, and holds nothing after it.
     await kicked(octomate, signal)
     assert len(entry.turns) == 2
-    assert octomate.awake_since == {}
+    assert octomate.active_reflexes == {}
 
 
 async def test_a_kick_retains_what_it_says_for_as_long_as_it_is_awake() -> None:
@@ -891,17 +891,17 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
         assert turn.session is not None
         assert turn.session.user_profile.user_id == owner.id
         assert all(
-            volume.owner_id == owner.id for volume in turn.invocation.workspace.entries
+            volume.owner_id == owner.id for volume in turn.invocation.workspace.volumes
         )
-    assert {volume.id for volume in alice_turn.invocation.workspace.entries}.isdisjoint(
-        volume.id for volume in bob_turn.invocation.workspace.entries
+    assert {volume.id for volume in alice_turn.invocation.workspace.volumes}.isdisjoint(
+        volume.id for volume in bob_turn.invocation.workspace.volumes
     )
     assert {
         alice_turn.invocation.habitat.path(volume)
-        for volume in alice_turn.invocation.workspace.entries
+        for volume in alice_turn.invocation.workspace.volumes
     }.isdisjoint(
         bob_turn.invocation.habitat.path(volume)
-        for volume in bob_turn.invocation.workspace.entries
+        for volume in bob_turn.invocation.workspace.volumes
     )
     task_address = alice_turn.address
     await channel.ingest(
@@ -946,8 +946,8 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
     assert continued.invocation.owner_id == alice.id
     assert continued.session is not None
     assert continued.session.user_profile.user_id == alice.id
-    assert [volume.id for volume in continued.invocation.workspace.entries] == [
-        volume.id for volume in alice_turn.invocation.workspace.entries
+    assert [volume.id for volume in continued.invocation.workspace.volumes] == [
+        volume.id for volume in alice_turn.invocation.workspace.volumes
     ]
     assert "observer detail" in str(continued.prompt)
     assert "continue without a mention" in str(continued.prompt)
@@ -975,8 +975,8 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
     assert continued.invocation.owner_id == alice.id
     assert continued.session is not None
     assert continued.session.user_profile.user_id == alice.id
-    assert [volume.id for volume in continued.invocation.workspace.entries] == [
-        volume.id for volume in alice_turn.invocation.workspace.entries
+    assert [volume.id for volume in continued.invocation.workspace.volumes] == [
+        volume.id for volume in alice_turn.invocation.workspace.volumes
     ]
 
 
@@ -1641,8 +1641,8 @@ async def test_status_facts_keep_the_reflex_open_across_runs(ending: str) -> Non
         assert continued.session is not None
         assert continued.session.user_profile.user_id == message.sender.user_id
         assert continued.invocation.owner_id == message.sender.user_id
-        assert [volume.id for volume in continued.invocation.workspace.entries] == [
-            volume.id for volume in original.invocation.workspace.entries
+        assert [volume.id for volume in continued.invocation.workspace.volumes] == [
+            volume.id for volume in original.invocation.workspace.volumes
         ]
 
 
@@ -1695,4 +1695,4 @@ async def test_status_outcomes_survive_failed_or_cancelled_lifecycle(
             "finalization": ["completed"],
         }[phase]
     )
-    assert not app.awake_since
+    assert not app.active_reflexes

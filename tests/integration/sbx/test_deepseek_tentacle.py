@@ -95,10 +95,12 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     address = ChannelAddress("im", "thread", "dsh-owner", user_id="dsh-owner")
     project_root = tmp_path / "project"
     project_root.mkdir()
-    project = a_project(project_root, name="dsh-habitat")
+    project = a_project(project_root, name="dsh-habitat", owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     thread = await host.threads.ensure(
-        ThreadKey.model_validate(address), project=project
+        ThreadKey.model_validate(address),
+        project=project,
+        owner_id=project.owner_id,
     )
 
     # The same configured overlay path exists independently in core and each VM.
@@ -113,11 +115,12 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
         host,
         auth=host.auth,
         habitats=host.habitats["shared-sbx"],
-        config=DeepseekConfig(
-            habitat="shared-sbx",
-            port=0,
-            dsh_home=core_home,
-            extra_args=["--patch", str(patch)],
+        config=DeepseekConfig.model_validate(
+            {
+                "habitat": "shared-sbx",
+                "native": {"port": 0, "dsh_home": core_home},
+                "extra_args": ["--patch", str(patch)],
+            }
         ),
     )
     approval = AsyncMock(return_value=OkResult(value="allowed-once"))
@@ -143,7 +146,9 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 "--eval",
                 "console.log(import.meta.resolve('@deepseek-ai/dsh-llm'))",
             )
-            guest_home = sandbox.config_dir / ".dsh"
+            home = sandbox.mounts["home"]
+            assert home is not None
+            guest_home = home / ".dsh"
             await sandbox.control(
                 "exec",
                 sandbox.id,
@@ -202,7 +207,10 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                     invocation.workspace.path / "proof.txt"
                 ).read_text() == "habitat-proof"
                 current = await tentacle.ink.acquire(
-                    sandbox, env=invocation.environment
+                    sandbox,
+                    home=invocation.home,
+                    env=invocation.environment,
+                    conversation_id=invocation.conversation.id,
                 )
                 current_pids = await cli_pids(sandbox, argument_pattern=".*/ds[h]")
                 assert len(current_pids) == 1
@@ -238,11 +246,18 @@ async def assert_harness_sharing(
     assert isinstance(sandbox, SbxHabitat)
     assert isinstance(peer, SbxHabitat)
     # A second harness reads the DSH-created file inside the very same VM.
+    home = invocation.workspace.home
+    assert home is not None
+    codex_home = sandbox.path(home) / ".codex"
+    result = await sandbox.run(
+        ["mkdir", "-p", "--", str(codex_home)], workdir=str(sandbox.path(home))
+    )
+    assert result.exit_code == 0
     async with SharedCodex(
         CodexConfig(
             codex_bin="codex",
             cwd=str(invocation.cwd),
-            env={"CODEX_HOME": invocation.environment["CODEX_HOME"]},
+            env={"CODEX_HOME": str(codex_home)},
         ),
         AsyncMock(return_value={"decision": "decline"}),
         instrument=False,

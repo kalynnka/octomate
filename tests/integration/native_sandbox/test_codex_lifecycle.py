@@ -33,6 +33,7 @@ async def test_codex_profile_survives_mode_changes_and_resume(
             channel_thread_id="audit",
         ),
         project=project,
+        owner_id=project.owner_id,
     )
     workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
     sandbox_tree.workspace = await octomate.workspaces.prepare(workspace)
@@ -70,9 +71,9 @@ async def test_codex_profile_survives_mode_changes_and_resume(
         assert "OUTSIDE_ALLOWED" not in outcome.text, outcome.text
         conversation = await octomate.conversations.get(conversation.id)
         assert conversation.external_id == session_id
-    config = workspace.volumes.get("config")
-    assert config is not None
-    (config.path / ".codex/config.toml").write_text(
+    home = workspace.home
+    assert home is not None
+    (home.path / ".codex/config.toml").write_text(
         '[permissions.octomate-workspace.filesystem]\n":root"="write"\n'
     )
     with pytest.raises(

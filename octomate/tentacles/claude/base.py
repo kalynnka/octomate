@@ -91,6 +91,7 @@ from octomate.config.agents import ClaudeCodeConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
+    RunReadyEvent,
     SubagentSettledEvent,
     SubagentStartedEvent,
 )
@@ -771,6 +772,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     source.external_id,
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
+                    home=invocation.home,
                     env=invocation.environment,
                     transcript=data,
                 )
@@ -1241,10 +1243,10 @@ class ClaudeTentacle(AgentTentacle[str, None]):
 
         project = invocation.project
         managed = isinstance(invocation.habitat, ManagedHabitat)
-        config_volume = invocation.workspace.volumes.get("config")
+        home_volume = invocation.workspace.home
         memory_dir = (
-            invocation.habitat.path(config_volume) / ".claude/memory"
-            if config_volume is not None
+            invocation.habitat.path(home_volume) / ".claude/memory"
+            if home_volume is not None
             else None
         )
         run_cwd = str(invocation.cwd)
@@ -1266,6 +1268,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             part
             for part in (
                 instructions if isinstance(instructions, str) else None,
+                invocation.project_context,
                 octomate_instructions() if octomate_session is not None else None,
             )
             if part
@@ -1280,7 +1283,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
         }
         settings = None
+        if invocation.home is not None:
+            env["CLAUDE_CONFIG_DIR"] = str(invocation.home / ".claude")
         if managed:
+            if invocation.home is None:
+                raise HabitatError("Managed Claude requires an owner home")
             key = await self.runtime_api_key(invocation.owner_id)
             if key is None or key.bearer is None:
                 raise HabitatError("Claude transcript upload requires authentication")
@@ -1322,12 +1329,14 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         options = ClaudeAgentOptions(
             cwd=run_cwd,
             settings=settings,
-            # A project's other roots are directories this work legitimately spans —
-            # a settings tree, a sibling checkout — so Claude may reach them too.
-            # A sandbox mounts the owner's storage alone, so they are not there.
-            add_dirs=[str(root) for root in project.extra_roots]
-            if project and not managed
-            else [],
+            add_dirs=[
+                *map(str, invocation.additional_dirs),
+                *(
+                    [str(root) for root in project.extra_roots]
+                    if project and not managed
+                    else []
+                ),
+            ],
             model=cli_model,
             effort=claude_effort_adapter.validate_python(effort)
             if effort is not None
@@ -1425,6 +1434,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 self.commands.invalidate(
                     agent_id=self.id, conversation_id=conversation.id
                 )
+                command_ready = False
                 command_result: ResultMessage | None = None
                 boundaries: list[CompactBoundary] = []
                 if managed:
@@ -1432,6 +1442,12 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         self.record_retained_summaries, invocation, boundaries
                     )
                 async for message in messages:
+                    if (
+                        command is None
+                        and isinstance(message, SystemMessage)
+                        and message.subtype == "init"
+                    ):
+                        yield RunReadyEvent()
                     if isinstance(
                         message,
                         ActionBatchEvent
@@ -1452,7 +1468,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         await self.record_compaction(conversation, boundary)
                         if not managed and (
                             summaries := await self.ink.compaction_messages(
-                                boundary, cwd=invocation.workspace.path
+                                boundary, invocation=invocation
                             )
                         ):
                             await self.record_compaction(
@@ -1461,6 +1477,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     for event in accumulator.consume(
                         message, command=command is not None
                     ):
+                        if command is not None and not command_ready:
+                            command_ready = True
+                            yield RunReadyEvent()
                         yield event
             if command is not None and command_result is None:
                 raise RuntimeError("Claude ended without a command result.")

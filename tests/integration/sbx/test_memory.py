@@ -198,8 +198,8 @@ async def test_memory_is_injected_after_switching_habitats(
                 )
             )
             workspace = await host.workspaces.resolve(thread.id, None, owner.id)
-            config = workspace.volumes.get("config")
-            assert config is not None
+            home = workspace.home
+            assert home is not None
             directory = {
                 "inkling": ".inkling/memory/main",
                 "claude": ".claude/memory",
@@ -207,14 +207,14 @@ async def test_memory_is_injected_after_switching_habitats(
                 if codex_version == "v2"
                 else ".codex/memories",
             }[harness]
-            note = config.path / directory / "MEMORY.md"
+            note = home.path / directory / "MEMORY.md"
             if index == 0:
                 note.parent.mkdir(parents=True, exist_ok=True)
                 note.write_text("OWNER_MEMORY_VISIBLE")
                 other = await host.workspaces.resolve(thread.id, None, peer.id)
-                other_config = other.volumes.get("config")
-                assert other_config is not None
-                private = other_config.path / directory / "MEMORY.md"
+                other_home = other.home
+                assert other_home is not None
+                private = other_home.path / directory / "MEMORY.md"
                 private.parent.mkdir(parents=True, exist_ok=True)
                 private.write_text("OTHER_OWNER_MEMORY")
             if index == 0 and harness == "codex":

@@ -8,7 +8,7 @@
  */
 import type { ThreadReads } from './live'
 
-import type { ApiThread, MessageAnnotations } from './events'
+import type { ApiThread, MessageAnnotations, RunEndedEvent } from './events'
 
 export type ChannelId = string
 
@@ -272,7 +272,13 @@ export type LedgerItem =
     }
   | { kind: 'dots'; uid: string; label: string; attention?: boolean }
   | { kind: 'stream'; uid: string; messageId?: string; agentId?: string; text: string; annotations?: MessageAnnotations | null; workspace?: string; streaming: boolean; label?: string }
-  | { kind: 'end'; uid: string; label: string }
+  | {
+      kind: 'end'
+      uid: string
+      label: string
+      /** The run's terminal outcome, when supplied by the lifecycle event. */
+      outcome?: RunEndedEvent['outcome']
+    }
   | { kind: 'notice'; uid: string; text: string; tone?: 'error' | 'warning' | 'info' }
 
 /** `Omit<LedgerItem, 'uid'>` distributed over the union, so a draft keeps its

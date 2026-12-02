@@ -3,12 +3,13 @@
 import asyncio
 import json
 import signal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock, Mock
 
 import anyio
 import pytest
 from pydantic import ValidationError
+from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SrtHabitatConfig
@@ -245,6 +246,15 @@ async def test_prepare_checks_platform_and_executable(
     try:
         await habitat.prepare()
         assert habitat.settings is not None
+        settings = habitat.settings
+        volume = Volume(
+            owner_id=habitat.user_id, storage=HostDirectory(habitat.root / "new")
+        )
+        run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
+        monkeypatch.setattr(habitat, "run", run)
+        await habitat.prepare(volume)
+        assert habitat.settings is settings
+        run.assert_awaited_once()
     finally:
         await habitat.stop()
 
@@ -270,7 +280,9 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
 ) -> None:
     monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
     workspace = habitat.root / "work"
-    state = habitat.root / "config" / "harness"
+    additional = habitat.root / "second"
+    additional.mkdir(parents=True)
+    state = habitat.root / "home" / "harness"
     workspace.mkdir(parents=True)
     state.mkdir(parents=True)
     (state / "history").write_text("retained")
@@ -279,6 +291,7 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
         async with habitat.scope(
             workspace,
             read_only=read_only,
+            additional_dirs=(additional,),
             read_paths=(Path("/trusted-runtime"),),
             state_paths=(state,),
         ) as scoped:
@@ -286,11 +299,15 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
             assert isinstance(scoped, SrtHabitat)
             assert scoped.settings is not None
             settings = Path(scoped.settings.name)
-            temporary = Path(scoped.environment()["HOME"]).parent.parent
+            temporary = Path(scoped.environment()["HOME"]).parent
             policy = json.loads((settings / "settings.json").read_text())
             writable = [entry["path"] for entry in policy["filesystem"]["allowWrite"]]
             assert (str(workspace) in writable) is not read_only
+            assert (str(additional) in writable) is not read_only
             assert str(state) in writable
+            assert json.loads(scoped.command_prefix()[-1])["additional_dirs"] == [
+                str(additional)
+            ]
             assert str(habitat.root) not in writable
             assert Path("/trusted-runtime") in scoped.config.read_paths
             assert habitat.config.read_paths == []
@@ -301,15 +318,42 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
     assert await anyio.Path(state / "history").read_text() == "retained"
 
 
-@pytest.mark.parametrize("escape", ["workspace", "state"])
+async def test_workspace_scope_retains_mounted_home_and_cache(
+    habitat: SrtHabitat,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
+    workspace = habitat.root / "work"
+    workspace.mkdir(parents=True)
+    home, cache = habitat.root / "home", habitat.root / "cache"
+    habitat.mounts.update(home=PurePosixPath(home), cache=PurePosixPath(cache))
+    home.mkdir()
+    cache.mkdir()
+    async with habitat.scope(workspace) as scoped:
+        assert scoped.environment()["HOME"] == str(habitat.mounts["home"])
+        assert isinstance(scoped, SrtHabitat)
+        assert scoped.settings is not None
+        policy = json.loads((Path(scoped.settings.name) / "settings.json").read_text())
+        writable = [entry["path"] for entry in policy["filesystem"]["allowWrite"]]
+        assert str(habitat.mounts["home"]) in writable
+        assert str(habitat.mounts["cache"]) in writable
+        assert str(habitat.root) not in writable
+    assert home.is_dir()
+    assert cache.is_dir()
+
+
+@pytest.mark.parametrize("escape", ["workspace", "state", "additional"])
 async def test_workspace_scope_rejects_another_owner(
     habitat: SrtHabitat, tmp_path: Path, escape: str
 ) -> None:
     workspace = habitat.root / "work"
-    state = habitat.root / "config"
+    state = habitat.root / "home"
     with pytest.raises(HabitatError, match="habitat owner"):
         async with habitat.scope(
             tmp_path / "outside" if escape == "workspace" else workspace,
             state_paths=(tmp_path / "outside" if escape == "state" else state,),
+            additional_dirs=(
+                tmp_path / "outside" if escape == "additional" else workspace,
+            ),
         ):
             pytest.fail("An outside path must not create an execution scope")

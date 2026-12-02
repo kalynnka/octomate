@@ -19,7 +19,7 @@ import type {
   ToolDetail,
 } from '@/lib/api/types'
 
-type TlKind = 'turn' | 'msg' | 'think' | 'plan' | 'tool' | 'write' | 'ask' | 'sub' | 'card' | 'end' | 'wait'
+type TlKind = 'turn' | 'msg' | 'think' | 'plan' | 'tool' | 'write' | 'ask' | 'sub' | 'card' | 'end' | 'cancel' | 'wait'
 
 interface TlEvent {
   k: TlKind
@@ -71,6 +71,7 @@ const KS: Record<TlKind, DotSpec> = {
   sub: { tag: 'sub', tagColor: 'var(--color-teal)', rad: '0', fill: 'var(--card-bg)', bd: 'var(--color-teal)', bs: 'dashed', titleColor: 'var(--fg-1)' },
   card: { tag: 'crd', tagColor: 'var(--color-accent)', rad: '0', fill: 'var(--color-accent)', bd: 'var(--color-accent)', bs: 'solid', titleColor: 'var(--color-accent)' },
   end: { tag: 'end', tagColor: 'var(--fg-3)', rad: '9999px', fill: 'var(--line-color)', bd: 'var(--line-color)', bs: 'solid', titleColor: 'var(--fg-3)' },
+  cancel: { tag: 'cancel', tagColor: 'var(--fg-3)', rad: '0', fill: 'var(--card-bg)', bd: 'var(--fg-3)', bs: 'solid', titleColor: 'var(--fg-2)' },
   wait: { tag: 'nxt', tagColor: 'var(--color-accent)', rad: '0', fill: 'var(--card-bg)', bd: 'var(--color-accent)', bs: 'dashed', titleColor: 'var(--fg-3)' },
 }
 
@@ -204,6 +205,7 @@ function eventOf(item: LedgerItem, operator: string, agent?: string): Omit<TlEve
     case 'file':
       return { k: 'card', title: item.name, sub: `${item.rev} · ${item.note}`, t: '', tgt, file: item.name }
     case 'end':
+      if (item.outcome === 'cancelled') return { k: 'cancel', title: 'run cancelled', sub: item.label.replace(/^run cancelled(?: · )?/, ''), t: '', tgt }
       return { k: 'end', title: 'end of turn', sub: item.label.replace(/^End of turn · /, ''), t: '', tgt }
     case 'stream':
       return {

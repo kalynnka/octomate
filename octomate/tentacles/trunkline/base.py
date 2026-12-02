@@ -81,7 +81,7 @@ class TrunklineDirective(BaseModel):
     message_id: str | None = None
     reply: ReplyData | None = None
     model: str | None = None
-    project: str | None = None
+    projects: list[UUID7] = Field(default_factory=list)
     permission_mode: AgentPermissionMode | None = None
     effort: str | None = Field(
         default=None, description="The model's effort selection, stored before the run."
@@ -330,21 +330,22 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
                     routes.append(AgentModelConfig(agent=agent_id, model=model))
         return routes
 
-    async def chosen_project(self, owner_id: UUID7, name: str | None) -> Project | None:
-        """The registered project a directive named, or None when it named none.
-
-        The console is where a project is chosen, since a console thread has no
-        directory of its own to be filed from — and no project is a real answer: the
-        thread is then a chat, and its agent works nowhere in particular. An
-        unregistered name is refused rather than dropped, because a typo would
-        otherwise read as that answer.
-        """
-        if name is None:
-            return None
-        project = await self.octomate.projects.get(owner_id, name=name)
-        if project is None or not project.enabled:
-            raise ValueError(f"no enabled project is registered as {name!r}")
-        return project
+    async def chosen_projects(self, owner_id: UUID7, ids: list[UUID7]) -> list[Project]:
+        """Resolve the owner's enabled selection in primary-first order."""
+        async with asyncio.TaskGroup() as tasks:
+            selected = [
+                tasks.create_task(
+                    self.octomate.projects.get(owner_id, project_id=project_id)
+                )
+                for project_id in ids
+            ]
+        projects = []
+        for task in selected:
+            project = task.result()
+            if project is None or not project.enabled:
+                raise ValueError("Selected project is unavailable")
+            projects.append(project)
+        return projects
 
     async def claim_route(self, thread: Thread, selected_model: str | None) -> None:
         """The route is chosen at thread creation only: the first directive's
@@ -469,11 +470,13 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
         )
         # Refused before anything is written, so the next turn has no row of it to
         # answer. The receiving agent enforces admission for concurrent publications.
-        if ThreadKey.model_validate(address) in self.octomate.awake_since:
+        if ThreadKey.model_validate(address) in self.octomate.active_reflexes:
             raise StillAwake()
+        projects = await self.chosen_projects(directive.user.id, directive.projects)
         thread = await self.octomate.threads.ensure(
             address,
-            project=await self.chosen_project(directive.user.id, directive.project),
+            project=projects[0] if projects else None,
+            additional_projects=projects[1:],
             owner_id=directive.user.id,
         )
         await self.claim_route(thread, directive.model)

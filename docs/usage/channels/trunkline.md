@@ -25,7 +25,7 @@ tentacles:
 console regardless. `mention_only` never applies: there is no group to be mentioned
 in. Streaming is on and every run event is forwarded as it happens.
 
-Sign-in needs an `auth:` block. The console API is at `/api/trunkline`, cookie
+Sign-in needs an `auth:` block. The browser console API is at `/api/trunkline`, cookie
 authenticated, with `X-Octomate-Request: 1` on writes, so the console and the API
 must share an origin.
 
@@ -33,6 +33,44 @@ Name agents you have already enabled, check the configuration and restart Octoma
 after the build below. [Create your account](../../installation/accounts.md),
 sign in and start a conversation to verify a reply. The
 [macOS walkthrough](../../installation/macos.md) includes this setup end to end.
+
+## Native app sign-in
+
+Native companions such as Aperture can request read-only access through the same
+browser consent service used by native harnesses. The app opens Trunkline for
+sign-in and approval, then receives the result at its loopback callback. The app
+does not need your password or a manually copied API key.
+
+In the server's `config/auth.yaml`, add the public server origin to the existing
+`auth` configuration:
+
+```yaml
+auth:
+  oauth_issuer_url: https://octomate.example.com
+```
+
+Serve the built Trunkline console at that origin. If its browser-facing origin is
+different, also set `auth.oauth_ui_url` to that origin; the console must proxy the
+account and OAuth routes to this server. Keep the existing account salts stable
+across restarts. Rebuild Trunkline and restart the server after updating the
+application.
+See [auth settings](../../api/config/auth.md) for token lifetimes and origin rules.
+
+The read grant belongs to the Octomate API, so native apps use the same
+permissions regardless of which channel produced a session. An authorized reader
+can show accessible sessions and their live activity. Pending
+requests remain visible under the same access rules as the browser, but this grant
+cannot answer them, send prompts or operate sessions. An app needing those controls
+must request additional write access for the user to approve. Write access does
+not include read access or account-security management, and does not grant control
+of another user's sessions. Browser sign-in retains its existing read and write
+permissions without creating an app authorization.
+
+An app signs out by closing
+its subscriptions and revoking its grant; the browser stays signed in. Refresh
+and revocation are part of the [OAuth client contract](../../api/mcp/oauth.md);
+identity, session and event access are in the
+[Trunkline API reference](../../api/tentacles/trunkline.md).
 
 ## Build or develop
 

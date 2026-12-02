@@ -51,10 +51,12 @@ async def workspace(
             raise HabitatError("Configured Claude executable was not found")
     executable = Path(await anyio.Path(binary).resolve())
     async with owner.scope(
-        Path(options.cwd), read_paths=(executable.parent,), state_paths=(state,)
+        Path(options.cwd),
+        additional_dirs=tuple(Path(path) for path in options.add_dirs),
+        read_paths=(executable.parent,),
+        state_paths=(state,),
     ) as habitat:
         runtime = habitat.environment()
-        cache = Path(runtime["HOME"]) / ".cache"
         scoped = replace(
             options,
             cli_path=str(executable),
@@ -63,12 +65,8 @@ async def workspace(
                 "HOME": runtime["HOME"],
                 "TMPDIR": runtime["TMPDIR"],
                 "CLAUDE_CODE_TMPDIR": runtime["TMPDIR"],
-                "UV_CACHE_DIR": str(cache / "uv"),
-                "npm_config_cache": str(cache / "npm"),
-                "npm_config_store_dir": str(cache / "pnpm"),
             },
         )
-        await anyio.Path(state).mkdir(parents=True, exist_ok=True)
         yield habitat, scoped
 
 

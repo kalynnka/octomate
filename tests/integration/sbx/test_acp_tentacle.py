@@ -127,16 +127,16 @@ async def test_turns_stream_resume_and_use_guest_paths(
             if external_id is not None:
                 assert current_id == external_id
             external_id = current_id
-            config = invocation.workspace.volumes.get("config")
-            assert config is not None
-            home = sandbox.path(config)
+            home = invocation.workspace.home
+            assert home is not None
+            home = sandbox.path(home)
             raw = await sandbox.control(
                 "exec", sandbox.id, "cat", str(home / "acp-requests.jsonl")
             )
             records = [json.loads(line) for line in raw.splitlines()]
             assert records[0]["cwd"] == str(invocation.cwd)
             assert records[0]["home"] == str(home)
-            assert records[0]["codex_home"] == str(home / ".codex")
+            assert records[0]["codex_home"] is None
             messages = [record["message"] for record in records]
             request = next(
                 item["params"] for item in messages if item.get("method") == method

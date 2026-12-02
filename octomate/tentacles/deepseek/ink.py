@@ -5,13 +5,14 @@ import contextlib
 import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import Self
 
 import anyio
 import httpx2
 from octomate_protocol.deepseek import ErrResult, RpcError, RpcResult
+from pydantic import UUID7
 from pydantic_ai.exceptions import AgentRunError
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
@@ -351,8 +352,10 @@ class DeepseekInk(AgentInk):
         self,
         habitat: Habitat | None = None,
         *,
+        home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         session_id: str | None = None,
+        conversation_id: UUID7 | None = None,
     ) -> DeepseekConnection:
         """Select core discovery or the runtime owned by the prepared habitat."""
         if not self.started:
@@ -366,8 +369,28 @@ class DeepseekInk(AgentInk):
             if connection is None or not connection.running:
                 raise AgentRunError("DSH session has no active habitat connection")
             return connection
+        if home is not None:
+            env = {**(env or {}), "DSH_HOME": str(home / ".dsh")}
         name = habitat.id if isinstance(habitat, ManagedHabitat) else "core"
+        if conversation_id is not None and home is not None:
+            name = f"{name}:{conversation_id}"
         async with self.lock:
+            previous = self.sessions.get(session_id) if session_id else None
+            if (
+                previous is not None
+                and previous.running
+                and previous is not self.connections.get(name)
+            ):
+                if previous.subscribers:
+                    raise ValueError(
+                        "Cannot move an active DSH session between habitats"
+                    )
+                if conversation_id is None:
+                    raise ValueError("DSH session is already open in another habitat")
+                previous_name = next(
+                    key for key, value in self.connections.items() if value is previous
+                )
+                await self.close(previous_name)
             connection = self.connections.get(name)
             if connection is None:
                 connection = await self.open(name, habitat, env)
@@ -391,12 +414,19 @@ class DeepseekInk(AgentInk):
             if env is None:
                 raise ValueError("A DSH habitat connection requires its environment")
         process = DeepseekProcess(
-            executable=self.config.executable,
-            port=0 if isinstance(habitat, WorkspaceHabitat) else self.config.port,
+            executable="dsh"
+            if isinstance(habitat, ManagedHabitat)
+            else self.config.native.executable,
+            port=0
+            if env is not None and "DSH_HOME" in env
+            else self.config.native.port,
             extra_args=list(self.config.extra_args),
             dsh_home=Path(env["DSH_HOME"])
-            if isinstance(habitat, ManagedHabitat) and env is not None
-            else self.config.dsh_home,
+            if env is not None and "DSH_HOME" in env
+            else self.config.native.dsh_home,
+            settings_home=self.config.native.dsh_home
+            if not isinstance(habitat, ManagedHabitat)
+            else None,
             ready_timeout=self.config.ready_timeout,
             browser_url=self.config.browser_url,
             habitat=habitat

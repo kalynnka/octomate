@@ -1,8 +1,9 @@
-"""Upstream memory tools keep notes in the owner's habitat config volume."""
+"""Upstream memory tools keep notes in the owner's habitat home volume."""
 
 import asyncio
 from collections.abc import AsyncIterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ToolReturnPart
@@ -51,7 +52,9 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
     tmp_path: Path,
     project: bool,
     native: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(SbxHabitat, "start", AsyncMock())
     app = Octomate()
     alice, bob = (await a_user("alice")).id, (await a_user("bob")).id
     captures: list[str] = []
@@ -88,9 +91,9 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
     for index, owner in enumerate([alice, alice, bob]):
         root = tmp_path / str(owner)
         work = root / f"thread-{index}"
-        config = root / "config"
+        home = root / "home"
         work.mkdir(parents=True)
-        config.mkdir(exist_ok=True)
+        home.mkdir(exist_ok=True)
         habitat = (
             NativeHabitat()
             if native
@@ -98,7 +101,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
                 config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
                 user_id=owner,
                 root=root,
-                config_dir=config,
+                mounts={"home": PurePosixPath(home), "cache": None, "working": {}},
                 name=f"habitat-{index}",
             )
         )
@@ -120,12 +123,11 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
             workspace=Workspace(
                 thread_id=thread.id,
                 project=a_project(work) if project else None,
-                volumes={
-                    "work": Volume(owner_id=owner, storage=HostDirectory(work)),
-                    "config": Volume(owner_id=owner, storage=HostDirectory(config)),
-                },
+                volume=Volume(owner_id=owner, storage=HostDirectory(work)),
+                home=Volume(owner_id=owner, storage=HostDirectory(home)),
             ),
         )
+        await habitat.prepare(*invocation.workspace.volumes)
         try:
             result = await tentacle.run(
                 "remember this" if index == 0 else "what do you remember?",
@@ -155,7 +157,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
             assert "write_file" not in offered[-1]
             assert "run_command" not in offered[-1]
     assert (
-        tmp_path / str(alice) / "config/.inkling/memory/main/MEMORY.md"
+        tmp_path / str(alice) / "home/.inkling/memory/main/MEMORY.md"
     ).read_text() == "prefers violet\n"
 
 

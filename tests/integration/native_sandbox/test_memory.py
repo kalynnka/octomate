@@ -39,8 +39,8 @@ async def test_native_memory_reads_stay_in_the_owner_volume(
 
     monkeypatch.setattr(ScriptedProvider, "events", sandboxed_response)
     owner_root = sandbox_tree.workspace.parent.parent
-    memory = owner_root / "config" / memory_directory / "MEMORY.md"
-    other = owner_root.parent / str(uuid7()) / "config" / memory_directory / "MEMORY.md"
+    memory = owner_root / "home" / memory_directory / "MEMORY.md"
+    other = owner_root.parent / str(uuid7()) / "home" / memory_directory / "MEMORY.md"
     memory.parent.mkdir(parents=True, exist_ok=True)
     other.parent.mkdir(parents=True)
     memory.write_text("OWNER_MEMORY_VISIBLE")

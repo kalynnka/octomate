@@ -100,7 +100,7 @@ const reads = (
   cursors: ThreadReads['cursors'],
 ): ThreadReads => ({
   thread, modelMessages, unbound, cursors, totals: { model: 4, unbound: 1 }, conversations: [conversation],
-  project: null, batches: [], usage: { input_tokens: 60040, output_tokens: 7, cache_read_tokens: 60000 },
+  projects: [], batches: [], usage: { input_tokens: 60040, output_tokens: 7, cache_read_tokens: 60000 },
 })
 const page = <T>(items: T[]) => ({ items: [...items].reverse(), total: 4, next_cursor: 'end', has_more: false })
 const kinds = (ledger: LedgerItem[]) => ledger.map((item) => item.kind)

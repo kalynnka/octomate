@@ -6,7 +6,7 @@ for (const width of [1280, 390]) {
     const errors: string[] = []
     const diagramRequests: string[] = []
     page.on('pageerror', error => errors.push(error.message))
-    page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()) })
+    page.on('console', message => { if (['error', 'warning'].includes(message.type()) && !message.text().startsWith('Canvas2D: Multiple readback operations')) errors.push(message.text()) })
     page.on('request', request => { if (request.url().includes('/pele')) diagramRequests.push(request.url()) })
     await page.goto('/tests/browser/markdown.html')
     await expect(page).toHaveTitle('Message rendering test')
@@ -118,7 +118,8 @@ for (const width of [1280, 390]) {
       selection.selectAllChildren(el)
       return selection.toString()
     })
-    expect(selected).toBe(original)
+    // Chromium omits the terminal line break from a rendered text selection.
+    expect(selected.replace(/\n$/, '')).toBe(original!.replace(/\n$/, ''))
     await page.evaluate(() => window.getSelection()?.removeAllRanges())
     expect(await gutter.evaluate(el => getComputedStyle(el).userSelect)).toBe('none')
     expect(await gutter.evaluate(el => getComputedStyle(el).lineHeight)).toBe(await code.evaluate(el => getComputedStyle(el).lineHeight))

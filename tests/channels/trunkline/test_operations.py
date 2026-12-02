@@ -1199,7 +1199,7 @@ async def test_execution_details_require_the_owner(
         (f"conversations/{conversation.id}/messages", "private-transcript-canary"),
         ("conversations", "private-workspace-canary"),
         ("batches", "private-approval-canary"),
-        ("project", "private-project-canary"),
+        ("projects", "private-project-canary"),
         ("usage", "input_tokens"),
         (f"conversations/{conversation.id}/usage", "input_tokens"),
     ):

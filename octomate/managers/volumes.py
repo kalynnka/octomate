@@ -26,7 +26,7 @@ class VolumeManager(Manager, Locks[UUID7 | None]):
     async def resolve[VolumeT: Volume](self, volume: VolumeT) -> VolumeT:
         """Reuse this location's runtime coordination across separately loaded rows."""
         volume.storage = self.host_storage.get(volume.storage.path)
-        if isinstance(volume, GitVolume):
+        if isinstance(volume, GitVolume) and volume.mirror_id is not None:
             mirror = await volume.mirror
             if mirror is not None:
                 mirror.storage = self.host_storage.get(mirror.storage.path)
@@ -125,7 +125,7 @@ class VolumeManager(Manager, Locks[UUID7 | None]):
         none, and stamped as used either way.
 
         Kept across threads: every tree of theirs installs from the same cache,
-        and every sandbox of theirs finds the same agent configuration.
+        and every sandbox of theirs finds the same agent home.
         Registering it does not prepare its storage.
         """
         async with self.lock(owner_id), async_session() as session:

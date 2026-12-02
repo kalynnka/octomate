@@ -43,10 +43,8 @@ async def test_workspace_enters_all_volumes_and_unwinds_in_reverse_order(
     work.events = cache.events = events
     workspace = Workspace(
         thread_id=uuid7(),
-        volumes={
-            "work": Volume(owner_id=owner_id, storage=work, ephemeral=True),
-            "cache": Volume(owner_id=owner_id, storage=cache, usage="cache"),
-        },
+        volume=Volume(owner_id=owner_id, storage=work, ephemeral=True),
+        cache=Volume(owner_id=owner_id, storage=cache, usage="cache"),
     )
     outcome = pytest.raises(RuntimeError, match="run failed") if fail else nullcontext()
     with outcome:
@@ -71,10 +69,8 @@ async def test_partial_preparation_releases_earlier_volumes(tmp_path: Path) -> N
     broken.path.write_text("not a directory")
     workspace = Workspace(
         thread_id=uuid7(),
-        volumes={
-            "work": Volume(owner_id=owner_id, storage=work, ephemeral=True),
-            "cache": Volume(owner_id=owner_id, storage=broken),
-        },
+        volume=Volume(owner_id=owner_id, storage=work, ephemeral=True),
+        cache=Volume(owner_id=owner_id, storage=broken),
     )
     with pytest.raises(FileExistsError):
         async with workspace():
@@ -89,10 +85,8 @@ async def test_cancellation_releases_all_volumes(tmp_path: Path) -> None:
     cache = HostDirectory(tmp_path / "cache")
     workspace = Workspace(
         thread_id=uuid7(),
-        volumes={
-            "work": Volume(owner_id=owner_id, storage=work, ephemeral=True),
-            "cache": Volume(owner_id=owner_id, storage=cache),
-        },
+        volume=Volume(owner_id=owner_id, storage=work, ephemeral=True),
+        cache=Volume(owner_id=owner_id, storage=cache),
     )
     with anyio.CancelScope() as scope:
         async with workspace():
@@ -116,7 +110,8 @@ async def test_git_volume_checkpoints_inside_a_composed_workspace(
     )
     workspace = Workspace(
         thread_id=uuid7(),
-        volumes={"work": volume, "cache": Volume(owner_id=owner_id, storage=cache)},
+        volume=volume,
+        cache=Volume(owner_id=owner_id, storage=cache),
     )
     async with workspace():
         (workspace.path / "work.txt").write_text("saved")
@@ -132,7 +127,7 @@ async def test_git_volume_checkpoints_inside_a_composed_workspace(
 def test_workspace_rejects_host_mirrors(tmp_path: Path) -> None:
     mirror = GitVolume(usage="mirror", storage=HostDirectory(tmp_path / "mirror"))
     with pytest.raises(ValueError, match="Host mirrors"):
-        Workspace(thread_id=uuid7(), volumes={"work": mirror})
+        Workspace(thread_id=uuid7(), volume=mirror)
 
 
 def test_workspace_rejects_different_volume_owners(tmp_path: Path) -> None:
@@ -141,8 +136,6 @@ def test_workspace_rejects_different_volume_owners(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="owners do not match"):
         Workspace(
             thread_id=uuid7(),
-            volumes={
-                "work": Volume(owner_id=uuid7(), storage=work),
-                "cache": Volume(owner_id=uuid7(), storage=other),
-            },
+            volume=Volume(owner_id=uuid7(), storage=work),
+            cache=Volume(owner_id=uuid7(), storage=other),
         )

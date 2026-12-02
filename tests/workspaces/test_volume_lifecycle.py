@@ -2,30 +2,35 @@
 
 import json
 from contextlib import AsyncExitStack
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
 from anyio.lowlevel import checkpoint
+from pydantic_ai.workspaces import CommandResult
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
+from octomate.habitat import NativeHabitat
 from octomate.managers.workspaces.mirrors import MirrorManager
 from octomate.schemas.volumes import GitVolume, Volume
 from octomate.schemas.volumes.git import run_git
 from octomate.schemas.volumes.storage import HostDirectory
+from octomate.types.volumes import VolumeUsage
 from tests.support.managers import FakeVolumeManager
 from tests.support.users import a_user
 
 
+@pytest.mark.parametrize("usage", ["cache", "home"])
 async def test_loaded_volume_prepares_and_retains_its_storage(
-    in_memory_engine: AsyncEngine, tmp_path: Path
+    in_memory_engine: AsyncEngine, tmp_path: Path, usage: VolumeUsage
 ) -> None:
     owner = await a_user()
-    storage = HostDirectory(tmp_path / "cache")
-    volume = Volume(owner_id=owner.id, usage="cache", storage=storage)
+    storage = HostDirectory(tmp_path / usage)
+    volume = Volume(owner_id=owner.id, usage=usage, storage=storage)
     async with async_session() as session:
         session.add(volume)
         await session.commit()
@@ -39,6 +44,7 @@ async def test_loaded_volume_prepares_and_retains_its_storage(
 
     async with loaded() as path:
         assert path.is_dir()
+        assert list(path.iterdir()) == []
         assert storage.uses == 1
         (path / "package.whl").write_text("cached")
         async with async_session() as session:
@@ -50,6 +56,68 @@ async def test_loaded_volume_prepares_and_retains_its_storage(
 
     assert storage.uses == 0
     assert (storage.path / "package.whl").read_text() == "cached"
+
+
+async def test_mounting_open_volumes_preserves_existing_state(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid7()
+    home = Volume(
+        owner_id=owner_id, usage="home", storage=HostDirectory(tmp_path / "home")
+    )
+    cache = Volume(
+        owner_id=owner_id, usage="cache", storage=HostDirectory(tmp_path / "cache")
+    )
+    habitat = NativeHabitat()
+    async with home():
+        await habitat.prepare(home)
+        transcript = home.path / "session.jsonl"
+        transcript.write_text("retained history")
+
+    async with home(), cache():
+        await habitat.prepare(home, cache)
+
+        assert cache.path.is_dir()
+        assert transcript.read_text() == "retained history"
+
+
+async def test_volume_entry_reports_a_blocked_root(tmp_path: Path) -> None:
+    obstruction = tmp_path / "home"
+    obstruction.write_text("keep")
+    volume = Volume(owner_id=uuid7(), usage="home", storage=HostDirectory(obstruction))
+
+    with pytest.raises(FileExistsError):
+        async with volume():
+            pytest.fail("A blocked volume was opened")
+
+    assert obstruction.read_text() == "keep"
+
+
+async def test_mount_preparation_uses_only_the_habitat_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    volume = Volume(
+        owner_id=uuid7(), usage="home", storage=HostDirectory(tmp_path / "unmounted")
+    )
+    habitat = NativeHabitat()
+    monkeypatch.setattr(habitat, "path", lambda volume: PurePosixPath("/guest/home"))
+    run = AsyncMock(
+        return_value=CommandResult(stdout="/guest/home\n", stderr="", exit_code=0)
+    )
+    monkeypatch.setattr(habitat, "run", run)
+
+    await habitat.prepare(volume)
+
+    run.assert_awaited_once()
+    command = run.call_args.args[0]
+    assert command[4:] == [
+        "/guest/home",
+        "/guest/.mounts",
+        f"/guest/.mounts/{volume.id}",
+    ]
+    assert run.call_args.kwargs["workdir"] == "/guest/home"
+    assert habitat.mounts["home"] == PurePosixPath("/guest/home")
+    assert not volume.path.exists()
 
 
 async def test_overlapping_temporary_uses_release_only_after_the_last_exit(

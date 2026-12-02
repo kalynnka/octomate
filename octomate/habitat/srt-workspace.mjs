@@ -32,10 +32,12 @@ try {
     (entry) => entry.path !== config.root,
   );
   settings.filesystem.allowRead.push(
-    ...[scope.cwd, temp, ...scope.read_paths].map(literal),
+    ...[scope.cwd, ...config.additional_dirs, temp, ...scope.read_paths].map(literal),
   );
   settings.filesystem.allowWrite = [literal(temp)];
-  if (!scope.read_only) settings.filesystem.allowWrite.push(literal(scope.cwd));
+  if (!scope.read_only && !config.read_only) {
+    settings.filesystem.allowWrite.push(...[scope.cwd, ...config.additional_dirs].map(literal));
+  }
   await mkdir(join(temp, 'home'));
   await SandboxManager.initialize(
     SandboxRuntimeConfigSchema.parse(settings),

@@ -439,6 +439,7 @@ export function Composer() {
   const syncCaret = (e: SyntheticEvent<HTMLTextAreaElement>) =>
     setCaretAt(e.currentTarget.selectionStart)
   const selThreadId = useConsole((s) => s.selThreadId)
+  const selConversationId = useConsole(s => s.selConversationId)
   const thread = useThreadSummary(selThreadId)
   const selChannel = useConsole((s) => s.selChannel)
   const detail = useConsole((s) => s.detail)
@@ -450,10 +451,12 @@ export function Composer() {
   const ntModel = useConsole((s) => s.ntModel)
   const ntEffort = useConsole((s) => s.ntEffort)
   const running = useConsole((s) => s.running)
+  const harnessReady = useConsole(s => s.readyThreads.includes(s.selThreadId))
+  const interrupting = useConsole(s => s.interruptingThreads.includes(s.selThreadId))
   const gatewayMode = useConsole((s) => s.gatewayMode)
   const ntRouteId = useConsole((s) => s.ntRouteId)
   const ntPermissionMode = useConsole((s) => s.ntPermissionMode)
-  const { removeQueued, setGatewayMode, gateway, setEffort, startNewThread, runCommand: runNative } = useConsole((s) => s.actions)
+  const { removeQueued, setGatewayMode, gateway, setEffort, startNewThread, interruptRun, runCommand: runNative } = useConsole((s) => s.actions)
   const username = useAuth((s) => s.user?.username ?? 'operator')
   const userId = useAuth((s) => s.user?.id)
 
@@ -463,6 +466,7 @@ export function Composer() {
   // in it; its display name is the same table the sidebar reads.
   const channel = channelMeta(selChannel)
   const nativeReadOnly = !ntOn && detail?.kind === 'native_thread'
+  const canInterrupt = running && !ntOn && !selConversationId && detail?.live && !nativeReadOnly
   const routeChip = `${channel.label.toLowerCase()}/${detail?.key ?? (thread?.key || thread?.tag) ?? '—'}`
   const modelChip = ntOn ? `${ntAgent} · ${ntModel}[${ntEffort}]` : (lastSes?.route ?? '')
   const [sesAgent, sesModel] = (lastSes?.route ?? '').split(' · ')
@@ -1261,25 +1265,28 @@ export function Composer() {
           <span style={{ marginLeft: 8, flexShrink: 0, display: 'inline-flex' }}>
             <button
               type="button"
-              onClick={() => line ? runCommand() : aui.composer.send()}
-              disabled={!canSubmit}
-              title={commandReason ?? (nativeReadOnly && !canSubmit ? 'Synced native sessions are read-only. Use gateway operations to continue elsewhere.' : undefined)}
+              onClick={() => canInterrupt ? void interruptRun() : line ? runCommand() : aui.composer.send()}
+              disabled={canInterrupt ? !harnessReady || interrupting : running || !canSubmit}
+              aria-label={canInterrupt ? interrupting ? 'Interrupt requested' : harnessReady ? 'Interrupt run' : 'Waiting for agent' : undefined}
+              title={canInterrupt ? harnessReady ? 'Stop the current run' : 'Waiting for the agent to start' : commandReason ?? (nativeReadOnly && !canSubmit ? 'Synced native sessions are read-only. Use gateway operations to continue elsewhere.' : undefined)}
               className="hov-panel"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
+                justifyContent: 'center',
                 gap: 5,
                 ...label(8.5, '.16em'),
-                height: 20, boxSizing: 'border-box', padding: '0 10px',
+                width: 62, height: 20, boxSizing: 'border-box', padding: '0 10px',
+                whiteSpace: 'nowrap',
                 border: '1px solid var(--color-accent)',
                 background: 'var(--color-accent)',
                 color: '#fff',
-                cursor: canSubmit ? 'pointer' : 'default',
-                opacity: canSubmit ? 1 : 0.55,
+                cursor: (canInterrupt ? harnessReady && !interrupting : !running && canSubmit) ? 'pointer' : 'default',
+                opacity: (canInterrupt ? harnessReady && !interrupting : !running && canSubmit) ? 1 : 0.55,
                 transition: 'background var(--motion-fast) linear, color var(--motion-fast) linear',
               }}
             >
-              Send ↵
+              {canInterrupt && (harnessReady || interrupting) ? 'Stop' : 'Send ↵'}
             </button>
           </span>
             </>

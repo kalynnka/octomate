@@ -67,7 +67,9 @@ async def test_user_root_and_volume_paths_do_not_create_rows_or_directories(
     for volume in volumes:
         assert not volume.path.is_relative_to(manager.root(bob.id))
     async with async_session() as session:
-        assert await session.count(Volume) == 0
+        assert [volume.id for volume in await session.list(Volume)] == [
+            project.volume_id
+        ]
     assert not manager.volumes_dir.exists()
 
 
@@ -346,7 +348,9 @@ async def test_loaded_volume_owns_activity_and_git_reference_policy(
     await add(tree, independent)
 
     async with async_session() as session:
-        loaded = await session.list(Volume, limit=None)
+        loaded = await session.list(
+            Volume, expressions=[Volume["id"].in_([tree.id, independent.id])]
+        )
         for volume in loaded:
             assert isinstance(volume, GitVolume)
             assert volume.snapshot_ref == f"refs/octomate/trees/{volume.id}"
@@ -360,7 +364,9 @@ async def test_loaded_volume_owns_activity_and_git_reference_policy(
         await session.commit()
 
     async with async_session() as session:
-        reloaded = await session.list(Volume, limit=None)
+        reloaded = await session.list(
+            Volume, expressions=[Volume["id"].in_([tree.id, independent.id])]
+        )
     assert all(volume.last_used_at > before for volume in reloaded)
     assert {volume.id for volume in reloaded} == {tree.id, independent.id}
 

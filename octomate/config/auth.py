@@ -52,7 +52,7 @@ class AuthConfig(BaseModel):
     )
     oauth_issuer_url: AnyHttpUrl | None = Field(
         default=None,
-        description="Public origin for inbound OAuth. Enables native-harness and CLI authorization; HTTPS except for local development.",
+        description="Public origin for inbound OAuth. Enables native-app, harness and CLI authorization; HTTPS except for local development.",
     )
 
     oauth_ui_url: AnyHttpUrl | None = Field(
@@ -72,7 +72,7 @@ class AuthConfig(BaseModel):
     oauth_grant_idle_lifetime: timedelta = Field(
         default=timedelta(days=30),
         gt=timedelta(0),
-        description="Idle lifetime of native-harness and CLI OAuth grants, renewed by successful token refresh; no absolute lifetime.",
+        description="Idle lifetime of native-app, harness and CLI OAuth grants, renewed by successful token refresh; no absolute lifetime.",
     )
 
     api_key_prefix: str = Field(

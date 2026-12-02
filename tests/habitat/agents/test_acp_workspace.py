@@ -387,3 +387,39 @@ async def test_terminal_reports_signal_exit(client: AcpWorkspace) -> None:
         "terminal/wait_for_exit",
         {"sessionId": client.session_id, "terminalId": created.terminal_id},
     ) == {"signal": "SIGTERM"}
+
+
+async def test_selected_sibling_paths_are_allowed_without_exposing_other_projects(
+    client: AcpWorkspace,
+    tmp_path: Path,
+) -> None:
+    primary, additional, unrelated = [
+        tmp_path / name for name in ("primary", "additional", "unrelated")
+    ]
+    for directory in (primary, additional, unrelated):
+        directory.mkdir()
+    client.cwd = str(primary)
+    client.additional_dirs = (str(additional),)
+    assert (
+        await client.handle(
+            "fs/write_text_file",
+            {
+                "sessionId": client.session_id,
+                "path": str(additional / "proof"),
+                "content": "selected",
+            },
+        )
+        == {}
+    )
+    assert await client.handle(
+        "fs/read_text_file",
+        {
+            "sessionId": client.session_id,
+            "path": str(additional / "proof"),
+        },
+    ) == {"content": "selected"}
+    (additional / "escape").symlink_to(unrelated, target_is_directory=True)
+    for path in (unrelated / "proof", additional / "escape/proof"):
+        with pytest.raises(acp.RequestError) as failure:
+            await client.path(str(path))
+        assert failure.value.data == {"reason": "Path is outside the session workspace"}

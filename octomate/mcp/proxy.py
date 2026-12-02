@@ -31,6 +31,7 @@ from pydantic import UUID7, JsonValue, ValidationError
 
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager, McpUnavailable
+from octomate.mcp.gateway import InactiveTurn
 from octomate.schemas.mcp import Mcp, McpAppToolMeta
 
 logger = logging.getLogger(__name__)
@@ -140,7 +141,10 @@ class InstalledMcpProvider(Provider):
 
     async def _list_tools(self) -> list[Tool]:
         tools: list[Tool] = []
-        scope = await self.resolve_session()
+        try:
+            scope = await self.resolve_session()
+        except InactiveTurn:
+            return []
         for instance in await self.installations(scope):
             proxy = create_proxy(
                 InstalledMcpTransport(self.manager, self.resolve_session, instance.id),

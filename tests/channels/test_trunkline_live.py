@@ -134,7 +134,7 @@ async def test_socket_disconnect_does_not_cancel_a_running_reflex(
                 socket.leave()
                 await watching
                 assert not running.done()
-                assert KEY in host.awake_since
+                assert KEY in host.active_reflexes
                 assert not agent.closed.is_set()
                 socket = ConsoleSocket()
                 watching = asyncio.create_task(

@@ -443,6 +443,7 @@ async def a_thread(octomate: Octomate, project: str = "") -> Thread:
         project=await octomate.projects.get(OWNER_ID, name=project)
         if project
         else None,
+        owner_id=OWNER_ID,
     )
 
 

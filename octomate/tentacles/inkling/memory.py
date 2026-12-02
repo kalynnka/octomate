@@ -14,7 +14,7 @@ class HabitatMemoryStore(FileMemoryStore):
     """Serialize mutations across transports opening the same owner's volume.
 
     Upstream FileMemoryStore coordinates one instance. Invocations need separate
-    backends because their habitats have independent lifetimes. The config
+    backends because their habitats have independent lifetimes. The home
     volume supplies their shared lock; upstream owns versions and receipts.
     """
 

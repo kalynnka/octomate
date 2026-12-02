@@ -4,6 +4,7 @@ import json
 import os
 from base64 import b64decode
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
@@ -29,8 +30,14 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.codex import CodexTentacle
+from octomate.types.json import JsonObject
 from tests.agent.claude.test_driven_transcript import served
-from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
+from tests.integration.native_sandbox.matrix import ToolOutcome
+from tests.integration.native_sandbox.provider import (
+    ProviderRequest,
+    ScriptedProvider,
+    local_provider,
+)
 from tests.integration.sbx import cli_pids, expire_idle, remove_sandbox
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project, a_registry
@@ -57,19 +64,30 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
     sbx_cleanup: AsyncExitStack,
     tmp_path: Path,
     live: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     core_home = tmp_path / "core-codex"
     core_home.mkdir()
+    respond = ScriptedProvider.events
+
+    def respond_to_probe(
+        provider: ScriptedProvider, request: ProviderRequest
+    ) -> list[JsonObject]:
+        if "Execute the synthetic probe once." not in request.model_dump_json():
+            return respond(replace(provider, outcome=ToolOutcome("done")), request)
+        return respond(provider, request)
+
+    monkeypatch.setattr(ScriptedProvider, "events", respond_to_probe)
     state = ScriptedProvider("responses")
     host = Octomate(config=OctomateConfig(auth=auth_config()))
     host.habitats["native"].config = SbxHabitatConfig(image=image)
     owner = await a_user("codex-owner")
     project_root = tmp_path / "project"
     project_root.mkdir()
-    project = a_project(project_root, name="codex-habitat")
+    project = a_project(project_root, name="codex-habitat", owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     thread = await host.threads.ensure(
         ThreadKey(
@@ -79,6 +97,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
             channel_thread_id="codex-work",
         ),
         project=project,
+        owner_id=project.owner_id,
     )
     thread_id = thread.id
     address = ChannelAddress(
@@ -203,7 +222,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                             "exec",
                             sandbox.id,
                             "cat",
-                            f"{invocation.environment['CODEX_HOME']}/auth.json",
+                            f"{invocation.home}/.codex/auth.json",
                         )
                     ) == {"OPENAI_API_KEY": "proxy-managed"}
                 else:
@@ -215,10 +234,8 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 client = await ink.pool.acquire(invocation.habitat)
                 assert client is not await ink.pool.acquire()
                 assert client.transport.config.env is not None
-                assert (
-                    client.transport.config.env["CODEX_HOME"]
-                    == invocation.environment["CODEX_HOME"]
-                )
+                assert client.transport.config.env["CODEX_HOME"] == ""
+                assert client.transport.config.env["HOME"] == str(invocation.home)
                 current_pids = await cli_pids(sandbox, argument_pattern="app-serve[r]")
                 assert len(current_pids) == 1
                 conversation = await host.conversations.get(
@@ -283,6 +300,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 external_id,
                 cwd=Path(destination),
                 habitat=sandbox,
+                home=invocation.home,
                 env=invocation.environment,
                 last_turn_id=source.thread.turns[0].id,
             )
@@ -396,6 +414,7 @@ async def exercise_uploaded_history(
             channel_thread_id="imported",
         ),
         project=invocation.project,
+        owner_id=invocation.owner_id,
     )
     target = await tentacle.conversations.ensure(
         target_thread.id, agent_tentacle_id=tentacle.id
@@ -441,7 +460,8 @@ async def exercise_uploaded_history(
     assert len(resumed.thread.turns) == 2
     assert resumed.thread.turns[0].items == source.turns[0].items
     # A failed import must not leave a private rollout behind in the guest.
-    home = invocation.environment["CODEX_HOME"]
+    assert invocation.home is not None
+    home = invocation.home / ".codex"
     imports = f"{home}/sessions/users/{owner_id.hex}"
     before = await habitat.control("exec", habitat.id, "ls", imports)
     with pytest.raises(RuntimeError, match="abort import"):
@@ -450,6 +470,7 @@ async def exercise_uploaded_history(
             external_id=native_id,
             owner_id=owner_id,
             habitat=habitat,
+            home=invocation.home,
             env=invocation.environment,
         ):
             raise RuntimeError("abort import")

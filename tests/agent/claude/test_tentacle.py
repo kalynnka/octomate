@@ -21,6 +21,7 @@ from claude_agent_sdk import (
     HookInput,
     PermissionResultDeny,
     ResultMessage,
+    SystemMessage,
     TextBlock,
     ToolPermissionContext,
     ToolResultBlock,
@@ -43,7 +44,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig
-from octomate.events import SubagentSettledEvent, SubagentStartedEvent
+from octomate.events import RunReadyEvent, SubagentSettledEvent, SubagentStartedEvent
 from octomate.managers.gateway import OctomateSession
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
@@ -192,12 +193,13 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     assert isinstance(options, ClaudeAgentOptions)
     assert invocation.environment
     assert invocation.environment.items() <= options.env.items()
-    config = invocation.workspace.volumes.get("config")
-    assert config is not None
-    memory = config.path / ".claude/memory"
+    home = invocation.workspace.home
+    assert home is not None
+    memory = home.path / ".claude/memory"
     assert memory.is_dir()
-    assert "CLAUDE_CONFIG_DIR" not in options.env
-    assert "HOME" not in options.env
+    assert invocation.home is not None
+    assert options.env["CLAUDE_CONFIG_DIR"] == str(invocation.home / ".claude")
+    assert options.env["HOME"] == str(invocation.home)
     assert "safe-mode" not in options.extra_args
     assert str(memory) in options.add_dirs
     assert options.settings is not None
@@ -213,6 +215,14 @@ async def test_run_stream_events_proxies_events_and_persists(
     monkeypatch: pytest.MonkeyPatch,
     instrument: bool,
 ) -> None:
+    receive = FakeClaudeClient.receive_response
+
+    async def initialized(client: FakeClaudeClient) -> AsyncIterator[Message]:
+        yield SystemMessage(subtype="init", data={"session_id": "sess-xyz"})
+        async for message in receive(client):
+            yield message
+
+    monkeypatch.setattr(FakeClaudeClient, "receive_response", initialized)
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", FakeClaudeClient)
     trace_environment = TraceEnvironment(
         "https://logfire.example/v1/traces", SecretStr("test-token")
@@ -238,6 +248,8 @@ async def test_run_stream_events_proxies_events_and_persists(
             events.append(event)
 
     # Live events proxied for the channel feelers, then a terminal result.
+    assert isinstance(events[0], RunReadyEvent)
+    assert sum(isinstance(event, RunReadyEvent) for event in events) == 1
     kinds = {type(e) for e in events}
     assert {PartStartEvent, FunctionToolCallEvent, FunctionToolResultEvent} <= kinds
     assert isinstance(events[-1], AgentRunResultEvent)

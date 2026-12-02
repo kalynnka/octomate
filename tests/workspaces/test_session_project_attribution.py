@@ -18,7 +18,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
@@ -256,6 +255,7 @@ async def test_a_thread_cannot_be_re_attributed(tmp_path: Path) -> None:
             channel_thread_id="t1",
         ),
         project=await octomate.projects.get(PROJECT_OWNER_ID, name="inky"),
+        owner_id=PROJECT_OWNER_ID,
     )
     kraken_project = await octomate.projects.get(PROJECT_OWNER_ID, name="kraken")
     assert kraken_project is not None
@@ -267,13 +267,12 @@ async def test_a_thread_cannot_be_re_attributed(tmp_path: Path) -> None:
 async def test_a_thread_cannot_name_a_project_that_is_not_there(
     tmp_path: Path,
 ) -> None:
-    # Attribution is a reference into the registry, not a label: foreign keys are
-    # enforced, so a thread cannot claim a project with no row.
+    # Refuse a missing project before creating the thread.
     octomate = Octomate()
     octomate.workspaces.projects = await a_registry(a_project(repo(tmp_path / "x")))
     unregistered = a_project(repo(tmp_path / "ghost"))
 
-    with pytest.raises(IntegrityError):
+    with pytest.raises(FileNotFoundError, match="Project not found"):
         await octomate.threads.ensure(
             ThreadKey(
                 channel_tentacle_id="im",
@@ -282,6 +281,7 @@ async def test_a_thread_cannot_name_a_project_that_is_not_there(
                 channel_thread_id="t-ghost",
             ),
             project=unregistered,
+            owner_id=PROJECT_OWNER_ID,
         )
 
 

@@ -28,7 +28,7 @@ def a_native_invocation(conversation: Conversation, cwd: Path) -> Invocation:
         habitat=NativeHabitat(config=NativeHabitatConfig()),
         workspace=Workspace(
             thread_id=conversation.thread_id,
-            volumes={"work": Volume(storage=HostDirectory(cwd), ephemeral=True)},
+            volume=Volume(storage=HostDirectory(cwd), ephemeral=True),
         ),
     )
 

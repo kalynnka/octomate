@@ -33,7 +33,7 @@ test('native thread kind keeps a synced session read-only regardless of its chan
   const native: ApiThread = { ...thread, kind: 'native_thread', channel_tentacle_id: 'trunkline', channel_thread_id: 'key' }
   const detail = liveThreadDetail({
       thread: native, conversations: [], modelMessages: [], unbound: [], cursors: { model: null, unbound: null },
-      totals: { model: 0, unbound: 0 }, project: null, batches: [], usage: {},
+      totals: { model: 0, unbound: 0 }, projects: [], batches: [], usage: {},
     })
   assert.equal(detail.kind, 'native_thread')
   assert.equal(detail.sendKey, undefined)
@@ -59,7 +59,7 @@ for (const owner of ['codex', 'coding']) {
     }
     const detail = liveThreadDetail({
       thread: native, conversations: [source], modelMessages: [], unbound: [], cursors: { model: null, unbound: null },
-      totals: { model: 0, unbound: 0 }, project: null, batches: [], usage: {},
+      totals: { model: 0, unbound: 0 }, projects: [], batches: [], usage: {},
     })
     assert.equal(liveThreadSummary(native).tone, 'native')
     assert.equal(liveThreadSummary(native).agentLabel, owner)
@@ -79,7 +79,7 @@ test('an import notice keeps the address label and value in one system paragraph
   }
   const detail = liveThreadDetail({
     thread, conversations: [], modelMessages: [], unbound: [notice], cursors: { model: null, unbound: null },
-    totals: { model: 0, unbound: 1 }, project: null, batches: [], usage: {},
+    totals: { model: 0, unbound: 1 }, projects: [], batches: [], usage: {},
   })
   assert.deepEqual(detail.ledger.flatMap((item) => (item.kind === 'system' ? [item.text] : [])), [
     'Forked from conversation native-session.',
@@ -101,7 +101,7 @@ for (const kind of ['external', 'octomate'] as const) {
     }
     const detail = liveThreadDetail({
       thread, conversations: [source], modelMessages: [], unbound: [], cursors: { model: null, unbound: null },
-      totals: { model: 0, unbound: 0 }, project: null, batches: [], usage: {},
+      totals: { model: 0, unbound: 0 }, projects: [], batches: [], usage: {},
     })
     assert.equal(detail.sessions.at(-1)?.route, 'codex · gpt-6-luna')
     assert.equal(detail.sessions.at(-1)?.mode, 'auto_review')

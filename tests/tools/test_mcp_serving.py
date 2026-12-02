@@ -10,6 +10,7 @@ pinned in memory by `test_gateway_tools`.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Literal, Self
@@ -407,6 +408,38 @@ async def test_a_call_naming_no_turn_is_refused() -> None:
                 await client.call_tool("gateway_inspect", {"reveal": "routes"})
 
 
+async def test_idle_driven_discovery_is_empty_without_hiding_call_refusals(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging.getLogger("fastmcp"), "propagate", True)
+    async with served(await a_driven_deployment()) as (octomate, app):
+        session = await a_driven_turn(octomate)
+        installations = AsyncMock(return_value=[])
+        monkeypatch.setattr(octomate.mcp, "list", installations)
+        async with over(
+            octomate,
+            app,
+            {**DRIVEN_BEARER, CONVERSATION_HEADER: str(session.conversation_id)},
+        ) as client:
+            active = await client.list_tools()
+            installations.assert_awaited_once_with(session.owner_id, enabled=True)
+            installations.reset_mock()
+            octomate.gateway.unregister(session)
+            caplog.clear()
+
+            idle = await client.list_tools()
+
+            assert [tool.name for tool in idle] == [tool.name for tool in active]
+            installations.assert_not_awaited()
+            assert "Error during list_tools" not in caplog.text
+            with pytest.raises(ToolError, match="No turn of conversation"):
+                await client.call_tool("gateway_inspect", {"reveal": "routes"})
+
+            octomate.gateway.register(session)
+            await client.list_tools()
+            installations.assert_awaited_once_with(session.owner_id, enabled=True)
+
+
 async def a_native_deployment() -> FakeOctomate:
     """A registered native Claude session with a linked account on `im`."""
     user = await a_user("luhui", profiles={"im": "alice"})
@@ -531,7 +564,7 @@ async def test_a_native_scheme_kicks_exactly_one_handoff() -> None:
                 },
             )
         await asyncio.gather(
-            *(finished(octomate, key) for key in list(octomate.awake_since))
+            *(finished(octomate, key) for key in list(octomate.active_reflexes))
         )
 
     assert result.data.startswith("Taking this to")

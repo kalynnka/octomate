@@ -58,7 +58,7 @@ for (const streaming of [false, true]) {
         historyReads++
         return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       }
-      if (path.endsWith('/thread-a/project')) return route.fulfill({ json: assigned ? project : null })
+      if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: assigned ? [project, { ...project, id: "additional", name: "additional", root: "/work/additional" }] : [] })
       if (path.endsWith('/thread-a/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
       if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents',
@@ -86,7 +86,8 @@ for (const streaming of [false, true]) {
     thread.project_id = project.id
     notifications!.send(JSON.stringify({ event_kind: 'thread_project_bound', thread_id: thread.id, project_id: project.id, updated_at: timestamp } satisfies WireEvent))
     const strip = page.locator('#trk-projstrip')
-    await expect(strip).toContainText(project.name)
+    await expect(strip).toContainText(`${project.name} +1`)
+    await expect(strip.getByTitle(`Projects: ${project.name}, additional — primary: ${project.name}`)).toBeVisible()
     await expect(strip).toContainText(project.root)
     await expect(strip.getByTitle(`Open ${project.root} in VS Code`)).toBeVisible()
     expect(historyReads).toBe(reads)

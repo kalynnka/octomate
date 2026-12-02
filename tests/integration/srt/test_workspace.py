@@ -57,11 +57,7 @@ def invocation(habitat: SrtHabitat, tmp_path: Path) -> Invocation:
         habitat=habitat,
         workspace=Workspace(
             thread_id=thread,
-            volumes={
-                "work": Volume(
-                    owner_id=habitat.user_id, storage=HostDirectory(tmp_path)
-                )
-            },
+            volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(tmp_path)),
         ),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
     )
@@ -194,7 +190,7 @@ async def test_argv_is_literal_and_home_temp_are_private(
     assert result.exit_code == 0
     assert result.stdout.splitlines() == [
         value,
-        str(tmp_path / "config/home"),
+        str(tmp_path / "home"),
         str(tmp_path / "cache/tmp"),
     ]
     assert not (tmp_path / "injected").exists()

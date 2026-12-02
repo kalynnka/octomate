@@ -208,7 +208,7 @@ test('a new thread adopts its saved identity without a transition or replacing i
     ledger: [{ kind: 'user', uid: 'persisted-prompt', text: 'hello', t: '', who: 'operator' }],
   } satisfies ThreadDetail))
   const transition = mock.method(document, 'startViewTransition')
-  useConsole.setState({ ntOn: true, ntStarted: false, ntRouteId: 'codex:', ntProject: null, ntPermissionMode: null, ntEffort: 'high', selThreadId: 'THR-NEW', live: [], running: false })
+  useConsole.setState({ ntOn: true, ntStarted: false, ntRouteId: 'codex:', ntProjects: [], ntPermissionMode: null, ntEffort: 'high', selThreadId: 'THR-NEW', live: [], running: false })
   const actions = useConsole.getState().actions
   actions.sendDirective('hello')
   const prompt = useConsole.getState().live.find((item) => item.kind === 'user')
@@ -255,7 +255,7 @@ const said = (id: string): ApiThreadMessage => ({
 const opened = (unbound: ApiThreadMessage[], cursor: string | null) =>
   liveThreadDetail({
     thread, modelMessages: [], unbound, cursors: { model: null, unbound: cursor }, totals: { model: 0, unbound: 4 },
-    conversations: [], project: null, batches: [], usage: {},
+    conversations: [], projects: [], batches: [], usage: {},
   })
 const older = (id: string, cursor: string | null): OlderPage => ({
   read: 'unbound', page: { items: [said(id)], total: 4, next_cursor: cursor ?? 'end', has_more: cursor !== null },
@@ -653,6 +653,68 @@ test('a watch reopened on a run still going shows the thread read again and the 
   assert.equal(useConsole.getState().detail?.msgCount, 1)
   assert.deepEqual(useConsole.getState().live.flatMap(item => item.kind === 'stream' ? [item.text] : []), ['Hello back'])
   assert.equal(useConsole.getState().running, true)
+})
+
+test('interrupt requests are deduplicated and an idle reconnect clears their pending state', async () => {
+  const id = 'interrupt-reconnect'
+  mock.method(api, 'getThreadDetail', async () => ({ ...detail, key: id, live: true, kind: 'thread' }))
+  const request = mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL) => new Response(null, { status: 202 }))
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', id)
+  const lost = LiveSocket.last()
+  lost.deliver({ event_kind: 'reflex_awake' })
+  await actions.interruptRun()
+  assert.equal(request.mock.callCount(), 0, 'core admission is not harness readiness')
+  lost.deliver({ event_kind: 'run_started', address: {
+    channel_tentacle_id: 'trunkline', chat_type: 'thread', chat_id: 'owner', user_id: 'owner', channel_thread_id: id, shared: false,
+  } })
+  await actions.interruptRun()
+  assert.equal(request.mock.callCount(), 0, 'run_started precedes harness startup')
+  lost.deliver({ event_kind: 'run_ready' })
+  await Promise.all([actions.interruptRun(), actions.interruptRun()])
+  assert.equal(request.mock.callCount(), 1)
+  assert.equal(String(request.mock.calls[0].arguments[0]), `/api/trunkline/threads/${id}/interrupt`)
+  assert.equal(useConsole.getState().running, true)
+  assert.deepEqual(useConsole.getState().interruptingThreads, [id])
+  lost.close()
+  await tick()
+  await actions.resumeLiveUpdates()
+  assert.equal(useConsole.getState().running, false)
+  assert.deepEqual(useConsole.getState().interruptingThreads, [])
+  assert.ok(!useConsole.getState().readyThreads.includes(id))
+  LiveSocket.last().deliver({ event_kind: 'reflex_awake' }, { event_kind: 'run_ready' })
+  await actions.interruptRun()
+  assert.equal(request.mock.callCount(), 2)
+  LiveSocket.last().deliver({ event_kind: 'reflex_asleep' })
+  assert.deepEqual(useConsole.getState().interruptingThreads, [])
+  assert.ok(!useConsole.getState().readyThreads.includes(id))
+})
+
+test('each watched run needs its own readiness and reconnect replays it', async () => {
+  const id = 'harness-readiness'
+  mock.method(api, 'getThreadDetail', async () => ({ ...detail, key: id, live: true, kind: 'thread' }))
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', id)
+  const watching = LiveSocket.last()
+  const started: WireEvent = { event_kind: 'run_started', address: {
+    channel_tentacle_id: 'trunkline', chat_type: 'thread', chat_id: 'owner', user_id: 'owner', channel_thread_id: id, shared: false,
+  } }
+  watching.deliver({ event_kind: 'reflex_awake' }, started, { event_kind: 'run_ready' })
+  assert.ok(useConsole.getState().readyThreads.includes(id))
+  watching.deliver({ event_kind: 'run_ended' }, started)
+  assert.equal(useConsole.getState().running, true)
+  assert.ok(!useConsole.getState().readyThreads.includes(id))
+  watching.deliver({ event_kind: 'run_ready' })
+  watching.close()
+  await tick()
+  const resumed = actions.resumeLiveUpdates()
+  const replaying = await socketOn(`thread_id=${id}`)
+  assert.ok(!useConsole.getState().readyThreads.includes(id))
+  replaying.deliver({ event_kind: 'reflex_awake' }, started, { event_kind: 'run_ready' })
+  await resumed
+  assert.ok(useConsole.getState().readyThreads.includes(id))
+  replaying.deliver({ event_kind: 'reflex_asleep' })
+  assert.ok(!useConsole.getState().readyThreads.includes(id))
 })
 
 test('a run that outlives its socket is watched again from its start, in place of what that socket left', async () => {
