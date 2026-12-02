@@ -1,6 +1,6 @@
 """Read-only ZCode projections retained as an append-only observation journal.
 
-These are display rows, not the runtime's effective model context. Native turn
+Display rows are separate from optional native storage snapshots. Native turn
 and row identities survive transport reconnects; a revision is not a streaming
 sequence number. Extra upstream fields are retained for inspection and replay.
 """
@@ -9,6 +9,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from pydantic.alias_generators import to_camel
+
+from octomate_protocol.zcode_history import CompactionHistory, NativeHistory
 
 
 class Row(BaseModel):
@@ -99,3 +101,34 @@ class Observation(BaseModel):
     detail: str | None = None
     delayed: bool = False
     historical: bool = False
+    native_history: NativeHistory | None = Field(
+        default=None,
+        description="Optional native snapshot with referenced artifact bytes; distinct from display rows.",
+    )
+    history_error: str | None = Field(
+        default=None,
+        description="Why this display snapshot cannot currently be imported.",
+    )
+    compactions: CompactionHistory | None = Field(
+        default=None,
+        description="Completed native boundaries, settled only after durable journal upload.",
+    )
+
+    @property
+    def fork_row(self) -> AssistantText | None:
+        """The latest stable assistant boundary in a complete idle display snapshot."""
+        if self.kind != "snapshot" or any(
+            isinstance(row, TurnHeader) and row.state == "running" for row in self.rows
+        ):
+            return None
+        for row in sorted(self.rows, key=lambda item: item.row_id, reverse=True):
+            actions = (row.__pydantic_extra__ or {}).get("actions")
+            if (
+                isinstance(row, AssistantText)
+                and row.entity_id
+                and row.state == "complete"
+                and isinstance(actions, dict)
+                and actions.get("canFork") is True
+            ):
+                return row
+        return None

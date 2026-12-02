@@ -2,32 +2,38 @@
 
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 import sys
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
+from datetime import UTC, datetime
 from functools import cached_property
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, ClassVar
 
 import acp
 import anyio
 from acp import schema
+from acp.connection import StreamEvent
 from acp.utils import request_model
 from fastapi import APIRouter
-from octomate_protocol.acp import AcpCommand
+from octomate_protocol.acp import AcpCommand, AcpRunMetadata
 from octomate_protocol.zcode import (
     ZcodeCommandProbe,
     ZcodeCommands,
     ZcodeSkill,
 )
+from octomate_protocol.zcode_history import CompactionHistory, HistoryRequest
+from octomate_protocol.zcode_observe import Observation
 from pydantic import UUID7, JsonValue
 from pydantic_ai import AgentCapability, BinaryContent
-from pydantic_ai.messages import TextContent, UserContent
+from pydantic_ai.messages import TextContent, UserContent, UserPromptPart
 from uuid_utils.compat import uuid7
 
 from octomate.config.acp import AcpAgentConfig, AcpProvider
 from octomate.config.agents.zcode import ZcodeConfig
+from octomate.events import ActionBatchAnsweredEvent, ActionBatchEvent
 from octomate.schemas.commands import (
     CommandCatalog,
     CommandContext,
@@ -38,14 +44,19 @@ from octomate.schemas.commands import (
     CommandResult,
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.files import Jsonl
 from octomate.schemas.habitat import InvocationScope
+from octomate.schemas.messages import ModelRequest, ModelResponse
+from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
+from octomate.schemas.user import UserProfile
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.client import NativeAcpClient
 from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
+from octomate.tentacles.zcode_ink import ZcodeInk
 from octomate.tentacles.zcode_native import ZcodeNativeSessions
 
 if TYPE_CHECKING:
@@ -73,6 +84,7 @@ class ZcodeTentacle(AcpAgentTentacle):
     type: ClassVar[str] = "zcode"
     description: str = "ZCode coding agent running inside SRT."
     native_observer: ZcodeNativeSessions
+    ink: ZcodeInk
 
     def __init__(
         self,
@@ -117,6 +129,7 @@ class ZcodeTentacle(AcpAgentTentacle):
                 ),
             ),
         )
+        self.ink = ZcodeInk(self.config.provider)
         self.native_observer = ZcodeNativeSessions(self)
 
     @cached_property
@@ -147,6 +160,199 @@ class ZcodeTentacle(AcpAgentTentacle):
             thread_id,
             conversation_address=conversation_address,
             conversation_id=conversation_id,
+        )
+
+    async def read_fork_transcript(
+        self, source: Conversation, *, owner_id: UUID7
+    ) -> tuple[bytes, ExternalAgentRun]:
+        """Select a fully uploaded native snapshot and its independently forkable turn."""
+        if source.agent_tentacle_id != self.id or source.subagent_id:
+            raise ValueError("Only root ZCode sessions can be imported")
+        thread = await self.threads.get(source.thread_id, with_messages=False)
+        if thread is None or thread.kind != "native_thread":
+            raise ValueError("ZCode transcript imports require an observed source")
+        if source.transcript_file_id is None or source.external_id is None:
+            raise ValueError("Native ZCode history has not been uploaded")
+        data = await self.files.read(source.transcript_file_id, owner_id=owner_id)
+        end = len(data)
+        for line in reversed(data.splitlines(keepends=True)):
+            if not line.endswith(b"\n"):
+                end -= len(line)
+                continue
+            record = Observation.model_validate_json(line)
+            history = record.native_history
+            row = record.fork_row
+            if record.session_id != source.external_id:
+                raise ValueError("ZCode journal contains another session")
+            if history is not None and row is not None:
+                if (
+                    history.session_id != source.external_id
+                    or history.cwd != record.cwd
+                ):
+                    raise ValueError(
+                        "ZCode native history does not match its display snapshot"
+                    )
+                history.require_portable()
+                completed = next(
+                    (
+                        run
+                        for run in source.runs
+                        if isinstance(run, ExternalAgentRun)
+                        and run.native_session_id == source.external_id
+                        and run.native_turn_id == row.turn_id
+                        and run.end_offset is not None
+                        and run.end_offset <= end
+                    ),
+                    None,
+                )
+                if completed is not None:
+                    return data[:end], completed
+            end -= len(line)
+        raise ValueError(
+            "No completed ZCode turn has fully uploaded native history and artifacts"
+        )
+
+    async def fork_transcript(
+        self, source: Conversation, target: Conversation, *, owner_id: UUID7, cwd: Path
+    ) -> Conversation:
+        """Fork uploaded native storage inside the destination owner's habitat."""
+        async with self.conversations.lock(target.key):
+            source = await self.conversations.get(source.id)
+            target = await self.conversations.get(target.id, with_runs=False)
+            if target.agent_tentacle_id != self.id or source.id == target.id:
+                raise ValueError("ZCode imports require a separate ZCode target")
+            if (
+                target.external_id
+                or target.transcript_file_id
+                or await self.conversations.has_history(target.id)
+            ):
+                raise ValueError("ZCode imports require an empty target")
+            data, completed = await self.read_fork_transcript(source, owner_id=owner_id)
+            record = Observation.model_validate_json(data.splitlines()[-1])
+            history, row = record.native_history, record.fork_row
+            if history is None or row is None or source.transcript_file_id is None:
+                raise ValueError("ZCode native history has no stable fork boundary")
+            thread = await self.threads.get(target.thread_id, with_messages=False)
+            if thread is None or thread.owner_id != owner_id:
+                raise FileNotFoundError("No owned destination thread")
+            if thread.kind == "native_thread":
+                raise ValueError("ZCode imports require a driven destination thread")
+            async with (
+                self.inhabit(
+                    thread=thread, conversation=target, owner_id=owner_id
+                ) as invocation,
+                self.files.partial_copy(
+                    source.transcript_file_id,
+                    end=len(data),
+                    owner_id=owner_id,
+                    media_type="application/jsonl",
+                ) as snapshot,
+            ):
+                external_id = await self.ink.fork_session(
+                    history.session_id,
+                    cwd=invocation.cwd,
+                    habitat=invocation.habitat,
+                    env=self.runtime_environment(invocation),
+                    history=history,
+                    entity_id=row.entity_id,
+                )
+                await self.conversations.fork(
+                    source,
+                    target,
+                    external_id=external_id,
+                    transcript=Jsonl.model_validate(snapshot),
+                    end_offset=completed.end_offset,
+                    permission_mode=completed.permission_mode,
+                )
+            return await self.conversations.get(target.id)
+
+    async def record_compactions(
+        self,
+        conversation: Conversation,
+        session_id: str,
+        history: CompactionHistory,
+        *,
+        source: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+    ) -> None:
+        """Keep completed boundaries idempotent without claiming unknown membership."""
+        for boundary in history.boundaries:
+            timestamp = datetime.fromtimestamp(boundary.timestamp / 1000, UTC)
+            messages: list[ModelRequest | ModelResponse] = (
+                [
+                    ModelRequest(
+                        parts=[UserPromptPart(boundary.summary, timestamp=timestamp)],
+                        timestamp=timestamp,
+                        metadata={"zcode_compact_boundary": boundary.provenance},
+                    )
+                ]
+                if boundary.summary
+                else []
+            )
+            if source is None:
+                await self.conversations.record_driven_compaction(
+                    conversation,
+                    native_session_id=session_id,
+                    native_compaction_id=boundary.id,
+                    trigger=boundary.trigger,
+                    happened_at=timestamp,
+                    messages=messages,
+                )
+            else:
+                await self.conversations.record_external_compaction(
+                    conversation,
+                    native_session_id=session_id,
+                    native_compaction_id=boundary.id,
+                    trigger=boundary.trigger,
+                    happened_at=timestamp,
+                    messages=messages,
+                    source=source,
+                    start_offset=start,
+                    end_offset=end,
+                )
+
+    async def invoke(
+        self,
+        client: NativeAcpClient,
+        invocation: Invocation,
+        request: schema.PromptRequest,
+        address: ChannelAddress,
+        sender: UserProfile,
+        source_address: ChannelAddress | None,
+        source_message_ids: Sequence[UUID7] | None,
+        run_name: str | None,
+        updates: asyncio.Queue[
+            StreamEvent | ActionBatchEvent | ActionBatchAnsweredEvent | None
+        ],
+        model: str | None,
+        selection: AcpRunMetadata,
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
+        async with aclosing(
+            super().invoke(
+                client,
+                invocation,
+                request,
+                address,
+                sender,
+                source_address,
+                source_message_ids,
+                run_name,
+                updates,
+                model,
+                selection,
+            )
+        ) as stream:
+            async for event in stream:
+                yield event
+        history = await request_model(
+            client.connection,
+            "_zcode/compactions",
+            HistoryRequest(session_id=request.session_id),
+            CompactionHistory,
+        )
+        await self.record_compactions(
+            invocation.conversation, request.session_id, history
         )
 
     def runtime_environment(self, invocation: Invocation) -> dict[str, str]:

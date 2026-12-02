@@ -76,16 +76,30 @@ failure or cancellation.
 
 ## What the history means
 
-These records are the official **display projection**. They retain the source and
-upstream row fields, but are not a complete model-context transcript. Attachments,
-hidden context and runtime-only facts cannot be reconstructed from displayed rows.
-Do not use this archive as evidence that a session can be losslessly imported or
-forked into another harness.
+Displayed rows remain the official **display projection**, separate from native
+storage. They retain upstream fields but cannot reconstruct hidden context or
+attachment bytes. Existing journals containing only display rows cannot be imported.
 
-Native threads are read-only in Octomate. Writing, importing, forking, relocation
-and child agent lifecycle mapping remain separate work. Child and artifact display
-records are retained in the journal; that does not establish child-run ownership
-or transfer referenced attachment bytes.
+For an idle complete snapshot, the client now also attempts to retain native
+session storage and its referenced artifacts. The core receives those bytes through
+the existing authenticated file transport; it never reads the client's database.
+An export error leaves the display history available and records why native import
+is unavailable. Native threads remain read-only: importing creates an independent
+driven conversation in the destination owner's habitat.
+
+## Native history and forks
+
+| Official capability or constraint | Octomate choice and visible effect | Verification |
+|---|---|---|
+| The native database retains messages, parts, compaction boundaries and runtime entries beyond the display projection. | Retain one session's records and referenced artifact bytes. No account records, queued inputs or uploaded SQL schema are imported. Destination schema signatures must match. This is a version-specific storage adapter, not an official portable export format. | Archive tests cover schema mismatch, cross-session rows, excluded queued inputs and atomic rollback. |
+| Stable conversation fork creates new session/message identities and supports a destination workspace. Resume alone keeps the stored workspace. | Dedicated ZCode Ink uses the official fork operation inside SRT. Shared managers retain conversation lineage. The destination must be a prepared Git workspace, with Git and its metadata readable inside SRT. Fork does not rewind workspace files. | Real model import through ZCode Ink created a distinct session in another Git worktree and resumed after the source storage was deleted. Core tests exercise destination ownership and failed-fork persistence. |
+| Forked attachments can keep artifact URIs in the original session's namespace. | Carry the exact referenced bytes, preserve their namespace, check digests and reject missing or escaping references. Removing the staged source record keeps artifacts needed by the child. | Image, PDF and text were read by GLM-5.4 after source-storage deletion. A database-only negative control could not read the image. |
+| Native completed compactions retain replacement summaries and boundaries. | Preserve raw native history for runtime resume/fork and record completed boundaries in the shared ledger. Display rows do not provide complete context membership; Octomate leaves membership unknown. Failed or unfinished timeline markers are not completed compactions. | Real native cold resume preserved compacted recall. Focused tests cover incomplete statuses, summary retention, durable settlement and driven/observed deduplication. |
+
+The native import uses a fully uploaded, stable assistant boundary. It rejects
+background sessions, goal state and local-path-only attachments rather than
+claiming those are portable. These are current implementation limits, not upstream
+incapabilities. Child lifecycle mapping remains separate work.
 
 ## Validation status
 
@@ -111,8 +125,17 @@ Scripted subprocess tests additionally cover native approval responses,
 cancellation, client EOF, nonzero exit status and observation failure isolation.
 They are protocol tests, not real model approval or cancellation qualification.
 
+The native-history SRT check explicitly supplied the installed Git executable,
+read access to its runtime and the worktree's shared Git metadata, plus the local
+uv Python metadata required by the bridge. It did not broaden the product's SRT
+defaults. Test credentials were temporary encrypted copies of the existing login.
+
 Queued product-turn splitting, large-history transport limits and live browser
 rendering throughout an uninterrupted model turn remain unqualified. The browser
-check above read the persisted result after reconnect. Fork/import fidelity and
-child lifecycle behavior are not implemented by this observation path. No full
-test suite is claimed here.
+check above read the persisted result after reconnect. Video and tool-generated
+artifact migration, interrupted compaction followed by real model resume, native
+import through the browser UI, and fork failure recovery after upstream child
+creation remain unqualified. A driven invocation interrupted before its final
+compaction read may leave that boundary unrecorded until observation or a later
+successful invocation. Full context membership and child lifecycle mapping remain
+unimplemented. No full test suite is claimed here.

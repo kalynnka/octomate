@@ -33,6 +33,7 @@ from octomate_protocol.stream import (
     StreamWelcome,
     client_message_adapter,
 )
+from octomate_protocol.zcode_history import CompactionHistory
 from octomate_protocol.zcode_observe import (
     AssistantText,
     ConversationRow,
@@ -94,6 +95,7 @@ class ObservedSession:
     recorded: set[str] = field(default_factory=set)
     epoch: str = ""
     cwd: str = ""
+    compactions: list[tuple[int, int, CompactionHistory]] = field(default_factory=list)
 
 
 class ZcodeNativeSessions:
@@ -270,6 +272,8 @@ class ZcodeNativeSessions:
             raise ValueError(
                 "Observation changed its authenticated session or workspace"
             )
+        if record.kind == "snapshot" and record.compactions is not None:
+            state.compactions.append((start, end, record.compactions))
         if record.title:
             thread = await self.agent.threads.get(state.conversation.thread_id)
             if thread is None:
@@ -442,6 +446,17 @@ class ZcodeNativeSessions:
                 )
 
     async def settle(self, state: ObservedSession, stored_offset: int) -> None:
+        while state.compactions and state.compactions[0][1] <= stored_offset:
+            start, end, history = state.compactions[0]
+            await self.agent.record_compactions(
+                state.conversation,
+                state.address.chat_id,
+                history,
+                source="zcode-native-storage",
+                start=start,
+                end=end,
+            )
+            state.compactions.pop(0)
         for turn_id, turn in list(state.turns.items()):
             if turn.terminal_offset is None or turn.terminal_offset > stored_offset:
                 continue

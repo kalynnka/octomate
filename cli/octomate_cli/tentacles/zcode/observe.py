@@ -12,17 +12,19 @@ import asyncio
 import fcntl
 import hashlib
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
-from octomate_protocol.zcode_observe import Observation
+from octomate_protocol.zcode_observe import Observation, TurnHeader
 from pydantic import UUID7, BaseModel
 
 from octomate_cli.auth import LoginRequired, bearer
 from octomate_cli.config import cli_settings, user_config_path
 from octomate_cli.streaming.files import SessionTail, run_tail
+from octomate_cli.tentacles.zcode.history import HistoryStore
 
 
 class ObserverIdentity(BaseModel):
@@ -30,7 +32,7 @@ class ObserverIdentity(BaseModel):
 
 
 class ObservationTail(SessionTail):
-    """Display rows do not provide child transcripts or restorable model context."""
+    """Transfer the journal without inferring child transcripts from display rows."""
 
     def discover(self) -> dict[str, Path]:
         return {}
@@ -114,6 +116,27 @@ class Journal:
             )
 
     async def append(self, record: Observation) -> None:
+        if (
+            record.kind == "snapshot"
+            and record.rows
+            and not any(
+                isinstance(row, TurnHeader) and row.state == "running"
+                for row in record.rows
+            )
+        ):
+            store = HistoryStore()
+            try:
+                history = await asyncio.to_thread(store.export, record.session_id)
+                if history.cwd != record.cwd:
+                    raise ValueError(
+                        "Native storage workspace does not match the observed session"
+                    )
+                record.compactions = history.compactions()
+                history.require_portable()
+                record.native_history = history
+            except (OSError, ValueError, sqlite3.Error) as error:
+                # Display observation remains useful when native export is unavailable.
+                record.history_error = f"Native history export unavailable: {error}"
         raw = record.model_dump_json(by_alias=True, exclude_unset=True).encode() + b"\n"
         name = hashlib.sha256(record.session_id.encode()).hexdigest()
         path = self.root / f"{name}.jsonl"

@@ -2,13 +2,15 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import anyio
 import opendal
 import pytest
 from anyio.abc import ObjectSendStream
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile
 from fastapi.testclient import TestClient
 from octomate_protocol.stream import (
     STREAM_PROTOCOL,
@@ -18,6 +20,12 @@ from octomate_protocol.stream import (
     StreamSnapshotStart,
     StreamSnapshotStored,
     StreamWelcome,
+)
+from octomate_protocol.zcode_history import (
+    TABLES,
+    CompactBoundary,
+    CompactionHistory,
+    NativeHistory,
 )
 from octomate_protocol.zcode_observe import Observation
 from pydantic import JsonValue, ValidationError
@@ -31,7 +39,9 @@ from octomate.config import OctomateConfig, ZcodeConfig
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.database import async_session
 from octomate.events import RunEndedEvent
+from octomate.habitat.srt import SrtHabitat
 from octomate.managers.files import FileManager
+from octomate.schemas.compactions import Compaction
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.zcode import ZcodeTentacle
@@ -402,3 +412,168 @@ async def test_historical_backfill_emits_only_replay(
     assert isinstance(state.impulses, AsyncMock)
     assert state.impulses.send.call_count > 0
     assert all(call.args[0].replay for call in state.impulses.send.call_args_list)
+
+
+@pytest.fixture
+async def portable(
+    observed: tuple[ZcodeTentacle, ObservedSession],
+) -> tuple[ZcodeTentacle, ObservedSession, bytes]:
+    agent, state = observed
+    record = Observation.model_validate_json(snapshot())
+    assistant = record.rows[-1]
+    assistant.entity_id = str(uuid7())
+    assistant.__pydantic_extra__ = {"actions": {"canFork": True}}
+    record.native_history = NativeHistory.model_validate(
+        {
+            "session_id": record.session_id,
+            "cwd": record.cwd,
+            "migrations": {"fixture": "checksum"},
+            "tables": {
+                **{table: [] for table in TABLES},
+                "session": [
+                    {
+                        "id": record.session_id,
+                        "directory": record.cwd,
+                        "task_type": "fork",
+                    }
+                ],
+            },
+        }
+    )
+    data = record.model_dump_json(by_alias=True).encode() + b"\n"
+    await agent.native_observer.feed(state, record, 0, len(data))
+    await agent.native_observer.settle(state, len(data))
+    assert state.sender.user_id is not None
+    await agent.conversations.store_transcript(
+        UploadFile(BytesIO(data), filename="native.jsonl"),
+        0,
+        conversation=state.conversation,
+        files=agent.files,
+        owner_id=state.sender.user_id,
+    )
+    state.conversation = await agent.conversations.get(state.conversation.id)
+    return agent, state, data
+
+
+async def test_native_import_reads_owned_bytes_not_client_path(
+    portable: tuple[ZcodeTentacle, ObservedSession, bytes],
+) -> None:
+    agent, state, data = portable
+    assert state.sender.user_id is not None
+    actual, run = await agent.read_fork_transcript(
+        state.conversation, owner_id=state.sender.user_id
+    )
+    assert actual == data
+    assert run.native_turn_id == "turn-one"
+    assert not await anyio.Path(state.cwd).exists()
+    stranger = await a_user("stranger")
+    with pytest.raises(FileNotFoundError):
+        await agent.read_fork_transcript(state.conversation, owner_id=stranger.id)
+
+
+async def test_native_import_ignores_partial_tail_and_refuses_unuploaded_boundary(
+    portable: tuple[ZcodeTentacle, ObservedSession, bytes],
+) -> None:
+    agent, state, data = portable
+    owner_id = state.sender.user_id
+    assert owner_id is not None
+    assert state.conversation.transcript_file_id is not None
+    await agent.files.append(
+        state.conversation.transcript_file_id,
+        BytesIO(b'{"incomplete":'),
+        offset=len(data),
+        owner_id=owner_id,
+    )
+    actual, _ = await agent.read_fork_transcript(state.conversation, owner_id=owner_id)
+    assert actual == data
+    run = state.conversation.runs[0]
+    assert isinstance(run, ExternalAgentRun)
+    run.end_offset = len(data) + 100
+    with pytest.raises(ValueError, match="fully uploaded"):
+        await agent.read_fork_transcript(state.conversation, owner_id=owner_id)
+
+
+async def test_compaction_waits_for_storage_and_deduplicates_driven_observation(
+    observed: tuple[ZcodeTentacle, ObservedSession],
+) -> None:
+    agent, state = observed
+    record = Observation.model_validate_json(snapshot())
+    record.compactions = CompactionHistory(
+        boundaries=[
+            CompactBoundary(
+                id=str(uuid7()),
+                trigger="manual",
+                timestamp=1780000000000,
+                summary="effective context",
+            )
+        ]
+    )
+    await agent.native_observer.feed(state, record, 0, 100)
+    await agent.native_observer.settle(state, 99)
+    async with async_session() as session:
+        assert await session.list(Compaction, limit=None) == []
+    await agent.native_observer.settle(state, 100)
+    await agent.record_compactions(
+        state.conversation, record.session_id, record.compactions
+    )
+    await agent.native_observer.feed(state, record, 100, 200)
+    await agent.native_observer.settle(state, 200)
+    async with async_session() as session:
+        boundaries = await session.list(Compaction, limit=None)
+        assert len(boundaries) == 1
+        assert boundaries[0].native_compaction_id == record.compactions.boundaries[0].id
+        assert boundaries[0].membership_complete is False
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_import_uses_destination_habitat_and_persists_only_after_fork(
+    portable: tuple[ZcodeTentacle, ObservedSession, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fail: bool,
+) -> None:
+    agent, state, data = portable
+    owner_id = state.sender.user_id
+    assert owner_id is not None
+    thread = await agent.threads.ensure(
+        ThreadKey(channel_tentacle_id="zcode", chat_type="thread", chat_id="target"),
+        owner_id=owner_id,
+    )
+    target = await agent.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
+    fork = AsyncMock(
+        return_value=str(uuid7()),
+        side_effect=RuntimeError("fork failed") if fail else None,
+    )
+    monkeypatch.setattr(agent.ink, "fork_session", fork)
+    monkeypatch.setattr(SrtHabitat, "prepare", AsyncMock())
+    try:
+        if fail:
+            with pytest.raises(RuntimeError, match="fork failed"):
+                await agent.fork_transcript(
+                    state.conversation, target, owner_id=owner_id, cwd=tmp_path
+                )
+            current = await agent.conversations.get(target.id)
+            assert current.external_id is None
+            assert current.transcript_file_id is None
+        else:
+            current = await agent.fork_transcript(
+                state.conversation, target, owner_id=owner_id, cwd=tmp_path
+            )
+            assert current.external_id == fork.return_value
+            assert current.transcript_file_id is not None
+            assert (
+                await agent.files.read(current.transcript_file_id, owner_id=owner_id)
+                == data
+            )
+            assert current.transcript_file_id != state.conversation.transcript_file_id
+        source = await agent.conversations.get(state.conversation.id)
+        assert source.external_id == state.conversation.external_id
+        call = fork.call_args
+        assert call.args[0] == "sess-one"
+        assert isinstance(call.kwargs["habitat"], SrtHabitat)
+        assert call.kwargs["habitat"].user_id == owner_id
+        assert str(call.kwargs["cwd"]) != state.cwd
+        assert call.kwargs["env"]["ZCODE_STORAGE_DIR"].endswith("/.zcode")
+        assert call.kwargs["history"].session_id == "sess-one"
+    finally:
+        await agent.habitats.close()

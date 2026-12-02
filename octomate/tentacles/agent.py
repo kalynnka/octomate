@@ -1059,6 +1059,10 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
                 spoken.append("Approved." if verdict else "Denied.")
         return "\n\n".join(spoken)
 
+    def runtime_environment(self, invocation: Invocation) -> dict[str, str]:
+        """Supply runtime-owned state locations to both turns and independent forks."""
+        return invocation.environment
+
     async def fork(
         self,
         source: Conversation,
@@ -1120,7 +1124,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
                     source.external_id,
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
-                    env=invocation.environment,
+                    env=self.runtime_environment(invocation),
                 )
             if source.external_id is not None and (
                 external_id is None or external_id == source.external_id

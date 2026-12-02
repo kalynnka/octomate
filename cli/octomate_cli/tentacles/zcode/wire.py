@@ -288,3 +288,34 @@ class AuthRequest(WireModel):
     account_access: AccountAccess
     expected_account_scope: str | None = None
     rejected_project_token_fingerprint: str | None = None
+
+
+class ForkActions(WireModel):
+    can_fork: bool = False
+
+
+class ForkRow(WireModel):
+    row_id: int
+    entity_id: str | None = None
+    kind: str
+    actions: ForkActions | None = None
+
+
+class ForkRows(WireModel):
+    window: list[ForkRow]
+
+
+class ForkSnapshot(WireModel):
+    revision: int
+    log_epoch: str
+    rows: ForkRows
+
+
+class NativeForkReply(WireModel):
+    type: Literal["forkAssistant"]
+    session_id: str
+
+
+class AcceptedFork(WireModel):
+    status: Literal["accepted"]
+    result: NativeForkReply

@@ -6,9 +6,15 @@
 
 ::: octomate.tentacles.zcode
 
+::: octomate.tentacles.zcode_ink
+
 ::: octomate.tentacles.zcode_native
 
 ::: octomate_protocol.zcode_observe
+
+::: octomate_protocol.zcode_history
+
+::: octomate_cli.tentacles.zcode.history
 
 ::: octomate_cli.tentacles.zcode.extension
 

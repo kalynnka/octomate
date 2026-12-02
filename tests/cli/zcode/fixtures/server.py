@@ -3,6 +3,7 @@
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -258,6 +259,30 @@ def main() -> None:
                 snapshot_file.write_text(json.dumps(result))
             else:
                 result = object_adapter.validate_json(snapshot_file.read_text())
+            database = root / "cli/db/db.sqlite"
+            database.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(database) as db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS schema_migration (id TEXT, checksum TEXT)"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, directory TEXT, task_type TEXT, parent_id TEXT)"
+                )
+                for table in (
+                    "message",
+                    "part",
+                    "session_entry",
+                    "todo",
+                    "session_target",
+                ):
+                    db.execute(
+                        f"CREATE TABLE IF NOT EXISTS {table} (id TEXT, session_id TEXT)"
+                    )
+                workspace = object_adapter.validate_python(params["workspace"])
+                db.execute(
+                    "INSERT OR IGNORE INTO session VALUES (?, ?, 'interactive', NULL)",
+                    (session_id, workspace["workspacePath"]),
+                )
             sequence = 0
         elif method == "session/read":
             snapshot = Snapshot.model_validate_json((root / session_id).read_text())

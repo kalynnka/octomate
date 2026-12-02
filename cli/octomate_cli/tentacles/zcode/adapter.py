@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ from acp import schema
 from acp.connection import Connection
 from acp.exceptions import RequestError
 from acp.utils import notify_model, request_model
+from anyio.to_thread import run_sync
 from octomate_protocol.acp import (
     COMMAND_METADATA_KEY,
     RUN_METADATA_KEY,
@@ -21,6 +23,7 @@ from octomate_protocol.acp import (
     AcpRunMetadata,
 )
 from octomate_protocol.zcode import ZcodeCommandProbe, ZcodeCommands
+from octomate_protocol.zcode_history import ForkRequest, ForkResult, HistoryRequest
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from uuid_utils.compat import uuid7
 
@@ -30,12 +33,15 @@ from octomate_cli.tentacles.zcode.content import (
     prompt_content,
     tool_content,
 )
+from octomate_cli.tentacles.zcode.history import HistoryStore
 from octomate_cli.tentacles.zcode.wire import (
+    AcceptedFork,
     AuthRequest,
     CompletedEvent,
     Event,
     ExecutionState,
     FailedEvent,
+    ForkSnapshot,
     PermissionRequest,
     RuntimeCapabilities,
     Snapshot,
@@ -73,6 +79,9 @@ class ZcodeAdapter:
     client: Connection | None = None
     account: CodingPlan | None = None
     initialized: bool = False
+    fork_snapshots: dict[str, asyncio.Future[ForkSnapshot]] = field(
+        default_factory=dict
+    )
     elicitation: bool = False
     sessions: dict[str, Session] = field(default_factory=dict)
 
@@ -280,6 +289,16 @@ class ZcodeAdapter:
             }
         if not self.initialized:
             raise RequestError.invalid_request({"reason": "Initialize first"})
+        if method == "_zcode/fork":
+            try:
+                result = await self.fork(ForkRequest.model_validate(params))
+            except (ValueError, OSError) as error:
+                raise RequestError.invalid_params({"reason": str(error)}) from error
+            return result.model_dump(mode="json")
+        if method == "_zcode/compactions":
+            history = HistoryRequest.model_validate(params)
+            result = await run_sync(HistoryStore().compactions, history.session_id)
+            return result.model_dump(mode="json")
         if method == "_zcode/commands":
             catalog = await self.commands(ZcodeCommandProbe.model_validate(params))
             return json_adapter.validate_python(
@@ -309,6 +328,126 @@ class ZcodeAdapter:
             del self.sessions[request.session_id]
             return {}
         raise RequestError.method_not_found(method)
+
+    async def fork(self, request: ForkRequest) -> ForkResult:
+        """Stage owned history and use upstream's identity remapping at a stable row.
+
+        The runtime must advertise target-cwd support. A fork never reuses the
+        source session, rewinds files or carries a source MCP gateway binding.
+        """
+        capabilities = object_adapter.validate_python(
+            await self.rpc("runtime/capabilities", {})
+        )
+        if capabilities.get("worktreeCwd") is not True:
+            raise ValueError(
+                "ZCode runtime does not support forks into a destination cwd"
+            )
+        destination = Path(request.cwd)
+        if not destination.is_absolute() or not await anyio.Path(destination).is_dir():
+            raise ValueError("ZCode fork requires an existing absolute destination cwd")
+        git = await anyio.run_process(
+            ["git", "-C", str(destination), "rev-parse", "HEAD"], check=False
+        )
+        if git.returncode:
+            raise ValueError(
+                "ZCode target-cwd forks require a readable Git workspace: "
+                + git.stderr.decode(errors="replace").strip()
+            )
+        sha = git.stdout.decode().strip()
+        store = HistoryStore()
+        staged = request.history is not None
+        if request.history is not None:
+            if request.history.session_id != request.session_id:
+                raise ValueError("Import source does not match the requested session")
+            await run_sync(store.stage, request.history)
+        topic = f"conversation/{request.session_id}"
+        connection_id = str(uuid7())
+        subscription: Subscription | None = None
+        future: asyncio.Future[ForkSnapshot] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self.fork_snapshots[request.session_id] = future
+        try:
+            history = await run_sync(store.export, request.session_id)
+            subscription = Subscription.model_validate(
+                await self.rpc(
+                    "v4/conversation/subscribe",
+                    {
+                        "topic": topic,
+                        "connectionId": connection_id,
+                        "clientMode": "desktop-continuous",
+                        "workspace": {
+                            "workspacePath": history.cwd,
+                            "workspaceKey": history.cwd,
+                        },
+                    },
+                )
+            )
+            async with asyncio.timeout(30):
+                snapshot = await future
+            candidates = [
+                row
+                for row in snapshot.rows.window
+                if row.kind == "assistantText"
+                and row.entity_id
+                and row.actions
+                and row.actions.can_fork
+                and (request.entity_id is None or row.entity_id == request.entity_id)
+            ]
+            if not candidates:
+                raise ValueError(
+                    "ZCode history has no requested stable forkable assistant boundary"
+                )
+            row = candidates[-1]
+            child = str(uuid7())
+            result = AcceptedFork.model_validate(
+                await self.rpc(
+                    "v4/command",
+                    {
+                        "commandId": str(uuid7()),
+                        "clientId": "octomate",
+                        "sessionId": request.session_id,
+                        "baseRevision": snapshot.revision,
+                        "baseLogEpoch": snapshot.log_epoch,
+                        "type": "forkAssistant",
+                        "issuedAt": int(time.time() * 1000),
+                        "payload": {
+                            "target": {"rowId": row.row_id, "entityId": row.entity_id},
+                            "targetCwd": {
+                                "cwd": str(destination),
+                                "childSessionId": child,
+                                "worktreeCreation": {
+                                    "path": str(destination),
+                                    "sha": sha,
+                                    "ref": None,
+                                    "output": "",
+                                },
+                            },
+                        },
+                    },
+                )
+            )
+            if result.result.session_id != child:
+                raise ValueError(
+                    "ZCode did not return the requested independent session"
+                )
+            return ForkResult(session_id=child)
+        finally:
+            self.fork_snapshots.pop(request.session_id, None)
+            future.cancel()
+            try:
+                if subscription is not None:
+                    await self.rpc(
+                        "v4/conversation/unsubscribe",
+                        {
+                            "topic": topic,
+                            "connectionId": connection_id,
+                            "subscriptionId": subscription.ack.subscription_id,
+                        },
+                    )
+            finally:
+                if staged:
+                    await run_sync(store.remove_staged, request.session_id)
 
     async def open_session(self, method: str, params: JsonValue | None) -> JsonValue:
         request = (
@@ -574,6 +713,17 @@ class ZcodeAdapter:
         envelope = object_adapter.validate_python(params)
         frame = object_adapter.validate_python(envelope["frame"])
         topic = frame.get("topic")
+        pending = self.fork_snapshots.get(str(topic).removeprefix("conversation/"))
+        payload = object_adapter.validate_python(frame["payload"])
+        if (
+            pending is not None
+            and not pending.done()
+            and payload.get("kind") == "snapshot"
+        ):
+            try:
+                pending.set_result(ForkSnapshot.model_validate(payload["snapshot"]))
+            except ValidationError as error:
+                pending.set_exception(error)
         session = self.sessions.get(str(topic).removeprefix("conversation/"))
         if (
             session is None
