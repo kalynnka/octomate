@@ -432,11 +432,12 @@ class ZcodeAdapter:
                 }
             payload["model"] = selection
             method = "session/setModel"
-        elif request.config_id in {"mode", "plan"}:
+        elif request.config_id == "mode":
+            payload["mode"] = request.value
+            method = "session/setMode"
+        elif request.config_id == "plan":
             payload["mode"] = (
-                request.value
-                if request.config_id == "mode"
-                else "plan"
+                "plan"
                 if request.value == "on"
                 else session.snapshot.settings.mode.current
             )
@@ -461,11 +462,13 @@ class ZcodeAdapter:
         payload: dict[str, JsonValue] = {
             "workspace": {"workspacePath": cwd, "workspaceKey": cwd}
         }
-        if request.session_id is not None:
-            if self.session(request.session_id).cwd != cwd:
-                raise RequestError.invalid_params(
-                    {"reason": "Command workspace does not match session"}
-                )
+        if (
+            request.session_id is not None
+            and self.session(request.session_id).cwd != cwd
+        ):
+            raise RequestError.invalid_params(
+                {"reason": "Command workspace does not match session"}
+            )
         presentation = await self.rpc("workspace/readPresentation", payload)
         if request.session_id is not None:
             payload["sessionId"] = request.session_id

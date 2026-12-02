@@ -104,6 +104,9 @@ async def test_scoped_discovery_execution_and_stale_catalog(
             assert "Background workflow lifecycle" in workflow.unavailable_reason
             assert not workflow.accepts_attachments
             assert not any(item.name == "goal" for item in catalog.descriptors)
+            assert any(
+                "Goal commands are excluded" in item for item in catalog.limitations
+            )
             refused = [
                 event
                 async for event in agent.execute_command(

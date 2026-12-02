@@ -18,7 +18,6 @@ from octomate_protocol.zcode import (
     ZcodeCommandProbe,
     ZcodeCommands,
     ZcodeSkill,
-    ZcodeSlashCommand,
 )
 from pydantic import JsonValue
 from pydantic_ai import AgentCapability, BinaryContent
@@ -52,10 +51,6 @@ if TYPE_CHECKING:
 
 class ZcodeSkillDescriptor(CommandDescriptor, frozen=True):
     skill: ZcodeSkill
-
-
-class ZcodeSlashDescriptor(CommandDescriptor, frozen=True):
-    command: ZcodeSlashCommand
 
 
 STATUS_COMMAND = CommandDescriptor(
@@ -164,8 +159,6 @@ class ZcodeTentacle(AcpAgentTentacle):
             )
             return catalog
         self.check_conversation(conversation, thread_id=conversation.thread_id)
-        if self.habitats is None:
-            raise ValueError("ZCode requires an SRT habitat")
         scope = InvocationScope(
             user_id=context.user_id,
             conversation_id=conversation.id,
@@ -212,11 +205,6 @@ class ZcodeTentacle(AcpAgentTentacle):
             for skill in native.skills.skills
         )
         for command in native.presentation.slash_commands:
-            if command.name == "goal":
-                catalog.limitations.append(
-                    f"/{command.name} requires the native continuation lifecycle."
-                )
-                continue
             supported = command.source == "custom" or (
                 command.source == "builtin" and command.name in {"init", "compact"}
             )
@@ -231,12 +219,11 @@ class ZcodeTentacle(AcpAgentTentacle):
                     "This command has no qualified app-server execution entry point."
                 )
             catalog.descriptors.add(
-                ZcodeSlashDescriptor(
+                CommandDescriptor(
                     id=command.command_id,
                     name=command.name,
                     description=command.description,
                     argument_hint=command.input_hint,
-                    command=command,
                     accepts_attachments=command.name not in {"compact", "workflow"},
                     unavailable_reason=unavailable_reason,
                     unavailable_kind="unsupported",
