@@ -9,7 +9,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.models import authorization as models
 from octomate.schemas.base import sqlalchemy_materia
-from octomate.types.auth import ApiKeyScope
+from octomate.types.auth import OAuthScope
 
 
 @sqlalchemy_materia.bless(models.OAuthClient)
@@ -21,7 +21,7 @@ class OAuthClient(BaseTransmuter):
     id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
     name: str = Field(min_length=1, max_length=200)
     redirect_uris: list[str] = Field(min_length=1)
-    scopes: list[ApiKeyScope] = Field(min_length=1)
+    scopes: list[OAuthScope] = Field(min_length=1)
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -35,7 +35,7 @@ class OAuthGrant(BaseTransmuter):
     client_id: UUID7 = Field(frozen=True)
     user_id: UUID7 = Field(frozen=True)
     resource: str = Field(frozen=True)
-    scopes: list[ApiKeyScope] = Field(min_length=1)
+    scopes: list[OAuthScope] = Field(min_length=1)
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
     expires_at: AwareDatetime = Field(
         description="Idle deadline, renewed by successful token refresh; no absolute lifetime."
@@ -56,7 +56,7 @@ class OAuthAuthorization(BaseTransmuter):
     redirect_uri: str
     redirect_uri_provided_explicitly: bool
     resource: str
-    scopes: list[ApiKeyScope] = Field(min_length=1)
+    scopes: list[OAuthScope] = Field(min_length=1)
     code_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
     state: SecretStr | None = Field(default=None, exclude=True, repr=False)
     expires_at: AwareDatetime
@@ -83,7 +83,7 @@ class OAuthToken(BaseTransmuter):
     grant_id: UUID7 = Field(frozen=True)
     access_token_hash: SecretStr = Field(exclude=True, repr=False)
     refresh_token_hash: SecretStr = Field(exclude=True, repr=False)
-    scopes: list[ApiKeyScope] = Field(min_length=1)
+    scopes: list[OAuthScope] = Field(min_length=1)
     access_expires_at: AwareDatetime
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
     refresh_used_at: AwareDatetime | None = None
@@ -110,5 +110,5 @@ class OAuthPrincipal(BaseModel):
     user_id: UUID7
     client_id: UUID7
     resource: str
-    scopes: list[ApiKeyScope]
+    scopes: list[OAuthScope]
     expires_at: AwareDatetime

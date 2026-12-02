@@ -1,5 +1,21 @@
 """The Trunkline console HTTP surface, mounted under `/api/trunkline`.
 
+Native readers may send an OAuth bearer in the Authorization header to HTTP
+reads and WebSocket handshakes. It must carry `api:read` for the configured
+issuer's `/api` resource; the same bearer reads `/api/auth/me`.
+Mutations require `api:write`, independently of `api:read`, including messages,
+batch answers and execution controls. Browser sessions have first-party read/write
+permission. Both credentials use the same ownership and operation checks.
+
+Read `/threads` for accessible sessions and `/threads/{id}/conversations` for
+their `external_id` values, matching native sessions already observed locally. `/threads/{id}/batches`
+exposes pending questions and approvals to the owner. `/live/user` announces
+thread changes; `/live/activity` accepts `thread_ids` subscriptions and sends
+status and attention changes. `/live?thread_id=...` exposes execution details to
+the owner only. Shared-session readers retain the browser's ledger and activity
+access without gaining ownership. All live connections authenticate at handshake;
+clients close them on sign-out and reconnect with a refreshed token.
+
 The console is an entry and a reader, and it reads the domain in the shape the
 domain has: a thread, the conversations under it, the runs under those, and the
 thread's chat messages. Every read answers with the transmuter itself rather
@@ -55,12 +71,12 @@ from dataclasses import replace
 from typing import Annotated, NotRequired, TypedDict
 
 from arcanus import Page
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, WebSocket
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, WebSocket
 from fastapi.responses import JSONResponse
 from pydantic import UUID7, BaseModel, Field, ValidationError
 from pydantic_ai.usage import RequestUsage
 
-from octomate.auth import browser_request, current_user
+from octomate.auth import current_user
 from octomate.base import Octomate
 from octomate.config.agents import AgentRouteModelName
 from octomate.dependencies import (
@@ -311,12 +327,13 @@ def build_trunkline_router(
     router = APIRouter(
         prefix="/api/trunkline",
         tags=[channel.type],
-        dependencies=[Depends(browser_request), Depends(current_user)],
     )
 
     @router.get("/threads/{thread_id}/operations")
     async def thread_operations(
-        session: Annotated[OctomateSession, Depends(thread_gateway)],
+        session: Annotated[
+            OctomateSession, Security(thread_gateway, scopes=["api:read"])
+        ],
     ) -> ThreadOperations:
         return await session.operations
 
@@ -326,7 +343,9 @@ def build_trunkline_router(
     )
     async def list_addresses(
         channel_id: str,
-        session: Annotated[OctomateSession, Depends(thread_gateway)],
+        session: Annotated[
+            OctomateSession, Security(thread_gateway, scopes=["api:read"])
+        ],
         inside: Annotated[str | None, Query(max_length=200)] = None,
     ) -> list[ChannelAddress]:
         try:
@@ -337,7 +356,9 @@ def build_trunkline_router(
     @router.post("/threads/{thread_id}/teleport", status_code=202, response_model=None)
     async def teleport_thread(
         body: TeleportBody,
-        session: Annotated[OctomateSession, Depends(thread_gateway)],
+        session: Annotated[
+            OctomateSession, Security(thread_gateway, scopes=["api:write"])
+        ],
         nerves: Annotated[Nerves, Depends(nervous_system)],
     ) -> None:
         prompt = body.get("prompt")
@@ -361,7 +382,9 @@ def build_trunkline_router(
     @router.post("/threads/{thread_id}/summon", status_code=202, response_model=None)
     async def summon_thread(
         body: SummonBody,
-        session: Annotated[OctomateSession, Depends(thread_gateway)],
+        session: Annotated[
+            OctomateSession, Security(thread_gateway, scopes=["api:write"])
+        ],
         nerves: Annotated[Nerves, Depends(nervous_system)],
     ) -> None:
         try:
@@ -378,11 +401,15 @@ def build_trunkline_router(
         except (GatewayRefusal, StillAwake) as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @router.get("/health", include_in_schema=False)
+    @router.get(
+        "/health",
+        include_in_schema=False,
+        dependencies=[Security(current_user, scopes=["api:read"])],
+    )
     async def health() -> JSONResponse:
         return JSONResponse({"ok": True})
 
-    @router.get("/routes")
+    @router.get("/routes", dependencies=[Security(current_user, scopes=["api:read"])])
     async def routes() -> list[RouteInfo]:
         return [
             RouteInfo(
@@ -396,7 +423,7 @@ def build_trunkline_router(
     @router.get("/projects")
     async def list_projects(
         projects: Annotated[ProjectManager, Depends(project_manager)],
-        user: Annotated[User, Depends(current_user)],
+        user: Annotated[User, Security(current_user, scopes=["api:read"])],
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         query: str = "",
@@ -410,7 +437,9 @@ def build_trunkline_router(
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
-    @router.get("/permissions")
+    @router.get(
+        "/permissions", dependencies=[Security(current_user, scopes=["api:read"])]
+    )
     async def permission_modes() -> dict[str, AgentPostures]:
         """Each registered agent's approval vocabulary, in the order a picker steps
         through it — a provider's own scale, never a shared one, so the list a
@@ -432,7 +461,7 @@ def build_trunkline_router(
             )
         return postures
 
-    @router.get("/channels")
+    @router.get("/channels", dependencies=[Security(current_user, scopes=["api:read"])])
     async def list_channels() -> list[ChannelInfo]:
         """The channels this instance actually connected — the sidebar's rail
         mirrors this, so a channel disabled in config never appears."""
@@ -441,7 +470,7 @@ def build_trunkline_router(
             for channel_id, tentacle in octomate.channels.items()
         ]
 
-    @router.get("/agents")
+    @router.get("/agents", dependencies=[Security(current_user, scopes=["api:read"])])
     async def list_agents() -> list[AgentInfo]:
         """The registered agents with their catalogs — every model each one can be
         routed to, its model description, and the effort levels it takes.
@@ -457,7 +486,9 @@ def build_trunkline_router(
         return [agent.info for agent in octomate.agents.values()]
 
     @router.get("/profile")
-    async def profile(user: Annotated[User, Depends(current_user)]) -> ProfileInfo:
+    async def profile(
+        user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    ) -> ProfileInfo:
         """The signed-in user, linked channel profiles, and OAuth MCP authorizations."""
         return await octomate.profile(user)
 
@@ -468,13 +499,13 @@ def build_trunkline_router(
     )
     async def list_threads(
         threads: Annotated[ThreadManager, Depends(thread_manager)],
-        user: Annotated[User, Depends(current_user)],
+        user: Annotated[User, Security(current_user, scopes=["api:read"])],
     ) -> list[Thread]:
         return await threads.list_threads(user_id=user.id)
 
     @router.get("/threads/{thread_id}", response_model_exclude={"messages", "parent"})
     async def read_thread(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Security(accessible_thread, scopes=["api:read"])],
     ) -> Thread:
         """One thread and its handoffs, by row id — any channel's, not only the
         console's own."""
@@ -487,7 +518,7 @@ def build_trunkline_router(
         response_model_exclude={"items": {"__all__": {"model_messages"}}},
     )
     async def thread_messages(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Security(accessible_thread, scopes=["api:read"])],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         cursor: str | None = None,
         unbound: bool = False,
@@ -514,7 +545,7 @@ def build_trunkline_router(
         },
     )
     async def thread_model_messages(
-        thread: Annotated[Thread, Depends(controlled_thread)],
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
@@ -530,7 +561,7 @@ def build_trunkline_router(
 
     @router.get("/threads/{thread_id}/usage")
     async def thread_usage(
-        thread: Annotated[Thread, Depends(controlled_thread)],
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     ) -> RequestUsage:
         """Every token the thread's own conversations spent, summed over their
@@ -546,8 +577,10 @@ def build_trunkline_router(
         },
     )
     async def conversation_model_messages(
-        thread: Annotated[Thread, Depends(controlled_thread)],
-        conversation_id: Annotated[UUID7, Depends(accessible_conversation_id)],
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
+        conversation_id: Annotated[
+            UUID7, Security(accessible_conversation_id, scopes=["api:read"])
+        ],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
@@ -563,8 +596,10 @@ def build_trunkline_router(
 
     @router.get("/threads/{thread_id}/conversations/{conversation_id}/usage")
     async def conversation_usage(
-        thread: Annotated[Thread, Depends(controlled_thread)],
-        conversation_id: Annotated[UUID7, Depends(accessible_conversation_id)],
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
+        conversation_id: Annotated[
+            UUID7, Security(accessible_conversation_id, scopes=["api:read"])
+        ],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     ) -> RequestUsage:
         """Every token one conversation spent, summed over all its responses."""
@@ -581,7 +616,7 @@ def build_trunkline_router(
         },
     )
     async def thread_conversations(
-        thread: Annotated[Thread, Depends(controlled_thread)],
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     ) -> list[Conversation]:
         """Subagent conversations included — they name their parent, so a reader
@@ -593,7 +628,7 @@ def build_trunkline_router(
 
     @router.get("/threads/{thread_id}/project")
     async def thread_project(
-        thread: Annotated[Thread, Depends(controlled_thread)],
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
     ) -> Project | None:
         """The project this thread's work is in; null for a thread no project
         claims. Frozen: it is set when the thread is created, from the directory
@@ -606,7 +641,7 @@ def build_trunkline_router(
         response_model_exclude={"__all__": {"requests"}},
     )
     async def thread_batches(
-        thread: Annotated[Thread, Depends(controlled_thread)],
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
         deferred_actions: Annotated[
             DeferredActionManager, Depends(deferred_action_manager)
         ],
@@ -627,7 +662,7 @@ def build_trunkline_router(
     async def send_directive(
         thread_key: str,
         body: DirectiveBody,
-        user: Annotated[User, Depends(current_user)],
+        user: Annotated[User, Security(current_user, scopes=["api:write"])],
     ) -> None:
         directive = TrunklineDirective(
             thread_id=thread_key,
@@ -656,7 +691,7 @@ def build_trunkline_router(
         conversation_id: UUID7,
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
-        user: Annotated[User, Depends(current_user)],
+        user: Annotated[User, Security(current_user, scopes=["api:write"])],
         permission_mode: Annotated[
             AgentPermissionMode | None,
             Body(
@@ -696,7 +731,7 @@ def build_trunkline_router(
         conversation_id: UUID7,
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
-        user: Annotated[User, Depends(current_user)],
+        user: Annotated[User, Security(current_user, scopes=["api:write"])],
         effort: Annotated[
             str | None,
             Body(
@@ -742,7 +777,7 @@ def build_trunkline_router(
     async def resolve_batch(
         batch_id: UUID7,
         nerves: Annotated[Nerves, Depends(nervous_system)],
-        user: Annotated[User, Depends(current_user)],
+        user: Annotated[User, Security(current_user, scopes=["api:write"])],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         deferred_actions: Annotated[
@@ -796,15 +831,13 @@ def build_trunkline_router(
 
 
 def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
-    """Build the console's live socket router. It is a router of its own because
-    the console router runs the same-origin write guard on every request, and a
-    handshake has no method for that guard to read."""
+    """Build live subscriptions with the same read permission as HTTP reads."""
     router = APIRouter(prefix="/api/trunkline", tags=[channel.type])
 
     @router.websocket("/live/activity")
     async def live_activity(
         websocket: WebSocket,
-        user: Annotated[User, Depends(current_user)],
+        user: Annotated[User, Security(current_user, scopes=["api:read"])],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
     ) -> None:
         await watch_activity(
@@ -814,7 +847,7 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
     @router.websocket("/live/user")
     async def watch_user(
         websocket: WebSocket,
-        user: Annotated[User, Depends(current_user)],
+        user: Annotated[User, Security(current_user, scopes=["api:read"])],
     ) -> None:
         """Subscribe to the authenticated user's topic, without replay.
 
@@ -826,7 +859,7 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
     @router.websocket("/live")
     async def watch_thread(
         websocket: WebSocket,
-        user: Annotated[User, Depends(current_user)],
+        user: Annotated[User, Security(current_user, scopes=["api:read"])],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         thread_id: Annotated[
             UUID7 | None,

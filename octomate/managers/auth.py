@@ -34,7 +34,7 @@ from octomate.schemas.authorization import (
     OAuthToken,
 )
 from octomate.schemas.user import User
-from octomate.types.auth import ApiKeyScope, NewPasswordAdapter
+from octomate.types.auth import ApiKeyScope, NewPasswordAdapter, OAuthScope
 
 
 class InvalidCredentials(ValueError):
@@ -701,7 +701,7 @@ class AuthManager(Manager, Locks[str]):
         refresh_token: SecretStr,
         *,
         resource: str,
-        scopes: list[ApiKeyScope] | None = None,
+        scopes: list[OAuthScope] | None = None,
     ) -> OAuthToken:
         """Rotate once; replay revokes the entire grant, including newer tokens."""
         token_hash = self.hash_token(refresh_token, self.config.refresh_token_salt)
@@ -765,9 +765,13 @@ class AuthManager(Manager, Locks[str]):
             return token
 
     async def authenticate_oauth_token(
-        self, access_token: SecretStr, *, resource: str, scope: ApiKeyScope
+        self, access_token: SecretStr, *, resource: str, scope: OAuthScope | None = None
     ) -> OAuthPrincipal | None:
-        """Check the token and its persisted grant on every resource request."""
+        """Authenticate the token against its persisted grant and resource.
+
+        Gateway callers may require one scope here. When omitted, the caller
+        must enforce endpoint permissions against the returned effective scopes.
+        """
         async with async_session() as session:
             token = await session.one_or_none(
                 OAuthToken,
@@ -786,8 +790,10 @@ class AuthManager(Manager, Locks[str]):
                 or grant.revoked_at is not None
                 or grant.expires_at <= now
                 or token.access_expires_at <= now
-                or scope not in token.scopes
-                or scope not in grant.scopes
+                or (
+                    scope is not None
+                    and (scope not in token.scopes or scope not in grant.scopes)
+                )
             ):
                 return None
             return OAuthPrincipal(

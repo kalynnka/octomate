@@ -9,6 +9,7 @@
 import type { ApiUserProfile } from './events'
 
 export type ApiKeyScope = 'hooks' | 'mcp' | 'acp'
+export type OAuthScope = ApiKeyScope | 'api:read' | 'api:write'
 
 export interface ApiUser {
   id: string
@@ -295,7 +296,7 @@ export interface ApiOAuthConsent {
   client_name: string
   redirect_uri: string
   resource: string
-  scopes: ApiKeyScope[]
+  scopes: OAuthScope[]
   user_id: string
   username: string
 }

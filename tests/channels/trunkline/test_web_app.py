@@ -260,7 +260,12 @@ class ConsoleSocket:
     own, which the in-memory database cannot be shared with."""
 
     def __init__(
-        self, octomate: Octomate, query: str = "", *, path: str = "/api/trunkline/live"
+        self,
+        octomate: Octomate,
+        query: str = "",
+        *,
+        path: str = "/api/trunkline/live",
+        headers: list[tuple[bytes, bytes]] | None = None,
     ) -> None:
         self.inbound: asyncio.Queue[Message] = asyncio.Queue()
         self.outbound: asyncio.Queue[Message] = asyncio.Queue()
@@ -274,7 +279,7 @@ class ConsoleSocket:
             "raw_path": path.encode(),
             "root_path": "",
             "query_string": query.encode(),
-            "headers": [],
+            "headers": headers or [],
             "client": ("127.0.0.1", 1),
             "server": ("testserver", 80),
             "subprotocols": [],
