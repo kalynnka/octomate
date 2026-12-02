@@ -21,7 +21,7 @@ from uuid_utils.compat import uuid7
 from octomate.schemas.commands import CommandContext, CommandIntent
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.thread import ThreadKey
+from octomate.schemas.thread import ThreadKey, ThreadMessage
 from octomate.schemas.triage import (
     ResponseTargetMode,
     RunName,
@@ -45,7 +45,7 @@ class UserMessageSignal(AwakeSignal):
     """Messages using channel routing or a caller-selected agent."""
 
     messages: list[MessageEvent]
-    trigger_thread_message_id: UUID7 | None = None
+    trigger_message: ThreadMessage | None = None  # Persisted incoming message.
     agent_id: str | None = None  # Caller-selected executor; otherwise Route selects it.
     event_kind: Literal["user_message_signal"] = "user_message_signal"
 

@@ -51,14 +51,14 @@ from tests.tools.test_mcp_serving import over, served
 
 
 async def a_turn(*, authenticated: bool = True) -> tuple[Octomate, OctomateSession]:
-    await a_user("alice", profiles={"im": "alice"})
+    owner = await a_user("alice", profiles={"im": "alice"})
     host = Octomate(
         config=OctomateConfig(auth=auth_config() if authenticated else None)
     )
     address = ChannelAddress(
         channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
     )
-    thread = await host.threads.ensure(address)
+    thread = await host.threads.ensure(address, owner_id=owner.id)
     conversation = await host.conversations.ensure(
         thread.id, agent_tentacle_id="inkling"
     )

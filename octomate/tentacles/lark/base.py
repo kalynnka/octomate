@@ -103,10 +103,12 @@ class LarkTentacle(
         "channel. Access is limited to that person's permissions and the tools "
         "enabled by the deployment. Use gateway_send to speak in a conversation."
     )
-    config: LarkChannelConfig
+    # Channel construction fixes these concrete types for its lifetime.
+    # Use checker-independent ignores instead of duplicate attributes.
+    config: LarkChannelConfig  # type: ignore  # noqa: PGH003
     feelers: Feelers
-    ink: LarkInk
-    chromo: LarkChromo
+    ink: LarkInk  # type: ignore  # noqa: PGH003
+    chromo: LarkChromo  # type: ignore  # noqa: PGH003
 
     ws_client: LarkWebSocketClient
     ping_task: asyncio.Task[None] | None
@@ -302,7 +304,11 @@ class LarkTentacle(
             )
 
         async def publish_response(response: DeferredActionBatchResponse) -> None:
-            batch = await self.octomate.deferred_actions.get_batch(response.batch_id)
+            batch = await self.octomate.deferred_actions.get_batch(
+                response.batch_id,
+                channel_tentacle_id=self.id,
+                user_id=response.responder_id,
+            )
             self.nerves.signals.dispatch(AgentTopic(batch.agent_tentacle_id), response)
 
         if action in {

@@ -50,6 +50,7 @@ from tests.agent.deepseek.test_tentacle import (
 )
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_thread
+from tests.support.users import a_user
 
 
 def compaction_events(
@@ -181,7 +182,8 @@ async def test_driven_command_compaction_has_summary_without_a_model_run(
     with_history: bool,
 ) -> None:
     app = Octomate()
-    thread = await app.threads.enter(KEY)
+    owner = await a_user("alice")
+    thread = await app.threads.enter(KEY, owner_id=owner.id)
     conversation = await app.conversations.ensure(
         thread.id, agent_tentacle_id="deepseek"
     )
@@ -273,7 +275,8 @@ async def test_automatic_driven_compaction_survives_the_enclosing_run(
         [*records[:2], *compaction_events(manual=False, shadowed=[1]), *records[2:]]
     )
     app = Octomate()
-    thread = await app.threads.enter(KEY)
+    owner = await a_user("alice")
+    thread = await app.threads.enter(KEY, owner_id=owner.id)
     agent = DeepseekTentacle(
         app, auth=app.auth, habitats=app.habitats["native"], config=DeepseekConfig()
     )
@@ -281,7 +284,10 @@ async def test_automatic_driven_compaction_survives_the_enclosing_run(
         if failed_run:
             with pytest.raises(AgentRunError):
                 async with invocation_for(
-                    agent, conversation_address=KEY, thread_id=thread.id
+                    agent,
+                    conversation_address=KEY,
+                    thread_id=thread.id,
+                    owner_id=owner.id,
                 ) as invocation:
                     await agent.run(
                         "work",
@@ -290,7 +296,7 @@ async def test_automatic_driven_compaction_survives_the_enclosing_run(
                     )
         else:
             async with invocation_for(
-                agent, conversation_address=KEY, thread_id=thread.id
+                agent, conversation_address=KEY, thread_id=thread.id, owner_id=owner.id
             ) as invocation:
                 await agent.run(
                     "work",
@@ -416,7 +422,8 @@ async def test_no_compaction_does_not_load_or_calculate_membership(
     in_memory_engine: AsyncEngine,
 ) -> None:
     app = Octomate()
-    thread = await app.threads.enter(KEY)
+    owner = await a_user("alice")
+    thread = await app.threads.enter(KEY, owner_id=owner.id)
     conversation = await app.conversations.ensure(
         thread.id, agent_tentacle_id="deepseek"
     )
@@ -576,7 +583,8 @@ async def test_consecutive_prompts_keep_distinct_surface_identities(
         ]
     )
     app = Octomate()
-    thread = await app.threads.enter(KEY)
+    owner = await a_user("alice")
+    thread = await app.threads.enter(KEY, owner_id=owner.id)
     agent = DeepseekTentacle(
         app, auth=app.auth, habitats=app.habitats["native"], config=DeepseekConfig()
     )
@@ -589,6 +597,7 @@ async def test_consecutive_prompts_keep_distinct_surface_identities(
             conversation_address=KEY,
             thread_id=conversation.thread_id,
             conversation=conversation,
+            owner_id=owner.id,
         ) as invocation:
             await agent.run("first", conversation_address=KEY, invocation=invocation)
     assert [

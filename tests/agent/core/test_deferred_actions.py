@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -7,6 +9,7 @@ from arcanus import RelationCollection
 from pydantic import UUID7, ValidationError
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import DeferredToolRequests
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -21,9 +24,10 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.schemas.triage import SummonDecision
+from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.types.deferred import DeferredResponseMode
-from tests.support.managers import a_thread
+from tests.support.managers import THREAD_OWNER_ID, a_thread
 
 
 def _key() -> ChannelAddress:
@@ -58,6 +62,7 @@ async def _create_batch(
     response_mode: DeferredResponseMode = "resume",
     *,
     batch_id: UUID | None = None,
+    requests: DeferredToolRequests | None = None,
 ) -> DeferredActionBatch:
     address = _key()
     conversation = await ConversationManager().ensure(
@@ -82,7 +87,7 @@ async def _create_batch(
         )
         if response_mode == "resume"
         else None,
-        requests=_requests(),
+        requests=requests if requests is not None else _requests(),
     )
 
 
@@ -98,6 +103,81 @@ async def test_create_batch_uses_uuid7(
         assert created.id == batch_id
     reloaded = await DeferredActionManager().get_batch(created.id)
     assert reloaded.id == created.id
+
+
+@pytest.mark.parametrize(
+    ("reader", "channel_tentacle_id", "user_id"),
+    [
+        ("internal", None, None),
+        ("owner", "slack", "owner"),
+        ("other", "slack", "other"),
+        ("channel-only", "slack", None),
+        ("responder-only", None, "owner"),
+        ("missing", "slack", "owner"),
+    ],
+)
+async def test_get_batch_loads_actions_only_after_owner_check(
+    in_memory_engine: AsyncEngine,
+    reader: Literal[
+        "internal", "owner", "other", "channel-only", "responder-only", "missing"
+    ],
+    channel_tentacle_id: str | None,
+    user_id: str | None,
+) -> None:
+    created = await _create_batch(
+        requests=DeferredToolRequests(
+            calls=[
+                ToolCallPart(
+                    tool_name="ask_questions",
+                    args={
+                        "questions": [{"question": "Region?"}, {"question": "When?"}]
+                    },
+                    tool_call_id="questions",
+                )
+            ],
+            approvals=[
+                ToolCallPart("shell", {"cmd": "pwd"}, "pwd"),
+                ToolCallPart("shell", {"cmd": "git status"}, "status"),
+            ],
+        )
+    )
+    async with async_session() as session:
+        session.add(
+            UserProfile(
+                channel_tentacle_id="slack",
+                channel_user_id="owner",
+                user_id=THREAD_OWNER_ID,
+            )
+        )
+        await session.commit()
+    queries = Mock()
+    event.listen(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    try:
+        manager = DeferredActionManager()
+        lookup = manager.get_batch(
+            uuid7() if reader == "missing" else created.id,
+            channel_tentacle_id=channel_tentacle_id,
+            user_id=user_id,
+        )
+        match reader:
+            case "missing":
+                with pytest.raises(ValueError, match="unknown deferred action batch"):
+                    await lookup
+            case "other" | "channel-only" | "responder-only":
+                with pytest.raises(PermissionError, match="Only the thread owner"):
+                    await lookup
+            case _:
+                batch = await lookup
+                assert isinstance(batch, DeferredActionBatch)
+                assert {action.id for action in await batch.questions} == {
+                    action.id for action in created.questions
+                }
+                assert {action.id for action in await batch.approvals} == {
+                    action.id for action in created.approvals
+                }
+    finally:
+        event.remove(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    assert queries.call_count == (3 if reader in {"internal", "owner"} else 1)
 
 
 @pytest.mark.parametrize(

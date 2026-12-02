@@ -314,6 +314,10 @@ class Thread(BaseTransmuter):
             "room. None for a thread nobody opened; one level deep, never a chain."
         ),
     )
+    entry_message_id: UUID7 | None = Field(
+        default=None,
+        description="The group-main message that started this task; None for tasks without a recorded entry.",
+    )
     title: str | None = Field(
         default=None,
         description=(
@@ -348,6 +352,12 @@ class Thread(BaseTransmuter):
         description="The project this thread's work is in, eagerly loaded.",
     )
     parent: Relation[Thread | None] = Field(default_factory=Relation, frozen=True)
+    entry_message: Relation[ThreadMessage | None] = Field(
+        default_factory=Relation,
+        frozen=True,
+        exclude=True,
+        description="The group-main entry message, loaded only when requested.",
+    )
 
     messages: RelationCollection[ThreadMessage | ThreadCommand | ThreadArtifact] = (
         Relationships()

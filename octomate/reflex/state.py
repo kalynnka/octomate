@@ -54,14 +54,27 @@ from octomate.schemas.triage import (
     RunName,
     SchemeDecision,
     SummonDecision,
+    TeleportDecision,
 )
 from octomate.schemas.user import UserProfile
-from octomate.signals import ContinueSignal
+from octomate.signals import (
+    AwakeSignal,
+    CommandSignal,
+    ContinueSignal,
+    DeferredActionBatchResponse,
+    DrivenGatewaySignal,
+    NativeGatewaySignal,
+    SummonSignal,
+    UserMessageSignal,
+)
 from octomate.telemetry import reflex_logfire
+from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import (
     ChannelOutput,
     ChannelTentacle,
+    DMStrategy,
     ThreadStrategy,
 )
 from octomate.tentacles.feelers.output import split_reply
@@ -90,16 +103,25 @@ class ResponseTarget:
 
     channel_id: str
     address: ChannelAddress | None = None
-    # Routing only — how an inbound threaded message is handled (`Route`). What this
+    dm_strategy: DMStrategy = "continuous"  # How a top-level DM starts work.
+    # Routing only — how an inbound message is handled (`Route`). What this
     # channel can actually open lives on the channel itself, as `surfaces`.
     thread_strategy: ThreadStrategy = "main_only"
     mode: ResponseTargetMode = "main"
+
+    @property
+    def starts_task(self) -> bool:
+        """Main-chat calls open tasks; continuous DMs reuse their conversation."""
+        return self.address is not None and (
+            self.address.chat_type == "group"
+            or (self.address.chat_type == "dm" and self.dm_strategy == "thread")
+        )
 
     def __str__(self) -> str:
         chat_type = self.address.chat_type if self.address else "unresolved"
         return (
             f"- {self.channel_id}: chat_type={chat_type}, mode={self.mode}, "
-            f"thread_strategy={self.thread_strategy}"
+            f"dm_strategy={self.dm_strategy}, thread_strategy={self.thread_strategy}"
         )
 
 
@@ -130,9 +152,11 @@ class PendingHandoff:
         target_conversation = await deps.conversation_manager.ensure(
             thread.id, agent_tentacle_id=decision.agent_id, with_runs=False
         )
-        # A handoff pins who owns the chat, so it is read and written there: a
-        # chat room's sub-thread is new every kick and would forget the owner.
-        chat = await deps.thread_manager.surface(thread)
+        chat = (
+            thread
+            if thread.kind == "group"
+            else await deps.thread_manager.surface(thread)
+        )
         latest = chat.latest_handoff
         if (
             latest is not None
@@ -192,8 +216,8 @@ ReflexEntryT = TypeVar(
 class ReflexState:
     """All run-wide context for one reflex graph run.
 
-    Awake resolves the source context once and writes it here; downstream nodes
-    read from state and carry only transition discriminators.
+    Admission resolves the execution thread before the graph starts. Nodes read
+    that thread from state and carry only transition discriminators.
     """
 
     user_profile: UserProfile  # The caller whose identity this run carries.
@@ -210,7 +234,7 @@ class ReflexState:
     targets: dict[str, ResponseTarget] = field(default_factory=dict)
     summon_routes: list[AgentRoute] = field(default_factory=list)
     thread: Thread | None = None
-    trigger_thread_message_id: UUID7 | None = None
+    trigger_message: ThreadMessage | None = None  # Persisted incoming message.
     source_thread_address: ChannelAddress | None = None
     source_thread_message_ids: list[UUID7] = field(default_factory=list)
     # The handoff the next React records when it lands, or None when it records
@@ -223,12 +247,19 @@ class ReflexState:
     dispatched: bool = False  # A receiving agent now owns the rest of this reflex.
     interruption: Interruption = field(default_factory=Interruption)
 
+    @property
+    def execution_thread(self) -> Thread:
+        """The admitted thread for an operation that requires an existing task."""
+        if self.thread is None:
+            raise ValueError("This operation requires an admitted execution thread")
+        return self.thread
+
 
 @dataclass
 class ReflexDeps:
     """The host's registries and managers a reflex run reaches through."""
 
-    channels: dict[str, ChannelTentacle]
+    tentacles: dict[str, Tentacle]
     # No defaults for the managers: a deps object must carry the host's own — the
     # ledger, the conversations, the deferred actions, the gateway's live-session
     # registry — never private ones with their own identity or state.
@@ -241,13 +272,97 @@ class ReflexDeps:
     gateway: GatewayManager
     # The graph's end of the nerve: what the kick does, sent as impulses.
     impulses: ObjectSendStream[Impulse]
-    agents: dict[str, AgentTentacle] = field(default_factory=dict)
     executor: str | None = (
         None  # Owning tentacle; None when exercising graph nodes directly.
     )
     origin: ChannelAddress | None = (
         None  # Surface whose kick owns this reflex's lifetime.
     )
+
+    @property
+    def channels(self) -> dict[str, ChannelTentacle]:
+        return {
+            id: tentacle
+            for id, tentacle in self.tentacles.items()
+            if isinstance(tentacle, ChannelTentacle)
+        }
+
+    @property
+    def agents(self) -> dict[str, AgentTentacle]:
+        return {
+            id: tentacle
+            for id, tentacle in self.tentacles.items()
+            if isinstance(tentacle, AgentTentacle)
+        }
+
+    def resolve_target(
+        self, address: ChannelAddress, *, mode: ResponseTargetMode = "main"
+    ) -> ResponseTarget:
+        """Resolve registered IM policies or a direct native/ACP endpoint."""
+        match self.tentacles.get(address.channel_tentacle_id):
+            case ChannelTentacle() as channel:
+                return ResponseTarget(
+                    channel_id=channel.id,
+                    address=address,
+                    dm_strategy=channel.dm_strategy,
+                    thread_strategy=channel.thread_strategy,
+                    mode=mode,
+                )
+            case AgentTentacle() | AcpChannelTentacle():
+                return ResponseTarget(
+                    channel_id=address.channel_tentacle_id,
+                    address=address,
+                    dm_strategy="continuous",
+                    thread_strategy="main_only",
+                    mode=mode,
+                )
+            case None:
+                raise ValueError(
+                    f"unknown response endpoint {address.channel_tentacle_id!r}"
+                )
+            case _:
+                raise ValueError(
+                    f"tentacle {address.channel_tentacle_id!r} cannot receive agent responses"
+                )
+
+    async def admit(
+        self, signal: AwakeSignal, *, owner_id: UUID7 | None
+    ) -> Thread | None:
+        """Resolve and authorize an execution target before entering the graph."""
+        match signal:
+            case UserMessageSignal():
+                if not signal:
+                    return None
+                return await self.thread_manager.enter(
+                    signal.address, owner_id=owner_id
+                )
+            case CommandSignal():
+                conversation = signal.context.conversation
+                if conversation is None:
+                    return None
+                thread: Thread | UUID7 | ThreadKey = conversation.thread_id
+            case ContinueSignal() | DrivenGatewaySignal():
+                thread = signal.thread_id
+            case SummonSignal():
+                thread = await self.thread_manager.ensure(
+                    signal.destination, owner_id=owner_id
+                )
+            case NativeGatewaySignal(decision=TeleportDecision()):
+                if signal.source is None:
+                    raise ValueError("A native teleport requires its source address")
+                thread = ThreadKey.model_validate(signal.source)
+            case NativeGatewaySignal() | DeferredActionBatchResponse():
+                return None
+            case _:
+                raise ValueError("Unsupported awake signal")
+        if not isinstance(thread, Thread):
+            found = await self.thread_manager.get(thread, with_messages=False)
+            if found is None:
+                raise ValueError("The task thread is unavailable")
+            thread = found
+        if thread.owner_id is None or thread.owner_id != owner_id:
+            raise PermissionError("Only the thread owner may control this task")
+        return thread
 
     @cached_property
     def runtime(self) -> ReflexRuntime:
@@ -262,14 +377,14 @@ class ReflexDeps:
 
     def channel(self, target: ResponseTarget | str) -> ChannelTentacle:
         channel_id = target.channel_id if isinstance(target, ResponseTarget) else target
-        channel = self.channels.get(channel_id)
-        if channel is None:
+        channel = self.tentacles.get(channel_id)
+        if not isinstance(channel, ChannelTentacle):
             raise ValueError(f"unknown channel {channel_id!r}")
         return channel
 
     def agent(self, agent_id: str) -> AgentTentacle:
-        agent = self.agents.get(agent_id)
-        if agent is None:
+        agent = self.tentacles.get(agent_id)
+        if not isinstance(agent, AgentTentacle):
             raise ValueError(f"unknown agent {agent_id!r}")
         return agent
 
@@ -515,32 +630,35 @@ class ReflexDeps:
         self,
         state: ReflexState,
         active_agent_id: str,
+        *,
+        include_recap: bool = True,
     ) -> None:
         source_target = state.source_target
         if (
             state.thread is None
-            or state.trigger_thread_message_id is None
+            or state.trigger_message is None
             or source_target is None
             or source_target.address is None
         ):
             return
-        # Pull every recorded chat-ledger row that has not been bound into a
-        # model request yet: rule-gated group messages, sleeping/not-kicked
-        # messages, and messages that stacked up behind an already-running turn.
+        # Tasks consume their pending ledger messages; a new main-chat task takes
+        # its triggering request and receives earlier chat through the recap.
         messages = await self.thread_manager.pending_prompt_messages(
             state.thread,
-            state.trigger_thread_message_id,
+            state.trigger_message.id,
             active_agent_id,
+            trigger_only=source_target.starts_task,
         )
         if not messages:
             return
-        state.source_thread_address = source_target.address
-        state.source_thread_message_ids = [message.id for message in messages]
+        if not source_target.starts_task:
+            state.source_thread_address = source_target.address
+            state.source_thread_message_ids = [message.id for message in messages]
 
         asked = await self.render_chat(messages)
         if not asked:
             return
-        recap = await self.chat_recap(state, messages[0])
+        recap = await self.chat_recap(state, messages[0]) if include_recap else ""
         # The messages the turn must answer are the body, unmarked. What was said
         # before them is the system's addition and stands in a tag.
         state.user_prompt = f"{recap}\n\n{asked}" if recap else asked
@@ -548,23 +666,25 @@ class ReflexDeps:
     async def chat_recap(self, state: ReflexState, earliest: ThreadMessage) -> str:
         """What was said in this chat room before the messages the turn must answer.
 
-        Only a kick in a dm or a group chat needs it: that runs in a thread of its
-        own, so its model context starts empty every time and the agent would answer
-        a chat it cannot see. A thread carries its own history in the conversation
-        and gets none of this — its context is already the whole of the work.
+        Only a new task invoked from a main chat needs a preceding window.
+        Continuous DMs and platform subthreads consume all pending messages as
+        input, without a separate recap window.
 
-        The chat is the parent's, so the rows come from there; how many, and how much
-        of each, is the channel's to say.
+        Read the main ledger before opening the task destination. The channel
+        bounds how many human messages and how much of each to include.
         """
         thread = state.thread
         source_target = state.source_target
-        if thread is None or thread.parent_thread_id is None or source_target is None:
+        if thread is None or source_target is None or not source_target.starts_task:
             return ""
         recap = self.channel(source_target).config.recap
         if not recap.messages:
             return ""
         messages = await self.thread_manager.chat_messages_before(
-            thread.parent_thread_id, earliest.id, limit=recap.messages
+            thread.parent_thread_id or thread.id,
+            earliest.id,
+            limit=recap.messages,
+            actor_kind="human",
         )
         rendered = await self.render_chat(messages, ceiling=recap.characters)
         return tagged("chat_recap", f"{RECAP_HEADER}\n\n{rendered}" if rendered else "")
@@ -692,6 +812,7 @@ class ReflexRuntime:
             agent_tentacle_id=suspender.agent_tentacle_id,
             segments=event.segments,
             sender=channel.self_profile,
+            owner_id=ctx.state.owner_id,
         )
         sent = MessageSentEvent(
             segments=event.segments, destination=dm, thread_message_id=message.id

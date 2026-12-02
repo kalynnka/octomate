@@ -110,6 +110,7 @@ class DiscordQuestionChoiceButton(
             actions, answers = await router.save_question_answer(
                 batch_id=self.batch_id,
                 action_id=self.action_id,
+                responder_id=str(interaction.user.id),
                 answer=DiscordChoiceAnswer(index=self.choice_index),
             )
             page = next(
@@ -118,7 +119,7 @@ class DiscordQuestionChoiceButton(
                 if action.id == self.action_id
             )
             await edit_question_page(interaction, actions, answers, page + 1)
-        except DiscordActionUnavailable as error:
+        except (DiscordActionUnavailable, PermissionError) as error:
             await interaction.followup.send(str(error), ephemeral=True)
 
 
@@ -176,6 +177,7 @@ class DiscordQuestionPicksSelect(
             actions, answers = await router.save_question_answer(
                 batch_id=self.batch_id,
                 action_id=self.action_id,
+                responder_id=str(interaction.user.id),
                 answer=[
                     DiscordChoiceAnswer(index=int(pick)) for pick in self.item.values
                 ],
@@ -186,7 +188,7 @@ class DiscordQuestionPicksSelect(
                 if action.id == self.action_id
             )
             await edit_question_page(interaction, actions, answers, page)
-        except DiscordActionUnavailable as error:
+        except (DiscordActionUnavailable, PermissionError) as error:
             await interaction.followup.send(str(error), ephemeral=True)
 
 
@@ -244,8 +246,10 @@ class DiscordQuestionAnswerButton(
     ) -> None:
         router = DiscordComponentRouter.for_client(interaction.client)
         try:
-            actions, answers = await router.load_questions(self.batch_id)
-        except DiscordActionUnavailable as error:
+            actions, answers = await router.load_questions(
+                self.batch_id, responder_id=str(interaction.user.id)
+            )
+        except (DiscordActionUnavailable, PermissionError) as error:
             await interaction.response.send_message(str(error), ephemeral=True)
             return
         action = next(
@@ -339,10 +343,12 @@ class DiscordQuestionNavButton(
                     responder_id=str(interaction.user.id),
                 )
                 return
-            actions, answers = await router.load_questions(self.batch_id)
+            actions, answers = await router.load_questions(
+                self.batch_id, responder_id=str(interaction.user.id)
+            )
             page = self.page - 1 if self.operation == "back" else self.page + 1
             await edit_question_page(interaction, actions, answers, page)
-        except DiscordActionUnavailable as error:
+        except (DiscordActionUnavailable, PermissionError) as error:
             await interaction.followup.send(str(error), ephemeral=True)
 
 
@@ -385,6 +391,7 @@ class DiscordQuestionModal(discord.ui.Modal):
             actions, answers = await router.save_question_answer(
                 batch_id=self.batch_id,
                 action_id=self.action_id,
+                responder_id=str(interaction.user.id),
                 answer=self.answer.value,
             )
             page = next(
@@ -393,7 +400,7 @@ class DiscordQuestionModal(discord.ui.Modal):
                 if action.id == self.action_id
             )
             await edit_question_page(interaction, actions, answers, page)
-        except DiscordActionUnavailable as error:
+        except (DiscordActionUnavailable, PermissionError) as error:
             await interaction.followup.send(str(error), ephemeral=True)
 
 

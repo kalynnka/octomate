@@ -240,7 +240,7 @@ async def test_driven_teleport_forks_the_guest_session(
     sender.channel_tentacle_id = channel.id
     address = ChannelAddress(channel.id, "dm", "lu", "lu")
     origin = ResponseTarget(channel_id=channel.id, address=address)
-    thread = await core.threads.ensure(address)
+    thread = await core.threads.ensure(address, owner_id=sender.user_id)
     source = await core.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     session_id = str(uuid7())
     await core.conversations.set_external_id(source, session_id)
@@ -297,8 +297,7 @@ async def test_driven_teleport_forks_the_guest_session(
     try:
         async with core.nerves.events.publish(address) as impulses:
             deps = ReflexDeps(
-                channels=core.channels,
-                agents=core.agents,
+                tentacles=core.tentacles,
                 thread_manager=core.threads,
                 conversation_manager=core.conversations,
                 action_manager=core.deferred_actions,

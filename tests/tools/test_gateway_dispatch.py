@@ -77,8 +77,8 @@ async def summon_session(
     await a_user("someone", profiles={"im": "alice"})
     profile = await host.users.profile("im", "alice")
     assert profile is not None
-    address = ChannelAddress("im", "group", "room", "alice", shared=True)
-    thread = await host.threads.ensure(address)
+    address = ChannelAddress("im", "dm", "alice", "alice")
+    thread = await host.threads.ensure(address, owner_id=profile.user_id)
     conversation = await host.conversations.ensure(
         thread.id, agent_tentacle_id="inkling"
     )
@@ -147,11 +147,10 @@ async def test_summon_kicks_a_peer_thread_and_keeps_the_source_running(
 
     event = MessageEvent(
         tentacle_id="im",
-        chat_type="group",
-        chat_id="room",
+        chat_type="dm",
+        chat_id="alice",
         user_id="alice",
         sender=session.user_profile,
-        shared=True,
         segments=[TextSegment(data={"text": "Continue planning here"})],
     )
     async with drawing(channel):

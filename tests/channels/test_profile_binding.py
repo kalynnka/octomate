@@ -20,13 +20,14 @@ from octomate.mcp.oauth import LINK_PROFILE_TOOL
 from octomate.mcp.server import tentacles_mcp
 from octomate.nerve import Nerves
 from octomate.schemas.auth import LinkProfileSession
-from octomate.schemas.segments import TextSegment
+from octomate.schemas.segments import AtData, AtSegment, TextSegment
 from octomate.signals import UserMessageSignal
 from octomate.tentacles.discord.feelers.oauth import DiscordOAuthFeeler
 from octomate.tentacles.trunkline.base import TrunklineTentacle
 from tests.channels.discord.test_feelers import RecordingDiscordUIInk
 from tests.support.channels import FakeChannelTentacle, FakeOctomate
 from tests.support.managers import fixed_session
+from tests.support.users import a_user
 
 
 def link_profile_app() -> FakeOctomate:
@@ -52,9 +53,12 @@ async def link_profile_context(
         {
             "message_id": "link-1",
             "user_id": "U1",
-            "chat_id": "D1",
-            "chat_type": "dm",
-            "segments": [TextSegment(data={"text": "Link my channel profile"})],
+            "chat_id": "C1",
+            "chat_type": "group",
+            "segments": [
+                AtSegment(data=AtData(user_id=channel.self_profile.channel_user_id)),
+                TextSegment(data={"text": "Link my channel profile"}),
+            ],
         }
     )
     [signal] = app.kicks
@@ -270,6 +274,7 @@ async def test_bind_command_is_ordinary_agent_input(
 ) -> None:
     app = link_profile_app()
     channel = FakeChannelTentacle(octomate=app)
+    await a_user("linked", profiles={channel.id: "U1"})
 
     await channel.ingest(
         {

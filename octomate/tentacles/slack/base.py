@@ -27,6 +27,7 @@ from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.channel import (
     ChannelSurfaces,
     ChannelTentacle,
+    DMStrategy,
     ThreadStrategy,
 )
 from octomate.tentacles.feelers.base import Feelers
@@ -99,6 +100,7 @@ class SlackTentacle(
     events, and when configured the OAuth-backed MCP offering Slack's own tools."""
 
     brand_color: ClassVar[Style | None] = Style(color="#746576", bold=True)
+    dm_strategy: ClassVar[DMStrategy] = "thread"
     thread_strategy: ClassVar[ThreadStrategy] = "flat_thread"
     surfaces: ClassVar[ChannelSurfaces] = ChannelSurfaces(
         sub_thread=True, direct_message=True
@@ -107,8 +109,10 @@ class SlackTentacle(
     upstream = "https://mcp.slack.com/mcp"
     instructions = SLACK_MCP_INSTRUCTIONS
     feelers: Feelers
-    ink: SlackInk
-    chromo: SlackChromo
+    # Channel construction fixes these concrete types for its lifetime.
+    # Use checker-independent ignores instead of duplicate attributes.
+    ink: SlackInk  # type: ignore  # noqa: PGH003
+    chromo: SlackChromo  # type: ignore  # noqa: PGH003
 
     @property
     def log_names(self) -> tuple[str, ...]:
@@ -123,7 +127,7 @@ class SlackTentacle(
         config: SlackChannelConfig,
     ) -> None:
         ink = SlackInk(config.bot_token)
-        chromo = SlackChromo(mention_only=config.mention_only)
+        chromo = SlackChromo()
         super().__init__(
             id=id,
             octomate=octomate,
@@ -245,10 +249,6 @@ class SlackTentacle(
             self.handler = None
         await super().__aexit__(exc_type, exc, traceback)
 
-    async def probe(self) -> None:
-        await super().probe()
-        self.chromo.bot_user_id = self.self_profile.channel_user_id
-
     @property
     def serving(self) -> bool:
         return self.config.mcp
@@ -300,7 +300,11 @@ class SlackTentacle(
         actions = action_value["approvals"]
         page = max(0, min(action_value["page"], len(actions) - 1))
         approved_action = actions[page]
-        batch = await self.octomate.deferred_actions.get_batch(action_value["batch_id"])
+        batch = await self.octomate.deferred_actions.get_batch(
+            action_value["batch_id"],
+            channel_tentacle_id=self.id,
+            user_id=action_body["user"]["id"],
+        )
         self.nerves.signals.dispatch(
             AgentTopic(batch.agent_tentacle_id),
             DeferredActionBatchResponse(
@@ -328,7 +332,11 @@ class SlackTentacle(
         action_value = action_body["actions"][0]["value"]
         actions = action_value["questions"]
         answers = collect_answers(action_body["state"], actions)
-        batch = await self.octomate.deferred_actions.get_batch(action_value["batch_id"])
+        batch = await self.octomate.deferred_actions.get_batch(
+            action_value["batch_id"],
+            channel_tentacle_id=self.id,
+            user_id=action_body["user"]["id"],
+        )
         self.nerves.signals.dispatch(
             AgentTopic(batch.agent_tentacle_id),
             DeferredActionBatchResponse(
@@ -350,8 +358,8 @@ class SlackTentacle(
         hangs off a message, and `opener` is the message — which is why a caller with
         nothing to say gets the root, where posting still works fine.
 
-        An inbound DM is already a thread, the one its own message heads, so this
-        only bites where Octomate opens the conversation itself.
+        Routing opens an inbound DM's task under its triggering message. Here,
+        Octomate is opening the destination without an inbound message.
         """
         address = await super().open_dm(user_id, opener)
         if address is None or not opener:

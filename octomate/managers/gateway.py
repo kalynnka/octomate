@@ -624,8 +624,7 @@ class OctomateSession:
     async def attach_native_thread(self, session_id: str) -> None:
         """Bind a native call to the thread its own session is filed under, as
         Trunkline's thread operations bind theirs, so a spell it casts acts on that
-        history. Only a thread the caller has written to is found: naming another
-        session, theirs or anyone's, finds nothing."""
+        history. The caller must own the thread and have written to it."""
         profile = self.user_profile
         if not self.native:
             raise RuntimeError("only a native session with a sender binds a thread")
@@ -643,6 +642,8 @@ class OctomateSession:
                 "Octomate holds no uploaded history for this session yet. Finish a "
                 "turn with Octomate's hooks installed, then teleport again."
             )
+        if thread.owner_id is None or thread.owner_id != self.owner_id:
+            raise PermissionError("Only the thread owner may control this task")
         self.thread_id = thread.id
         if thread.active_agent_tentacle_id is not None:
             self.current_agent_id = thread.active_agent_tentacle_id

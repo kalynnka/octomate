@@ -139,6 +139,7 @@ async def run_reflex(
                 Impulse(ReflexPhaseChangedEvent(phase="preparing"), origin)
             )
         state.interruption.check()
+        state.thread = await deps.admit(signal, owner_id=state.user_profile.user_id)
         result = await reflex_graph.run(
             inputs=Awake(signal=signal), state=state, deps=deps
         )

@@ -49,7 +49,7 @@ from octomate.schemas.segments import (
     ReplySegment,
     TextSegment,
 )
-from octomate.schemas.thread import Thread, ThreadKey
+from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import StillAwake, UserMessageSignal
 from octomate.tentacles.channel import (
@@ -398,9 +398,16 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
         """Never: a landing here is a new thread of its own, under no parent."""
         return None
 
-    async def start_thread(self, address: ChannelAddress, hint: str) -> ChannelAddress:
+    async def start_thread(
+        self,
+        address: ChannelAddress,
+        hint: str,
+        *,
+        root_message: ThreadMessage | None = None,
+    ) -> ChannelAddress:
         if (
-            address.channel_tentacle_id != self.id
+            root_message is not None
+            or address.channel_tentacle_id != self.id
             or address.chat_type != "thread"
             or address.channel_thread_id
             or address.chat_id != address.user_id
@@ -486,5 +493,5 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
         thread_message = await self.octomate.threads.record_inbound(event)
         self.nerves.signals.dispatch(
             AgentTopic(thread.active_agent_tentacle_id or self.agent_ids[0]),
-            UserMessageSignal([event], trigger_thread_message_id=thread_message.id),
+            UserMessageSignal([event], trigger_message=thread_message),
         )

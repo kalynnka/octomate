@@ -57,7 +57,9 @@ async def test_artifact_card_stays_on_its_surface(
         "lark", UserProfile(channel_user_id="ou_user", user_id=app_artifact.owner_id)
     )
     bot = UserProfile(channel_user_id="ou_bot")
-    thread = await host.threads.ensure(address)
+    thread = await host.threads.ensure(
+        address, owner_id=app_artifact.owner_id if chat_type == "dm" else None
+    )
     entry = await host.threads.record_artifact(
         thread.id, app_artifact, sender=bot, agent_tentacle_id="codex"
     )

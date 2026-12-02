@@ -144,7 +144,7 @@ async def test_driven_html_reaches_the_owned_viewer_and_channel_card(
         "im", UserProfile(channel_user_id="alice", user_id=owner.id)
     )
     channel = FakeChannelTentacle(octomate=host)
-    thread = await host.threads.enter(KEY)
+    thread = await host.threads.enter(KEY, owner_id=owner.id)
     conversation = await host.conversations.ensure(thread.id, agent_tentacle_id="codex")
     host.gateway.register(
         OctomateSession(
@@ -175,7 +175,7 @@ async def test_driven_html_reaches_the_owned_viewer_and_channel_card(
         auth=host.auth,
         gateway_manager=host.gateway,
     )
-    workspace = (await host.workspaces.resolve(thread.id, None, None)).path
+    workspace = (await host.workspaces.resolve(thread.id, None, owner.id)).path
     source = workspace / "chart.html"
     html = "<button onclick=\"this.textContent = 'Updated'\">Update</button>"
 
@@ -210,7 +210,7 @@ async def test_driven_html_reaches_the_owned_viewer_and_channel_card(
     FakeCodex.on_turn = write_visual
     async with (
         invocation_for(
-            tentacle, conversation_address=KEY, thread_id=thread.id
+            tentacle, conversation_address=KEY, thread_id=thread.id, owner_id=owner.id
         ) as invocation,
         tentacle,
         tentacle.run_stream_events(

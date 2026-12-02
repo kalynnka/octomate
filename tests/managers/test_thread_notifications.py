@@ -82,7 +82,9 @@ async def test_first_participation_notifies_each_user_once_and_only_on_user_topi
         app.nerves.events.subscribe(ChannelTopic("im")) as channel,
         app.nerves.events.subscribe(ThreadTopic(key)) as thread_stream,
     ):
-        thread = await app.threads.ensure(key, title="Empty")
+        thread = await app.threads.ensure(
+            key, title="Empty", owner_id=alice.id if key.chat_type == "dm" else None
+        )
         assert held(first) == held(second) == held(other) == []
         for index, account in enumerate(("alice", "alice-alias", "bob", "visitor")):
             message = await app.threads.record_inbound(

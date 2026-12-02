@@ -31,6 +31,7 @@ from octomate.events import (
     RunResultEvent,
     RunStartedEvent,
 )
+from octomate.managers.habitat import Interruption
 from octomate.nerve import ThreadTopic
 from octomate.reflex.graph import reflex_graph
 from octomate.reflex.nodes.awake import Awake
@@ -50,9 +51,19 @@ from octomate.schemas.thread import ThreadCommand, ThreadKey
 from octomate.schemas.triage import (
     TELEPORT_DEFER_KIND,
     SummonDecision,
+    TeleportDecision,
 )
 from octomate.schemas.user import UserProfile
-from octomate.signals import CommandSignal, DeferredActionBatchResponse
+from octomate.signals import (
+    AwakeSignal,
+    CommandSignal,
+    ContinueSignal,
+    DeferredActionBatchResponse,
+    DrivenGatewaySignal,
+    NativeGatewaySignal,
+    SummonSignal,
+    UserMessageSignal,
+)
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.tentacles.trunkline.base import TrunklineTentacle
@@ -77,7 +88,7 @@ async def scenario(
     )
     user = await a_user()
     address = ChannelAddress("im", "thread", "chat", "user", "thread")
-    thread = await app.threads.ensure(address)
+    thread = await app.threads.ensure(address, owner_id=user.id)
     await app.threads.record_inbound(
         MessageEvent(
             tentacle_id=channel.id,
@@ -110,6 +121,87 @@ async def scenario(
     return app, agent, channel, signal
 
 
+@pytest.mark.parametrize("entry", ["message", "continue", "summon", "driven", "native"])
+async def test_admission_refuses_a_participant_before_graph_side_effects(
+    scenario: tuple[Octomate, ExecutingAgent, FakeChannelTentacle, CommandSignal],
+    entry: str,
+) -> None:
+    app, agent, channel, command = scenario
+    conversation = command.context.conversation
+    assert conversation is not None
+    bob = await a_user("bob")
+    sender = UserProfile(channel_user_id="bob", user_id=bob.id)
+    address = replace(command.context.address, user_id="bob")
+    message = MessageEvent(
+        tentacle_id=channel.id,
+        chat_type=address.chat_type,
+        chat_id=address.chat_id,
+        channel_thread_id=address.channel_thread_id,
+        user_id="bob",
+        sender=sender,
+        segments=[TextSegment(data={"text": "Keep this for the owner's next call"})],
+    )
+    recorded = await app.threads.record_inbound(message)
+    before = await app.threads.get(conversation.thread_id, user_id=bob.id)
+    assert before is not None
+    decision = SummonDecision(
+        agent_id=agent.id,
+        model="test",
+        reason="Change agent",
+        brief="take over",
+        hint="take over",
+    )
+    signals: dict[str, AwakeSignal] = {
+        "message": UserMessageSignal([message]),
+        "continue": ContinueSignal(
+            decision=decision,
+            destination=address,
+            agent_id=agent.id,
+            user_profile=sender,
+            thread_id=before.id,
+            origin=address,
+            source_address=address,
+        ),
+        "summon": SummonSignal(
+            decision=decision,
+            destination=address,
+            agent_id=agent.id,
+            user_profile=sender,
+            owner_id=bob.id,
+        ),
+        "driven": DrivenGatewaySignal(
+            decision=decision,
+            thread_id=before.id,
+            agent_id=agent.id,
+            source=address,
+            user_profile=sender,
+            owner_id=bob.id,
+        ),
+        "native": NativeGatewaySignal(
+            decision=TeleportDecision(
+                agent_id=agent.id, hint="move", destination=address
+            ),
+            source=address,
+            agent_id=agent.id,
+            user_profile=sender,
+            owner_id=bob.id,
+        ),
+    }
+    with pytest.raises(PermissionError, match="Only the thread owner"):
+        await agent.reflex(signals[entry], origin=address, interruption=Interruption())
+    after = await app.threads.get(before.id)
+    assert after is not None
+    assert after.owner_id == before.owner_id
+    assert [message.id for message in after.messages] == [
+        message.id for message in before.messages
+    ]
+    assert recorded.id in {message.id for message in after.messages}
+    assert not agent.calls
+    assert not agent.intents
+    assert not agent.turns
+    assert not app.gateway.sessions
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("gateway", [False, True])
 async def test_direct_command_delivers_feedback_without_model_history_and_replays_once(
@@ -131,6 +223,9 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
             channel_user_id=signal.context.address.user_id,
             user_id=signal.context.user_id,
         ),
+        thread=await app.threads.get(signal.context.conversation.thread_id)
+        if signal.context.conversation is not None
+        else None,
     )
     async with (
         drawing(channel),
@@ -141,8 +236,7 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
             state=state,
             deps=ReflexDeps(
                 workspaces=app.workspaces,
-                agents=app.agents,
-                channels=app.channels,
+                tentacles=app.tentacles,
                 conversation_manager=app.conversations,
                 thread_manager=app.threads,
                 action_manager=app.deferred_actions,
@@ -505,7 +599,7 @@ async def test_a_commands_events_reach_its_trunkline_thread(
         chat_id=str(signal.context.user_id),
         user_id=str(signal.context.user_id),
     )
-    thread = await app.threads.ensure(address)
+    thread = await app.threads.ensure(address, owner_id=signal.context.user_id)
     await app.threads.record_inbound(
         MessageEvent(
             tentacle_id=channel.id,

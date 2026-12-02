@@ -72,6 +72,7 @@ async def a_native_session() -> tuple[Octomate, ClaudeTentacle, UserProfile]:
         )
     )
     user = await a_user()
+    await octomate.threads.ensure(SESSION_KEY, native=True, owner_id=user.id)
     return octomate, tentacle, UserProfile(channel_user_id="lu", user_id=user.id)
 
 
