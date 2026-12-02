@@ -4,6 +4,7 @@ import json
 import os
 from base64 import b64decode
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
@@ -29,8 +30,14 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.codex import CodexTentacle
+from octomate.types.json import JsonObject
 from tests.agent.claude.test_driven_transcript import served
-from tests.integration.native_sandbox.provider import ScriptedProvider, local_provider
+from tests.integration.native_sandbox.matrix import ToolOutcome
+from tests.integration.native_sandbox.provider import (
+    ProviderRequest,
+    ScriptedProvider,
+    local_provider,
+)
 from tests.integration.sbx import cli_pids, expire_idle, remove_sandbox
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project, a_registry
@@ -57,12 +64,23 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
     sbx_cleanup: AsyncExitStack,
     tmp_path: Path,
     live: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     core_home = tmp_path / "core-codex"
     core_home.mkdir()
+    respond = ScriptedProvider.events
+
+    def respond_to_probe(
+        provider: ScriptedProvider, request: ProviderRequest
+    ) -> list[JsonObject]:
+        if "Execute the synthetic probe once." not in request.model_dump_json():
+            return respond(replace(provider, outcome=ToolOutcome("done")), request)
+        return respond(provider, request)
+
+    monkeypatch.setattr(ScriptedProvider, "events", respond_to_probe)
     state = ScriptedProvider("responses")
     host = Octomate(config=OctomateConfig(auth=auth_config()))
     host.habitats["native"].config = SbxHabitatConfig(image=image)
@@ -216,10 +234,8 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 client = await ink.pool.acquire(invocation.habitat)
                 assert client is not await ink.pool.acquire()
                 assert client.transport.config.env is not None
-                assert (
-                    client.transport.config.env["CODEX_HOME"]
-                    == f"{invocation.home}/.codex"
-                )
+                assert client.transport.config.env["CODEX_HOME"] == ""
+                assert client.transport.config.env["HOME"] == str(invocation.home)
                 current_pids = await cli_pids(sandbox, argument_pattern="app-serve[r]")
                 assert len(current_pids) == 1
                 conversation = await host.conversations.get(

@@ -57,7 +57,6 @@ async def workspace(
         state_paths=(state,),
     ) as habitat:
         runtime = habitat.environment()
-        cache = Path(runtime["HOME"]) / ".cache"
         scoped = replace(
             options,
             cli_path=str(executable),
@@ -66,9 +65,6 @@ async def workspace(
                 "HOME": runtime["HOME"],
                 "TMPDIR": runtime["TMPDIR"],
                 "CLAUDE_CODE_TMPDIR": runtime["TMPDIR"],
-                "UV_CACHE_DIR": str(cache / "uv"),
-                "npm_config_cache": str(cache / "npm"),
-                "npm_config_store_dir": str(cache / "pnpm"),
             },
         )
         yield habitat, scoped

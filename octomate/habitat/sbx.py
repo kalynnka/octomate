@@ -45,7 +45,7 @@ class SbxKitArgs(TypedDict):
 
     user_id: UUID7
     root: Path
-    home: Path
+    home: PurePosixPath
     image: str
     cpus: int
     memory_mib: int
@@ -70,7 +70,6 @@ class SbxHabitat(HostedHabitat):
     config: SbxHabitatConfig
     user_id: UUID7
     root: Path  # The owner's storage on the host, mounted when the sandbox is made.
-    home_dir: Path  # The owner's agent home volume, beneath the root.
     name: str = "default"  # Configured habitat name, independent of the owner.
     managed: bool = field(default=False, init=False)  # Name found or create tried.
 
@@ -97,7 +96,7 @@ class SbxHabitat(HostedHabitat):
             raise HabitatError(
                 "Only the owner's own volumes are visible in their sandbox"
             )
-        return PurePosixPath(volume.path)
+        return PurePosixPath(super().path(volume))
 
     @asynccontextmanager
     async def publish(self, port: int) -> AsyncGenerator[str]:
@@ -236,13 +235,16 @@ class SbxHabitat(HostedHabitat):
                 "ssh.agentForwardingEnabled false, then sbx daemon restart"
             )
 
-    async def prepare(self, *volumes: Volume) -> None:
+    async def start(self) -> None:
+        home = self.mounts["home"]
+        if home is None:
+            raise HabitatError("SBX requires an owner home mount before startup")
         await self.preflight()
         names = (await self.control("ls", quiet=True)).decode().splitlines()
         kit_args: SbxKitArgs = {
             "user_id": self.user_id,
             "root": self.root,
-            "home": self.home_dir,
+            "home": home,
             "image": self.config.image,
             "cpus": self.config.cpus,
             "memory_mib": self.config.memory_mib,
@@ -285,7 +287,6 @@ class SbxHabitat(HostedHabitat):
                 raise HabitatError(
                     "Existing sandbox owner, storage, image, resource or network settings differ; no automatic replacement is allowed"
                 )
-        await super().prepare(*volumes)
 
     @asynccontextmanager
     async def resident(

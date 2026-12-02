@@ -68,7 +68,13 @@ class SrtHabitat(WorkspaceHabitat):
         state_paths: tuple[Path, ...] = (),
     ) -> AsyncGenerator[WorkspaceHabitat]:
         root = Path(await anyio.Path(cwd).resolve())
-        states = tuple([Path(await anyio.Path(path).resolve()) for path in state_paths])
+        states = tuple(
+            [
+                Path(await anyio.Path(path).resolve())
+                for path in (*state_paths, self.mounts["home"], self.mounts["cache"])
+                if path is not None
+            ]
+        )
         additional = tuple(
             [Path(await anyio.Path(path).resolve()) for path in additional_dirs]
         )
@@ -90,6 +96,7 @@ class SrtHabitat(WorkspaceHabitat):
                 read_only=read_only,
                 scratch=Path(await anyio.Path(scratch).resolve()),
                 state_paths=states,
+                mounts={**self.mounts, "working": self.mounts["working"].copy()},
             )
             try:
                 await habitat.prepare()
@@ -129,10 +136,10 @@ class SrtHabitat(WorkspaceHabitat):
         path = volume.path.resolve()
         if volume.owner_id != self.user_id or not any(
             path.is_relative_to(root.resolve())
-            for root in (self.root, *self.additional_dirs)
+            for root in (self.root, *self.additional_dirs, *self.state_paths)
         ):
             raise HabitatError("Only the owner's volumes are visible in their habitat")
-        return PurePosixPath(path)
+        return PurePosixPath(super().path(volume))
 
     def environment(self) -> dict[str, str]:
         state = self.scratch or self.root
@@ -147,7 +154,7 @@ class SrtHabitat(WorkspaceHabitat):
                     "/sbin",
                 )
             ),
-            "HOME": str(state / "home"),
+            "HOME": str(self.mounts["home"] or state / "home"),
             "TMPDIR": str(state / "cache" / "tmp"),
             "PYTHONDONTWRITEBYTECODE": "1",
             # Local core/provider endpoints must use the proxy too; direct
@@ -175,7 +182,7 @@ class SrtHabitat(WorkspaceHabitat):
             request, expected, workdir=str(cwd), on_event=on_event
         )
 
-    async def prepare(self, *volumes: Volume) -> None:
+    async def start(self) -> None:
         if self.settings is None:
             if platform.system() != "Darwin":
                 raise HabitatError(
@@ -185,7 +192,6 @@ class SrtHabitat(WorkspaceHabitat):
             if executable is None:
                 raise HabitatError("Install SRT and configure its executable")
             await to_thread.run_sync(self.configure, executable)
-        await super().prepare(*volumes)
 
     def configure(self, executable: str) -> None:
         """Build a core-owned policy while keeping trusted runtimes outside its write scope."""

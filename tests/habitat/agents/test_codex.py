@@ -6,7 +6,7 @@ import os
 import sys
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
@@ -124,9 +124,10 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
             for client in (first, other)
         ]
         assert probes[0].pid != probes[1].pid
-        assert [probe.environment["CODEX_HOME"] for probe in probes] == list(
-            map(str, homes)
-        )
+        assert [probe.environment["CODEX_HOME"] for probe in probes] == ["", ""]
+        assert [probe.environment["HOME"] for probe in probes] == [
+            str(home.parent) for home in homes
+        ]
         for home, client in zip(homes, (first, other), strict=True):
             assert not (home / "auth.json").is_symlink()
             assert (
@@ -271,7 +272,7 @@ def sandbox(tmp_path: Path) -> SbxHabitat:
         config=SbxHabitatConfig(executable=str(executable), image=IMAGE),
         user_id=uuid7(),
         root=tmp_path,
-        home_dir=tmp_path / "home",
+        mounts={"home": PurePosixPath(tmp_path / "home"), "cache": None, "working": {}},
     )
 
 
@@ -284,6 +285,7 @@ def config(tmp_path: Path) -> CodexConfig:
         env={
             "CODEX_TEST_LOG": str(tmp_path / "process.json"),
             "CODEX_HOME": "/guest/config",
+            "HOME": "/guest",
             "PWD": "must-be-replaced",
         },
     )
@@ -329,7 +331,11 @@ async def test_guest_router_keeps_reading_during_approval(
         release.set()
         assert (await client._client.next_notification()).method == "skills/changed"
         assert "guest diagnostic" in client.transport._stderr_tail()
-    assert first.environment == {"PWD": config.cwd, "CODEX_HOME": "/guest/config"}
+    assert first.environment == {
+        "PWD": config.cwd,
+        "CODEX_HOME": "/guest/config",
+        "HOME": "/guest",
+    }
     expected = [
         "/guest/codex",
         "--config",

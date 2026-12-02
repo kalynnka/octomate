@@ -549,6 +549,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             invocation.habitat,
             home=invocation.home,
             env=invocation.environment,
+            conversation_id=conversation.id,
             session_id=session_id,
         )
         async with (
@@ -1018,6 +1019,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             invocation.habitat,
             home=invocation.home,
             env=invocation.environment,
+            conversation_id=conversation.id,
             session_id=conversation.external_id,
         )
         client = connection.client
@@ -1102,6 +1104,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         invocation.habitat,
                         home=invocation.home,
                         env=invocation.environment,
+                        conversation_id=conversation.id,
                         session_id=session_id,
                     )
                 async with self.driving(session_id):

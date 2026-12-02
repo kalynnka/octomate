@@ -5,7 +5,7 @@ import os
 import signal
 from collections.abc import AsyncGenerator
 from contextlib import suppress
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 import anyio
@@ -33,7 +33,7 @@ async def habitat(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        home_dir=tmp_path,
+        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
 
     try:
@@ -235,7 +235,7 @@ async def test_repeated_cancellation_waits_for_guest_acknowledgement(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        home_dir=tmp_path,
+        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
     cancelling, release = asyncio.Event(), asyncio.Event()
     send = ExecutorClient.send

@@ -197,8 +197,9 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     assert home is not None
     memory = home.path / ".claude/memory"
     assert memory.is_dir()
-    assert "CLAUDE_CONFIG_DIR" not in options.env
-    assert "HOME" not in options.env
+    assert invocation.home is not None
+    assert options.env["CLAUDE_CONFIG_DIR"] == str(invocation.home / ".claude")
+    assert options.env["HOME"] == str(invocation.home)
     assert "safe-mode" not in options.extra_args
     assert str(memory) in options.add_dirs
     assert options.settings is not None

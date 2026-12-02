@@ -2,7 +2,8 @@
 
 import asyncio
 from collections.abc import AsyncIterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ToolReturnPart
@@ -50,7 +51,9 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
     tmp_path: Path,
     project: bool,
     native: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(SbxHabitat, "start", AsyncMock())
     app = Octomate()
     alice, bob = uuid7(), uuid7()
     captures: list[str] = []
@@ -97,7 +100,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
                 config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
                 user_id=owner,
                 root=root,
-                home_dir=home,
+                mounts={"home": PurePosixPath(home), "cache": None, "working": {}},
                 name=f"habitat-{index}",
             )
         )
@@ -122,6 +125,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
                 home=Volume(owner_id=owner, storage=HostDirectory(home)),
             ),
         )
+        await habitat.prepare(*invocation.workspace.volumes)
         try:
             result = await tentacle.run(
                 "remember this" if index == 0 else "what do you remember?",

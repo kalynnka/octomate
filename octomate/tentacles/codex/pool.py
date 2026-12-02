@@ -123,10 +123,12 @@ class CodexClientPool:
         if habitat is None and thread_id is not None:
             return self.thread_routes.get(thread_id, self.core_client)
         if home is not None:
-            env = {**(env or {}), "CODEX_HOME": str(home / ".codex")}
+            # The CLI initializes its default home; an explicit missing CODEX_HOME
+            # is rejected before startup. Clear inherited host overrides.
+            env = {**(env or {}), "HOME": str(home), "CODEX_HOME": ""}
         native_home = (
-            env.get("CODEX_HOME")
-            if isinstance(habitat, NativeHabitat) and env is not None
+            (str(home) if home is not None else (env or {}).get("CODEX_HOME"))
+            if isinstance(habitat, NativeHabitat)
             else None
         )
         if not isinstance(habitat, ManagedHabitat) and native_home is None:
@@ -158,16 +160,21 @@ class CodexClientPool:
             # The home volume outlives each invocation's workspace checkout.
             if env is None:
                 raise ValueError("A new habitat client requires its environment")
-            cwd = str(PurePosixPath(env["CODEX_HOME"]).parent)
+            codex_home = (
+                PurePosixPath(env["CODEX_HOME"])
+                if env.get("CODEX_HOME")
+                else PurePosixPath(env["HOME"]) / ".codex"
+            )
+            cwd = str(codex_home.parent)
             overrides = (
                 *self.core_client.transport.config.config_overrides,
-                f"sqlite_home={json.dumps(env['CODEX_HOME'])}",
+                f"sqlite_home={json.dumps(str(codex_home))}",
                 "features.memories=true",
                 "memories.generate_memories=true",
                 "memories.use_memories=true",
             )
             if isinstance(habitat, NativeHabitat | WorkspaceHabitat):
-                environments = anyio.Path(env["CODEX_HOME"]) / "environments.toml"
+                environments = anyio.Path(codex_home) / "environments.toml"
                 # Earlier workspace clients persisted their process-only policy here.
                 if (
                     await environments.exists()

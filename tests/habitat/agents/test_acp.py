@@ -39,7 +39,7 @@ async def test_guest_stream_permissions_cancellation_and_cleanup(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        home_dir=tmp_path,
+        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
     callbacks = Callbacks()
     alias = tmp_path / "guest-alias"
@@ -100,7 +100,7 @@ async def test_guest_startup_failure_preserves_stderr(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        home_dir=tmp_path,
+        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
     provider = AcpProvider(
         command=sys.executable,
@@ -217,7 +217,7 @@ async def test_cancelling_guest_connection_reaps_process(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        home_dir=tmp_path,
+        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
     connected = asyncio.Event()
 

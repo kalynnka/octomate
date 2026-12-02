@@ -36,7 +36,7 @@ from pydantic_ai.agent.abstract import (
     AgentMetadata,
     RunOutputDataT,
 )
-from pydantic_ai.capabilities import Capability, LocalWorkspace, Toolset
+from pydantic_ai.capabilities import Capability, Toolset
 from pydantic_ai.conversation import ConversationTypeAdapter
 from pydantic_ai.exceptions import RunCancelled
 from pydantic_ai.mcp import MCPToolset
@@ -453,9 +453,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             else []
         )
         return [
-            HabitatWorkspace[None](invocation)
-            if isinstance(invocation.habitat, ManagedHabitat)
-            else LocalWorkspace[None](str(invocation.cwd)),
+            HabitatWorkspace[None](invocation),
             *(
                 [
                     Capability[None](

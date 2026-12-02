@@ -3055,7 +3055,7 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
     assert "OCTOMATE_MCP_CONVERSATION" not in config.env
     assert config.config_overrides == (
         *codex_ink.DRIVEN_CONFIG_OVERRIDES,
-        f"sqlite_home={json.dumps(config.env['CODEX_HOME'])}",
+        f"sqlite_home={json.dumps(str(Path(config.env['HOME']) / '.codex'))}",
         "features.memories=true",
         "memories.generate_memories=true",
         "memories.use_memories=true",

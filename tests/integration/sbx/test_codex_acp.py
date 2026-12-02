@@ -61,7 +61,7 @@ async def test_codex_acp_tools_and_fresh_process_resume(
         adapter.write_bytes, await asyncio.to_thread(Path(executable).read_bytes)
     )
     core_home = tmp_path / "core-codex"
-    core_home.mkdir()
+    (core_home / ".codex").mkdir(parents=True)
     state = ScriptedProvider("responses")
     with local_provider(state) as endpoint:
         gateway = str(URL(endpoint).copy_with(host="host.docker.internal"))
@@ -78,7 +78,7 @@ async def test_codex_acp_tools_and_fresh_process_resume(
             },
         }
         # Account discovery precedes the adapter's per-session overrides.
-        (core_home / "config.toml").write_text(tomlkit.dumps(config))
+        (core_home / ".codex" / "config.toml").write_text(tomlkit.dumps(config))
         agent = host.connect(
             AcpAgentTentacle(
                 "codex-acp",
@@ -92,7 +92,8 @@ async def test_codex_acp_tools_and_fresh_process_resume(
                         args=[str(adapter)],
                         env={
                             "CODEX_PATH": SecretStr("codex"),
-                            "CODEX_HOME": SecretStr(str(core_home)),
+                            "HOME": SecretStr(str(core_home)),
+                            "CODEX_HOME": SecretStr(""),
                             "CODEX_CONFIG": SecretStr(json.dumps(config)),
                             "MODEL_PROVIDER": SecretStr("audit"),
                             "NO_BROWSER": SecretStr("1"),

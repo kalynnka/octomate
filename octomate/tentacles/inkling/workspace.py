@@ -16,7 +16,7 @@ from pydantic_ai.workspaces import (
     WorkspaceRef,
 )
 
-from octomate.habitat import ManagedHabitat, WorkspaceHabitat
+from octomate.habitat import Habitat, WorkspaceHabitat
 from octomate.habitat.executor import (
     DirectoryRequest,
     DirectoryResponse,
@@ -53,21 +53,19 @@ class HabitatWorkspaceBackend(
     to select another habitat or working directory.
     """
 
-    habitat: ManagedHabitat
+    habitat: Habitat
     cwd: str
     env: dict[str, str]
     reference: WorkspaceRef
 
     def __init__(self, invocation: Invocation, *, ref: WorkspaceRef | None = None):
-        if not isinstance(invocation.habitat, ManagedHabitat):
-            raise ValueError("Use LocalWorkspaceBackend for native invocations")
         self.habitat = invocation.habitat
         self.cwd = str(invocation.cwd)
         self.env = (
             self.habitat.environment()
             if isinstance(self.habitat, WorkspaceHabitat)
-            else invocation.environment
-        )
+            else {}
+        ) | invocation.environment
         self.reference = WorkspaceRef(
             provider="octomate",
             id=f"{invocation.owner_id}/{invocation.volume.id}",

@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Unpack
 from unittest.mock import AsyncMock
 
@@ -267,15 +267,15 @@ async def test_manager_uses_the_habitat_base_class(
         def core_url(self) -> str:
             return "http://core:8000"
 
-        def path(self, path: Path, *, root: Path | None) -> Path:
-            return path
+        def path(self, volume: Volume) -> Path:
+            return volume.path
 
         @property
         def idle_timeout(self) -> float:
             return 0.01
 
-        async def prepare(self, *volumes: Volume) -> None:
-            calls.append("prepare")
+        async def start(self) -> None:
+            calls.append("start")
 
         @asynccontextmanager
         async def resident(
@@ -293,7 +293,7 @@ async def test_manager_uses_the_habitat_base_class(
         assert state.status.phase == "ready"
         assert manager.status(scope).habitat == "another-runtime"
     await manager.close()
-    assert calls == ["prepare", "stop"]
+    assert calls == ["start", "stop"]
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
     command.assert_not_called()
@@ -507,7 +507,14 @@ async def test_preflight_checks_host_cli_version_and_ssh_forwarding(
     prefix: str,
 ) -> None:
     habitat = SbxHabitat(
-        SbxHabitatConfig(image=IMAGE), uuid7(), Path("root"), Path("root/config")
+        SbxHabitatConfig(image=IMAGE),
+        uuid7(),
+        Path("root"),
+        mounts={
+            "home": PurePosixPath("root/config"),
+            "cache": None,
+            "working": {},
+        },
     )
     monkeypatch.setattr(sbx_module.platform, "system", lambda: system)
     monkeypatch.setattr(sbx_module.platform, "machine", lambda: machine)
@@ -542,7 +549,14 @@ async def test_linux_preflight_requires_supported_host_and_accessible_kvm(
     error: str | None,
 ) -> None:
     habitat = SbxHabitat(
-        SbxHabitatConfig(image=IMAGE), uuid7(), Path("root"), Path("root/config")
+        SbxHabitatConfig(image=IMAGE),
+        uuid7(),
+        Path("root"),
+        mounts={
+            "home": PurePosixPath("root/config"),
+            "cache": None,
+            "working": {},
+        },
     )
     monkeypatch.setattr(sbx_module.platform, "system", lambda: "Linux")
     monkeypatch.setattr(sbx_module.platform, "machine", lambda: machine)

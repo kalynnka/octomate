@@ -45,7 +45,7 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
     (binary / "dsh").symlink_to(executable)
     monkeypatch.setenv("PATH", f"{binary}:{os.environ['PATH']}")
     core_home = tmp_path / "core-dsh"
-    core_home.mkdir()
+    (core_home / ".dsh").mkdir(parents=True)
     resolver = await asyncio.create_subprocess_exec(
         "node",
         "--input-type=module",
@@ -77,7 +77,7 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
         "- id: acp\n  config:\n    provider: octomate-test\n    model: mock\n"
     )
     settings = "agent-default-model:\n  provider: octomate-test\n  model: mock\n"
-    (core_home / "settings.yaml").write_text(settings)
+    (core_home / ".dsh" / "settings.yaml").write_text(settings)
     host = Octomate(config=OctomateConfig(auth=auth_config()))
     host.habitats["native"].config = SbxHabitatConfig(image=image)
     agent = host.connect(
@@ -92,7 +92,7 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
                     command="dsh",
                     args=["acp", "--patch", str(patch)],
                     env={
-                        "DSH_HOME": SecretStr(str(core_home)),
+                        "HOME": SecretStr(str(core_home)),
                         "DSH_TELEMETRY_DISABLED": SecretStr("1"),
                     },
                 ),
@@ -133,6 +133,8 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
             "--eval",
             "console.log(import.meta.resolve('@deepseek-ai/dsh-llm'))",
         )
+        home = sandbox.mounts["home"]
+        assert home is not None
         await sandbox.control(
             "exec",
             sandbox.id,
@@ -147,7 +149,7 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
                     str(plugin): source.replace(
                         "__DSH_LLM_MODULE__", guest_module.decode().strip()
                     ),
-                    str(sandbox.home_dir / ".dsh/settings.yaml"): settings,
+                    str(home / ".dsh/settings.yaml"): settings,
                 }
             ),
         )

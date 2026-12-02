@@ -9,7 +9,7 @@ import sys
 import tomllib
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
 import anyio
@@ -131,7 +131,11 @@ def sandbox(tmp_path: Path) -> SbxHabitat:
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path / "root",
-        home_dir=tmp_path / "root" / "home",
+        mounts={
+            "home": PurePosixPath(tmp_path / "root" / "home"),
+            "cache": None,
+            "working": {},
+        },
     )
 
 
@@ -388,7 +392,11 @@ async def test_missing_sbx_has_an_actionable_error(
         config=SbxHabitatConfig(image=IMAGE, executable=str(tmp_path / "missing")),
         user_id=uuid7(),
         root=tmp_path / "root",
-        home_dir=tmp_path / "root" / "home",
+        mounts={
+            "home": PurePosixPath(tmp_path / "root" / "home"),
+            "cache": None,
+            "working": {},
+        },
     )
     if attach:
         with pytest.raises(HabitatError, match="configured executable"):
@@ -410,7 +418,7 @@ async def test_published_service_uses_assigned_loopback_port_and_unpublishes(
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         root=tmp_path,
-        home_dir=tmp_path,
+        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
 
     async def consume() -> None:

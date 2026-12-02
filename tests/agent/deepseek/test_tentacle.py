@@ -139,6 +139,7 @@ class FakeDeepseekProcess:
         dsh_home: Path,
         ready_timeout: float,
         browser_url: HttpUrl | None,
+        settings_home: Path | None = None,
         habitat: SbxHabitat | None = None,
         env: dict[str, str] | None = None,
     ) -> None:
@@ -173,7 +174,8 @@ class FakeDeepseekApi:
     responds: ClassVar[list[tuple[str, RpcResult | None]]] = []
     turn_script: ClassVar[list[TurnEntry]] = []
     after_respond: ClassVar[list[TurnEntry]] = []
-    outbox: ClassVar[asyncio.Queue[tuple[str, MuxFrame]] | None] = None
+    routes: ClassVar[dict[str, FakeDeepseekApi]] = {}
+    outbox: asyncio.Queue[tuple[str, MuxFrame]]
     last_session: ClassVar[str | None] = None
     frame_serial: ClassVar[int] = 0
     tokens: ClassVar[list[SecretStr]] = []
@@ -181,6 +183,7 @@ class FakeDeepseekApi:
     def __init__(self, base_url: HttpUrl, http_client: object) -> None:
         self.base_url = base_url
         self.http_client = http_client
+        self.outbox = asyncio.Queue()
 
     async def __aenter__(self) -> FakeDeepseekApi:
         return self
@@ -251,21 +254,21 @@ class FakeDeepseekApi:
         cls.responds = []
         cls.turn_script = turn_script or []
         cls.after_respond = []
-        cls.outbox = asyncio.Queue()
+        cls.routes = {}
         cls.last_session = None
         cls.frame_serial = 0
         cls.tokens = []
 
     @classmethod
     def push(cls, session_id: str, entries: list[TurnEntry]) -> None:
-        assert cls.outbox is not None
+        outbox = cls.routes[session_id].outbox
         for entry in entries:
             cls.frame_serial += 1
             rpc_id = f"rpc-{cls.frame_serial}"
             if isinstance(entry, dict):
-                cls.outbox.put_nowait((rpc_id, session_event(session_id, entry)))
+                outbox.put_nowait((rpc_id, session_event(session_id, entry)))
             else:
-                cls.outbox.put_nowait((rpc_id, entry))
+                outbox.put_nowait((rpc_id, entry))
 
     async def call(self, method: str, payload: JsonValue) -> RpcResult:
         FakeDeepseekApi.calls.append((method, payload))
@@ -278,6 +281,7 @@ class FakeDeepseekApi:
             )
         if method == "session/prompt" and isinstance(payload, dict):
             session_id = cast(str, payload["sessionId"])
+            FakeDeepseekApi.routes[session_id] = self
             FakeDeepseekApi.last_session = session_id
             FakeDeepseekApi.push(session_id, FakeDeepseekApi.turn_script)
         return FakeDeepseekApi.results[method]
@@ -297,7 +301,7 @@ class FakeDeepseekApi:
         return RpcReceipt(accepted=True)
 
     async def follow(self, socket: FakeSocket, session_id: str) -> None:
-        return None
+        FakeDeepseekApi.routes[session_id] = self
 
     async def unfollow(self, socket: FakeSocket, session_id: str) -> None:
         return None
@@ -306,9 +310,8 @@ class FakeDeepseekApi:
         return FakeSocket()
 
     async def mux_frames(self, socket: object) -> AsyncIterator[tuple[str, MuxFrame]]:
-        assert FakeDeepseekApi.outbox is not None
         while True:
-            yield await FakeDeepseekApi.outbox.get()
+            yield await self.outbox.get()
 
 
 def calls_of(method: str) -> list[JsonValue]:

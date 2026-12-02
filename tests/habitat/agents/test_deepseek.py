@@ -6,7 +6,7 @@ import os
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
 import anyio
@@ -34,7 +34,7 @@ def habitat(tmp_path: Path, executable: str = "sbx") -> SbxHabitat:
         config=SbxHabitatConfig(image=IMAGE, executable=executable),
         user_id=uuid7(),
         root=tmp_path,
-        home_dir=tmp_path,
+        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
 
 
@@ -184,9 +184,33 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         )
         assert replacement is not connections[0]
         assert processes[-1].dsh_home == tmp_path / ".dsh"
+        conversation_id = uuid7()
+        moving = await ink.acquire(
+            first, home=tmp_path, conversation_id=conversation_id, session_id="moving"
+        )
+        peer = await ink.acquire(
+            first, home=tmp_path, conversation_id=uuid7(), session_id="peer"
+        )
+        await moving.subscribe("moving")
+        with pytest.raises(ValueError, match="active"):
+            await ink.acquire(
+                second,
+                home=tmp_path,
+                conversation_id=conversation_id,
+                session_id="moving",
+            )
+        await moving.unsubscribe("moving")
+        moved = await ink.acquire(
+            second, home=tmp_path, conversation_id=conversation_id, session_id="moving"
+        )
+        assert not moving.running
+        assert moved.running
+        assert peer.running
+        assert await ink.acquire(session_id="moving") is moved
+        assert await ink.acquire(session_id="peer") is peer
     await first.resources.aclose()
     await second.resources.aclose()
-    assert len(stopped) == 4
+    assert len(stopped) == 7
     for mock in clients:
         mock.__aexit__.assert_awaited_once()
 

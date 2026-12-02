@@ -1,11 +1,17 @@
 """Host execution under the selected harness's own controls."""
 
-from collections.abc import Mapping
+import asyncio
+import os
+import socket
+from collections.abc import AsyncGenerator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
+import anyio
+from anyio.abc import SocketStream
 from octomate_protocol.config import HabitatType
 from pydantic_ai.workspaces import (
     CommandResult,
@@ -31,10 +37,44 @@ class NativeHabitat(Habitat):
         return f"{self.type}-{uuid7().hex}"
 
     def path(self, volume: Volume) -> Path:
-        return volume.path
+        return Path(super().path(volume))
+
+    async def start(self) -> None:
+        return
 
     async def stop(self) -> None:
         return
+
+    @asynccontextmanager
+    async def resident(
+        self, *command: str, workdir: str, env: dict[str, str] | None = None
+    ) -> AsyncGenerator[SocketStream]:
+        """Keep a native helper attached to its mounted storage over duplex stdio."""
+        parent, child = socket.socketpair()
+        with parent, child:
+            async with await SocketStream.from_socket(parent) as stream:
+                process = await asyncio.create_subprocess_exec(
+                    *command,
+                    cwd=workdir,
+                    env={
+                        key: os.environ[key]
+                        for key in ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE")
+                        if key in os.environ
+                    }
+                    | (env or {}),
+                    stdin=child.fileno(),
+                    stdout=child.fileno(),
+                )
+                child.close()
+                try:
+                    yield stream
+                finally:
+                    with anyio.move_on_after(5, shield=True):
+                        await process.wait()
+                    if process.returncode is None:
+                        process.kill()
+                        with anyio.CancelScope(shield=True):
+                            await process.wait()
 
     async def run(
         self,

@@ -3,7 +3,7 @@
 import asyncio
 import json
 import signal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock, Mock
 
 import anyio
@@ -316,6 +316,30 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
     assert not await anyio.Path(settings).exists()
     assert not await anyio.Path(temporary).exists()
     assert await anyio.Path(state / "history").read_text() == "retained"
+
+
+async def test_workspace_scope_retains_mounted_home_and_cache(
+    habitat: SrtHabitat,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
+    workspace = habitat.root / "work"
+    workspace.mkdir(parents=True)
+    home, cache = habitat.root / "home", habitat.root / "cache"
+    habitat.mounts.update(home=PurePosixPath(home), cache=PurePosixPath(cache))
+    home.mkdir()
+    cache.mkdir()
+    async with habitat.scope(workspace) as scoped:
+        assert scoped.environment()["HOME"] == str(habitat.mounts["home"])
+        assert isinstance(scoped, SrtHabitat)
+        assert scoped.settings is not None
+        policy = json.loads((Path(scoped.settings.name) / "settings.json").read_text())
+        writable = [entry["path"] for entry in policy["filesystem"]["allowWrite"]]
+        assert str(habitat.mounts["home"]) in writable
+        assert str(habitat.mounts["cache"]) in writable
+        assert str(habitat.root) not in writable
+    assert home.is_dir()
+    assert cache.is_dir()
 
 
 @pytest.mark.parametrize("escape", ["workspace", "state", "additional"])

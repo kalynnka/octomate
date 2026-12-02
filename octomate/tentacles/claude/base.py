@@ -1283,10 +1283,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
         }
         settings = None
+        if invocation.home is not None:
+            env["CLAUDE_CONFIG_DIR"] = str(invocation.home / ".claude")
         if managed:
             if invocation.home is None:
                 raise HabitatError("Managed Claude requires an owner home")
-            env["CLAUDE_CONFIG_DIR"] = str(invocation.home / ".claude")
             key = await self.runtime_api_key(invocation.owner_id)
             if key is None or key.bearer is None:
                 raise HabitatError("Claude transcript upload requires authentication")
@@ -1467,7 +1468,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         await self.record_compaction(conversation, boundary)
                         if not managed and (
                             summaries := await self.ink.compaction_messages(
-                                boundary, cwd=invocation.workspace.path
+                                boundary, invocation=invocation
                             )
                         ):
                             await self.record_compaction(

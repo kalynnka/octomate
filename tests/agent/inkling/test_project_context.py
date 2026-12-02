@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from pydantic_ai.capabilities import LocalWorkspace, Toolset
+from pydantic_ai.capabilities import Toolset
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import (
@@ -43,6 +43,7 @@ from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.inkling.agent import Agent
 from octomate.tentacles.inkling.base import InklingOutput
 from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
+from octomate.tentacles.inkling.workspace import HabitatWorkspace
 from tests.support.invocations import a_native_invocation, invocation_for, volume_for
 from tests.support.managers import a_project, a_registry
 
@@ -262,8 +263,8 @@ def test_every_capability_is_rooted_at_the_workspace(tmp_path: Path) -> None:
         )
     )
 
-    assert isinstance(local_workspace, LocalWorkspace)
-    assert Path(local_workspace.working_dir) == workspace.resolve()
+    assert isinstance(local_workspace, HabitatWorkspace)
+    assert local_workspace.invocation.cwd == workspace
     assert isinstance(repo_context, RepoContext)
     assert isinstance(files, Toolset)
     assert isinstance(files.toolset, ApprovalRequiredToolset)
