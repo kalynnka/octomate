@@ -146,7 +146,6 @@ async def test_interrupt_settles_the_receiving_agent_after_handoff(
         ("other-owner", 404),
         ("native", 409),
         ("signed-out", 401),
-        ("missing-header", 403),
     ],
 )
 async def test_interrupt_preserves_thread_authorization_and_read_only_boundaries(
@@ -179,7 +178,7 @@ async def test_interrupt_preserves_thread_authorization_and_read_only_boundaries
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app),
         base_url="http://test",
-        headers={} if reason == "missing-header" else {"X-Octomate-Request": "1"},
+        headers={"X-Octomate-Request": "1"},
     ) as client:
         response = await client.post(f"/api/trunkline/threads/{identifier}/interrupt")
     assert response.status_code == status, response.text

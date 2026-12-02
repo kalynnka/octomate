@@ -162,7 +162,10 @@ async def test_discovery_uses_configured_origin_not_host_header(
     assert data["token_endpoint"] == f"{ORIGIN}/oauth/token"
     assert data["code_challenge_methods_supported"] == ["S256"]
     assert data["token_endpoint_auth_methods_supported"] == ["none"]
-    for path, scopes in [("octomate/mcp", ["mcp"]), ("api", ["hooks", "acp"])]:
+    for path, scopes in [
+        ("octomate/mcp", ["mcp"]),
+        ("api", ["hooks", "acp", "api:read", "api:write"]),
+    ]:
         metadata = await browser.get(f"/.well-known/oauth-protected-resource/{path}")
         assert metadata.json()["resource"] == f"{ORIGIN}/{path}"
         assert metadata.json()["scopes_supported"] == scopes

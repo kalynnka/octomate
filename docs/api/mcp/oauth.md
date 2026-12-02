@@ -1,5 +1,7 @@
 # OAuth
 
+::: octomate.authorization
+
 ::: octomate.oauth.base
 
 ::: octomate.oauth.flows

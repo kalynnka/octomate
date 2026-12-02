@@ -6,15 +6,17 @@ import {
   decideOAuthConsent,
   inspectOAuthConsent,
   refusalText,
-  type ApiKeyScope,
+  type OAuthScope,
   type ApiOAuthConsent,
 } from '@/lib/api/auth'
 import { AuthPage, Refusal } from './parts'
 
-const scopeNames: Record<ApiKeyScope, string> = {
-  mcp: 'Use tools and conversations through MCP',
-  hooks: 'Upload agent sessions and send hooks',
-  acp: 'Connect through ACP',
+const scopeNames: Record<OAuthScope, string> = {
+  'mcp': 'Use tools and conversations through MCP',
+  'hooks': 'Upload agent sessions and send hooks',
+  'acp': 'Connect through ACP',
+  'api:read': 'Read your account, accessible sessions and live activity',
+  'api:write': 'Send messages, answer requests and control your sessions',
 }
 
 export function OAuthConsentPage({ ticket }: { ticket: string }) {

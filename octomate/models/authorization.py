@@ -19,7 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs, SecretString, UTCDateTime
-from octomate.types.auth import ApiKeyScope
+from octomate.types.auth import OAuthScope
 
 
 class OAuthClient(Base, TransmuterProxiedMixin):
@@ -32,7 +32,7 @@ class OAuthClient(Base, TransmuterProxiedMixin):
     redirect_uris: Mapped[list[str]] = mapped_column(
         JSON, nullable=False, comment="Registered callback URIs for this public client."
     )
-    scopes: Mapped[list[ApiKeyScope]] = mapped_column(
+    scopes: Mapped[list[OAuthScope]] = mapped_column(
         JSON,
         nullable=False,
         comment="Permissions this registration may request; not user consent.",
@@ -65,7 +65,7 @@ class OAuthGrant(Base, TransmuterProxiedMixin):
         nullable=False,
         comment="Exact protected resource this consent authorizes.",
     )
-    scopes: Mapped[list[ApiKeyScope]] = mapped_column(JSON, nullable=False)
+    scopes: Mapped[list[OAuthScope]] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime, nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -115,7 +115,7 @@ class OAuthAuthorization(Base, TransmuterProxiedMixin):
     redirect_uri: Mapped[str] = mapped_column(String, nullable=False)
     redirect_uri_provided_explicitly: Mapped[bool] = mapped_column(nullable=False)
     resource: Mapped[str] = mapped_column(String, nullable=False)
-    scopes: Mapped[list[ApiKeyScope]] = mapped_column(JSON, nullable=False)
+    scopes: Mapped[list[OAuthScope]] = mapped_column(JSON, nullable=False)
     code_challenge: Mapped[str] = mapped_column(
         String,
         nullable=False,
@@ -167,7 +167,7 @@ class OAuthToken(Base, TransmuterProxiedMixin):
         unique=True,
         comment="Salted refresh hash; retained after use to detect replay until grant expiry.",
     )
-    scopes: Mapped[list[ApiKeyScope]] = mapped_column(
+    scopes: Mapped[list[OAuthScope]] = mapped_column(
         JSON,
         nullable=False,
         comment="Granted scopes for this generation; refresh may narrow them.",
