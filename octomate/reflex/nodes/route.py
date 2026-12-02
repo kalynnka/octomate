@@ -48,15 +48,15 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         await ctx.deps.impulses.send(
             Impulse(ReflexPhaseChangedEvent(phase="routing"), source_address)
         )
-        group_main = source_address.chat_type == "group"
+        starts_task = source_target.starts_task
         message = state.trigger_message
         previous = None
-        if group_main and message is not None and message.reply_id:
+        if starts_task and message is not None and message.reply_id:
             surface = state.execution_thread
             previous = await ctx.deps.thread_manager.quoted_task(
                 surface, message.reply_id, owner_id
             )
-        chat = previous if group_main else state.thread
+        chat = previous if starts_task else state.thread
         active_agent_id = chat.active_agent_tentacle_id if chat is not None else None
         agent_id = self.agent_id
         model = None
@@ -99,7 +99,7 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state.target = replace(
             source_target, mode="sub" if source_address.channel_thread_id else "main"
         )
-        if not group_main:
+        if not starts_task:
             return React()
         channel = ctx.deps.channel(source_target)
         if not channel.accepts_sub_thread(source_address):
@@ -111,7 +111,7 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             state.handoff = PendingHandoff()
             return React()
         if message is None:
-            raise ValueError("A group task needs its triggering message")
+            raise ValueError("A new task needs its triggering message")
         opened = await channel.start_thread(
             source_address,
             message.message_text or "",

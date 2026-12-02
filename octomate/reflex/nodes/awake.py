@@ -3,7 +3,7 @@ transition."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from pydantic_graph import BaseNode, End, GraphRunContext
 
@@ -73,12 +73,9 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         if isinstance(self.signal, ContinueSignal):
             signal = self.signal
             destination = signal.destination
-            target = ResponseTarget(
-                channel_id=destination.channel_tentacle_id,
-                address=destination,
-                mode=signal.target_mode,
-            )
-            ctx.state.source_target = target
+            source = ctx.deps.resolve_target(signal.source_address)
+            target = ctx.deps.resolve_target(destination, mode=signal.target_mode)
+            ctx.state.source_target = source
             ctx.state.target = target
             ctx.state.user_profile = signal.user_profile
             ctx.state.decision = signal.decision
@@ -89,23 +86,6 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 source_conversation_id=signal.source_conversation_id,
                 source_run_id=signal.source_run_id,
                 source_model_message_id=signal.source_model_message_id,
-            )
-            source_channel = ctx.deps.channels.get(
-                signal.source_address.channel_tentacle_id
-            )
-            target_channel = ctx.deps.channels.get(destination.channel_tentacle_id)
-            ctx.state.source_target = ResponseTarget(
-                channel_id=signal.source_address.channel_tentacle_id,
-                address=signal.source_address,
-                thread_strategy=source_channel.thread_strategy
-                if source_channel
-                else "main_only",
-            )
-            ctx.state.target = replace(
-                target,
-                thread_strategy=target_channel.thread_strategy
-                if target_channel
-                else "main_only",
             )
             ctx.state.user_prompt = signal.user_prompt
             ctx.state.source_thread_address = signal.source_thread_address
@@ -120,11 +100,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         if isinstance(self.signal, SummonSignal):
             signal = self.signal
             destination = signal.destination
-            target = ResponseTarget(
-                channel_id=destination.channel_tentacle_id,
-                address=destination,
-                mode=signal.target_mode,
-            )
+            target = ctx.deps.resolve_target(destination, mode=signal.target_mode)
             ctx.state.source_target = ctx.state.target = target
             ctx.state.user_profile = signal.user_profile
             ctx.state.decision = signal.decision
@@ -179,8 +155,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         if isinstance(self.signal, NativeGatewaySignal):
             # A native session's spell, already validated at the gateway: enter
             # the graph where React's post-run consumption would have, with the
-            # native pseudo-channel — which nobody serves, so no lookup — as the
-            # source.
+            # registered native agent endpoint as the source.
             source = self.signal.source
             if source is None:
                 raise ValueError("a gateway handoff signal needs its source address")
@@ -194,9 +169,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     source=source,
                     requested_from=self.signal.agent_id,
                 )
-            source_target = ResponseTarget(
-                channel_id=source.channel_tentacle_id, address=source
-            )
+            source_target = ctx.deps.resolve_target(source)
             ctx.state.source_target = source_target
             ctx.state.user_profile = self.signal.user_profile
             ctx.state.handoff = PendingHandoff(
@@ -220,15 +193,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             )
 
         address = self.signal.address
-        channel = ctx.deps.channels.get(address.channel_tentacle_id)
-        source_target = ResponseTarget(
-            channel_id=address.channel_tentacle_id,
-            address=address,
-            thread_strategy=channel.thread_strategy
-            if channel is not None
-            else "main_only",
-            mode="main",
-        )
+        source_target = ctx.deps.resolve_target(address)
         ctx.state.source_target = source_target
         ctx.state.trigger_message = self.signal.trigger_message
         ctx.state.user_profile = self.signal.messages[-1].sender
@@ -260,9 +225,8 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
     ) -> Summon | Teleport:
         """Enter an existing thread its owner acts on: the console's operation on
         any thread, or a native session's teleport of its own."""
-        origin = ResponseTarget(
-            channel_id=source.channel_tentacle_id,
-            address=source,
+        origin = ctx.deps.resolve_target(
+            source,
             mode="sub" if source.channel_thread_id else "main",
         )
         # Set first, so a refusal below is still reported.

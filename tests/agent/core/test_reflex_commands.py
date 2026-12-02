@@ -236,8 +236,7 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
             state=state,
             deps=ReflexDeps(
                 workspaces=app.workspaces,
-                agents=app.agents,
-                channels=app.channels,
+                tentacles=app.tentacles,
                 conversation_manager=app.conversations,
                 thread_manager=app.threads,
                 action_manager=app.deferred_actions,

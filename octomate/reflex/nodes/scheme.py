@@ -93,12 +93,7 @@ class Scheme(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             current=state.thread,
             owner_id=state.owner_id,
         )
-        state.target = ResponseTarget(
-            channel_id=target.channel_tentacle_id,
-            address=dm_address,
-            thread_strategy=channel.thread_strategy,
-            mode="main",
-        )
+        state.target = ctx.deps.resolve_target(dm_address)
         await ctx.deps.impulses.send(
             Impulse(
                 GatewayEvent(action="scheme", destination=dm_address), origin.address

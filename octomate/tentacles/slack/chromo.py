@@ -46,9 +46,6 @@ class SlackChromo(Chromo[SlackMessageEvent, SlackOutboundMessage]):
             text: str = raw.get("text", "")
 
             shared = channel_type not in {"im", "app_home"}
-            # DM streaming still needs the incoming message as its reply root.
-            if not thread_id and not shared:
-                thread_id = message_id or None
             chat_type: ChatType = "group" if shared else "dm"
             if thread_id:
                 chat_type = "thread"

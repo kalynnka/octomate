@@ -19,6 +19,7 @@ from pydantic_ai import AgentCapability, AgentRunResult, AgentRunResultEvent, Ru
 from pydantic_ai.messages import ToolCallPart, UserPromptPart
 from pydantic_ai.settings import ThinkingEffort
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
+from pydantic_graph import GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -78,11 +79,14 @@ from octomate.schemas.user import UserProfile
 from octomate.schemas.volumes import GitVolume, UnregisteredProjectError
 from octomate.schemas.volumes.git import run_git
 from octomate.signals import (
+    ContinueSignal,
     DeferredActionBatchResponse,
     NativeGatewaySignal,
     UserMessageSignal,
 )
+from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.acp.ink import AcpInk
+from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelOutput, ChannelSurfaces
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from tests.support.agents import FakeAgent, RecordedRun
@@ -229,9 +233,13 @@ def _deps(
     agent.adopt(workspaces)
     return ReflexDeps(
         workspaces=workspaces,
-        channels=dict(channels),
+        tentacles={
+            **channels,
+            "inkling": agent,
+            "other": agent,
+            agent.id: agent,
+        },
         impulses=unwired(),
-        agents={"inkling": agent, "other": agent, agent.id: agent},
         conversation_manager=conversations,
         thread_manager=threads or FakeThreadManager(),
         action_manager=cast(
@@ -292,8 +300,11 @@ def _summon_deps(
         workspaces=workspaces,
         gateway=GatewayManager(),
         impulses=unwired(),
-        channels={"im": im} if far is None else {"im": im, "far": far},
-        agents={entry.id: entry, second.id: second},
+        tentacles={
+            **({"im": im} if far is None else {"im": im, "far": far}),
+            entry.id: entry,
+            second.id: second,
+        },
         conversation_manager=FakeConversationManager(),
         thread_manager=FakeThreadManager(users=users),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
@@ -338,8 +349,7 @@ def test_available_routes_skip_disconnected_reception_agents() -> None:
         workspaces=workspaces,
         gateway=GatewayManager(),
         impulses=unwired(),
-        channels={"chan1": channel},
-        agents={"other": other},
+        tentacles={"chan1": channel, "other": other},
         conversation_manager=FakeConversationManager(),
         thread_manager=FakeThreadManager(),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
@@ -434,8 +444,7 @@ def test_available_routes_are_the_exposed_agents_own_routes() -> None:
         workspaces=workspaces,
         gateway=GatewayManager(),
         impulses=unwired(),
-        channels={"chan1": channel},
-        agents={"other": other, "second": second, "third": third},
+        tentacles={"chan1": channel, "other": other, "second": second, "third": third},
         conversation_manager=FakeConversationManager(),
         thread_manager=FakeThreadManager(),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
@@ -469,8 +478,7 @@ def test_resolve_agent_honors_a_served_model_off_the_channel_list() -> None:
         workspaces=workspaces,
         gateway=GatewayManager(),
         impulses=unwired(),
-        channels={"chan1": channel},
-        agents={"other": other},
+        tentacles={"chan1": channel, "other": other},
         conversation_manager=FakeConversationManager(),
         thread_manager=FakeThreadManager(),
         action_manager=cast(DeferredActionManager, FakeActionManager()),
@@ -1271,8 +1279,7 @@ async def test_a_handoff_row_names_the_turn_it_came_from() -> None:
             workspaces=workspaces,
             gateway=GatewayManager(),
             impulses=unwired(),
-            channels={"im": im},
-            agents={"other": entry, "second": second},
+            tentacles={"im": im, "other": entry, "second": second},
             conversation_manager=conversations,
             thread_manager=threads,
             action_manager=cast(DeferredActionManager, FakeActionManager()),
@@ -1577,7 +1584,7 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
     """Awake meets a native session's scheme where React meets a driven one's: the
     direct messages open on the far channel, the handoff row says
     from=claude, and the brief is the far agent's prompt. The source uses the
-    configured agent's address, which the move never needs to look up."""
+    registered agent's address, without requiring an IM channel."""
     await a_user("luhui", profiles={"claude": "native", "far": "ou_alice"})
     users = UserManager()
     second = FakeAgent(id="second", reception_output="done")
@@ -1592,8 +1599,7 @@ async def test_a_native_scheme_signal_lands_in_their_dms_and_hands_off(
     workspaces = RecordingWorkspaceManager()
     second.adopt(workspaces)
     deps = ReflexDeps(
-        channels={"far": far},
-        agents={"second": second},
+        tentacles={"far": far, "second": second, "claude": FakeAgent(id="claude")},
         workspaces=workspaces,
         conversation_manager=FakeConversationManager(),
         thread_manager=FakeThreadManager(users=users),
@@ -2276,7 +2282,7 @@ async def test_a_dm_handoff_routes_the_next_kick_to_its_conversation() -> None:
         agent=entry,
     )
     owner.adopt(deps.workspaces)
-    deps.agents["second"] = owner
+    deps.tentacles["second"] = owner
 
     result = await _run(
         Awake(signal=UserMessageSignal([_chat_message(address)])),
@@ -2346,7 +2352,7 @@ async def test_awake_raises_for_unknown_channel_or_agent() -> None:
         segments=[TextSegment(data={"text": "hi"})],
     )
 
-    with pytest.raises(ValueError, match="unknown channel"):
+    with pytest.raises(ValueError, match="unknown response endpoint"):
         await _run(
             Awake(signal=UserMessageSignal([event])),
             state=ReflexState(
@@ -2356,6 +2362,92 @@ async def test_awake_raises_for_unknown_channel_or_agent() -> None:
             ),
             deps=_deps(conversations=conversations, channels={"im": im}, agent=agent),
         )
+
+
+@pytest.mark.parametrize("missing", ["source", "target"])
+async def test_continuation_rejects_missing_endpoints(missing: str) -> None:
+    agent = FakeAgent()
+    deps = _deps(
+        conversations=FakeConversationManager(),
+        channels={"im": _channel()},
+        agent=agent,
+    )
+    known = _key()
+    unknown = replace(known, channel_tentacle_id="removed")
+    state = ReflexState(user_profile=an_owned_profile())
+    signal = ContinueSignal(
+        decision=_summon(),
+        destination=unknown if missing == "target" else known,
+        source_address=unknown if missing == "source" else known,
+        agent_id=agent.id,
+        user_profile=state.user_profile,
+        thread_id=uuid7(),
+        origin=known,
+    )
+    with pytest.raises(ValueError, match="unknown response endpoint 'removed'"):
+        await Awake(signal).run(GraphRunContext(state=state, deps=deps))
+    assert state.source_target is None
+    assert state.target is None
+    assert not agent.turns
+
+
+@pytest.mark.parametrize("missing", ["source", "target"])
+async def test_resume_checks_endpoints_before_applying_the_response(
+    missing: str,
+) -> None:
+    known = _key()
+    unknown = replace(known, channel_tentacle_id="removed")
+    batch = FakeDeferredBatch(
+        agent_tentacle_id="other",
+        source_address=unknown if missing == "source" else known,
+        target_address=unknown if missing == "target" else known,
+        requests=_requests(),
+        deferred_results=_deferred_results(),
+        run_name="react",
+        conversation_id=uuid7(),
+    )
+    actions = FakeActionManager(batch=batch)
+    resolve = AsyncMock(wraps=actions.resolve_batch)
+    actions.resolve_batch = resolve
+    deps = _deps(
+        conversations=FakeConversationManager(),
+        channels={"im": _channel()},
+        agent=FakeAgent(id="other"),
+        action_manager=actions,
+    )
+    with pytest.raises(ValueError, match="unknown response endpoint 'removed'"):
+        await ResumeDeferred(DeferredActionBatchResponse(batch_id=batch.id)).run(
+            GraphRunContext(
+                state=ReflexState(user_profile=an_owned_profile()), deps=deps
+            )
+        )
+    resolve.assert_not_awaited()
+
+
+def test_response_targets_use_registered_endpoint_policies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = FakeAgent()
+    channel = _channel()
+    monkeypatch.setattr(channel, "dm_strategy", "thread")
+    deps = _deps(
+        conversations=FakeConversationManager(), channels={"im": channel}, agent=agent
+    )
+    host = Octomate()
+    deps.tentacles["acp"] = AcpChannelTentacle("acp", host)
+    deps.tentacles["unrelated"] = Tentacle("unrelated", host)
+
+    im = deps.resolve_target(_key(), mode="sub")
+    assert im.dm_strategy == "thread"
+    assert im.thread_strategy == channel.thread_strategy
+    assert im.mode == "sub"
+    for id in (agent.id, "acp"):
+        target = deps.resolve_target(replace(_key(), channel_tentacle_id=id))
+        assert target.channel_id == id
+        assert target.dm_strategy == "continuous"
+        assert target.thread_strategy == "main_only"
+    with pytest.raises(ValueError, match="cannot receive agent responses"):
+        deps.resolve_target(replace(_key(), channel_tentacle_id="unrelated"))
 
 
 async def test_resume_routes_reception_batch_to_run_reception() -> None:
@@ -2912,7 +3004,7 @@ async def test_fork_follows_its_conversation_without_handoff(prompt: str) -> Non
         agent=forked,
         threads=threads,
     )
-    deps.agents["other"] = entry
+    deps.tentacles["other"] = entry
     result = await _run(
         Route(), state=_state(address, thread=thread, user_prompt=prompt), deps=deps
     )

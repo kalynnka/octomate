@@ -555,6 +555,7 @@ async def test_group_trigger_leaves_earlier_messages_for_the_recap(
         thread,
         signal.trigger_message.id,
         active_agent_id="inkling",
+        trigger_only=True,
     )
     assert [message.message_text for message in pending] == ["wake now"]
     recap = await octomate.threads.chat_messages_before(

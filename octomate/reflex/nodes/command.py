@@ -12,7 +12,6 @@ from octomate.reflex.state import (
     ReflexDeps,
     ReflexGraphResult,
     ReflexState,
-    ResponseTarget,
 )
 from octomate.schemas.commands import CommandError, CommandResult
 from octomate.schemas.triage import AgentRouteKey
@@ -33,13 +32,8 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
     ) -> Summon | Scheme | Teleport | End[ReflexGraphResult]:
         context = self.signal.context
         agent = ctx.deps.agent(context.agent_id)
-        channel = ctx.deps.channel(context.address.channel_tentacle_id)
         state = ctx.state
-        target = ResponseTarget(
-            channel_id=channel.id,
-            address=context.address,
-            thread_strategy=channel.thread_strategy,
-        )
+        target = ctx.deps.resolve_target(context.address)
         state.source_target = state.target = target
         state.run_name = "command"
         state.decision = None

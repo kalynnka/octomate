@@ -1050,8 +1050,7 @@ async def test_teleport_forks_codex_and_resumes_the_new_id(
     )
     state.owner_id = owner.id
     deps = ReflexDeps(
-        agents={"codex": tentacle},
-        channels={"im": channel},
+        tentacles={"im": channel, "codex": tentacle},
         conversation_manager=octomate.conversations,
         thread_manager=octomate.threads,
         action_manager=octomate.deferred_actions,

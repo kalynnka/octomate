@@ -43,10 +43,10 @@ async def test_slack_chromo_decodes_mentions_and_images() -> None:
 @pytest.mark.parametrize(
     ("channel_type", "channel_id", "thread_ts", "chat_type", "shared"),
     [
-        ("im", "D1", "", "thread", False),
+        ("im", "D1", "", "dm", False),
         # The assistant pane: a DM whose every message is a thread reply.
         ("im", "D1", "1710000000.000001", "thread", False),
-        ("app_home", "D1", "", "thread", False),
+        ("app_home", "D1", "", "dm", False),
         ("channel", "C1", "", "group", True),
         ("channel", "C1", "1710000000.000001", "thread", True),
         ("group", "G1", "", "group", True),
@@ -83,9 +83,7 @@ async def test_slack_chromo_reads_the_surface_a_thread_sits_in(
     assert slack_channel(FakeSlackInk()).is_shared(address) is shared
 
 
-async def test_a_top_level_dm_heads_the_thread_its_reply_streams_into() -> None:
-    """Slack streams only into a thread, and a DM to an agent app arrives at the
-    root. The message heads its own thread, and a reply under it continues it."""
+async def test_a_top_level_dm_keeps_its_surface_until_task_routing() -> None:
     chromo = SlackChromo()
     dm: SlackMessageEvent = {
         "user": "U1",
@@ -100,11 +98,14 @@ async def test_a_top_level_dm_heads_the_thread_its_reply_streams_into() -> None:
 
     assert root is not None
     assert reply is not None
-    assert root.channel_thread_id == reply.channel_thread_id == "1710000000.000100"
+    assert root.chat_type == "dm"
+    assert root.channel_thread_id is None
+    assert reply.chat_type == "thread"
+    assert reply.channel_thread_id == "1710000000.000100"
     assert root.reply_id == ""
     assert [type(seg) for seg in root.segments] == [TextSegment]
     address = ChannelAddress(
-        "slack", root.chat_type, "D1", "U1", root.channel_thread_id
+        "slack", reply.chat_type, "D1", "U1", reply.channel_thread_id
     )
     assert chromo.thread_context(address).thread_ts == "1710000000.000100"
 

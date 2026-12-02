@@ -861,6 +861,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         thread: Thread,
         trigger_message_id: UUID7,
         active_agent_id: str,
+        *,
+        trigger_only: bool = False,
     ) -> list[ThreadMessage]:
         # A sub-thread's key is the chat room's, so this resolves the chat either
         # way — which is where both the ledger and the cursor are.
@@ -877,7 +879,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     ThreadMessage["agent_tentacle_id"].is_(None),
                 ),
             ]
-            if thread.kind == "group":
+            if trigger_only:
                 # Earlier main-chat messages belong to the bounded recap, not
                 # an unbounded backlog of instructions for this new task.
                 expressions.append(ThreadMessage["id"] == trigger_message_id)

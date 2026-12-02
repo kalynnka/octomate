@@ -36,7 +36,7 @@ from octomate.events import (
 )
 from octomate.nerve import ChannelTopic, ThreadTopic
 from octomate.prompts import untagged
-from octomate.reflex.state import RECAP_HEADER, ReflexDeps, ReflexRuntime
+from octomate.reflex.state import RECAP_HEADER, ReflexDeps, ReflexResult, ReflexRuntime
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.model import ModelMeta
@@ -52,6 +52,8 @@ from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.inkling.agent import Agent
 from octomate.tentacles.inkling.base import InklingOutput
 from octomate.tentacles.inkling.capabilities.ask import AskCapability
+from octomate.tentacles.slack import SlackTentacle
+from tests.channels.slack.fakes import FakeSlackInk, slack_channel
 from tests.support.agents import FakeAgent
 from tests.support.channels import (
     FakeChannelTentacle,
@@ -702,29 +704,39 @@ async def test_owner_call_includes_all_participants_pending_messages(
 
 
 @pytest.mark.parametrize("context_messages", [0, 1])
-async def test_group_main_uses_a_window_without_discarding_ledger_messages(
+@pytest.mark.parametrize("chat_type", ["group", "dm"])
+async def test_task_main_uses_a_window_without_discarding_ledger_messages(
     context_messages: int,
+    chat_type: ChatType,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     alice = await a_user("alice", profiles={"im": "alice"})
     bob = await a_user("bob", profiles={"im": "bob"})
     app = Octomate()
     entry = app.connect(FakeAgent(reception_output="handled"))
-    app.connect(
+    channel = app.connect(
         FakeChannelTentacle(
             config=_entry_config(stream=False).model_copy(
                 update={"recap": ChatRecapConfig(messages=context_messages)}
             )
         )
     )
+    if chat_type == "dm":
+        monkeypatch.setattr(channel, "dm_strategy", SlackTentacle.dm_strategy)
+    context_user = alice if chat_type == "dm" else bob
     events = []
     for index, (user, text) in enumerate(
-        [(bob, "outside the window"), (bob, "recent context"), (alice, "start task")]
+        [
+            (context_user, "outside the window"),
+            (context_user, "recent context"),
+            (alice, "start task"),
+        ]
     ):
         event = _event(
             message_id=f"m{index}",
             user_id=user.username,
             text=text,
-            chat_type="group",
+            chat_type=chat_type,
         )
         event.sender.user_id = user.id
         events.append(event)
@@ -1227,6 +1239,84 @@ async def test_dm_model_receives_previous_turn_once() -> None:
     assert sum("remember the blue door" in prompt for prompt in prompts) == 1
     assert sum("#msg:m2:\ncontinue" in prompt for prompt in prompts) == 1
     assert all("<chat_recap>" not in prompt for prompt in prompts)
+
+
+async def test_slack_dm_main_starts_tasks_and_thread_replies_continue_them() -> None:
+    app = Octomate()
+    owner = await a_user("slack-owner", profiles={"slack": "U1"})
+    agent = app.connect(_inkling(app, "unused"))
+    ink = FakeSlackInk()
+    channel = app.connect(slack_channel(ink, app.deferred_actions))
+    channel.self_profile = UserProfile(
+        channel_tentacle_id="slack", channel_user_id="bot"
+    )
+    requests: list[list[ModelMessage]] = []
+    entries: list[ThreadMessage] = []
+
+    async def stream(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        requests.append(list(messages))
+        yield f"answer {len(requests)}"
+
+    first_id = "1710000000.000100"
+    second_id = "1710000000.000200"
+    with agent.agent.override(model=FunctionModel(stream_function=stream)):
+        for message_id, thread_id, text in (
+            (first_id, "", "investigate blue"),
+            (second_id, "", "investigate green"),
+            ("1710000000.000300", first_id, "continue blue"),
+        ):
+            event = await channel.chromo.sip(
+                {
+                    "channel": "D1",
+                    "channel_type": "im",
+                    "user": "U1",
+                    "ts": message_id,
+                    "thread_ts": thread_id,
+                    "text": text,
+                }
+            )
+            assert event is not None
+            event.tentacle_id = channel.id
+            event.sender = UserProfile(
+                channel_tentacle_id=channel.id, channel_user_id="U1", user_id=owner.id
+            )
+            stored = await app.threads.record_inbound(event)
+            if not thread_id:
+                entries.append(stored)
+            result = await kicked(
+                app, UserMessageSignal([event], trigger_message=stored)
+            )
+            assert isinstance(result, ReflexResult)
+            assert result.target.address is not None
+            assert not result.target.address.shared
+
+    main = await app.threads.get(entries[0].thread_id)
+    assert main is not None
+    assert main.id == entries[1].thread_id
+    assert main.kind == "dm"
+    assert main.owner_id == owner.id
+    assert not main.conversations
+    assert main.source_cursor_message_id is None
+    tasks = [
+        await app.threads.ensure(ChannelAddress("slack", "thread", "D1", "U1", root))
+        for root in (first_id, second_id)
+    ]
+    assert tasks[0].id != tasks[1].id
+    assert [task.entry_message_id for task in tasks] == [entry.id for entry in entries]
+    assert all(task.owner_id == owner.id for task in tasks)
+    assert [stream["thread_ts"] for stream in ink.streams] == [
+        first_id,
+        second_id,
+        first_id,
+    ]
+    assert len(requests) == 3
+    assert "answer 1" in str(requests[2])
+    assert "answer 2" not in str(requests[2])
+    assert "continue blue" in str(requests[2])
+    for entry in main.messages:
+        assert not await entry.model_messages
 
 
 async def test_reception_persists_before_channel_presentation() -> None:

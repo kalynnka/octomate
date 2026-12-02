@@ -67,6 +67,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+DMStrategy = Literal["continuous", "thread"]
 ThreadStrategy = Literal["main_only", "flat_thread"]
 type ChannelOutput = str | Sequence[MessageSegment] | DeferredToolRequests | None
 MessageT = TypeVar("MessageT")
@@ -77,7 +78,7 @@ RawT = TypeVar("RawT")
 class ChannelSurfaces:
     """Which places this channel can open, as opposed to how it routes them.
 
-    `thread_strategy` says how an inbound *threaded* message is routed; these say what
+    `thread_strategy` says how an inbound message is routed; these say what
     the platform can be asked to create. They are separate because a channel can want
     thread routing without having threads: the dev UI declares `flat_thread` to skip
     triage and can open nothing.
@@ -237,7 +238,9 @@ class ChannelTentacle(
     """
 
     FILES_ROOT: ClassVar[Path] = Path(".octomate/files")
-    # How an inbound *threaded* message is routed, not what the bot can open:
+    # Whether a top-level DM continues its session or opens a task thread.
+    dm_strategy: ClassVar[DMStrategy] = "continuous"
+    # How inbound messages are routed, not what the bot can open:
     # `flat_thread` means a message carrying a thread_id continues that thread without
     # triage (reflex.Route). Vercel declares it and can open nothing — see `surfaces`.
     thread_strategy: ClassVar[ThreadStrategy] = "main_only"

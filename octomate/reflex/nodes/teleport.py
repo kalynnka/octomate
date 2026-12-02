@@ -66,13 +66,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 ctx, self.request.destination, origin_address, hint, self.agent_id
             )
             if opened is not None:
-                channel = ctx.deps.channel(opened.channel_tentacle_id)
-                new_target = ResponseTarget(
-                    channel_id=channel.id,
-                    address=opened,
-                    thread_strategy=channel.thread_strategy,
-                    mode="sub",
-                )
+                new_target = ctx.deps.resolve_target(opened, mode="sub")
 
         new_address = new_target.address
         if self.request.new_thread and new_address == origin_address:

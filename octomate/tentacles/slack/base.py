@@ -27,6 +27,7 @@ from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.channel import (
     ChannelSurfaces,
     ChannelTentacle,
+    DMStrategy,
     ThreadStrategy,
 )
 from octomate.tentacles.feelers.base import Feelers
@@ -99,6 +100,7 @@ class SlackTentacle(
     events, and when configured the OAuth-backed MCP offering Slack's own tools."""
 
     brand_color: ClassVar[Style | None] = Style(color="#746576", bold=True)
+    dm_strategy: ClassVar[DMStrategy] = "thread"
     thread_strategy: ClassVar[ThreadStrategy] = "flat_thread"
     surfaces: ClassVar[ChannelSurfaces] = ChannelSurfaces(
         sub_thread=True, direct_message=True
@@ -356,8 +358,8 @@ class SlackTentacle(
         hangs off a message, and `opener` is the message — which is why a caller with
         nothing to say gets the root, where posting still works fine.
 
-        An inbound DM is already a thread, the one its own message heads, so this
-        only bites where Octomate opens the conversation itself.
+        Routing opens an inbound DM's task under its triggering message. Here,
+        Octomate is opening the destination without an inbound message.
         """
         address = await super().open_dm(user_id, opener)
         if address is None or not opener:

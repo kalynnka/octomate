@@ -935,8 +935,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
                 state=ReflexState(user_profile=profile, interruption=interruption),
                 deps=ReflexDeps(
                     workspaces=host.workspaces,
-                    agents=host.agents,
-                    channels=host.channels,
+                    tentacles=host.tentacles,
                     conversation_manager=host.conversations,
                     thread_manager=host.threads,
                     action_manager=host.deferred_actions,
