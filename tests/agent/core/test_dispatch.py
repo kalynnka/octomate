@@ -245,8 +245,19 @@ async def test_summon_here_transmits_current_dm_ownership() -> None:
     assert channel.sub_threads == []
     main_thread = await octomate.threads.ensure(_key())
     assert main_thread.active_agent_tentacle_id == "claude"
+    assert main_thread.owner_id == GATEWAY_OWNER.id
     assert claude.turns[0].address == _key()
     assert channel.sent[-1][2][0]["text"] == "took over"
+
+    await kicked(
+        octomate, UserMessageSignal([_event(message_id="m2", text="continue")])
+    )
+
+    assert len(entry.turns) == 1
+    assert len(claude.turns) == 2
+    assert claude.turns[-1].invocation.owner_id == GATEWAY_OWNER.id
+    assert claude.turns[-1].address == _key()
+    assert channel.sub_threads == []
 
 
 async def test_owned_thread_follow_up_skips_the_entry_agent() -> None:
@@ -470,6 +481,10 @@ async def test_teleport_forks_history_into_a_sub_thread_and_resumes() -> None:
     assert channel.sent[-1][3] is None
     assert channel.sent[-1][5] == "hint-thread"
     assert channel.sent[-1][2][0]["text"] == "continued in the thread"
+    main_thread = await octomate.threads.ensure(_key())
+    forked_thread = await octomate.threads.ensure(thread_address)
+    assert forked_thread.id != main_thread.id
+    assert main_thread.owner_id == forked_thread.owner_id == GATEWAY_OWNER.id
     # (fork's history copy is unit-tested in test_conversation_manager; the fake
     # agent short-circuits react, so it records no messages to fork here.)
 
@@ -1167,6 +1182,7 @@ async def test_reception_records_and_binds_outbound_thread_message() -> None:
 
 async def test_dm_model_receives_previous_turn_once() -> None:
     requests: list[list[ModelMessage]] = []
+    conversation_ids: list[UUID7] = []
 
     async def stream(
         messages: list[ModelMessage], info: AgentInfo
@@ -1177,7 +1193,7 @@ async def test_dm_model_receives_previous_turn_once() -> None:
     app = Octomate()
     agent = _inkling(app, "unused")
     app.connect(agent)
-    app.connect(FakeChannelTentacle(config=_entry_config(stream=False)))
+    channel = app.connect(FakeChannelTentacle(config=_entry_config(stream=False)))
     with agent.agent.override(model=FunctionModel(stream_function=stream)):
         for message_id, prompt in (
             ("m1", "remember the blue door"),
@@ -1186,8 +1202,22 @@ async def test_dm_model_receives_previous_turn_once() -> None:
             message = _event(message_id=message_id, text=prompt)
             stored = await app.threads.record_inbound(message)
             await kicked(app, UserMessageSignal([message], trigger_message=stored))
+            thread = await app.threads.ensure(_key())
+            conversation = await app.conversations.ensure(
+                thread.id, agent_tentacle_id=agent.id
+            )
+            conversation_ids.append(conversation.id)
 
     assert len(requests) == 2
+    assert len(set(conversation_ids)) == 1
+    assert channel.sub_threads == []
+    thread = await a_loaded_thread(app.threads, _key())
+    assert thread.owner_id == GATEWAY_OWNER.id
+    assert [
+        message.platform_message_id
+        for message in thread.messages
+        if message.direction == "inbound"
+    ] == ["m1", "m2"]
     prompts = [
         str(part.content)
         for message in requests[1]

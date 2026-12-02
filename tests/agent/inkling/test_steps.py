@@ -54,6 +54,7 @@ from octomate.tentacles.inkling.react import (
     iter_react_graph_events,
 )
 from tests.support.invocations import invocation_for
+from tests.support.users import a_user
 
 pytestmark = pytest.mark.usefixtures("in_memory_engine")
 
@@ -75,7 +76,8 @@ def inkling() -> InklingTentacle:
 
 @pytest.fixture
 async def conversation(inkling: InklingTentacle) -> Conversation:
-    thread = await inkling.threads.ensure(ADDRESS)
+    owner = await a_user(profiles={"test": "user"})
+    thread = await inkling.threads.ensure(ADDRESS, owner_id=owner.id)
     return await inkling.conversations.ensure(thread.id, agent_tentacle_id=inkling.id)
 
 
