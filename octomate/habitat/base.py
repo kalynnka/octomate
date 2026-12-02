@@ -1,13 +1,14 @@
 """Shared habitat lifecycle and managed runtime capabilities."""
 
 import asyncio
+import builtins
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import ClassVar
+from typing import ClassVar, TypedDict
 
 from anyio.abc import ByteStream
 from octomate_protocol.config import HabitatType
@@ -31,6 +32,7 @@ from octomate.habitat.executor import (
     OperationError,
     Request,
     ValueErrorResponse,
+    execute,
     file_errors,
 )
 from octomate.schemas.volumes import Volume
@@ -38,6 +40,14 @@ from octomate.schemas.volumes import Volume
 
 class HabitatError(RuntimeError):
     """An actionable failure safe to publish without guest or credential output."""
+
+
+class Mounts(TypedDict):
+    """Habitat-visible storage, with shared roles and arbitrary working-volume IDs."""
+
+    home: PurePosixPath | None
+    cache: PurePosixPath | None
+    working: dict[UUID7, PurePosixPath]
 
 
 @dataclass(kw_only=True)
@@ -49,6 +59,11 @@ class Habitat(ABC):
         True  # Whether harnesses should install their own OS sandbox.
     )
     config: BaseHabitatConfig  # This environment's settings, including core access.
+
+    mounts: Mounts = field(
+        default_factory=lambda: Mounts(home=None, cache=None, working={}), repr=False
+    )  # Shared owner storage and each project's or chat's independent working volume.
+
     resources: AsyncExitStack = field(
         default_factory=AsyncExitStack, init=False, repr=False, compare=False
     )  # Clients released by core before stopping this environment.
@@ -69,13 +84,61 @@ class Habitat(ABC):
     def id(self) -> str:
         """Stable runtime identifier used for process routing and lifecycle operations."""
 
-    @abstractmethod
     def path(self, volume: Volume) -> Path | PurePosixPath:
         """The volume location visible to the harness in this environment."""
+        usage = volume.usage
+        if usage in ("home", "cache"):
+            return self.mounts[usage] or volume.path
+        return self.mounts["working"].get(volume.id, volume.path)
+
+    async def prepare(self, *volumes: Volume) -> None:
+        """Make the runtime and requested volume roots ready for an invocation."""
+        for volume in volumes:
+            path = PurePosixPath(self.path(volume))
+            usage = volume.usage
+            if usage in ("home", "cache"):
+                self.mounts[usage] = path
+        await self.start()
+        script = Path(__file__).with_name("mount-volume.sh").read_text()
+        preparations: list[asyncio.Task[CommandResult]] = []
+        async with asyncio.TaskGroup() as tasks:
+            for volume in volumes:
+                source = self.path(volume)
+                path = source.parent / ".mounts" / str(volume.id)
+                preparations.append(
+                    tasks.create_task(
+                        self.run(
+                            [
+                                "/bin/sh",
+                                "-c",
+                                script,
+                                "mount-volume",
+                                str(source),
+                                str(path.parent),
+                                str(path),
+                            ],
+                            workdir=str(source),
+                        )
+                    )
+                )
+        for volume, preparation in zip(volumes, preparations, strict=True):
+            result = preparation.result()
+            if result.exit_code != 0:
+                raise OSError(f"Could not mount volume directory: {result.stderr}")
+            path = PurePosixPath(result.stdout.strip())
+            usage = volume.usage
+            if usage in ("home", "cache"):
+                self.mounts[usage] = path
+            else:
+                self.mounts["working"][volume.id] = path
 
     @abstractmethod
-    async def prepare(self) -> None:
-        """Make the environment ready before an adapter runs in it."""
+    async def start(self) -> None:
+        """Make provider execution available; native execution needs no runtime.
+
+        prepare supplies home/cache paths before calling this hook, then mounts
+        every requested volume before returning. Reused runtimes remain usable.
+        """
 
     @abstractmethod
     async def stop(self) -> None:
@@ -100,6 +163,55 @@ class Habitat(ABC):
         environment plus explicit env values. workdir is a path inside this habitat.
         """
 
+    async def request[T: BaseModel](
+        self,
+        request: Request,
+        expected: builtins.type[T],
+        *,
+        workdir: str,
+        on_event: Callable[[CommandEvent], None] | None = None,
+    ) -> T:
+        """Execute an operation; streamed commands deliver output only to on_event."""
+        if isinstance(self, ManagedHabitat):
+            async with self.executor_lock:
+                if self.executor is None or self.executor.closed:
+                    self.executor = ExecutorClient(self)
+                    self.resources.push_async_callback(self.executor.close)
+                client = self.executor
+            response = await client.request(request, workdir, on_event)
+        else:
+
+            async def emit(event: CommandEvent) -> None:
+                if on_event is not None:
+                    on_event(event)
+
+            response = await execute(request, workdir, emit if on_event else None)
+        if isinstance(response, expected):
+            return response
+        match response:
+            case OperationError(kind="timeout") as error:
+                raise WorkspaceTimeoutError(
+                    error.message, stdout=error.stdout, stderr=error.stderr
+                )
+            case OperationError(kind="output_limit") as error:
+                raise WorkspaceOutputLimitError(
+                    error.message,
+                    limit=error.limit,
+                    stdout=error.stdout,
+                    stderr=error.stderr,
+                )
+            case OperationError() as error:
+                raise WorkspaceUnavailableError(error.message)
+            case FileError() as error:
+                exception = file_errors[error.error_type]
+                if error.errno is None:
+                    raise exception(error.message)
+                raise exception(error.errno, error.message, error.filename)
+            case ValueErrorResponse() as error:
+                raise ValueError(error.message)
+            case _:
+                raise RuntimeError("Guest returned an unexpected workspace response")
+
 
 @dataclass(kw_only=True)
 class ManagedHabitat(Habitat):
@@ -111,9 +223,6 @@ class ManagedHabitat(Habitat):
     executor_lock: asyncio.Lock = field(
         default_factory=asyncio.Lock, init=False, repr=False
     )
-
-    def path(self, volume: Volume) -> PurePosixPath:
-        raise HabitatError("Managed habitat volume mounts are not yet supported")
 
     @property
     @abstractmethod
@@ -164,47 +273,6 @@ class ManagedHabitat(Habitat):
         )
         return response.result
 
-    async def request[T: BaseModel](
-        self,
-        request: Request,
-        expected: type[T],
-        *,
-        workdir: str,
-        on_event: Callable[[CommandEvent], None] | None = None,
-    ) -> T:
-        """Execute an operation; streamed commands deliver output only to on_event."""
-        async with self.executor_lock:
-            if self.executor is None or self.executor.closed:
-                self.executor = ExecutorClient(self)
-                self.resources.push_async_callback(self.executor.close)
-            client = self.executor
-        response = await client.request(request, workdir, on_event)
-        if isinstance(response, expected):
-            return response
-        match response:
-            case OperationError(kind="timeout") as error:
-                raise WorkspaceTimeoutError(
-                    error.message, stdout=error.stdout, stderr=error.stderr
-                )
-            case OperationError(kind="output_limit") as error:
-                raise WorkspaceOutputLimitError(
-                    error.message,
-                    limit=error.limit,
-                    stdout=error.stdout,
-                    stderr=error.stderr,
-                )
-            case OperationError() as error:
-                raise WorkspaceUnavailableError(error.message)
-            case FileError() as error:
-                exception = file_errors[error.error_type]
-                if error.errno is None:
-                    raise exception(error.message)
-                raise exception(error.errno, error.message, error.filename)
-            case ValueErrorResponse() as error:
-                raise ValueError(error.message)
-            case _:
-                raise RuntimeError("Guest returned an unexpected workspace response")
-
 
 @dataclass(kw_only=True)
 class WorkspaceHabitat(ManagedHabitat):
@@ -217,6 +285,7 @@ class WorkspaceHabitat(ManagedHabitat):
         self,
         cwd: Path,
         *,
+        additional_dirs: tuple[Path, ...] = (),
         read_only: bool = False,
         read_paths: tuple[Path, ...] = (),
         state_paths: tuple[Path, ...] = (),

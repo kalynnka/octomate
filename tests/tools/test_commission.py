@@ -464,6 +464,7 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
             channel_thread_id="turn",
         ),
         project=project,
+        owner_id=owner.id,
     )
     gate, agents, conversations, ctx = await _gate(
         workspaces=app.workspaces,
@@ -495,8 +496,8 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
     assert turn.invocation.thread_id == thread.id
     assert turn.invocation.workspace.path.is_dir()
     assert all(
-        volume.owner_id == owner.id for volume in turn.invocation.workspace.entries
+        volume.owner_id == owner.id for volume in turn.invocation.workspace.volumes
     )
-    assert [volume.id for volume in turn.invocation.workspace.entries] == [
-        volume.id for volume in parent_workspace.entries
+    assert [volume.id for volume in turn.invocation.workspace.volumes] == [
+        volume.id for volume in parent_workspace.volumes
     ]

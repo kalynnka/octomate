@@ -143,12 +143,10 @@ class DirectiveBody(BaseModel):
         "on a thread's first directive; a differing pick on an owned thread is "
         "refused with 409 (re-routing needs a manual handoff).",
     )
-    project: str | None = Field(
-        default=None,
-        description="A project name from GET /projects, filing the thread under "
-        "it. Honored only on a thread's first directive, since a thread's project "
-        "is frozen when the row is written; null is a real answer, and leaves the "
-        "thread a chat that is in no project at all.",
+    projects: list[UUID7] = Field(
+        default_factory=list,
+        description="Owned project IDs, primary first. Bound on the first directive; "
+        "an empty selection creates a chat. The selection stays fixed for that thread.",
     )
     permission_mode: AgentPermissionMode | None = Field(
         default=None,
@@ -319,6 +317,16 @@ def build_trunkline_router(
         session: Annotated[OctomateSession, Depends(thread_gateway)],
     ) -> ThreadOperations:
         return await session.operations
+
+    @router.post("/threads/{thread_id}/interrupt", status_code=202, response_model=None)
+    async def interrupt_thread(
+        thread: Annotated[Thread, Depends(accessible_thread)],
+    ) -> None:
+        """Request interruption; the live socket reports when cleanup finishes."""
+        if thread.kind == "native_thread":
+            raise HTTPException(409, "Synced native sessions are read-only.")
+        if not octomate.interrupt_thread(thread.key):
+            raise HTTPException(409, "This thread has no active run.")
 
     @router.get(
         "/threads/{thread_id}/channels/{channel_id}/addresses",
@@ -591,14 +599,15 @@ def build_trunkline_router(
         thousands, which `/conversations/messages` serves a page at a time."""
         return await conversations.for_thread(thread.id)
 
-    @router.get("/threads/{thread_id}/project")
-    async def thread_project(
+    @router.get("/threads/{thread_id}/projects")
+    async def thread_projects(
         thread: Annotated[Thread, Depends(controlled_thread)],
-    ) -> Project | None:
-        """The project this thread's work is in; null for a thread no project
-        claims. Frozen: it is set when the thread is created, from the directory
-        the session ran in, and no endpoint changes it."""
-        return await thread.project
+    ) -> list[Project]:
+        """The saved selection, primary first; empty for an unbound chat."""
+        primary = await thread.project
+        if primary is None:
+            return []
+        return [primary, *(await thread.additional_projects)]
 
     @router.get(
         "/threads/{thread_id}/batches",
@@ -636,7 +645,7 @@ def build_trunkline_router(
             message_id=body.message_id,
             reply=body.reply,
             model=body.model,
-            project=body.project,
+            projects=body.projects,
             permission_mode=body.permission_mode,
             effort=body.effort,
         )
@@ -776,7 +785,8 @@ def build_trunkline_router(
             raise HTTPException(status_code=409, detail=f"batch already {batch.status}")
         if (
             batch.response_mode == "resume"
-            and ThreadKey.model_validate(batch.source_address) in octomate.awake_since
+            and ThreadKey.model_validate(batch.source_address)
+            in octomate.active_reflexes
         ):
             # The kick would wait out the turn running there, holding this
             # request open for as long.

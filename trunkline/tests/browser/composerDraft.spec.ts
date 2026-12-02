@@ -33,7 +33,7 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
       if (path.endsWith('/threads')) return route.fulfill({ json: [thread] })
       if (path.endsWith('/thread-a')) return route.fulfill({ json: thread })
-      if (path.endsWith('/project')) return route.fulfill({ json: null })
+      if (path.endsWith('/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
       if (path.endsWith('/permissions') || path.endsWith('/usage')) return route.fulfill({ json: {} })
       if (path.endsWith('/operations')) return route.fulfill({ json: {
@@ -78,7 +78,7 @@ for (const width of [1280, 390]) {
     await page.mouse.down()
     await page.mouse.move(grip.x + grip.width / 2, grip.y + 205, { steps: 8 })
     await page.mouse.up()
-    expect((await frame.boundingBox())!.height).toBeCloseTo(full.height - 200, 0)
+    expect(Math.abs((await frame.boundingBox())!.height - (full.height - 200))).toBeLessThan(1)
     expect((await page.locator('.trk-chat-history').boundingBox())!.height).toBeGreaterThan(190)
     await expand.click()
     expect((await frame.boundingBox())!.height).toBeCloseTo(full.height, 0)

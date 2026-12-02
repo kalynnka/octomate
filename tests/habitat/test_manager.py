@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Unpack
 from unittest.mock import AsyncMock
 
@@ -12,6 +12,7 @@ import anyio
 import pytest
 from anyio.abc import ByteStream
 from anyio.lowlevel import checkpoint
+from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
 import octomate.habitat.sbx as sbx_module
@@ -22,6 +23,8 @@ from octomate.habitat.sbx import SbxHabitat, SbxOptions
 from octomate.managers.habitat import HabitatError, HabitatManager
 from octomate.nerve import HabitatTopic, Nerve, UserTopic
 from octomate.schemas.habitat import InvocationScope
+from octomate.schemas.volumes import Volume
+from octomate.schemas.volumes.storage import HostDirectory
 from tests.habitat.test_contracts import IMAGE
 from tests.support.managers import a_workspace_manager
 from tests.support.nerve import held
@@ -55,7 +58,7 @@ def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatM
             internet_access = str(manager.config.internet_access).lower()
             root = manager.workspaces.root(scope.user_id)
             return (
-                f"{scope.user_id}\n{root}\n{root / 'config'}\n{IMAGE}\n"
+                f"{scope.user_id}\n{root}\n{root / 'home'}\n{IMAGE}\n"
                 f"2\n2048\n{internet_access}\n"
                 + json.dumps(
                     sorted(set(manager.config.denied_domains)), separators=(",", ":")
@@ -227,7 +230,7 @@ async def test_create_mounts_only_the_owners_root_scoped_and_budgeted(
     assert create.kwargs["kit_arg"] == [
         f"user_id={scope.user_id}",
         f"root={root}",
-        f"config={root / 'config'}",
+        f"home={root / 'home'}",
         f"image={IMAGE}",
         "cpus=2",
         "memory_mib=2048",
@@ -264,15 +267,15 @@ async def test_manager_uses_the_habitat_base_class(
         def core_url(self) -> str:
             return "http://core:8000"
 
-        def path(self, path: Path, *, root: Path | None) -> Path:
-            return path
+        def path(self, volume: Volume) -> Path:
+            return volume.path
 
         @property
         def idle_timeout(self) -> float:
             return 0.01
 
-        async def prepare(self) -> None:
-            calls.append("prepare")
+        async def start(self) -> None:
+            calls.append("start")
 
         @asynccontextmanager
         async def resident(
@@ -290,7 +293,7 @@ async def test_manager_uses_the_habitat_base_class(
         assert state.status.phase == "ready"
         assert manager.status(scope).habitat == "another-runtime"
     await manager.close()
-    assert calls == ["prepare", "stop"]
+    assert calls == ["start", "stop"]
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
     command.assert_not_called()
@@ -320,7 +323,7 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
     metadata = [
         str(scope.user_id).encode(),
         str(manager.workspaces.root(scope.user_id)).encode(),
-        str(manager.workspaces.root(scope.user_id) / "config").encode(),
+        str(manager.workspaces.root(scope.user_id) / "home").encode(),
         IMAGE.encode(),
         b"2",
         b"2048",
@@ -504,7 +507,14 @@ async def test_preflight_checks_host_cli_version_and_ssh_forwarding(
     prefix: str,
 ) -> None:
     habitat = SbxHabitat(
-        SbxHabitatConfig(image=IMAGE), uuid7(), Path("root"), Path("root/config")
+        SbxHabitatConfig(image=IMAGE),
+        uuid7(),
+        Path("root"),
+        mounts={
+            "home": PurePosixPath("root/config"),
+            "cache": None,
+            "working": {},
+        },
     )
     monkeypatch.setattr(sbx_module.platform, "system", lambda: system)
     monkeypatch.setattr(sbx_module.platform, "machine", lambda: machine)
@@ -539,7 +549,14 @@ async def test_linux_preflight_requires_supported_host_and_accessible_kvm(
     error: str | None,
 ) -> None:
     habitat = SbxHabitat(
-        SbxHabitatConfig(image=IMAGE), uuid7(), Path("root"), Path("root/config")
+        SbxHabitatConfig(image=IMAGE),
+        uuid7(),
+        Path("root"),
+        mounts={
+            "home": PurePosixPath("root/config"),
+            "cache": None,
+            "working": {},
+        },
     )
     monkeypatch.setattr(sbx_module.platform, "system", lambda: "Linux")
     monkeypatch.setattr(sbx_module.platform, "machine", lambda: machine)
@@ -557,3 +574,65 @@ async def test_linux_preflight_requires_supported_host_and_accessible_kvm(
     else:
         with pytest.raises(HabitatError, match=error):
             await habitat.preflight()
+
+
+async def test_prepare_includes_new_volumes_when_reusing_a_habitat(
+    manager: HabitatManager, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    residence = manager.residence(scope)
+    habitat = residence.habitat
+    first = Volume(
+        owner_id=scope.user_id, storage=HostDirectory(habitat.root / "first")
+    )
+    second = Volume(
+        owner_id=scope.user_id, storage=HostDirectory(habitat.root / "second")
+    )
+    prepare = AsyncMock(wraps=habitat.prepare)
+    run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
+    monkeypatch.setattr(habitat, "prepare", prepare)
+    monkeypatch.setattr(habitat, "run", run)
+    try:
+        async with manager.enter(scope, uuid7(), first):
+            prepare.assert_awaited_once_with(first)
+            run.assert_awaited_once()
+            async with manager.enter(scope, uuid7(), second) as reused:
+                assert reused is residence
+                assert prepare.await_count == 2
+                assert run.await_count == 2
+                assert residence.status.phase == "ready"
+        command = SbxHabitat.control
+        assert isinstance(command, AsyncMock)
+        assert sum(call.args[0] == "create" for call in command.await_args_list) == 1
+    finally:
+        await manager.close()
+
+
+async def test_reused_habitat_preparation_failure_keeps_peer_invocations(
+    manager: HabitatManager, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    residence = manager.residence(scope)
+    volume = Volume(
+        owner_id=scope.user_id,
+        storage=HostDirectory(residence.habitat.root / "blocked"),
+    )
+    monkeypatch.setattr(
+        residence.habitat,
+        "run",
+        AsyncMock(
+            return_value=CommandResult(
+                stdout="", stderr="read-only volume", exit_code=1
+            )
+        ),
+    )
+    peer = uuid7()
+    try:
+        async with manager.enter(scope, peer):
+            with pytest.raises(OSError, match="read-only volume"):
+                async with manager.enter(scope, uuid7(), volume):
+                    pytest.fail("An unprepared invocation was dispatched")
+            assert residence.invocations == {peer}
+            assert residence.conversations[scope.conversation_id] == 1
+            assert residence.status.phase == "ready"
+        assert residence.idle is not None
+    finally:
+        await manager.close()

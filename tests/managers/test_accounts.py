@@ -648,7 +648,7 @@ async def test_private_threads_and_mutations_are_isolated(
     )
     bob = (await enroll(client, auth, "bob")).json()
     assert (await client.get("/api/trunkline/threads")).json() == []
-    for suffix in ("", "/messages", "/conversations", "/project", "/batches"):
+    for suffix in ("", "/messages", "/conversations", "/projects", "/batches"):
         response = await client.get(path + suffix)
         assert response.status_code == 404, (suffix, response.text)
     assert (

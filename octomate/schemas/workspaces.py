@@ -4,24 +4,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NotRequired, TypedDict
 
 from pydantic import UUID7
 
 from octomate.config.mirrors import GitIdentity
 from octomate.schemas.project import Project
 from octomate.schemas.volumes import GitVolume, Volume
-
-
-class WorkspaceVolumes(TypedDict):
-    """A run's volumes by the part each plays; mirrors stay outside."""
-
-    work: Volume  # The harness's working directory.
-    cache: NotRequired[Volume]  # The owner's package cache; registered owners only.
-    # The owner's agent configuration, which a sandbox's agents keep theirs in.
-    config: NotRequired[Volume]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -33,12 +23,21 @@ class Workspace:
     """
 
     thread_id: UUID7
-    volumes: WorkspaceVolumes
     identity: GitIdentity | None = None  # Identity used when checkpointing Git volumes.
+
     project: Project | None = None
+    additional_projects: list[Project] = field(default_factory=list)
+
+    volume: Volume  # The harness's working directory.
+    additional_checkouts: list[GitVolume] = field(default_factory=list)
+
+    cache: Volume | None = None  # The registered owner's package cache.
+    home: Volume | None = None  # The registered owner's persistent agent home.
 
     def __post_init__(self) -> None:
-        for volume in self.entries:
+        if self.additional_projects and self.project is None:
+            raise ValueError("Additional projects require a primary project")
+        for volume in self.volumes:
             if volume.usage == "mirror":
                 raise ValueError(
                     "Host mirrors cannot be included in an agent workspace"
@@ -47,14 +46,27 @@ class Workspace:
                 raise ValueError("Workspace volume owners do not match")
 
     @property
-    def volume(self) -> Volume:
-        return self.volumes["work"]
+    def volumes(self) -> list[Volume]:
+        """The volumes present, in the order a run enters them."""
+        return [
+            self.volume,
+            *self.additional_checkouts,
+            *(volume for volume in (self.cache, self.home) if volume is not None),
+        ]
 
     @property
-    def entries(self) -> list[Volume]:
-        """The volumes present, in the order a run enters them."""
-        kept = (self.volumes.get("cache"), self.volumes.get("config"))
-        return [self.volume, *(volume for volume in kept if volume is not None)]
+    def projects(self) -> list[Project]:
+        """Selected projects, with the primary first."""
+        return [self.project, *self.additional_projects] if self.project else []
+
+    @property
+    def project_trees(self) -> list[GitVolume]:
+        """Project working trees, with the primary first."""
+        if self.project is None:
+            return []
+        if not isinstance(self.volume, GitVolume):
+            raise ValueError("A project requires a Git working volume")
+        return [self.volume, *self.additional_checkouts]
 
     @property
     def owner_id(self) -> UUID7 | None:
@@ -69,7 +81,7 @@ class Workspace:
     async def __call__(self) -> AsyncGenerator[Workspace]:
         """Prepare all entries and unwind them in reverse order, including on failure."""
         async with AsyncExitStack() as resources:
-            for volume in self.entries:
+            for volume in self.volumes:
                 if isinstance(volume, GitVolume):
                     await resources.enter_async_context(volume(identity=self.identity))
                 else:

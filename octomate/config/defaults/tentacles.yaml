@@ -100,11 +100,12 @@
   # deepseek:
   #   type: deepseek
   #   enabled: true
-  #   host: 127.0.0.1            # authenticated loopback gateway
-  #   port: 3081                 # separate from native dsh's 3080; must be free
-  #   executable: dsh            # on PATH, or an absolute path to a built dsh
+  #   native:
+  #     host: 127.0.0.1          # authenticated loopback gateway
+  #     port: 3081               # separate from native dsh's 3080; must be free
+  #     executable: dsh          # on PATH, or an absolute path to a built dsh
+  #     dsh_home: ~/.dsh         # shared data source; local extension config is ignored
   #   extra_args: []             # Octomate-managed overlays, e.g. --patch <path>
-  #   dsh_home: ~/.dsh           # shared data source; local extension config is ignored
   #
   #   # dsh's shipped presets, each bundling sandbox mode and approval policy:
   #   # workspace-write | danger-full-access

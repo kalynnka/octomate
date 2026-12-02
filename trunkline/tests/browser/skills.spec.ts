@@ -10,6 +10,8 @@ for (const theme of ['dark', 'light'] as const) {
     page.on('console', message => {
       // Firefox's localhost tracking-protection notice is unrelated to app code.
       if (message.text().includes('has been classified as a bounce tracker')) return
+      // These responses exercise the install and delete error UI below.
+      if (message.type() === 'error' && /^Failed to load resource: the server responded with a status of (400|409) /.test(message.text())) return
       if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text())
     })
     const user = { id: 'owner', username: 'owner', name: 'Owner', nickname: null }

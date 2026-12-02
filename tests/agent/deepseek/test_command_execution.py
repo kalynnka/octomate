@@ -126,7 +126,11 @@ async def scenario(
             endpoint == "commands/execute"
             and isinstance(line, str)
             and line.startswith("/permission ")
-            and not (await agent.ink.acquire()).subscribers
+            and not any(
+                connection.subscribers
+                for connection in agent.ink.connections.values()
+                if connection.client is self
+            )
         ):
             FakeDeepseekApi.calls.append((endpoint, {"args": args}))
             return OkResult(

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions
+from pydantic_ai.workspaces import CommandResult as WorkspaceCommandResult
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
@@ -68,6 +69,13 @@ async def test_fixed_command_reaches_the_configured_habitat(
     agent.auth = AuthManager(auth_config())
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
+    monkeypatch.setattr(
+        SbxHabitat,
+        "run",
+        AsyncMock(
+            return_value=WorkspaceCommandResult(stdout="", stderr="", exit_code=0)
+        ),
+    )
     transport = MagicMock(return_value=client)
     monkeypatch.setattr(HabitatTransport, "client", transport)
     result = {**streams["compact_empty"][-1], "result": "Reply from Claude"}

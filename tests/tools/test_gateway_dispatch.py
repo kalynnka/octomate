@@ -115,7 +115,7 @@ async def test_summon_kicks_a_peer_thread_and_keeps_the_source_running(
     async with drawing(channel), awake_on(host, source):
         opened = await session.summon(**ARGUMENTS, destination=source)
         assert isinstance(opened, ChannelAddress)
-        assert ThreadKey.model_validate(source) in host.awake_since
+        assert ThreadKey.model_validate(source) in host.active_reflexes
         assert opened != source
         assert session.conversation_address == source
         assert session.decision is None
@@ -258,7 +258,7 @@ async def test_summon_reports_creation_failure_without_kicking_here(
     )
     with pytest.raises(GatewayRefusal, match="could not create a thread"):
         await session.summon(**ARGUMENTS, destination=session.conversation_address)
-    assert channel.octomate.awake_since == {}
+    assert channel.octomate.active_reflexes == {}
 
 
 async def test_summon_validates_project_access_and_ref_before_binding(

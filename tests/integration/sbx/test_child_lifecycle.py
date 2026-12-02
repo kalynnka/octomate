@@ -18,6 +18,12 @@ from tests.integration.sbx import remove_sandbox
 
 
 @pytest.fixture
+def commission_timeout() -> float:
+    # Real VM preparation is included in the commission's deadline.
+    return 30
+
+
+@pytest.fixture
 def commission_config() -> SbxHabitatConfig:
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:

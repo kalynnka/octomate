@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -105,16 +106,17 @@ class Invocation:
         return self.workspace.owner_id
 
     @property
-    def environment(self) -> dict[str, str]:
-        """Settings that point the harness at the owner's own volumes, as the
-        habitat shows them.
+    def home(self) -> Path | PurePosixPath | None:
+        volume = self.workspace.home
+        return self.habitat.path(volume) if volume is not None else None
 
-        Package managers keep their stores beneath the cache. Codex keeps its
-        memory-bearing home in the config volume in every runtime; the other
-        native CLIs retain their host configuration and login.
-        """
+    @property
+    def environment(self) -> dict[str, str]:
+        """Process settings pointing to the owner's habitat-visible storage."""
         settings: dict[str, str] = {}
-        cache = self.workspace.volumes.get("cache")
+        if self.home is not None:
+            settings["HOME"] = str(self.home)
+        cache = self.workspace.cache
         if cache is not None:
             path = self.habitat.path(cache)
             settings.update(
@@ -122,22 +124,38 @@ class Invocation:
                 npm_config_cache=str(path / "npm"),
                 npm_config_store_dir=str(path / "pnpm"),
             )
-        config = self.workspace.volumes.get("config")
-        if config is not None and isinstance(self.habitat, NativeHabitat):
-            settings["CODEX_HOME"] = str(self.habitat.path(config) / ".codex")
-        if config is not None and isinstance(self.habitat, ManagedHabitat):
-            path = self.habitat.path(config)
-            settings.update(
-                CLAUDE_CONFIG_DIR=str(path / ".claude"),
-                CODEX_HOME=str(path / ".codex"),
-                DSH_HOME=str(path / ".dsh"),
-            )
         return settings
 
     @property
     def cwd(self) -> Path | PurePosixPath:
         """The harness's working directory; `workspace.path` remains host-side."""
         return self.habitat.path(self.volume)
+
+    @property
+    def additional_dirs(self) -> list[Path | PurePosixPath]:
+        """Additional project checkouts, resolved inside this invocation's habitat."""
+        return [
+            self.habitat.path(volume) for volume in self.workspace.additional_checkouts
+        ]
+
+    @property
+    def project_context(self) -> str:
+        """Selected project names and guest paths, primary first, for the harness."""
+        if not self.additional_dirs:
+            return ""
+        return (
+            "Workspace projects (the first is the primary working directory):\n"
+            + json.dumps(
+                [
+                    {"name": project.name, "path": str(path)}
+                    for project, path in zip(
+                        self.workspace.projects,
+                        [self.cwd, *self.additional_dirs],
+                        strict=True,
+                    )
+                ]
+            )
+        )
 
     @property
     def thread_id(self) -> UUID7:
@@ -199,24 +217,29 @@ class HabitatManager:
             user_id=owner_id,
             provider=self.config.provider,
         ):
-            projects = self.workspaces.projects
+            selected = (
+                await self.workspaces.projects_for(thread, owner_id)
+                if owner_id is not None
+                else []
+            )
+            project = selected[0] if selected else None
             if isinstance(self.config, NativeHabitatConfig):
                 if thread.project_id is not None and owner_id is None:
                     raise UnregisteredProjectError(
                         "A project workspace requires a registered user"
                     )
-                project = (
-                    await projects.get(owner_id, thread=thread)
-                    if owner_id is not None
-                    else None
-                )
                 habitat = NativeHabitat(config=self.config)
-                await habitat.prepare()
                 try:
                     async with (
                         habitat.resources,
-                        self.workspaces.open(thread.id, project, owner_id) as workspace,
+                        self.workspaces.open(
+                            thread.id,
+                            project,
+                            owner_id,
+                            additional_projects=selected[1:],
+                        ) as workspace,
                     ):
+                        await habitat.prepare(*workspace.volumes)
                         yield Invocation(
                             id=invocation_id,
                             conversation=conversation,
@@ -229,14 +252,15 @@ class HabitatManager:
                 return
             if owner_id is None:
                 raise HabitatError("Running in a sandbox requires a registered user")
-            project = await projects.get(owner_id, thread=thread)
             scope = InvocationScope(
                 user_id=owner_id, conversation_id=conversation.id, thread_id=thread.id
             )
             # Release the sandbox lease before the workspace it mounts.
             async with (
-                self.workspaces.open(thread.id, project, owner_id) as workspace,
-                self.enter(scope, invocation_id) as residence,
+                self.workspaces.open(
+                    thread.id, project, owner_id, additional_projects=selected[1:]
+                ) as workspace,
+                self.enter(scope, invocation_id, *workspace.volumes) as residence,
             ):
                 yield Invocation(
                     id=invocation_id,
@@ -269,9 +293,13 @@ class HabitatManager:
                         user_id=scope.user_id,
                         root=self.workspaces.root(scope.user_id),
                         name=self.name,
-                        config_dir=self.workspaces.host_storage.slot(
-                            scope.user_id, "config"
-                        ),
+                        mounts={
+                            "home": PurePosixPath(
+                                self.workspaces.host_storage.slot(scope.user_id, "home")
+                            ),
+                            "cache": None,
+                            "working": {},
+                        },
                     )
                 case NativeHabitatConfig():
                     raise HabitatError("Habitat provider is 'native'; no habitat runs")
@@ -343,7 +371,7 @@ class HabitatManager:
 
     @asynccontextmanager
     async def enter(
-        self, scope: InvocationScope, invocation_id: UUID7
+        self, scope: InvocationScope, invocation_id: UUID7, *volumes: Volume
     ) -> AsyncGenerator[Residence]:
         residence = self.residence(scope)
         async with residence.lock:
@@ -354,11 +382,14 @@ class HabitatManager:
             if residence.idle is not None:
                 residence.idle.cancel()
                 residence.idle = None
-            if residence.status.phase != "ready":
-                await self.prepare(residence, scope, invocation_id)
+            ready = residence.status.phase == "ready"
+            if not ready:
+                await self.prepare(residence, scope, invocation_id, *volumes)
             residence.invocations.add(invocation_id)
             residence.conversations[scope.conversation_id] += 1
         try:
+            if ready and volumes:
+                await residence.habitat.prepare(*volumes)
             yield residence
         finally:
             with anyio.CancelScope(shield=True):
@@ -376,7 +407,11 @@ class HabitatManager:
         "habitat.prepare", extract_args=["scope", "invocation_id"]
     )
     async def prepare(
-        self, residence: Residence, scope: InvocationScope, invocation_id: UUID7
+        self,
+        residence: Residence,
+        scope: InvocationScope,
+        invocation_id: UUID7,
+        *volumes: Volume,
     ) -> None:
         if residence.needs_cleanup:
             raise HabitatError(
@@ -387,7 +422,7 @@ class HabitatManager:
             self.report(
                 residence, "preparing", scope=scope, invocation_id=invocation_id
             )
-            await residence.habitat.prepare()
+            await residence.habitat.prepare(*volumes)
             self.report(residence, "ready", scope=scope, invocation_id=invocation_id)
         except BaseException as error:
             failure = (

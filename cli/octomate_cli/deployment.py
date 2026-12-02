@@ -115,10 +115,10 @@ def configuration_checklist(
     if "deepseek" in agents:
         instructions.append(
             "- [ ] DSH (experimental): review `config/tentacles.yaml`: "
-            "`tentacles.deepseek.executable`, `host`, `port`, `dsh_home` and "
-            "`permission_mode`. Configure the harness's provider credentials yourself. "
+            "`tentacles.deepseek.native` (`host`, `port`, `executable`, `dsh_home`) and "
+            "`tentacles.deepseek.permission_mode`. Configure the harness's provider credentials yourself. "
             "Octomate owns a separate `dsh web` runtime (port 3081 by default), "
-            "sharing settings, credentials, sessions and attachments from `dsh_home`. "
+            "sharing settings, credentials, sessions and attachments from `native.dsh_home`. "
             "Local plugins, hooks and MCPs are not loaded. "
             "Verify an actual request through Octomate after activation.\n"
         )

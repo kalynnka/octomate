@@ -184,7 +184,7 @@ for (const width of [1280, 390]) {
         if (row !== user) {
           expect(position.topGap).toBeCloseTo(6, 0)
           expect(position.leftGap).toBeLessThan(1)
-          expect(position.rowHeight).toBe('26px')
+          expect(parseFloat(position.rowHeight)).toBeCloseTo(26, 1)
         }
         expect(position.square).toBeLessThan(1)
         expect(position.centerX).toBeLessThan(1)

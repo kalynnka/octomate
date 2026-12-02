@@ -669,7 +669,7 @@ async def test_execution_checks_access_and_selection_after_discovery(
             replace(context.conversation), "plan"
         )
     elif change == "workspace":
-        project = a_project(tmp_path / "project")
+        project = a_project(tmp_path / "project", owner_id=context.user_id)
         app.workspaces.projects = await a_registry(project)
         await app.threads.bind(context.conversation.thread_id, project)
     else:

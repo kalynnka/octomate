@@ -13,6 +13,7 @@ from octomate.habitat import HabitatError
 from octomate.managers.gateway import GatewayRefusal
 from octomate.tentacles.codex import pool as codex_pool
 from octomate.tentacles.inkling import InklingTentacle
+from tests.agent.codex.test_command_execution import turn_started
 from tests.agent.codex.test_tentacle import (
     FakeCodex,
     FakeTurn,
@@ -99,6 +100,7 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
     ready, finish = asyncio.Event(), asyncio.Event()
 
     async def notifications(turn: FakeTurn) -> AsyncIterator[Notification]:
+        yield turn_started(turn)
         ready.set()
         await finish.wait()
         for event in text_script("partial report", thread_id="thread-new"):

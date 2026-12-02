@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { useProjects } from '@/lib/api/hooks'
-import type { ApiProject } from '@/lib/api/events'
 import { useConsole } from '@/state/console'
 import { ellipsis, label, mono } from '@/components/text'
 import { TextSwap } from '@/components/TextSwap'
@@ -23,21 +22,13 @@ export function NewThreadStrip() {
   const searchInput = useRef<HTMLInputElement>(null)
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<ApiProject | null>(null)
-  const ntProject = useConsole((s) => s.ntProject)
+  const ntProjects = useConsole((s) => s.ntProjects)
   const ntStarted = useConsole((s) => s.ntStarted)
   const ntMenu = useConsole((s) => s.ntMenu)
-  const { closeNtMenu, setNtMenu, setNtProject } = useConsole((s) => s.actions)
-  // One pick is the whole interaction, so the menu closes on it rather than
-  // waiting for a click-away that reads as "did that register?".
-  const pick = (project: ApiProject | null) => {
-    setSelected(project)
-    setNtProject(project?.name ?? null)
-    closeNtMenu()
-  }
+  const { closeNtMenu, setNtMenu, setNtProjects } = useConsole((s) => s.actions)
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isPending, isError } = useProjects(query)
   const projects = data?.pages.flatMap(page => page.items)
-  const chosen = selected?.name === ntProject ? selected : projects?.find((project) => project.name === ntProject)
+  const chosen = ntProjects[0]
   const searching = search.trim() !== query || isPending
   const open = ntMenu === 'proj' && !ntStarted
   useEffect(() => {
@@ -68,7 +59,7 @@ export function NewThreadStrip() {
       <span
         style={{
           ...mono(11, 700),
-          color: ntProject ? 'var(--color-accent)' : 'var(--fg-3)',
+          color: chosen ? 'var(--color-accent)' : 'var(--fg-3)',
           lineHeight: 1,
         }}
       >
@@ -92,8 +83,8 @@ export function NewThreadStrip() {
           onClick={ntStarted ? undefined : () => setNtMenu('proj')}
           title={
             ntStarted
-              ? 'the project this thread was filed under — fixed when the first directive created it'
-              : 'the project this thread will be filed under — fixed once the first directive creates it'
+              ? `Projects: ${ntProjects.map(project => project.name).join(', ')} — fixed with the first directive`
+              : 'Choose projects; the first selected project is primary'
           }
           className={ntStarted ? undefined : 'hov-border'}
           style={{
@@ -114,20 +105,24 @@ export function NewThreadStrip() {
             zIndex: 76,
           }}
         >
-          <span style={{ ...ellipsis, minWidth: 0, flex: 1, textAlign: 'left', color: ntProject ? 'var(--color-accent)' : 'var(--fg-2)' }}>
-            <TextSwap style={ellipsis}>{ntProject ?? 'no project'}</TextSwap>
-          </span>
+          <TextSwap style={{ ...ellipsis, minWidth: 0, flex: 1, textAlign: 'left', color: chosen ? 'var(--color-accent)' : 'var(--fg-2)' }}>
+            {chosen?.name ?? 'no project'}
+          </TextSwap>
+          {ntProjects.length > 1 && (
+            <TextSwap style={{ flexShrink: 0, color: 'var(--color-accent)' }}>{` +${ntProjects.length - 1}`}</TextSwap>
+          )}
           {!ntStarted && (
             <span style={{ fontSize: 7, flexShrink: 0, color: 'var(--fg-3)', lineHeight: 1, marginTop: 1 }}>▾</span>
           )}
         </button>
-        {ntProject && !ntStarted && (
+        {chosen && !ntStarted && (
           <button
             type="button"
             aria-label="Dismiss project"
             title="Clear project selection"
             onClick={() => {
-              pick(null)
+              setNtProjects([])
+              closeNtMenu()
               trigger.current?.focus()
             }}
             className="hov-border"
@@ -177,7 +172,6 @@ export function NewThreadStrip() {
               placeholder="Search projects…"
               value={search}
               onChange={(event) => {
-                setSelected(chosen ?? null)
                 setSearch(event.target.value)
               }}
               style={{
@@ -192,6 +186,23 @@ export function NewThreadStrip() {
                 color: 'var(--fg-1)',
               }}
             />
+            {ntProjects.length > 0 && (
+              <span role="group" aria-label="Selected projects" style={{ display: 'flex', flexDirection: 'column', maxHeight: 100, overflowY: 'auto', flexShrink: 0, borderBottom: '1px solid var(--line-color)' }}>
+                {ntProjects.map((project, index) => (
+                  <ProjectOption
+                    key={project.id}
+                    name={project.name}
+                    root={project.description ?? project.root}
+                    on
+                    primary={index === 0}
+                    onPick={() => {
+                      setNtProjects(ntProjects.filter(selected => selected.id !== project.id))
+                      searchInput.current?.focus()
+                    }}
+                  />
+                ))}
+              </span>
+            )}
             <span
               key={query}
               role="group"
@@ -199,13 +210,16 @@ export function NewThreadStrip() {
               aria-busy={searching}
               style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}
             >
-              {!searching && (projects ?? []).map((project) => (
+              {!searching && (projects ?? []).filter(project => !ntProjects.some(selected => selected.id === project.id)).map((project) => (
                 <ProjectOption
                   key={project.id}
                   name={project.name}
                   root={project.description ?? project.root}
-                  on={project.name === ntProject}
-                  onPick={() => pick(project)}
+                  on={false}
+                  onPick={() => {
+                    setNtProjects([...ntProjects, project])
+                    searchInput.current?.focus()
+                  }}
                 />
               ))}
               {searching && <span role="status" style={{ ...mono(10), padding: '8px 12px' }}>Searching…</span>}
@@ -234,7 +248,7 @@ export function NewThreadStrip() {
       </span>
       <span style={{ flex: 1, minWidth: 8 }} />
       <span style={{ ...mono(8), color: 'var(--fg-3)', whiteSpace: 'nowrap', flexShrink: 0 }}>
-        <TextSwap>{ntStarted ? 'filed — a thread keeps its project' : 'filed with the first directive'}</TextSwap>
+        <TextSwap>{ntStarted ? 'filed — projects fixed' : 'filed with the first directive'}</TextSwap>
       </span>
     </div>
   )
@@ -244,11 +258,13 @@ function ProjectOption({
   name,
   root,
   on,
+  primary = false,
   onPick,
 }: {
   name: string
   root: string
   on: boolean
+  primary?: boolean
   onPick: () => void
 }) {
   return (
@@ -256,6 +272,7 @@ function ProjectOption({
       type="button"
       data-gateway-option
       aria-pressed={on}
+      aria-label={on ? `Remove ${name}` : undefined}
       onClick={(e) => {
         e.stopPropagation()
         onPick()
@@ -267,14 +284,18 @@ function ProjectOption({
         gap: 3,
         padding: '8px 12px',
         cursor: 'pointer',
-        background: on ? 'color-mix(in srgb, var(--color-accent) 7%, transparent)' : 'transparent',
+        background: primary ? 'color-mix(in srgb, var(--color-accent) 18%, transparent)' : on ? 'color-mix(in srgb, var(--color-accent) 7%, transparent)' : 'transparent',
         border: 0,
         textAlign: 'left',
         flexShrink: 0,
         borderBottom: '1px solid var(--line-color)',
       }}
     >
-      <span style={{ ...mono(10, 700), color: on ? 'var(--color-accent)' : 'var(--fg-1)' }}>{name}</span>
+      <span style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
+        <span style={{ ...mono(10, 700), ...ellipsis, flex: 1, minWidth: 0, color: on ? 'var(--color-accent)' : 'var(--fg-1)' }}>{name}</span>
+        {primary && <span style={{ ...mono(8), color: 'var(--color-accent)' }}>primary</span>}
+        {on && <span aria-hidden="true" style={{ ...mono(12), width: 20, flexShrink: 0, textAlign: 'center', color: 'var(--fg-2)' }}>×</span>}
+      </span>
       <span style={{ ...mono(8), color: 'var(--fg-3)', lineHeight: 1.55, ...ellipsis }}>{root}</span>
     </button>
   )

@@ -44,7 +44,7 @@ for (const width of [1280, 390]) {
         return route.fulfill({ json: { items: messages.slice(end - 40, end).reverse(), total: 120, has_more: end > 40, next_cursor: String(end - 40) } })
       }
       if (path.endsWith('/thread-a/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
-      if (path.endsWith('/thread-a/project')) return route.fulfill({ json: null })
+      if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/thread-a/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
       if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents',
@@ -59,7 +59,7 @@ for (const width of [1280, 390]) {
       await document.fonts.ready
       await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished))
     })
-    expect(cursors).toEqual(['120'])
+    expect(cursors).toEqual(['120', '120'])
     // Still a viewport from the boundary: older history should be fetched
     // now, with the same message staying under the reader's eye.
     const anchor = await log.evaluate(el => {
@@ -68,7 +68,7 @@ for (const width of [1280, 390]) {
       return { id: row.id, top: row.getBoundingClientRect().top }
     })
     await expect(log.locator('.trk-agent-message')).toHaveCount(80)
-    expect(cursors).toEqual(['120', '80'])
+    expect(cursors).toEqual(['120', '120', '80'])
     await expect.poll(async () => Math.abs(await page.locator(`[id="${anchor.id}"]`).evaluate(el => el.getBoundingClientRect().top) - anchor.top)).toBeLessThan(2)
 
     // The next page arrives late while the reader continues to move. Restoring
@@ -79,7 +79,7 @@ for (const width of [1280, 390]) {
       return { id: row.id, top: row.getBoundingClientRect().top }
     })
     await log.evaluate(el => { el.scrollTop -= 75 })
-    await expect.poll(() => cursors).toEqual(['120', '80', '40'])
+    await expect.poll(() => cursors).toEqual(['120', '120', '80', '40'])
     const expected = await page.locator(`[id="${waiting.id}"]`).evaluate(el => el.getBoundingClientRect().top)
     const arrival = page.locator(`[id="${waiting.id}"]`).evaluate(el => new Promise<number[]>(resolve => {
       const samples: number[] = []
@@ -150,10 +150,10 @@ for (const width of [1280, 390]) {
     await page.evaluate(async () => {
       await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished))
     })
-    expect(shortReads).toEqual([null])
+    expect(shortReads).toEqual([null, null])
     await log.getByRole('button', { name: '↑ load earlier messages', exact: true }).click()
     await expect(log.locator('.trk-agent-message')).toHaveCount(41)
-    expect(shortReads).toEqual([null, '119'])
+    expect(shortReads).toEqual([null, null, '119'])
     expect(errors).toEqual([])
   })
 }

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from arcanus import BaseTransmuter, Identity
+from arcanus import BaseTransmuter, Identity, Relation
 from pydantic import (
     UUID7,
     BeforeValidator,
@@ -16,6 +16,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.models import project as project_models
 from octomate.schemas.base import sqlalchemy_materia
+from octomate.schemas.volumes import GitVolume
 
 
 def local_path(value: str | Path) -> str:
@@ -58,6 +59,16 @@ class Project(BaseTransmuter):
     owner_id: UUID7 = Field(
         frozen=True,
         description="The registered user who owns this project.",
+    )
+    volume_id: UUID7 = Field(
+        frozen=True,
+        description="The project's canonical Git storage, independent of thread working volumes.",
+    )
+    volume: Relation[GitVolume] = Field(
+        default_factory=Relation,
+        frozen=True,
+        exclude=True,
+        description="The required canonical Git volume, loaded with the project.",
     )
     name: str = Field(
         default="",

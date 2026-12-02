@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
@@ -17,7 +18,7 @@ from pydantic import JsonValue, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
-from octomate.mcp.proxy import SEARCH_MCP_TOOLS
+from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider
 from octomate.mcp.server import (
     DISABLE_MCP,
     ENABLE_MCP,
@@ -38,6 +39,14 @@ TOOL_LIST = TypeAdapter(list[Tool])
 @pytest.fixture(autouse=True)
 async def db(in_memory_engine: AsyncEngine) -> None:
     return
+
+
+@pytest.mark.parametrize("error", [ToolError("unauthorized"), RuntimeError("broken")])
+async def test_discovery_preserves_other_session_errors(error: Exception) -> None:
+    provider = InstalledMcpProvider(Octomate().mcp, AsyncMock(side_effect=error))
+
+    with pytest.raises(type(error), match=str(error)):
+        await provider.list_tools()
 
 
 async def test_same_host_installations_keep_distinct_names_and_credentials() -> None:

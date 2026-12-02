@@ -36,7 +36,7 @@ async def test_claude_import_and_fork_preserve_owner_storage(
         workdir=str(tmp_path),
     )
     assert result.exit_code == 0, result.stderr
-    config = tmp_path / "config" / ".claude"
+    config = tmp_path / "home" / ".claude"
     env = {
         "CLAUDE_CONFIG_DIR": str(config),
         "PATH": str(prefix / "bin") + os.pathsep + habitat.environment()["PATH"],

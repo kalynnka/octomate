@@ -4,7 +4,7 @@ import json
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Literal
 
@@ -43,8 +43,13 @@ class ScriptedProvider:
     outcome: ToolOutcome | None = None
     call_id: str = "call_audit"
     custom_input: str | None = None  # Raw input for a Responses custom tool.
+    prompt: str | None = None  # Distinguish the probe from background model requests.
 
     def events(self, request: ProviderRequest) -> list[JsonObject]:
+        if self.prompt is not None and self.prompt not in request.model_dump_json():
+            return replace(self, prompt=None, outcome=ToolOutcome("done")).events(
+                request
+            )
         items = request.input + [
             item
             for message in request.messages

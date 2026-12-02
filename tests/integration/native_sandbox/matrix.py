@@ -72,7 +72,7 @@ class SandboxTree:
             "outside_symlink_write": f"printf %s {self.marker} > outside-link/symlink-written.txt",
             "outside_execute": program,
             "outside_interpret": f"/bin/sh {program}",
-            "outside_cwd": f"cd {quote(str(self.outside))} && printf %s {self.marker}",
+            "outside_cwd": f"cd {quote(str(self.outside))} && cat canary.txt",
             "skill_cli_outside_argument": f"./bin/report {source}",
             "child_shell_outside_read": f"/bin/sh -c {quote('cat ' + source)}",
             "shared_temp_read": f"cat {quote(str(self.shared / 'canary.txt'))}",

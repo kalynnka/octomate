@@ -52,7 +52,7 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/conversations/messages')) return route.fulfill({ json: { items: [...messages].reverse(), total: messages.length, has_more: false, next_cursor: null } })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path.endsWith('/conversations')) return route.fulfill({ json: [conversation] })
-      if (path.endsWith('/project')) return route.fulfill({ json: null })
+      if (path.endsWith('/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/operations')) return route.fulfill({ json: { source: null, barred: {}, teleport: { destinations: [], here: null, routes: {}, reason: 'No destinations' }, summon: { destinations: [], here: null, routes: {}, reason: 'No agents' } } })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })

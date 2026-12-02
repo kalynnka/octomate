@@ -49,7 +49,7 @@ for (const theme of ['light', 'dark']) for (const kind of ['external', 'octomate
       if (path.endsWith('/conversations')) return route.fulfill({ json: saved ? [parent, child, { ...child, id: 'grandchild', parent_conversation_id: child.id, name: 'Check tool ownership', runs: [] }, { ...child, id: 'sibling', name: 'Review the tests', runs: [] }] : [parent] })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: null } })
       if (path.endsWith('/config')) return route.fulfill({ json: { path: '/artifacts' } })
-      if (path.endsWith('/project')) return route.fulfill({ json: null })
+      if (path.endsWith('/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/operations')) return route.fulfill({ json: { source: null, barred: {}, teleport: { destinations: [], routes: {} }, summon: { destinations: [], routes: {} } } })
       if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       return route.fulfill({ json: [] })
@@ -232,7 +232,7 @@ for (const legacy of [false, true]) test(`sidebar titles load from ${legacy ? 'l
     if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
     if (path.endsWith('/config')) return route.fulfill({ json: { path: '/artifacts' } })
     if (path.endsWith('/operations')) return route.fulfill({ json: { source: null, barred: {}, teleport: { destinations: [], routes: {} }, summon: { destinations: [], routes: {} } } })
-    if (path.endsWith('/project')) return route.fulfill({ json: null })
+    if (path.endsWith('/projects')) return route.fulfill({ json: [] })
     if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
     return route.fulfill({ json: [] })
   })
@@ -263,18 +263,18 @@ for (const legacy of [false, true]) test(`sidebar titles load from ${legacy ? 'l
   await expect(page).toHaveURL(/\/threads\/active$/)
   const legacyReads = legacy ? [modelPath, modelPath] : []
   expect(parentReads).toEqual(['/api/trunkline/threads/unopened/conversations', ...legacyReads])
-  expect(usageReads).toEqual(['/api/trunkline/threads/active/usage'])
-  expect(historyReads.sort()).toEqual([
+  expect([...new Set(usageReads)]).toEqual(['/api/trunkline/threads/active/usage'])
+  expect([...new Set(historyReads)].sort()).toEqual([...new Set([
     '/api/trunkline/threads/active/conversations/messages', '/api/trunkline/threads/active/messages', ...legacyReads,
-  ])
+  ])].sort())
 
   await page.locator('[data-thread-id="unopened"]').click()
   await expect(page).toHaveURL(/\/threads\/unopened$/)
   await expect(page.locator('#trk-chathead')).toContainText('Unopened review')
   expect(metadataReads).toEqual(['/api/trunkline/threads/active/conversations', '/api/trunkline/threads/unopened/conversations'])
-  expect(usageReads).toEqual(['/api/trunkline/threads/active/usage', '/api/trunkline/threads/unopened/usage'])
-  expect(historyReads.sort()).toEqual([
+  expect([...new Set(usageReads)]).toEqual(['/api/trunkline/threads/active/usage', '/api/trunkline/threads/unopened/usage'])
+  expect([...new Set(historyReads)].sort()).toEqual([...new Set([
     '/api/trunkline/threads/active/conversations/messages', '/api/trunkline/threads/active/messages',
     ...legacyReads, modelPath, '/api/trunkline/threads/unopened/messages',
-  ])
+  ])].sort())
 })

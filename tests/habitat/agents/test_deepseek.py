@@ -6,7 +6,7 @@ import os
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
 import anyio
@@ -34,7 +34,7 @@ def habitat(tmp_path: Path, executable: str = "sbx") -> SbxHabitat:
         config=SbxHabitatConfig(image=IMAGE, executable=executable),
         user_id=uuid7(),
         root=tmp_path,
-        config_dir=tmp_path,
+        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
 
 
@@ -137,39 +137,80 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         if srt
         else (habitat(tmp_path), habitat(tmp_path))
     )
-    env = {"DSH_HOME": str(tmp_path / ".dsh")}
+    env = {"UV_CACHE_DIR": str(tmp_path / "cache")}
     async with DeepseekInk(
-        DeepseekConfig(port=0),
+        DeepseekConfig.model_validate(
+            {
+                "native": {
+                    "executable": "/native/bin/dsh",
+                    "port": 4090,
+                    "dsh_home": tmp_path / "native-dsh",
+                }
+            }
+        ),
         answer_interaction=AsyncMock(),
         invalidate_commands=lambda: None,
         native=False,
     ) as ink:
         connections = await asyncio.gather(
             *(
-                ink.acquire(first, env=env, session_id=f"session-{index}")
+                ink.acquire(
+                    first, home=tmp_path, env=env, session_id=f"session-{index}"
+                )
                 for index in range(4)
             )
         )
         assert all(connection is connections[0] for connection in connections)
-        other = await ink.acquire(second, env=env, session_id="other")
+        other = await ink.acquire(second, home=tmp_path, env=env, session_id="other")
         assert other is not connections[0]
         assert len(processes) == 3  # core discovery plus the two habitats
-        if srt:
-            assert all(process.port == 0 for process in processes[1:])
+        assert processes[0].executable == "/native/bin/dsh"
+        assert processes[0].port == 4090
+        assert processes[0].dsh_home == tmp_path / "native-dsh"
+        for process in processes[1:]:
+            assert process.executable == "dsh"
+            assert process.port == 0
+            assert process.dsh_home == tmp_path / ".dsh"
         assert await ink.acquire(session_id="session-1") is connections[0]
         assert await ink.acquire(session_id="other") is other
         assert connections[0].client.base_url == HttpUrl("http://127.0.0.1:4002")
         with pytest.raises(ValueError, match="another habitat"):
-            await ink.acquire(second, env=env, session_id="session-1")
+            await ink.acquire(second, home=tmp_path, env=env, session_id="session-1")
         await first.resources.aclose()
         assert not connections[0].running
         assert other.running
-        replacement = await ink.acquire(first, env=env, session_id="session-1")
+        replacement = await ink.acquire(
+            first, home=tmp_path, env=env, session_id="session-1"
+        )
         assert replacement is not connections[0]
         assert processes[-1].dsh_home == tmp_path / ".dsh"
+        conversation_id = uuid7()
+        moving = await ink.acquire(
+            first, home=tmp_path, conversation_id=conversation_id, session_id="moving"
+        )
+        peer = await ink.acquire(
+            first, home=tmp_path, conversation_id=uuid7(), session_id="peer"
+        )
+        await moving.subscribe("moving")
+        with pytest.raises(ValueError, match="active"):
+            await ink.acquire(
+                second,
+                home=tmp_path,
+                conversation_id=conversation_id,
+                session_id="moving",
+            )
+        await moving.unsubscribe("moving")
+        moved = await ink.acquire(
+            second, home=tmp_path, conversation_id=conversation_id, session_id="moving"
+        )
+        assert not moving.running
+        assert moved.running
+        assert peer.running
+        assert await ink.acquire(session_id="moving") is moved
+        assert await ink.acquire(session_id="peer") is peer
     await first.resources.aclose()
     await second.resources.aclose()
-    assert len(stopped) == 4
+    assert len(stopped) == 7
     for mock in clients:
         mock.__aexit__.assert_awaited_once()
 

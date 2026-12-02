@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7
@@ -16,10 +16,13 @@ from sqlalchemy import (
     Uuid,
     true,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs, PathString
+
+if TYPE_CHECKING:
+    from octomate.models.volumes import GitVolume
 
 
 class Project(Base, TransmuterProxiedMixin):
@@ -30,6 +33,7 @@ class Project(Base, TransmuterProxiedMixin):
     __table_args__ = (
         UniqueConstraint("root", name="uq_projects_root"),
         UniqueConstraint("owner_id", "name", name="uq_projects_owner_name"),
+        UniqueConstraint("volume_id", name="uq_projects_volume_id"),
     )
     __mapper_args__: ClassVar[MapperArgs] = {
         "polymorphic_on": "kind",
@@ -44,6 +48,20 @@ class Project(Base, TransmuterProxiedMixin):
         nullable=False,
         index=True,
         comment="The registered user who owns this project.",
+    )
+    volume_id: Mapped[UUID7] = mapped_column(
+        Uuid,
+        ForeignKey(
+            "volumes.id",
+            name="fk_projects_volume_id_volumes",
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
+        nullable=False,
+        comment="The project's canonical Git storage, independent of thread working volumes.",
+    )
+    volume: Mapped[GitVolume] = relationship(
+        "GitVolume", foreign_keys=[volume_id], lazy="joined"
     )
     name: Mapped[str] = mapped_column(
         String,

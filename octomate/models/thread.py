@@ -128,6 +128,26 @@ class ThreadLedger(Base, TransmuterProxiedMixin):
     )
 
 
+class ThreadAdditionalProject(Base):
+    """An additional project in a thread's workspace; the primary stays on Thread."""
+
+    __tablename__ = "thread_additional_projects"
+
+    thread_id: Mapped[UUID7] = mapped_column(
+        Uuid,
+        ForeignKey("threads.id", ondelete="CASCADE"),
+        primary_key=True,
+        comment="The thread whose workspace includes this additional project.",
+    )
+    project_id: Mapped[UUID7] = mapped_column(
+        Uuid,
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+        comment="An additional workspace project, independent of the thread's primary project.",
+    )
+
+
 class Thread(Base, TransmuterProxiedMixin):
     """One IM channel/chat/thread surface, independent of sender and agent."""
 
@@ -277,6 +297,13 @@ class Thread(Base, TransmuterProxiedMixin):
     # nothing asks that question. Eager, because every reader of a thread's project
     # wants the row, not the id.
     project: Mapped[Project | None] = relationship("Project", lazy="selectin")
+    additional_projects: Mapped[list[Project]] = relationship(
+        "Project",
+        secondary="thread_additional_projects",
+        order_by="Project.id",
+        lazy="raise_on_sql",
+        passive_deletes=True,
+    )
 
     # `remote_side` because both ends are this table: it names the side the foreign
     # key points at, which is what makes this the child's view of its parent rather
@@ -351,6 +378,7 @@ class Thread(Base, TransmuterProxiedMixin):
         never constructed, so this runs once per thread, when it is created."""
         super().__init__(**values)
         self.ledgers.append(self)
+        self.additional_projects = []
 
 
 class ThreadMessage(Base, TransmuterProxiedMixin):

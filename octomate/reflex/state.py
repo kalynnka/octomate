@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 
 from anyio.abc import ObjectSendStream
 from opentelemetry import trace
-from pydantic import UUID7
+from pydantic import UUID7, AwareDatetime
 from pydantic_ai import AgentCapability, AgentRunResult, AgentRunResultEvent
 from pydantic_ai.messages import UserContent
 from pydantic_ai.tools import DeferredToolRequests
@@ -94,6 +94,13 @@ RECAP_HEADER = (
     "Recent messages in this chat. They are context and have been answered "
     "already — do not reply to them."
 )
+
+
+@dataclass
+class ActiveReflex:
+    started_at: AwareDatetime  # Admission time on the original thread surface.
+    agent_id: str  # Executor receiving signals, including a queued continuation.
+    interrupt_requested: bool = False  # Accepted stop intent prevents later handoff.
 
 
 @dataclass(frozen=True)
@@ -414,6 +421,9 @@ class ReflexDeps:
                 "A handoff requires an owned reflex with resolved addresses and thread"
             )
         agent = self.agent(decision.agent_id)
+        active = agent.octomate.active_reflexes[ThreadKey.model_validate(self.origin)]
+        if active.interrupt_requested:
+            raise RunInterrupted
         claim = state.handoff
         signal = ContinueSignal(
             decision=decision,
@@ -427,7 +437,7 @@ class ReflexDeps:
             source_model_message_id=claim.source_model_message_id if claim else None,
             thread_id=state.thread.id,
             origin=self.origin,
-            woke_at=agent.octomate.awake_since[ThreadKey.model_validate(self.origin)],
+            woke_at=active.started_at,
             source_address=source.address,
             target_mode=target.mode,
             run_name=state.run_name,
@@ -441,6 +451,7 @@ class ReflexDeps:
         )
 
         agent.nerves.signals.dispatch(AgentTopic(agent.id), signal)
+        active.agent_id = agent.id
         state.dispatched = True
         return ReflexResult(decision=decision, target=target, outcome="handed_off")
 

@@ -305,7 +305,7 @@ export interface ThreadReads {
   /** how many rows each read holds on the relay */
   totals: Record<ThreadRead, number>
   conversations: ApiConversation[]
-  project: ApiProject | null
+  projects: ApiProject[]
   batches: ApiDeferredBatch[]
   usage: ApiUsage
 }
@@ -330,7 +330,8 @@ export function holdingBack(reads: ThreadReads): ThreadRead | null {
 }
 
 export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
-  const { thread, modelMessages, unbound, conversations, project, batches, usage: spent } = reads
+  const { thread, modelMessages, unbound, conversations, projects, batches, usage: spent } = reads
+  const project = projects[0] ?? null
   const messages = [...unbound, ...modelMessages.flatMap((message) => message.thread_messages)]
   const profiles = new Map(messages.flatMap(({ sender }) => sender
     ? [[sender.channel_user_id, sender.name] as const] : []))

@@ -39,13 +39,18 @@ class SrtHabitat(WorkspaceHabitat):
     config: SrtHabitatConfig
     user_id: UUID7
     root: Path  # Owner storage; the shared trust scope for this habitat's processes.
+    additional_dirs: tuple[Path, ...] = field(
+        default=(), kw_only=True
+    )  # Other selected project checkouts.
     name: str = "default"  # Configured habitat name, independent of the owner.
     # Read-only workspace; runtime and harness state stay writable.
     read_only: bool = False
+
     # Disposable runtime storage for workspace-scoped runs.
     scratch: Path | None = None
     # Writable harness state outside the workspace.
     state_paths: tuple[Path, ...] = ()
+
     settings: TemporaryDirectory[str] | None = field(default=None, init=False)
     executable: str | None = field(default=None, init=False)
     node: str | None = field(default=None, init=False)
@@ -57,13 +62,25 @@ class SrtHabitat(WorkspaceHabitat):
         self,
         cwd: Path,
         *,
+        additional_dirs: tuple[Path, ...] = (),
         read_only: bool = False,
         read_paths: tuple[Path, ...] = (),
         state_paths: tuple[Path, ...] = (),
     ) -> AsyncGenerator[WorkspaceHabitat]:
         root = Path(await anyio.Path(cwd).resolve())
-        states = tuple([Path(await anyio.Path(path).resolve()) for path in state_paths])
-        if any(not path.is_relative_to(self.root) for path in (root, *states)):
+        states = tuple(
+            [
+                Path(await anyio.Path(path).resolve())
+                for path in (*state_paths, self.mounts["home"], self.mounts["cache"])
+                if path is not None
+            ]
+        )
+        additional = tuple(
+            [Path(await anyio.Path(path).resolve()) for path in additional_dirs]
+        )
+        if any(
+            not path.is_relative_to(self.root) for path in (root, *states, *additional)
+        ):
             raise HabitatError(
                 "Workspace and session storage must belong to the habitat owner"
             )
@@ -74,10 +91,12 @@ class SrtHabitat(WorkspaceHabitat):
                 ),
                 user_id=self.user_id,
                 root=root,
+                additional_dirs=additional,
                 name=self.name,
                 read_only=read_only,
                 scratch=Path(await anyio.Path(scratch).resolve()),
                 state_paths=states,
+                mounts={**self.mounts, "working": self.mounts["working"].copy()},
             )
             try:
                 await habitat.prepare()
@@ -99,6 +118,8 @@ class SrtHabitat(WorkspaceHabitat):
                     "runtime": str(Path(self.executable).with_name("index.js")),
                     "settings": str(Path(self.settings.name) / "settings.json"),
                     "root": str(self.root),
+                    "additional_dirs": [str(path) for path in self.additional_dirs],
+                    "read_only": self.read_only,
                 }
             ),
         ]
@@ -113,11 +134,12 @@ class SrtHabitat(WorkspaceHabitat):
 
     def path(self, volume: Volume) -> PurePosixPath:
         path = volume.path.resolve()
-        if volume.owner_id != self.user_id or not path.is_relative_to(
-            self.root.resolve()
+        if volume.owner_id != self.user_id or not any(
+            path.is_relative_to(root.resolve())
+            for root in (self.root, *self.additional_dirs, *self.state_paths)
         ):
             raise HabitatError("Only the owner's volumes are visible in their habitat")
-        return PurePosixPath(path)
+        return PurePosixPath(super().path(volume))
 
     def environment(self) -> dict[str, str]:
         state = self.scratch or self.root
@@ -132,7 +154,7 @@ class SrtHabitat(WorkspaceHabitat):
                     "/sbin",
                 )
             ),
-            "HOME": str(state / "config" / "home"),
+            "HOME": str(self.mounts["home"] or state / "home"),
             "TMPDIR": str(state / "cache" / "tmp"),
             "PYTHONDONTWRITEBYTECODE": "1",
             # Local core/provider endpoints must use the proxy too; direct
@@ -150,7 +172,9 @@ class SrtHabitat(WorkspaceHabitat):
         on_event: Callable[[CommandEvent], None] | None = None,
     ) -> T:
         cwd = Path(await anyio.Path(workdir).resolve())
-        if not cwd.is_relative_to(self.root):
+        if not any(
+            cwd.is_relative_to(root) for root in (self.root, *self.additional_dirs)
+        ):
             raise HabitatError(
                 "SRT working directory must be inside the owner's storage"
             )
@@ -158,17 +182,16 @@ class SrtHabitat(WorkspaceHabitat):
             request, expected, workdir=str(cwd), on_event=on_event
         )
 
-    async def prepare(self) -> None:
-        if platform.system() != "Darwin":
-            raise HabitatError(
-                "SRT habitat execution is currently qualified for macOS only"
-            )
-        if self.settings is not None:
-            raise HabitatError("SRT habitat is already prepared")
-        executable = shutil.which(self.config.executable)
-        if executable is None:
-            raise HabitatError("Install SRT and configure its executable")
-        await to_thread.run_sync(self.configure, executable)
+    async def start(self) -> None:
+        if self.settings is None:
+            if platform.system() != "Darwin":
+                raise HabitatError(
+                    "SRT habitat execution is currently qualified for macOS only"
+                )
+            executable = shutil.which(self.config.executable)
+            if executable is None:
+                raise HabitatError("Install SRT and configure its executable")
+            await to_thread.run_sync(self.configure, executable)
 
     def configure(self, executable: str) -> None:
         """Build a core-owned policy while keeping trusted runtimes outside its write scope."""
@@ -216,13 +239,17 @@ class SrtHabitat(WorkspaceHabitat):
                 "/private/etc/hosts",
             )
         ]
-        readable.extend([self.root, *runtimes])
+        readable.extend([self.root, *self.additional_dirs, *runtimes])
         for path in self.config.read_paths:
             readable.extend((path.absolute(), path.resolve()))
         if self.scratch is not None:
             readable.append(self.scratch)
         readable.extend(path.resolve() for path in self.state_paths)
-        writable = [] if self.read_only else [str(self.root)]
+        writable = (
+            []
+            if self.read_only
+            else [str(path) for path in (self.root, *self.additional_dirs)]
+        )
         writable.extend(str(path.resolve()) for path in self.state_paths)
         if self.scratch is not None or self.read_only:
             writable.extend(self.environment()[key] for key in ("HOME", "TMPDIR"))
@@ -259,7 +286,9 @@ class SrtHabitat(WorkspaceHabitat):
         if not command:
             raise ValueError("Command must not be empty")
         cwd = Path(await anyio.Path(workdir).resolve())
-        if not cwd.is_relative_to(self.root):
+        if not any(
+            cwd.is_relative_to(root) for root in (self.root, *self.additional_dirs)
+        ):
             raise HabitatError(
                 "SRT working directory must be inside the owner's storage"
             )

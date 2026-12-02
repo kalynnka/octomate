@@ -74,7 +74,11 @@ async def inkling_runner(
                 outcome = (
                     ToolOutcome(part.model_response(), True)
                     if isinstance(part, RetryPromptPart)
-                    else ToolOutcome(part.model_response_str())
+                    else ToolOutcome(
+                        part.model_response_str(),
+                        kind == "file"
+                        and part.model_response_str().startswith('{"error":'),
+                    )
                 )
                 yield "done"
                 return
@@ -126,7 +130,7 @@ async def inkling_runner(
 async def codex_runner(
     octomate: Octomate, thread_id: UUID7, tmp_path: Path, *, owner_id: UUID7
 ) -> AsyncIterator[NativeCall]:
-    state = ScriptedProvider("responses")
+    state = ScriptedProvider("responses", prompt="Execute the synthetic probe once.")
     home = tmp_path / "codex-home"
     await anyio.Path(home).mkdir(exist_ok=True)
     config_path = anyio.Path(home / "config.toml")
@@ -331,11 +335,15 @@ async def deepseek_runner(
         octomate,
         auth=octomate.auth,
         habitats=octomate.habitats["native"],
-        config=DeepseekConfig(
-            executable=executable,
-            port=port,
-            dsh_home=home,
-            extra_args=["--patch", str(patch)],
+        config=DeepseekConfig.model_validate(
+            {
+                "native": {
+                    "executable": executable,
+                    "port": port,
+                    "dsh_home": home,
+                },
+                "extra_args": ["--patch", str(patch)],
+            }
         ),
     )
 
