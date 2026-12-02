@@ -7,7 +7,10 @@ from typing import Annotated
 
 import typer
 
+from octomate_cli.tentacles.zcode.mcp import mcp_typer
+
 zcode_typer = typer.Typer(help="Connect ZCode through ACP.", no_args_is_help=True)
+zcode_typer.add_typer(mcp_typer, name="mcp")
 
 
 class AccountFamily(StrEnum):

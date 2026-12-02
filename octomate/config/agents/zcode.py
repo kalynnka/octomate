@@ -40,9 +40,9 @@ class ZcodeConfig(AgentConfig):
         description="Runtime environment overrides, including explicit credential file locations accessible inside SRT.",
     )
 
-    permission_mode: str | None = Field(
+    permission_mode: Literal["build", "edit", "guarded", "yolo"] | None = Field(
         default=None,
-        description="Default ZCode mode; None preserves the runtime's default.",
+        description="Default ZCode tool permission policy; Plan is a separate execution setting. None preserves the runtime's default.",
     )
     approval_timeout: float | None = Field(
         default=3600.0,

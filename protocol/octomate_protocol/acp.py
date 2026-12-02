@@ -36,3 +36,13 @@ class AcpRunMetadata(BaseModel):
 
 
 RUN_METADATA_KEY = "octomate.dev/run"
+
+
+class AcpCommand(BaseModel):
+    """Explicit command intent; the bridge validates native identity before dispatch."""
+
+    command_id: str
+    arguments: str = ""
+
+
+COMMAND_METADATA_KEY = "octomate.dev/command"

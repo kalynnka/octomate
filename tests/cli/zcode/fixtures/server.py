@@ -138,6 +138,7 @@ def main() -> None:
                         "method": "interaction/requestUserInput",
                         "params": {
                             "sessionId": session_id,
+                            "schema": {"toolName": "AskUserQuestion"},
                             "questions": [
                                 {
                                     "question": "Choose",
@@ -157,6 +158,53 @@ def main() -> None:
                 "sessionLifecycleWorkspace": os.environ.get("ZCODE_TEST_INCOMPATIBLE")
                 != "1"
             }
+        if method == "workspace/readPresentation":
+            result = {
+                "slashCommands": [
+                    {
+                        "name": "hello",
+                        "description": "Greet",
+                        "inputHint": "/hello [name]",
+                        "source": "custom",
+                    },
+                    {"name": "init", "description": "Initialize", "source": "builtin"},
+                    {"name": "compact", "description": "Compact", "source": "builtin"},
+                    {"name": "goal", "description": "Goal", "source": "builtin"},
+                    {
+                        "name": "workflow",
+                        "description": "Run a background workflow",
+                        "source": "builtin",
+                    },
+                ]
+            }
+            catalog = root / "commands.json"
+            if catalog.exists():
+                result = object_adapter.validate_json(catalog.read_text())
+        if method == "skills/referenceCatalog":
+            result = {
+                "authority": "session" if "sessionId" in params else "workspace",
+                "skills": [
+                    {
+                        "id": "workspace-skill",
+                        "name": "review",
+                        "description": "Workspace review",
+                        "path": "/workspace/.zcode/skills/review/SKILL.md",
+                        "scope": "workspace",
+                        "enabled": True,
+                    },
+                    {
+                        "id": "plugin-skill",
+                        "name": "review",
+                        "description": "Plugin review",
+                        "path": "/config/plugins/review/SKILL.md",
+                        "scope": "plugin",
+                        "pluginName": "review-tools",
+                        "enabled": True,
+                    },
+                ],
+            }
+        if method == "session/compact":
+            complete()
         if method in {"session/create", "session/resume"}:
             value = params["sessionId"]
             if not isinstance(value, str):
@@ -171,6 +219,7 @@ def main() -> None:
                     },
                     "settings": {
                         "mode": {"current": "build"},
+                        "planEnabled": False,
                         "model": {
                             "current": {"providerId": "personal", "modelId": "model"},
                             "available": [
@@ -248,9 +297,37 @@ def main() -> None:
         elif method == "session/setMode":
             snapshot = object_adapter.validate_json((root / session_id).read_text())
             settings = object_adapter.validate_python(snapshot["settings"])
-            settings["mode"] = {"current": params["mode"]}
+            settings["planEnabled"] = params["mode"] == "plan"
+            if params["mode"] != "plan":
+                settings["mode"] = {"current": params["mode"]}
             snapshot["settings"] = settings
             (root / session_id).write_text(json.dumps(snapshot))
+        elif method == "v4/conversation/subscribe":
+            snapshot = Snapshot.model_validate_json((root / session_id).read_text())
+            subscription_id = str(uuid7())
+            result = {"ack": {"subscriptionId": subscription_id}}
+            send({"id": request_id, "result": result})
+            send(
+                {
+                    "method": "v4/conversation/frame",
+                    "params": {
+                        "frame": {
+                            "topic": params["topic"],
+                            "subscriptionId": subscription_id,
+                            "payload": {
+                                "kind": "snapshot",
+                                "snapshot": {
+                                    "config": {
+                                        "mode": snapshot.settings.mode.current,
+                                        "planEnabled": snapshot.settings.plan_enabled,
+                                    }
+                                },
+                            },
+                        }
+                    },
+                }
+            )
+            continue
         elif method == "session/send":
             if params["content"] in {
                 "rich",

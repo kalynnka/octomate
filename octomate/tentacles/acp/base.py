@@ -22,7 +22,12 @@ import acp
 from acp import schema
 from acp.connection import StreamEvent
 from anyio import CancelScope
-from octomate_protocol.acp import RUN_METADATA_KEY, AcpRunMetadata
+from octomate_protocol.acp import (
+    COMMAND_METADATA_KEY,
+    RUN_METADATA_KEY,
+    AcpCommand,
+    AcpRunMetadata,
+)
 from octomate_protocol.config import HabitatType
 from pydantic import UUID7, JsonValue
 from pydantic_ai import (
@@ -447,8 +452,15 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         ):
             if isinstance(part, str | TextContent):
                 blocks.append(
-                    acp.text_block(
-                        part.content if isinstance(part, TextContent) else part
+                    schema.TextContentBlock(
+                        type="text",
+                        text=part.content if isinstance(part, TextContent) else part,
+                        field_meta={
+                            COMMAND_METADATA_KEY: part.metadata.model_dump(mode="json")
+                        }
+                        if isinstance(part, TextContent)
+                        and isinstance(part.metadata, AcpCommand)
+                        else None,
                     )
                 )
             elif isinstance(part, BinaryContent):
@@ -471,7 +483,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     "Unsupported ACP prompt content; provide text or inline file bytes"
                 )
         if blocks and all(
-            isinstance(block, schema.TextContentBlock) for block in blocks
+            isinstance(block, schema.TextContentBlock) and not block.field_meta
+            for block in blocks
         ):
             blocks = [
                 acp.text_block(

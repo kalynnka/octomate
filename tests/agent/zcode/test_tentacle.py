@@ -121,7 +121,8 @@ async def test_catalog_refresh_updates_routes_and_retains_last_complete_catalog(
         assert agent.model_meta["personal/other"].default_effort == "high"
         initial_routes = agent.info.routes
         settings: dict[str, JsonValue] = {
-            "mode": {"current": "plan"},
+            "mode": {"current": "guarded"},
+            "planEnabled": True,
             "model": {
                 "current": {"providerId": "personal", "modelId": "new"},
                 "available": [
@@ -170,3 +171,9 @@ async def test_catalog_refresh_updates_routes_and_retains_last_complete_catalog(
         assert "no available default model" in str(error.value.data)
         assert agent.info.routes == routes
         assert agent.info.default_model == "personal/new"
+
+
+@pytest.mark.parametrize("mode", ["plan", "auto", "invalid"])
+def test_permission_configuration_excludes_plan_and_internal_mode(mode: str) -> None:
+    with pytest.raises(ValidationError):
+        ZcodeConfig.model_validate({"command": "zcode", "permission_mode": mode})

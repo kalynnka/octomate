@@ -117,7 +117,7 @@ async def test_stdio_callbacks_streaming_settings_and_resume(
             "personal/model",
             "personal/other",
         ]
-        await session.select_mode(client.connection, "plan")
+        await session.select_mode(client.connection, "guarded")
         await session.select_model(client.connection, "personal/other")
         assert [model.value for model in session.models] == [
             "personal/model",
@@ -162,7 +162,7 @@ async def test_stdio_callbacks_streaming_settings_and_resume(
             schema.ResumeSessionResponse,
         )
         assert resumed.config_options
-        assert resumed.config_options[0].current_value == "plan"
+        assert resumed.config_options[0].current_value == "guarded"
     records = [
         object_adapter.validate_json(line)
         for line in (tmp_path / "requests.jsonl").read_text().splitlines()
@@ -286,3 +286,46 @@ async def test_hosted_provider_uses_guest_stream(
         )
         assert result.stop_reason == "end_turn"
         assert callbacks.permissions
+
+
+async def test_plan_is_independent_of_permission_policy(
+    provider: AcpProvider, initialize: schema.InitializeRequest, tmp_path: Path
+) -> None:
+    callbacks = Client()
+    async with NativeAcpClient.connect(
+        provider, callbacks.handle, initialize
+    ) as client:
+        session = await client.new_session(
+            schema.NewSessionRequest(cwd=str(tmp_path), mcp_servers=[])
+        )
+        assert {mode.value for mode in session.permission_modes} == {
+            "build",
+            "edit",
+            "guarded",
+            "yolo",
+        }
+        with pytest.raises(ValueError, match="does not offer mode"):
+            await session.select_mode(client.connection, "plan")
+        await session.select_mode(client.connection, "guarded")
+        for enabled in ("on", "off"):
+            response = await request_model(
+                client.connection,
+                "session/set_config_option",
+                schema.SetSessionConfigOptionSelectRequest(
+                    session_id=session.session_id, config_id="plan", value=enabled
+                ),
+                schema.SetSessionConfigOptionResponse,
+            )
+            options = {option.id: option for option in response.config_options}
+            assert options["mode"].current_value == "guarded"
+            assert options["plan"].current_value == enabled
+        records = [
+            object_adapter.validate_json(line)
+            for line in (tmp_path / "requests.jsonl").read_text().splitlines()
+        ]
+        assert not any(record.get("method") == "session/send" for record in records)
+        assert sum(
+            record.get("method") == "v4/conversation/subscribe" for record in records
+        ) == sum(
+            record.get("method") == "v4/conversation/unsubscribe" for record in records
+        )

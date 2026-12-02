@@ -79,17 +79,31 @@ class ThoughtSettings(WireModel):
     available: list[ThoughtLevel]
 
 
-Mode = Literal["plan", "build", "edit", "yolo", "guarded", "auto"]
+Mode = Literal["build", "edit", "yolo", "guarded", "auto"]
 
 
 class ModeSettings(WireModel):
     current: Mode
 
 
+class ExecutionState(WireModel):
+    mode: Mode
+    plan_enabled: bool
+
+
+class SubscriptionAck(WireModel):
+    subscription_id: str
+
+
+class Subscription(WireModel):
+    ack: SubscriptionAck
+
+
 class Settings(WireModel):
     model: ModelSettings
     thought_level: ThoughtSettings
     mode: ModeSettings
+    plan_enabled: bool | None = None
 
 
 class SessionInfo(WireModel):

@@ -245,7 +245,7 @@ async def test_users_keep_separate_state_and_resume_after_agent_restart(
         if turn == 0:
             await agent.conversations.set_permission_mode(
                 invocation.conversation,
-                "plan" if index == 0 else "build",
+                "guarded" if index == 0 else "build",
             )
             await agent.conversations.set_effort(invocation.conversation, "high")
         result = await agent.run(
@@ -350,7 +350,7 @@ async def test_users_keep_separate_state_and_resume_after_agent_restart(
                 "other" if index == 0 else "model"
             )
             assert snapshot["settings"]["mode"]["current"] == (
-                "plan" if index == 0 else "build"
+                "guarded" if index == 0 else "build"
             )
             assert snapshot["settings"]["thoughtLevel"]["current"] == "high"
             assert (root / "v2/credentials.json").read_text() == (
@@ -567,7 +567,9 @@ async def test_driven_content_and_records_agree_inside_srt(
                 owner_id=user.id,
             )
         )
-        await agent.conversations.set_permission_mode(invocation.conversation, "plan")
+        await agent.conversations.set_permission_mode(
+            invocation.conversation, "guarded"
+        )
         agent.config.provider.env["ZCODE_TEST_USER_STORAGE"] = SecretStr("1")
         events = agent.run_stream_events(
             [prompt, BinaryContent(data=b"image", media_type="image/png")],
@@ -592,7 +594,7 @@ async def test_driven_content_and_records_agree_inside_srt(
         response = run.messages[-1]
         assert isinstance(response, ModelResponse)
         assert run.model_name == "personal/other"
-        assert run.permission_mode == "plan"
+        assert run.permission_mode == "guarded"
         assert run.native_turn_id is not None
         assert response.metadata is not None
         info = AcpRunMetadata.model_validate(response.metadata[RUN_METADATA_KEY])
