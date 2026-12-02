@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import (
@@ -10,14 +11,23 @@ from contextlib import (
     aclosing,
     asynccontextmanager,
 )
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar, Self
 
 import acp
 from acp import schema
-from acp.connection import StreamDirection, StreamEvent
-from acp.utils import notify_model, request_model
+from acp.connection import StreamEvent
 from anyio import CancelScope
+from octomate_protocol.acp import (
+    COMMAND_METADATA_KEY,
+    RUN_METADATA_KEY,
+    AcpCommand,
+    AcpRunMetadata,
+)
 from octomate_protocol.config import HabitatType
 from pydantic import UUID7, JsonValue
 from pydantic_ai import (
@@ -26,7 +36,6 @@ from pydantic_ai import (
     AgentNativeTool,
     AgentRunResult,
     AgentRunResultEvent,
-    RunUsage,
     UsageLimits,
 )
 
@@ -38,7 +47,7 @@ from pydantic_ai.agent.abstract import (
     EventStreamHandler,
     RunOutputDataT,
 )
-from pydantic_ai.messages import TextContent, ToolCallPart, UserContent
+from pydantic_ai.messages import BinaryContent, TextContent, ToolCallPart, UserContent
 from pydantic_ai.models import KnownModelName, Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
@@ -50,10 +59,11 @@ from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
 )
-from octomate.habitat import Habitat, HostedHabitat
+from octomate.habitat import Habitat, HostedHabitat, WorkspaceHabitat
 from octomate.managers.habitat import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME
+from octomate.prompts import tagged
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, DeferredActionBatch
 from octomate.schemas.model import ModelMeta
@@ -61,13 +71,14 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.tentacles.acp.adapter import json_value_adapter
-from octomate.tentacles.acp.client import NativeAcpClient, NativeAcpSession
+from octomate.tentacles.acp.client import NativeAcpClient
 from octomate.tentacles.acp.elicitation import AcpForm, AcpFormValidationError
-from octomate.tentacles.acp.history import AcpHistory
+from octomate.tentacles.acp.history import AcpHistory, ContentBlock
 from octomate.tentacles.acp.ink import AcpInk
 from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
 from octomate.tentacles.deferred import DeferredSuspender
+from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.utils import drain_task
 
@@ -95,8 +106,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     type: ClassVar[str] = "acp"
     in_process: ClassVar[bool] = True
+    validates_session_cwd: ClassVar[bool] = (
+        False  # The provider checks stored cwd on resume.
+    )
     config: AcpAgentConfig
     ink: AcpInk
+    conversation_locks: SessionLocks
     provider_permission_mode: str | None = None
 
     def __init__(
@@ -120,6 +135,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             habitats=habitats,
         )
         self.ink = AcpInk()
+        self.conversation_locks = SessionLocks()
         self.config = config
         self.gateway = config.gateway
         self.pendings = {}
@@ -129,7 +145,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     async def __aenter__(self) -> Self:
         """Discover a harness catalog without prompting or creating Octomate history."""
-        if self.habitats.config.type == HabitatType.workspace:
+        if (
+            self.habitats.config.type == HabitatType.workspace
+            and self.config.provider.execution == "host"
+        ):
             logger.warning(
                 "ACP agent %s uses a workspace habitat: only filesystem and terminal "
                 "operations delegated to the client are confined. The provider and "
@@ -137,6 +156,39 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 "confirm provider support or choose a native or hosted habitat.",
                 self.id,
             )
+
+        await self.discover_models()
+        return await super().__aenter__()
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        try:
+            await super().__aexit__(exc_type, exc_value, traceback)
+        finally:
+            with CancelScope(shield=True):
+                cancelled = await drain_task(asyncio.gather(*self.run_tasks))
+            if cancelled:
+                raise asyncio.CancelledError
+
+    def runtime_environment(self, invocation: Invocation) -> dict[str, str]:
+        """Resolve managed state paths through the invocation's habitat."""
+        env = invocation.environment
+        if isinstance(invocation.habitat, HostedHabitat) or (
+            self.config.provider.execution == "habitat"
+            and isinstance(invocation.habitat, WorkspaceHabitat)
+        ):
+            config = invocation.workspace.volumes.get("config")
+            if config is None:
+                raise ValueError("Managed ACP requires a configuration volume")
+            env["HOME"] = str(invocation.habitat.path(config))
+        return env
+
+    async def discover_models(self) -> None:
+        """Replace the catalog only after the complete discovery succeeds."""
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool
@@ -146,27 +198,32 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             raise acp.RequestError.method_not_found(method)
 
         with TemporaryDirectory(prefix="octomate-acp-") as cwd:
-            async with NativeAcpClient.connect(
-                self.config.provider,
-                handle,
-                schema.InitializeRequest(
-                    protocol_version=acp.PROTOCOL_VERSION,
-                    client_capabilities=schema.ClientCapabilities(),
-                ),
-            ) as client:
-                session = await client.new_session(
-                    schema.NewSessionRequest(cwd=cwd, mcp_servers=[])
-                )
-                self.permission_modes = session.permission_modes
-                self.provider_permission_mode = session.permission_mode
-                if self.config.permission_mode is not None:
-                    self.check_permission_mode(self.config.permission_mode)
-                self.models = (
+            async with (
+                NativeAcpClient.connect(
+                    self.config.provider,
+                    handle,
+                    schema.InitializeRequest(
+                        protocol_version=acp.PROTOCOL_VERSION,
+                        client_capabilities=schema.ClientCapabilities(),
+                    ),
+                ) as client,
+                self.ink.session(client, cwd, []) as session,
+            ):
+                permission_modes = session.permission_modes
+                if (
+                    self.config.permission_mode is not None
+                    and self.config.permission_mode
+                    not in {mode.value for mode in permission_modes}
+                ):
+                    raise ValueError(
+                        f"The ACP provider does not offer mode {self.config.permission_mode!r}"
+                    )
+                models: dict[str, Model | str] = (
                     {option.value: option.value for option in session.models}
                     if session.model_option is not None
                     else {"default": "default"}
                 )
-                self.default_model = (
+                default_model = (
                     session.model_option.current_value
                     if session.model_option is not None
                     else None
@@ -175,26 +232,20 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     option.value: option.description or option.name
                     for option in session.models
                 }
-                self.model_meta = {}
-                for model in self.models:
+                model_meta: dict[str, ModelMeta] = {}
+                for model in models:
                     await session.select_model(client.connection, model)
-                    self.model_meta[model] = ModelMeta(
-                        abilities.get(model, self.description), efforts=session.efforts
+                    model_meta[model] = ModelMeta(
+                        abilities.get(model, self.description),
+                        efforts=session.efforts,
+                        default_effort=session.effort_option.current_value
+                        if session.effort_option is not None
+                        else None,
                     )
-                capabilities = client.initialization.agent_capabilities
-                if (
-                    capabilities is not None
-                    and capabilities.session_capabilities is not None
-                    and capabilities.session_capabilities.close is not None
-                ):
-                    # Stop background session updates before closing the transport.
-                    await request_model(
-                        client.connection,
-                        acp.AGENT_METHODS["session_close"],
-                        schema.CloseSessionRequest(session_id=session.session_id),
-                        schema.CloseSessionResponse,
-                    )
-        return await super().__aenter__()
+        self.permission_modes = permission_modes
+        self.provider_permission_mode = session.permission_mode
+        self.default_model = default_model
+        self.set_model_catalog(models, model_meta)
 
     @property
     def default_permission_mode(self) -> str | None:
@@ -297,8 +348,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 value is not None
                 for value in (
                     output_type,
-                    deferred_tool_results,
-                    instructions,
                     model_settings,
                     usage_limits,
                     metadata,
@@ -313,19 +362,34 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             raise ValueError(
                 "Outbound ACP accepts text prompts, model and effort selection"
             )
+        if instructions is not None and not isinstance(instructions, str):
+            raise ValueError("Outbound ACP requires text instructions")
+        if deferred_tool_results is not None:
+            resumed = self.resumed_prompt(deferred_tool_results)
+            user_prompt = [
+                *([user_prompt] if isinstance(user_prompt, str) else user_prompt or []),
+                resumed,
+            ]
+        if instructions:
+            user_prompt = [
+                tagged("instructions", instructions),
+                *([user_prompt] if isinstance(user_prompt, str) else user_prompt or []),
+            ]
         if model is not None and not isinstance(model, str):
             raise ValueError("Outbound ACP requires a model identifier")
         return ReactEventStream(
-            self.stream(
-                user_prompt,
-                conversation_address,
-                invocation,
-                source_thread_address,
-                source_thread_message_ids,
-                run_name,
-                deferred_suspender if interactive else None,
-                self.resolve_model(model),
-                effort,
+            self.observe_run(
+                self.stream(
+                    user_prompt,
+                    conversation_address,
+                    invocation,
+                    source_thread_address,
+                    source_thread_message_ids,
+                    run_name,
+                    deferred_suspender if interactive else None,
+                    self.resolve_model(model),
+                    effort,
+                )
             )
         )
 
@@ -341,36 +405,124 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         model: str | None,
         effort: str | None,
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
+        async with self.conversation_locks.hold(str(invocation.conversation.id)):
+            conversation = await self.conversations.get(
+                invocation.conversation.id, with_runs=False
+            )
+            self.check_conversation(conversation, thread_id=invocation.thread_id)
+            if (
+                conversation.external_id
+                and not self.validates_session_cwd
+                and await self.conversations.latest_cwd(conversation.id)
+                != invocation.workspace.path
+            ):
+                raise ValueError(
+                    "ACP cannot resume a session in a different or unverified workspace"
+                )
+            async with aclosing(
+                self.execute(
+                    user_prompt,
+                    address,
+                    replace(invocation, conversation=conversation),
+                    source_address,
+                    source_message_ids,
+                    run_name,
+                    suspender,
+                    model,
+                    effort,
+                )
+            ) as events:
+                async for event in events:
+                    yield event
+
+    async def execute(
+        self,
+        user_prompt: str | Sequence[UserContent] | None,
+        address: ChannelAddress,
+        invocation: Invocation,
+        source_address: ChannelAddress | None,
+        source_message_ids: Sequence[UUID7] | None,
+        run_name: str | None,
+        suspender: DeferredSuspender | None,
+        model: str | None,
+        effort: str | None,
+    ) -> AsyncGenerator[ReactStreamEvent[str]]:
         provider = self.config.provider
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        if isinstance(user_prompt, str):
-            text = user_prompt
-        else:
-            parts: list[str] = []
-            for part in user_prompt or []:
-                if not isinstance(part, str | TextContent):
-                    raise ValueError("Outbound ACP currently accepts only text")
-                parts.append(part.content if isinstance(part, TextContent) else part)
-            text = "\n".join(parts)
-        if not text.strip():
-            raise ValueError("ACP requires a non-empty text prompt")
+        blocks: list[ContentBlock] = []
+        for part in (
+            [user_prompt] if isinstance(user_prompt, str) else user_prompt or []
+        ):
+            if isinstance(part, str | TextContent):
+                blocks.append(
+                    schema.TextContentBlock(
+                        type="text",
+                        text=part.content if isinstance(part, TextContent) else part,
+                        field_meta={
+                            COMMAND_METADATA_KEY: part.metadata.model_dump(mode="json")
+                        }
+                        if isinstance(part, TextContent)
+                        and isinstance(part.metadata, AcpCommand)
+                        else None,
+                    )
+                )
+            elif isinstance(part, BinaryContent):
+                data = base64.b64encode(part.data).decode("ascii")
+                if part.media_type.startswith("image/"):
+                    blocks.append(acp.image_block(data, part.media_type))
+                else:
+                    blocks.append(
+                        schema.EmbeddedResourceContentBlock(
+                            type="resource",
+                            resource=schema.BlobResourceContents(
+                                uri=f"attachment:{len(blocks)}",
+                                blob=data,
+                                mime_type=part.media_type,
+                            ),
+                        )
+                    )
+            else:
+                raise ValueError(
+                    "Unsupported ACP prompt content; provide text or inline file bytes"
+                )
+        if blocks and all(
+            isinstance(block, schema.TextContentBlock) and not block.field_meta
+            for block in blocks
+        ):
+            blocks = [
+                acp.text_block(
+                    "\n".join(
+                        block.text
+                        for block in blocks
+                        if isinstance(block, schema.TextContentBlock)
+                    )
+                )
+            ]
+        if not blocks or all(
+            isinstance(block, schema.TextContentBlock) and not block.text.strip()
+            for block in blocks
+        ):
+            raise ValueError("ACP requires a non-empty prompt")
         effort = await self.resolve_effort(conversation, model=model, effort=effort)
         sender = await self.octomate.users.profile(
             address.channel_tentacle_id, address.user_id
         )
         if sender is None or invocation.owner_id is None:
             raise ValueError("Outbound ACP requires a registered user")
+        if sender.user_id != invocation.owner_id:
+            raise ValueError("ACP sender and invocation owners do not match")
         updates: asyncio.Queue[
             StreamEvent | ActionBatchEvent | ActionBatchAnsweredEvent | None
         ] = asyncio.Queue()
         session_id: str | None = None
-        env = invocation.environment
-        if isinstance(invocation.habitat, HostedHabitat):
-            config = invocation.workspace.volumes.get("config")
-            if config is None:
-                raise ValueError("Managed ACP requires a configuration volume")
-            env["HOME"] = str(invocation.habitat.path(config))
+        env = self.runtime_environment(invocation)
+        state_paths = (
+            (Path(env["HOME"]),)
+            if provider.execution == "habitat"
+            and isinstance(invocation.habitat, WorkspaceHabitat)
+            else ()
+        )
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool
@@ -407,8 +559,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             )
 
         async with (
-            workspace(invocation.habitat, str(invocation.cwd)) as client_workspace,
-            AsyncExitStack() as credentials,
+            workspace(
+                invocation.habitat, str(invocation.cwd), state_paths=state_paths
+            ) as client_workspace,
             NativeAcpClient.connect(
                 provider,
                 handle,
@@ -428,10 +581,13 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         else None,
                     ),
                 ),
-                habitat=invocation.habitat,
+                habitat=client_workspace.habitat
+                if provider.execution == "habitat" and client_workspace is not None
+                else invocation.habitat,
                 cwd=str(invocation.cwd),
                 env=env,
             ) as client,
+            AsyncExitStack() as credentials,
         ):
             if client_workspace is not None:
                 client_workspace.session_id = conversation.external_id
@@ -443,49 +599,14 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     habitat=invocation.habitat,
                 )
             )
+            native = await credentials.enter_async_context(
+                self.ink.session(
+                    client, str(invocation.cwd), mcp_servers, conversation.external_id
+                )
+            )
+            session_id = native.session_id
             if conversation.external_id is None:
-                native = await client.new_session(
-                    schema.NewSessionRequest(
-                        cwd=str(invocation.cwd), mcp_servers=[*mcp_servers]
-                    )
-                )
-                session_id = native.session_id
                 await self.conversations.set_external_id(conversation, session_id)
-            else:
-                capabilities = client.initialization.agent_capabilities
-                session_id = conversation.external_id
-                response: schema.LoadSessionResponse | schema.ResumeSessionResponse
-                if capabilities is not None and capabilities.load_session:
-                    response = await request_model(
-                        client.connection,
-                        acp.AGENT_METHODS["session_load"],
-                        schema.LoadSessionRequest(
-                            session_id=session_id,
-                            cwd=str(invocation.cwd),
-                            mcp_servers=[*mcp_servers],
-                        ),
-                        schema.LoadSessionResponse,
-                    )
-                elif (
-                    capabilities is not None
-                    and capabilities.session_capabilities is not None
-                    and capabilities.session_capabilities.resume is not None
-                ):
-                    response = await request_model(
-                        client.connection,
-                        acp.AGENT_METHODS["session_resume"],
-                        schema.ResumeSessionRequest(
-                            session_id=session_id,
-                            cwd=str(invocation.cwd),
-                            mcp_servers=[*mcp_servers],
-                        ),
-                        schema.ResumeSessionResponse,
-                    )
-                else:
-                    raise ValueError("The ACP provider cannot reopen this conversation")
-                native = NativeAcpSession(
-                    provider, str(invocation.cwd), session_id, response
-                )
             if client_workspace is not None:
                 client_workspace.session_id = session_id
             selected_model = await native.select_model(client.connection, model)
@@ -494,8 +615,28 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 client.connection,
                 conversation.permission_mode or self.config.permission_mode,
             )
-            request = schema.PromptRequest(
-                session_id=session_id, prompt=[acp.text_block(text)]
+            capabilities = client.initialization.agent_capabilities
+            prompt_capabilities = (
+                capabilities.prompt_capabilities if capabilities is not None else None
+            )
+            for block in blocks:
+                if isinstance(block, schema.ImageContentBlock) and (
+                    prompt_capabilities is None or not prompt_capabilities.image
+                ):
+                    raise ValueError("The ACP provider does not support image prompts")
+                if isinstance(block, schema.EmbeddedResourceContentBlock) and (
+                    prompt_capabilities is None
+                    or not prompt_capabilities.embedded_context
+                ):
+                    raise ValueError("The ACP provider does not support embedded files")
+            request = schema.PromptRequest(session_id=session_id, prompt=blocks)
+            selection = AcpRunMetadata(
+                phase="started",
+                model=selected_model,
+                effort=native.effort_option.current_value
+                if native.effort_option
+                else None,
+                permission_mode=native.permission_mode,
             )
             async with (
                 self.driving(session_id),
@@ -511,6 +652,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         run_name,
                         updates,
                         selected_model,
+                        selection,
                     )
                 ) as events,
             ):
@@ -779,51 +921,26 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             StreamEvent | ActionBatchEvent | ActionBatchAnsweredEvent | None
         ],
         model: str | None,
+        selection: AcpRunMetadata,
     ) -> AsyncGenerator[ReactStreamEvent[str]]:
         conversation = invocation.conversation
         interruption = invocation.interruption
         interruption.check()
-        sent = asyncio.Event()
         history = AcpHistory(request)
+        history.response.model_name = model
+        history.run_metadata = selection
+        history.request.metadata = {
+            **(history.request.metadata or {}),
+            "selection": selection.model_dump(
+                mode="json",
+                include={"model", "effort", "permission_mode"},
+                exclude_none=True,
+            ),
+        }
         run_id = str(uuid7())
-
-        def observe(event: StreamEvent) -> None:
-            if (
-                event.direction == StreamDirection.OUTGOING
-                and event.message.get("method") == "session/prompt"
-            ):
-                sent.set()
-            params = event.message.get("params")
-            if (
-                event.direction == StreamDirection.INCOMING
-                and event.message.get("method") == "session/update"
-                and isinstance(params, dict)
-                and params.get("sessionId") == request.session_id
-            ):
-                updates.put_nowait(event)
-
-        client.connection.add_observer(observe)
-        prompt = asyncio.create_task(
-            request_model(
-                client.connection,
-                acp.AGENT_METHODS["session_prompt"],
-                request,
-                schema.PromptResponse,
-            )
-        )
-        prompt.add_done_callback(lambda task: updates.put_nowait(None))
-
-        async def interrupt() -> None:
-            await sent.wait()
-            await notify_model(
-                client.connection,
-                acp.AGENT_METHODS["session_cancel"],
-                schema.CancelNotification(session_id=request.session_id),
-            )
-
         failed = False
-        handling = interruption.handling(interrupt)
-        await handling.__aenter__()
+        turn = self.ink.prompt(client, request, interruption, updates.put_nowait)
+        prompt = await turn.__aenter__()
         try:
             while (event := await updates.get()) is not None:
                 if isinstance(event, ActionBatchEvent | ActionBatchAnsweredEvent):
@@ -836,61 +953,66 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             for wire in history.end_part():
                 yield wire
             response = await asyncio.shield(prompt)
-            assert history.request.metadata is not None
-            history.request.metadata["stop_reason"] = response.stop_reason
+            history.request.metadata = {
+                **(history.request.metadata or {}),
+                "stop_reason": response.stop_reason,
+            }
             if response.usage is not None:
-                assert history.response.metadata is not None
-                # ACP agents disagree on whether these totals cover a turn or a session.
-                history.response.metadata["usage"] = json_value_adapter.validate_json(
-                    response.usage.model_dump_json(by_alias=True, exclude_none=True)
-                )
+                history.set_usage(response.usage)
         except (asyncio.CancelledError, GeneratorExit):
             failed = True
-            assert history.request.metadata is not None
-            history.request.metadata["stop_reason"] = "cancelled"
-            with CancelScope(shield=True):
-                await notify_model(
-                    client.connection,
-                    acp.AGENT_METHODS["session_cancel"],
-                    schema.CancelNotification(session_id=request.session_id),
-                )
-                await prompt
+            history.request.metadata = {
+                **(history.request.metadata or {}),
+                "stop_reason": "cancelled",
+            }
             raise
         except Exception as error:
             failed = True
-            assert history.request.metadata is not None
-            history.request.metadata["error"] = str(error)
-            if not prompt.done():
-                await notify_model(
-                    client.connection,
-                    acp.AGENT_METHODS["session_cancel"],
-                    schema.CancelNotification(session_id=request.session_id),
+            if history.run_metadata is not None:
+                info = history.run_metadata.model_copy(update={"phase": "failed"})
+                history.run_metadata = info
+                history.response.metadata = {
+                    **(history.response.metadata or {}),
+                    RUN_METADATA_KEY: info.model_dump(mode="json", exclude_none=True),
+                }
+                logger.warning(
+                    "ACP run failed: run=%s session=%s turn=%s trace=%s",
+                    run_id,
+                    request.session_id,
+                    info.turn_id,
+                    info.trace_id,
                 )
-                await prompt
+            history.request.metadata = {
+                **(history.request.metadata or {}),
+                "error": str(error),
+            }
             raise
         finally:
-            await handling.__aexit__(None, None, None)
             with CancelScope(shield=True):
-                await self.record(
-                    invocation,
-                    history,
-                    run_id,
-                    address,
-                    sender,
-                    source_address,
-                    source_message_ids,
-                    run_name,
-                    updates,
-                    model,
-                    failed=failed or interruption.requested,
-                )
+                try:
+                    await turn.__aexit__(None, None, None)
+                finally:
+                    await self.record(
+                        invocation,
+                        history,
+                        run_id,
+                        address,
+                        sender,
+                        source_address,
+                        source_message_ids,
+                        run_name,
+                        updates,
+                        model,
+                        failed=failed or interruption.requested,
+                        permission_mode=selection.permission_mode,
+                    )
         interruption.check()
         yield AgentRunResultEvent(
             AgentRunResult(
                 output=history.answer,
                 _state=GraphAgentState(
                     message_history=history.messages,
-                    usage=RunUsage(),
+                    usage=history.usage,
                     run_id=run_id,
                     conversation_id=str(conversation.id),
                 ),
@@ -913,6 +1035,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         model: str | None,
         *,
         failed: bool,
+        permission_mode: str | None,
     ) -> None:
         """Bind existing inbound messages and preserve partial replies on failure."""
         while not updates.empty():
@@ -921,12 +1044,33 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 history.feed(
                     schema.SessionNotification.model_validate(pending.message["params"])
                 )
+        info = history.run_metadata
+        if info is not None:
+            if info.phase == "started":
+                info = info.model_copy(
+                    update={
+                        "phase": "failed" if failed else "completed",
+                        "timestamp": datetime.now(UTC),
+                    }
+                )
+            history.run_metadata = info
+            history.response.metadata = {
+                **(history.response.metadata or {}),
+                RUN_METADATA_KEY: info.model_dump(mode="json", exclude_none=True),
+            }
+            history.response.timestamp = info.timestamp or datetime.now(UTC)
         run = await self.conversations.record_agent_run(
             invocation.conversation,
             run_id,
             history.messages,
             name=run_name,
-            model_name=model,
+            model_name=history.response.model_name or model,
+            permission_mode=history.run_metadata.permission_mode
+            if history.run_metadata
+            else permission_mode,
+            native_turn_id=history.run_metadata.turn_id
+            if history.run_metadata
+            else None,
             context_window=history.context_window,
             context_used=history.context_used,
             cwd=invocation.workspace.path,
@@ -934,7 +1078,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             parent_run_id=invocation.parent_run_id,
             parent_tool_call_id=invocation.parent_tool_call_id,
         )
-        assert run is not None
+        if run is None:
+            raise RuntimeError("ACP run did not retain its request")
         if source_message_ids:
             await self.threads.bind_messages(
                 list(source_message_ids),

@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
+from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.database import async_session
@@ -79,7 +80,7 @@ async def claude_session(octomate: Octomate, session_id: str, cwd: Path | str) -
                 "session_id": session_id,
                 "cwd": str(cwd),
                 "prompt": "hi",
-                "prompt_id": "p1",
+                "prompt_id": str(uuid7()),
             }
         ),
     )

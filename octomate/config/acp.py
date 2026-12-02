@@ -24,6 +24,11 @@ class AcpProvider(BaseModel):
         default_factory=dict,
         description="Environment overrides added to the ACP SDK's inherited environment.",
     )
+    execution: Literal["host", "habitat"] = Field(
+        default="host",
+        description="Run the provider on the host or inside the active workspace habitat. "
+        "Hosted habitats always run providers inside the guest. Catalog discovery runs on the host.",
+    )
     auth_method: str | None = Field(
         default=None,
         description="Advertised ACP authentication method to invoke after initialization. "
@@ -66,7 +71,8 @@ class AcpAgentConfig(AgentConfig):
     Startup opens an unprompted provider session in a temporary directory to
     discover its model config options; the harness may retain that empty session.
     Workspace habitats confine delegated ACP filesystem and terminal operations;
-    the provider process and any tools it executes directly remain on the host.
+    execution=host leaves the provider and its direct tools on the host.
+    execution=habitat confines the entire provider to the scoped workspace.
     """
 
     type: Literal["acp_agent"] = "acp_agent"

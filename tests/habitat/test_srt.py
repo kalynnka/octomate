@@ -45,6 +45,32 @@ async def test_reap_retries_after_waiting_for_exited_leader(
     ]
 
 
+async def test_reap_waits_for_orphaned_group_members_to_disappear(
+    habitat: SrtHabitat,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = Mock(spec=asyncio.subprocess.Process, pid=123)
+    process.wait = AsyncMock(return_value=0)
+    habitat.processes.add(process)
+    killpg = Mock(
+        side_effect=[
+            None,
+            PermissionError("orphan"),
+            PermissionError("orphan"),
+            ProcessLookupError(),
+        ]
+    )
+    monkeypatch.setattr("octomate.habitat.srt.os.killpg", killpg)
+    await habitat.reap(process)
+    assert not habitat.processes
+    assert [call.args for call in killpg.call_args_list] == [
+        (123, signal.SIGTERM),
+        (123, signal.SIGKILL),
+        (123, signal.SIGKILL),
+        (123, signal.SIGKILL),
+    ]
+
+
 async def test_reap_preserves_permission_failure_after_leader_exit(
     habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch
 ) -> None:

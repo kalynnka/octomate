@@ -1,5 +1,6 @@
 """Outbound ACP runs use ordinary threads, reflex dispatch, and deferred actions."""
 
+import asyncio
 import json
 import sys
 from collections.abc import AsyncGenerator
@@ -11,6 +12,7 @@ import acp
 import pytest
 from anyio import Path as AsyncPath
 from fastapi.testclient import TestClient
+from pydantic_ai.tools import DeferredToolResults
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -194,7 +196,8 @@ async def test_custom_harness_discovers_selects_and_reopens(
             await run.messages
             response = run.messages[-1]
             assert isinstance(response, ModelResponse)
-            assert response.usage.input_tokens == 0
+            assert response.usage.input_tokens == 9999
+            assert response.usage.output_tokens == 1
             assert response.metadata is not None
             assert response.metadata["usage"] == {
                 "inputTokens": 9999,
@@ -209,6 +212,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
         for line in (tmp_path / "custom-requests.jsonl").read_text().splitlines()
     ]
     assert messages[1]["method"] == f"session/{reopen}"
+    assert result.output is not None
     assert "replayed history" not in result.output
     assert not agent.routes
 
@@ -814,3 +818,193 @@ async def test_provider_failure_preserves_partial_run_and_reusable_key(
         [key] = await session.list(RuntimeApiKey)
         assert key.revoked_at is None
         assert key.scopes == ["mcp"]
+
+
+async def test_parallel_turns_reload_the_persisted_session(
+    agent: tuple[AcpAgentTentacle, UserProfile, Thread],
+    adapter_environment: dict[str, str],
+) -> None:
+    tentacle, sender, thread = agent
+    address = thread.key.address(sender.channel_user_id)
+    async with invocation_for(
+        tentacle,
+        conversation_address=address,
+        thread_id=thread.id,
+        owner_id=sender.user_id,
+    ) as invocation:
+        results = await asyncio.gather(
+            *(
+                tentacle.run(
+                    prompt,
+                    invocation=invocation,
+                    conversation_address=address,
+                    interactive=False,
+                )
+                for prompt in ("first", "second")
+            )
+        )
+        assert all(result.output for result in results)
+        assert not tentacle.run_tasks
+    async with async_session() as session:
+        runs = await session.list(AgentRun)
+        assert len(runs) == 2
+        assert len({run.conversation_id for run in runs}) == 1
+        [conversation] = await session.list(Conversation)
+        assert conversation.external_id == "native-1"
+    messages = [
+        json.loads(line)["message"]
+        for line in (
+            await AsyncPath(adapter_environment["ACP_TEST_LOG"]).read_text()
+        ).splitlines()
+    ]
+    assert any(message.get("method") == "session/load" for message in messages)
+    assert not any(message.get("method") == "session/new" for message in messages)
+
+
+async def test_observer_close_drains_and_records_the_run(
+    agent: tuple[AcpAgentTentacle, UserProfile, Thread],
+    adapter_environment: dict[str, str],
+) -> None:
+    tentacle, sender, thread = agent
+    address = thread.key.address(sender.channel_user_id)
+    async with invocation_for(
+        tentacle,
+        conversation_address=address,
+        thread_id=thread.id,
+        owner_id=sender.user_id,
+    ) as invocation:
+        async with tentacle.run_stream_events(
+            "complete after observation stops",
+            invocation=invocation,
+            conversation_address=address,
+            interactive=False,
+        ) as events:
+            await anext(events)
+        assert not tentacle.run_tasks
+        assert not tentacle.driven_sessions
+    async with async_session() as session:
+        [run] = await session.list(AgentRun)
+        assert run.messages[0].metadata is not None
+        assert run.messages[0].metadata["stop_reason"] == "end_turn"
+    messages = [
+        json.loads(line)["message"]
+        for line in (
+            await AsyncPath(adapter_environment["ACP_TEST_LOG"]).read_text()
+        ).splitlines()
+    ]
+    assert not any(message.get("method") == "session/cancel" for message in messages)
+
+
+async def test_text_instructions_and_deferred_results_reach_provider(
+    agent: tuple[AcpAgentTentacle, UserProfile, Thread],
+    adapter_environment: dict[str, str],
+) -> None:
+    tentacle, sender, thread = agent
+    address = thread.key.address(sender.channel_user_id)
+    async with invocation_for(
+        tentacle,
+        conversation_address=address,
+        thread_id=thread.id,
+        owner_id=sender.user_id,
+    ) as invocation:
+        await tentacle.run(
+            "continue",
+            invocation=invocation,
+            conversation_address=address,
+            instructions="check the workspace",
+            deferred_tool_results=DeferredToolResults(approvals={"edit": True}),
+            interactive=False,
+        )
+    messages = [
+        json.loads(line)["message"]
+        for line in (
+            await AsyncPath(adapter_environment["ACP_TEST_LOG"]).read_text()
+        ).splitlines()
+    ]
+    [prompt] = [
+        message["params"]["prompt"]
+        for message in messages
+        if message.get("method") == "session/prompt"
+    ]
+    assert prompt == [
+        {
+            "type": "text",
+            "text": "<instructions>\ncheck the workspace\n</instructions>\ncontinue\nApproved.",
+        }
+    ]
+
+
+async def test_sender_cannot_borrow_another_users_invocation(
+    agent: tuple[AcpAgentTentacle, UserProfile, Thread],
+    adapter_environment: dict[str, str],
+) -> None:
+    tentacle, sender, thread = agent
+    other = await a_user("bob")
+    profile = await tentacle.octomate.users.native_profile(tentacle.id, other.username)
+    assert profile is not None
+    profile = await tentacle.octomate.users.ensure_profile(tentacle.id, profile)
+    async with invocation_for(
+        tentacle,
+        conversation_address=thread.key.address(sender.channel_user_id),
+        thread_id=thread.id,
+        owner_id=sender.user_id,
+    ) as invocation:
+        with pytest.raises(ValueError, match="owners do not match"):
+            await tentacle.run(
+                "steal",
+                invocation=invocation,
+                conversation_address=thread.key.address(profile.channel_user_id),
+                interactive=False,
+            )
+    assert not await AsyncPath(adapter_environment["ACP_TEST_LOG"]).exists()
+
+
+async def test_shutdown_keeps_active_provider_until_its_run_is_recorded(
+    agent: tuple[AcpAgentTentacle, UserProfile, Thread],
+    tmp_path: Path,
+) -> None:
+    tentacle, sender, thread = agent
+    executable = AsyncPath(tmp_path / tentacle.config.provider.command)
+    gate = tmp_path / "finish-provider"
+    source = await executable.read_text()
+    source = source.replace("import sys", "import sys\nimport time")
+    source = source.replace(
+        'send({"id": pending, "result": result})',
+        f'while not os.path.exists({str(gate)!r}):\n                        time.sleep(0.01)\n                    send({{"id": pending, "result": result}})',
+    )
+    await executable.write_text(source)
+    address = thread.key.address(sender.channel_user_id)
+    observed = asyncio.Event()
+    async with invocation_for(
+        tentacle,
+        conversation_address=address,
+        thread_id=thread.id,
+        owner_id=sender.user_id,
+    ) as invocation:
+
+        async def consume() -> None:
+            async with tentacle.run_stream_events(
+                "wait until shutdown begins",
+                invocation=invocation,
+                conversation_address=address,
+                interactive=False,
+            ) as events:
+                async for _ in events:
+                    observed.set()
+
+        running = asyncio.create_task(consume())
+        await asyncio.wait_for(observed.wait(), timeout=10)
+        stopping = asyncio.create_task(tentacle.__aexit__())
+        try:
+            await asyncio.sleep(0.05)
+            assert not running.done()
+            assert not stopping.done()
+            assert tentacle.run_tasks
+        finally:
+            await AsyncPath(gate).touch()
+            await asyncio.wait_for(asyncio.gather(running, stopping), timeout=10)
+    assert not tentacle.run_tasks
+    async with async_session() as session:
+        [run] = await session.list(AgentRun)
+        assert run.messages[0].metadata is not None
+        assert run.messages[0].metadata["stop_reason"] == "end_turn"

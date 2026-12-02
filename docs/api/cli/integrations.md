@@ -1,5 +1,7 @@
 # Native integrations
 
+ZCode commands and observation contracts are in the [ZCode reference](../tentacles/zcode.md).
+
 ::: octomate_cli.tentacles.hooks
 
 ::: octomate_cli.tentacles.mcp

@@ -166,11 +166,22 @@ class AcpTranslator:
                 # Commentary before a tool is not the next model response's answer.
                 self.answered = False
                 failed = isinstance(part, RetryPromptPart) or part.outcome != "success"
+                details = (
+                    (part.metadata or {}).get("acp_tool_call")
+                    if isinstance(part, ToolReturnPart)
+                    else None
+                )
+                tool = (
+                    schema.ToolCall.model_validate(details)
+                    if details is not None
+                    else None
+                )
                 return [
                     acp.update_tool_call(
                         tool_call_id=part.tool_call_id,
                         status="failed" if failed else "completed",
                         raw_output=tool_payload(part),
+                        content=tool.content if tool is not None else None,
                     )
                 ]
             case RunResultEvent(output=output) if not self.answered:

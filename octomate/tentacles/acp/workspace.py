@@ -241,11 +241,13 @@ class AcpWorkspace:
 
 
 @asynccontextmanager
-async def workspace(habitat: Habitat, cwd: str) -> AsyncGenerator[AcpWorkspace | None]:
+async def workspace(
+    habitat: Habitat, cwd: str, *, state_paths: tuple[Path, ...] = ()
+) -> AsyncGenerator[AcpWorkspace | None]:
     if not isinstance(habitat, WorkspaceHabitat):
         yield None
         return
-    async with habitat.scope(Path(cwd)) as scoped:
+    async with habitat.scope(Path(cwd), state_paths=state_paths) as scoped:
         client = AcpWorkspace(scoped, str(scoped.root))
         try:
             yield client

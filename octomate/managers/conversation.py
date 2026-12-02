@@ -1368,6 +1368,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         permission_mode: AgentPermissionMode | None = None,
         cwd: Path | None = None,
         native_session_id: str,
+        native_turn_id: str | None = None,
         source: str | None = None,
         start_offset: int | None = None,
         end_offset: int | None = None,
@@ -1380,12 +1381,14 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         Empty input reserves its identity and can identify its spawning call.
         A stored end_offset marks a completed transcript; replay returns None.
         Completing an unfinished run replaces provisional messages atomically.
+        native_turn_id preserves the upstream identity when run_id is namespaced;
+        driven exclusion compares that upstream identity within the native session.
 
         The native session becomes the conversation's resumable external_id;
         cwd records the directory reported by the hook or transcript.
         """
         driven = await self.driven_run(
-            conversation.agent_tentacle_id, native_session_id, run_id
+            conversation.agent_tentacle_id, native_session_id, native_turn_id or run_id
         )
         if driven is not None:
             return None
@@ -1393,6 +1396,11 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             stored = await session.get(AgentRun, run_id)
             if stored is not None and not isinstance(stored, ExternalAgentRun):
                 return None
+            if stored is not None and (
+                stored.conversation_id != conversation.id
+                or stored.native_session_id != native_session_id
+            ):
+                raise ValueError("Native turn belongs to another conversation")
             if stored is not None:
                 if not messages and end_offset is None:
                     if (
@@ -1410,7 +1418,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 ExternalAgentRun.Update(
                     conversation_id=conversation.id,
                     native_session_id=native_session_id,
-                    native_turn_id=run_id,
+                    native_turn_id=native_turn_id or run_id,
                     parent_run_id=parent_run_id,
                     parent_tool_call_id=parent_tool_call_id or run.parent_tool_call_id,
                     name=name,

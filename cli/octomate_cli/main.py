@@ -21,6 +21,7 @@ from octomate_cli.service import service_typer
 from octomate_cli.tentacles.claude import claude_typer
 from octomate_cli.tentacles.codex import codex_typer
 from octomate_cli.tentacles.deepseek import deepseek_typer
+from octomate_cli.tentacles.zcode import zcode_typer
 
 app = typer.Typer(help="Octomate operator CLI.", no_args_is_help=True)
 app.command("upgrade")(upgrade)
@@ -34,6 +35,7 @@ app.add_typer(mcp_typer, name="mcp")
 app.add_typer(claude_typer, name="claude")
 app.add_typer(codex_typer, name="codex")
 app.add_typer(deepseek_typer, name="deepseek")
+app.add_typer(zcode_typer, name="zcode")
 
 
 @app.callback(invoke_without_command=True)

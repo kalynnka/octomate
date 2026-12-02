@@ -12,8 +12,10 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 
 from acp import schema
+from octomate_protocol.acp import RUN_METADATA_KEY, AcpRunMetadata
 from pydantic_ai.messages import (
     AgentStreamEvent,
     BinaryContent,
@@ -37,6 +39,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.usage import RequestUsage, RunUsage
 
 from octomate.tentacles.acp.adapter import json_value_adapter
 from octomate.types.json import JsonValue
@@ -83,6 +86,7 @@ class AcpHistory:
     settings, diffs, terminals and provider metadata without inventing model parts.
     """
 
+    run_metadata: AcpRunMetadata | None = field(default=None, init=False)
     prompt: schema.PromptRequest
     request: ModelRequest = field(init=False)
     response: ModelResponse = field(init=False)
@@ -116,7 +120,11 @@ class AcpHistory:
 
     @property
     def messages(self) -> list[ModelMessage]:
-        return [self.request, self.response] if self.updates else [self.request]
+        return (
+            [self.request, self.response]
+            if self.updates or (self.response.metadata or {}).get("usage")
+            else [self.request]
+        )
 
     @property
     def answer(self) -> str:
@@ -143,6 +151,23 @@ class AcpHistory:
                 update.model_dump_json(by_alias=True, exclude_none=True)
             )
         )
+        metadata = update.field_meta or {}
+        if RUN_METADATA_KEY in metadata:
+            info = AcpRunMetadata.model_validate(metadata[RUN_METADATA_KEY])
+            self.run_metadata = info
+            if info.timestamp is not None:
+                if info.phase == "started":
+                    self.request.timestamp = info.timestamp
+                else:
+                    self.response.timestamp = info.timestamp
+            if info.model is not None:
+                self.response.model_name = info.model
+            self.response.metadata = {
+                **(self.response.metadata or {}),
+                RUN_METADATA_KEY: info.model_dump(mode="json", exclude_none=True),
+            }
+            if info.usage is not None:
+                self.set_usage(schema.Usage.model_validate(info.usage))
         if isinstance(update, schema.UsageUpdate):
             self.context_window = update.size if update.size > 0 else None
             self.context_used = update.used
@@ -176,6 +201,8 @@ class AcpHistory:
                         delta=ThinkingPartDelta(content_delta=value),
                     )
                 ]
+        if value == "":
+            return []
         events = self.end_part()
         if isinstance(value, BinaryContent):
             part = FilePart(content=value, provider_name="acp")
@@ -251,6 +278,13 @@ class AcpHistory:
             self.returns[key] = result
             self.parts.append(result)
         else:
+            if (
+                self.returns[key].content == output
+                and self.returns[key].outcome == outcome
+                and previous is not None
+                and previous.content == tool.content
+            ):
+                return events
             self.returns[key].content = output
             self.returns[key].outcome = outcome
         events.append(
@@ -260,7 +294,40 @@ class AcpHistory:
                     content=output,
                     tool_call_id=key,
                     outcome=outcome,
+                    metadata={
+                        "acp_tool_call": json_value_adapter.validate_json(
+                            tool.model_dump_json(by_alias=True, exclude_none=True)
+                        )
+                    },
                 )
             )
         )
         return events
+
+    def set_usage(self, usage: schema.Usage) -> None:
+        """Use reported turn totals; context occupancy never contributes to billing."""
+        if self.run_metadata is None or self.run_metadata.timestamp is None:
+            self.response.timestamp = datetime.now(UTC)
+        self.response.usage = RequestUsage(
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cache_read_tokens=usage.cached_read_tokens or 0,
+            cache_write_tokens=usage.cached_write_tokens or 0,
+            details={"reasoning_tokens": usage.thought_tokens}
+            if usage.thought_tokens is not None
+            else {},
+        )
+        self.response.metadata = {
+            **(self.response.metadata or {}),
+            "usage": json_value_adapter.validate_json(
+                usage.model_dump_json(by_alias=True, exclude_none=True)
+            ),
+        }
+
+    @property
+    def usage(self) -> RunUsage:
+        usage = RunUsage()
+        usage.incr(self.response.usage)
+        if self.run_metadata is not None and self.run_metadata.requests is not None:
+            usage.requests = self.run_metadata.requests
+        return usage

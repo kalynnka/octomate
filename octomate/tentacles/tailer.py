@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 
 from anyio.abc import ObjectSendStream
 from pydantic import UUID7
@@ -194,6 +195,7 @@ class NativeTurn:
         run_id: str,
         answer: str,
         interrupted: bool = False,
+        outcome: Literal["completed", "failed", "cancelled"] | None = None,
     ) -> None:
         """Bind the committed history before publishing the closing bracket.
 
@@ -216,7 +218,9 @@ class NativeTurn:
         reply_id = await self.threads.bind_native_run(
             self.address, run, prompts=prompts, answer=answer, sender=self.sender
         )
-        await self.settle(run_id, thread_message_id=reply_id, interrupted=interrupted)
+        await self.settle(
+            run_id, thread_message_id=reply_id, interrupted=interrupted, outcome=outcome
+        )
 
     async def settle(
         self,
@@ -224,6 +228,7 @@ class NativeTurn:
         *,
         thread_message_id: UUID7 | None = None,
         interrupted: bool = False,
+        outcome: Literal["completed", "failed", "cancelled"] | None = None,
     ) -> None:
         """Publish the closing bracket after the native task's durable writes finish."""
         self.recorded.add(run_id)
@@ -231,7 +236,7 @@ class NativeTurn:
             Impulse(
                 RunEndedEvent(
                     thread_message_id=thread_message_id,
-                    outcome="cancelled" if interrupted else None,
+                    outcome=outcome or ("cancelled" if interrupted else None),
                 ),
                 self.address,
                 replay=self.replay,

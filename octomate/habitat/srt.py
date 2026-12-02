@@ -14,7 +14,7 @@ import socket
 import sys
 from collections import deque
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -232,6 +232,10 @@ class SrtHabitat(WorkspaceHabitat):
                 "deniedDomains": self.config.denied_domains,
                 "strictAllowlist": False,
                 "allowLocalBinding": False,
+                # Resident harnesses use private Unix sockets for their own helpers.
+                "allowUnixSockets": [self.environment()["TMPDIR"]]
+                if self.scratch is not None
+                else [],
             },
             "filesystem": {
                 "denyRead": ["/"],
@@ -346,18 +350,22 @@ class SrtHabitat(WorkspaceHabitat):
     async def signal_group(
         self, process: asyncio.subprocess.Process, signum: signal.Signals
     ) -> None:
-        try:
-            os.killpg(process.pid, signum)
-        except ProcessLookupError:
-            return
-        except PermissionError:
-            # Reap an exited leader before retrying; keep live or persistent denial visible.
-            with anyio.move_on_after(2) as waiting:
-                await process.wait()
-            if waiting.cancel_called:
-                raise
-            with suppress(ProcessLookupError):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2
+        while True:
+            try:
                 os.killpg(process.pid, signum)
+                return
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                with anyio.move_on_after(max(0, deadline - loop.time())) as waiting:
+                    await process.wait()
+                if waiting.cancel_called or loop.time() >= deadline:
+                    raise
+            # macOS can report EPERM until orphaned group members are reaped.
+            # There is no child-watcher notification for those descendants.
+            await anyio.sleep(0.01)
 
     async def read_stderr(
         self, source: asyncio.StreamReader, callback: Callable[[str], None] | None

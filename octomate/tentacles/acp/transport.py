@@ -17,7 +17,7 @@ from fastapi import WebSocket
 from pydantic import ValidationError
 from pydantic_core import to_json
 
-from octomate.habitat import Habitat, HostedHabitat
+from octomate.habitat import Habitat, HostedHabitat, WorkspaceHabitat
 from octomate.tentacles.acp.adapter import json_value_adapter
 
 if TYPE_CHECKING:
@@ -33,15 +33,20 @@ async def stdio_connection(
     *args: str,
     habitat: Habitat | None = None,
     cwd: str | None = None,
+    execute_in_habitat: bool = False,
     env: dict[str, str] | None = None,
 ) -> AsyncGenerator[Connection]:
     """Own the provider process in its execution environment, preserving ACP bytes."""
-    if not isinstance(habitat, HostedHabitat):
+    if not (
+        isinstance(habitat, HostedHabitat)
+        or (execute_in_habitat and isinstance(habitat, WorkspaceHabitat))
+    ):
         async with acp.spawn_stdio_connection(
             handler,
             command,
             *args,
             env=env,
+            cwd=cwd,
             stderr=None,
             limit=DEFAULT_STDIO_BUFFER_LIMIT_BYTES,
         ) as (connection, _process):
