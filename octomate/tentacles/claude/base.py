@@ -1433,6 +1433,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 self.commands.invalidate(
                     agent_id=self.id, conversation_id=conversation.id
                 )
+                command_ready = False
                 command_result: ResultMessage | None = None
                 boundaries: list[CompactBoundary] = []
                 if managed:
@@ -1440,7 +1441,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         self.record_retained_summaries, invocation, boundaries
                     )
                 async for message in messages:
-                    if isinstance(message, SystemMessage) and message.subtype == "init":
+                    if (
+                        command is None
+                        and isinstance(message, SystemMessage)
+                        and message.subtype == "init"
+                    ):
                         yield RunReadyEvent()
                     if isinstance(
                         message,
@@ -1471,6 +1476,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     for event in accumulator.consume(
                         message, command=command is not None
                     ):
+                        if command is not None and not command_ready:
+                            command_ready = True
+                            yield RunReadyEvent()
                         yield event
             if command is not None and command_result is None:
                 raise RuntimeError("Claude ended without a command result.")

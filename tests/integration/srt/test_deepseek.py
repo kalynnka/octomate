@@ -102,7 +102,8 @@ async def native_call(
     (binary / "dsh").symlink_to(executable)
     monkeypatch.setenv("PATH", f"{binary}:{os.environ['PATH']}")
     monkeypatch.setenv(SERVER_CANARY, "synthetic-server-only")
-    project = a_project(sandbox_tree.workspace, name="sandbox-audit")
+    owner = await a_user("sandbox-owner")
+    project = a_project(sandbox_tree.workspace, name="sandbox-audit", owner_id=owner.id)
     octomate = Octomate()
     octomate.habitats["native"].config = dsh_habitat.config
     octomate.workspaces.projects = await a_registry(project)
@@ -119,7 +120,6 @@ async def native_call(
         project=project,
         owner_id=project.owner_id,
     )
-    owner = await a_user("sandbox-owner")
     workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
     sandbox_tree.workspace = await octomate.workspaces.prepare(workspace)
     started: list[DeepseekProcess] = []

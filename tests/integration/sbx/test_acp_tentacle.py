@@ -136,7 +136,7 @@ async def test_turns_stream_resume_and_use_guest_paths(
             records = [json.loads(line) for line in raw.splitlines()]
             assert records[0]["cwd"] == str(invocation.cwd)
             assert records[0]["home"] == str(home)
-            assert records[0]["codex_home"] == str(home / ".codex")
+            assert records[0]["codex_home"] is None
             messages = [record["message"] for record in records]
             request = next(
                 item["params"] for item in messages if item.get("method") == method

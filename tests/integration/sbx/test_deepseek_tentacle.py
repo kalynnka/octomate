@@ -95,7 +95,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     address = ChannelAddress("im", "thread", "dsh-owner", user_id="dsh-owner")
     project_root = tmp_path / "project"
     project_root.mkdir()
-    project = a_project(project_root, name="dsh-habitat")
+    project = a_project(project_root, name="dsh-habitat", owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     thread = await host.threads.ensure(
         ThreadKey.model_validate(address),

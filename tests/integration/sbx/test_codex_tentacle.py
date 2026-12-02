@@ -69,7 +69,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
     owner = await a_user("codex-owner")
     project_root = tmp_path / "project"
     project_root.mkdir()
-    project = a_project(project_root, name="codex-habitat")
+    project = a_project(project_root, name="codex-habitat", owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     thread = await host.threads.ensure(
         ThreadKey(

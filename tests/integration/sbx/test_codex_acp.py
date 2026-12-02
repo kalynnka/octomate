@@ -45,7 +45,7 @@ async def test_codex_acp_tools_and_fresh_process_resume(
     owner = await a_user("codex-acp-owner")
     project_root = tmp_path / "project"
     project_root.mkdir()
-    project = a_project(project_root, name="codex-acp-habitat")
+    project = a_project(project_root, name="codex-acp-habitat", owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     sandbox = (
         host.habitats["native"]

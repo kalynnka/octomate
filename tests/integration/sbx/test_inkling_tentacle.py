@@ -48,9 +48,9 @@ async def test_project_tools_approve_resume_and_reuse_the_habitat(
     (source / "AGENTS.md").write_text("INKLING HABITAT ACCEPTANCE INSTRUCTIONS")
     host = Octomate()
     host.habitats["native"].config = SbxHabitatConfig(image=image)
-    project = a_project(source)
-    host.workspaces.projects = await a_registry(project)
     owner = await a_user("inkling-owner")
+    project = a_project(source, owner_id=owner.id)
+    host.workspaces.projects = await a_registry(project)
     thread = await host.threads.ensure(
         ThreadKey(
             channel_tentacle_id="im",

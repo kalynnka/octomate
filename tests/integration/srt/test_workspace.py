@@ -190,7 +190,7 @@ async def test_argv_is_literal_and_home_temp_are_private(
     assert result.exit_code == 0
     assert result.stdout.splitlines() == [
         value,
-        str(tmp_path / "config/home"),
+        str(tmp_path / "home"),
         str(tmp_path / "cache/tmp"),
     ]
     assert not (tmp_path / "injected").exists()

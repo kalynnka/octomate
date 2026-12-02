@@ -428,9 +428,10 @@ def test_deepseek_config_keeps_native_settings_nested() -> None:
 
 
 @pytest.mark.parametrize("name", ["host", "port", "executable", "dsh_home"])
-def test_deepseek_config_rejects_flat_native_settings(name: str) -> None:
-    with pytest.raises(ValidationError, match="under native"):
-        DeepseekConfig.model_validate({name: "obsolete"})
+def test_deepseek_config_ignores_flat_native_settings(name: str) -> None:
+    config = DeepseekConfig.model_validate({name: "obsolete"})
+    assert config.native == DeepseekConfig().native
+    assert name not in config.model_dump()
 
 
 def test_deepseek_config_accepts_deployment_permission_names() -> None:

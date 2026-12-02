@@ -68,7 +68,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
     project_root = tmp_path / "project"
     project_root.mkdir()
     (project_root / "README.txt").write_text("Disposable interruption test workspace")
-    project = a_project(project_root, name="interruption-test")
+    project = a_project(project_root, name="interruption-test", owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     thread = await host.threads.ensure(
         ThreadKey.model_validate(address),
