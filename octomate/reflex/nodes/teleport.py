@@ -267,7 +267,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             )
         )
         state.source_target = state.target
-        state.trigger_thread_message_id = message.id
+        state.trigger_message = message
         await ctx.deps.load_pending_prompt(state, self.agent_id)
         return React()
 

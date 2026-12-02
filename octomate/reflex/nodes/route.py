@@ -16,6 +16,7 @@ from octomate.reflex.state import (
     ReflexGraphResult,
     ReflexState,
 )
+from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import SummonDecision
 from octomate.telemetry import reflex_logfire
 
@@ -40,17 +41,22 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         if source_target is None or source_target.address is None:
             raise ValueError("Route requires a resolved source target")
 
+        owner_id = state.user_profile.user_id
+        if owner_id is None:
+            raise PermissionError("An agent task requires a registered owner")
         source_address = source_target.address
         await ctx.deps.impulses.send(
             Impulse(ReflexPhaseChangedEvent(phase="routing"), source_address)
         )
-        # Who owns the chat, not who owns this kick: a chat room's sub-thread is
-        # opened fresh every time, and the owner a handoff pinned is the chat's.
-        chat = (
-            await ctx.deps.thread_manager.surface(state.thread)
-            if self.agent_id is None and state.thread is not None
-            else None
-        )
+        group_main = source_address.chat_type == "group"
+        message = state.trigger_message
+        previous = None
+        if group_main and message is not None and message.reply_id:
+            surface = state.execution_thread
+            previous = await ctx.deps.thread_manager.quoted_task(
+                surface, message.reply_id, owner_id
+            )
+        chat = previous if group_main else state.thread
         active_agent_id = chat.active_agent_tentacle_id if chat is not None else None
         agent_id = self.agent_id
         model = None
@@ -79,7 +85,9 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         resolved = ctx.deps.resolve_agent(
             source_address.channel_tentacle_id, agent_id, model
         )
-        await ctx.deps.load_pending_prompt(state, resolved.agent)
+        await ctx.deps.load_pending_prompt(
+            state, resolved.agent, include_recap=previous is None
+        )
         state.decision = SummonDecision(
             action="summon",
             agent_id=resolved.agent,
@@ -91,4 +99,41 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state.target = replace(
             source_target, mode="sub" if source_address.channel_thread_id else "main"
         )
+        if not group_main:
+            return React()
+        channel = ctx.deps.channel(source_target)
+        if not channel.accepts_sub_thread(source_address):
+            state.thread = previous or await ctx.deps.thread_manager.open_sub_thread(
+                state.execution_thread,
+                owner_id=owner_id,
+                entry_message_id=message.id if message is not None else None,
+            )
+            state.handoff = PendingHandoff()
+            return React()
+        if message is None:
+            raise ValueError("A group task needs its triggering message")
+        opened = await channel.start_thread(
+            source_address,
+            message.message_text or "",
+            root_message=message,
+        )
+        state.thread = await ctx.deps.thread_manager.ensure(
+            opened,
+            owner_id=owner_id,
+            entry_message_id=message.id,
+        )
+        if previous is not None:
+            agent = ctx.deps.agent(resolved.agent)
+            source = await ctx.deps.conversation_manager.ensure(
+                previous.id, agent_tentacle_id=agent.id, with_runs=False
+            )
+            async with ctx.deps.gateway.driving(None, conversation_id=source.id):
+                state.thread = await agent.fork(
+                    source,
+                    ThreadKey.model_validate(opened),
+                    sender=state.user_profile,
+                    model=resolved.model,
+                )
+        state.target = replace(source_target, address=opened, mode="sub")
+        state.handoff = PendingHandoff()
         return React()

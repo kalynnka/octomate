@@ -117,6 +117,7 @@ def bound(
 
 
 class RawMessage(TypedDict, total=False):
+    reply_id: str
     message_id: str
     user_id: str
     chat_id: str
@@ -281,6 +282,7 @@ class FakeChromo(Chromo[RawMessage, NativeMessage]):
         chat_type = raw.get("chat_type", "dm")
         return MessageEvent(
             message_id=raw.get("message_id", "m1"),
+            reply_id=raw.get("reply_id", ""),
             user_id=raw.get("user_id", "u1"),
             chat_id=raw.get("chat_id", "c1"),
             chat_type=chat_type,
@@ -436,7 +438,11 @@ class FakeChannelTentacle(ChannelTentacle[RawMessage, NativeMessage]):
             chat_type="thread",
             chat_id=address.chat_id,
             user_id=address.user_id,
-            channel_thread_id="hint-thread",
+            channel_thread_id=(
+                "hint-thread"
+                if len(self.sub_threads) == 1
+                else f"hint-thread-{len(self.sub_threads)}"
+            ),
             shared=address.shared,
         )
 

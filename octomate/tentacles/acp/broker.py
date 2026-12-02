@@ -533,7 +533,7 @@ class AcpBroker:
             inbound = await app.threads.record_inbound(event)
             signal: UserMessageSignal | DeferredActionBatchResponse = UserMessageSignal(
                 [event],
-                trigger_thread_message_id=inbound.id,
+                trigger_message=inbound,
             )
             while True:
                 response = await self.drive(session, signal, translator)

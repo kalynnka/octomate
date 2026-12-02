@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import TracebackType
 from typing import ClassVar, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from arcanus import Relation
@@ -2176,32 +2177,51 @@ async def test_command_receipts_do_not_enter_room_recaps() -> None:
     assert await deps.render_chat([command], ceiling=500) == ""
 
 
-async def test_a_group_kick_runs_in_a_sub_thread() -> None:
+async def test_a_group_kick_runs_in_a_sub_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     address = _group_key()
     agent = FakeAgent(id="other")
     threads = FakeThreadManager()
     conversations = FakeConversationManager()
+    deps = _deps(
+        threads=threads,
+        conversations=conversations,
+        channels={"im": _channel(stream=False)},
+        agent=agent,
+    )
+    monkeypatch.setattr(ReflexDeps, "load_pending_prompt", AsyncMock())
+    event = _chat_message(address)
+    chat_room = await threads.ensure(address)
+    trigger = ThreadMessage(
+        thread_id=chat_room.id,
+        platform_message_id=event.message_id,
+        direction="inbound",
+        actor_kind="human",
+        sender_id=event.sender.id,
+        segments=event.segments,
+    )
 
     await _run(
-        Awake(signal=UserMessageSignal([_chat_message(address)])),
+        Awake(signal=UserMessageSignal([event], trigger_message=trigger)),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
             ),
         ),
-        deps=_deps(
-            threads=threads,
-            conversations=conversations,
-            channels={"im": _channel(stream=False)},
-            agent=agent,
-        ),
+        deps=deps,
     )
 
     chat_room = await threads.ensure(address)
-    [sub_thread] = threads.sub_threads
-    assert sub_thread.parent_thread_id == chat_room.id
+    sub_thread = await threads.ensure(
+        replace(address, chat_type="thread", channel_thread_id="m1")
+    )
+    assert sub_thread.id != chat_room.id
+    assert sub_thread.kind == "thread"
+    assert sub_thread.owner_id == an_owned_profile().user_id
+    assert threads.sub_threads == []
     assert agent.turns[0].thread_id == sub_thread.id
-    assert conversations.ensured == [(sub_thread.id, "other")]
+    assert set(conversations.ensured) == {(sub_thread.id, "other")}
 
 
 async def test_two_kicks_in_a_dm_reuse_the_main_conversation() -> None:

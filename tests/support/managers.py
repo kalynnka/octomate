@@ -507,6 +507,7 @@ class FakeThreadManager(ThreadManager):
         title: str | None = None,
         native: bool = False,
         owner_id: UUID7 | None = None,
+        entry_message_id: UUID7 | None = None,
     ) -> Thread:
         key = (
             ThreadKey.model_validate(address_or_key)
@@ -524,6 +525,7 @@ class FakeThreadManager(ThreadManager):
                 kind="native_thread" if native else key.chat_type,
                 # As the real manager does: a thread being created takes the
                 # project, one that already exists keeps what it started with.
+                entry_message_id=entry_message_id,
                 project_id=project.id if project is not None else None,
                 project=Relation(project),
             )
@@ -535,7 +537,11 @@ class FakeThreadManager(ThreadManager):
         return thread
 
     async def open_sub_thread(
-        self, parent: Thread, *, owner_id: UUID7 | None = None
+        self,
+        parent: Thread,
+        *,
+        owner_id: UUID7 | None = None,
+        entry_message_id: UUID7 | None = None,
     ) -> Thread:
         key = parent.key
         thread = Thread(
@@ -546,6 +552,7 @@ class FakeThreadManager(ThreadManager):
             channel_thread_id=key.channel_thread_id,
             kind=key.chat_type,
             parent_thread_id=parent.id,
+            entry_message_id=entry_message_id,
             owner_id=owner_id,
             project=Relation(None),
         )

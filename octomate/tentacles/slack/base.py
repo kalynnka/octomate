@@ -125,7 +125,7 @@ class SlackTentacle(
         config: SlackChannelConfig,
     ) -> None:
         ink = SlackInk(config.bot_token)
-        chromo = SlackChromo(mention_only=config.mention_only)
+        chromo = SlackChromo()
         super().__init__(
             id=id,
             octomate=octomate,
@@ -246,10 +246,6 @@ class SlackTentacle(
             await self.handler.close_async()
             self.handler = None
         await super().__aexit__(exc_type, exc, traceback)
-
-    async def probe(self) -> None:
-        await super().probe()
-        self.chromo.bot_user_id = self.self_profile.channel_user_id
 
     @property
     def serving(self) -> bool:

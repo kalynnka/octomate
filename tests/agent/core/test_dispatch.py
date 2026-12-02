@@ -40,8 +40,8 @@ from octomate.reflex.state import RECAP_HEADER, ReflexDeps, ReflexRuntime
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.model import ModelMeta
-from octomate.schemas.segments import TextSegment
-from octomate.schemas.thread import Kick, ThreadKey, ThreadMessage
+from octomate.schemas.segments import ReplyData, ReplySegment, TextSegment
+from octomate.schemas.thread import ChannelActorKind, Kick, ThreadKey, ThreadMessage
 from octomate.schemas.triage import (
     SummonDecision,
 )
@@ -629,7 +629,7 @@ async def test_kick_builds_prompt_from_pending_thread_messages() -> None:
 
     await kicked(
         octomate,
-        UserMessageSignal([events[-1]], trigger_thread_message_id=stored[-1].id),
+        UserMessageSignal([events[-1]], trigger_message=stored[-1]),
     )
 
     assert entry.turns[0].prompt == (
@@ -669,7 +669,7 @@ async def test_owner_call_includes_all_participants_pending_messages(
         events.append(event)
     stored = [await app.threads.record_inbound(event) for event in events]
     signal = (
-        UserMessageSignal([events[-1]], trigger_thread_message_id=stored[-1].id)
+        UserMessageSignal([events[-1]], trigger_message=stored[-1])
         if from_ledger
         else UserMessageSignal(events)
     )
@@ -717,7 +717,7 @@ async def test_group_main_uses_a_window_without_discarding_ledger_messages(
 
     await kicked(
         app,
-        UserMessageSignal([events[-1]], trigger_thread_message_id=stored[-1].id),
+        UserMessageSignal([events[-1]], trigger_message=stored[-1]),
     )
 
     [turn] = entry.turns
@@ -725,12 +725,263 @@ async def test_group_main_uses_a_window_without_discarding_ledger_messages(
     assert "outside the window" not in turn.prompt
     assert ("recent context" in turn.prompt) == (context_messages == 1)
     assert "start task" in untagged(turn.prompt)
-    assert turn.source_thread_message_ids == [stored[-1].id]
+    assert turn.source_thread_message_ids == []
+    assert turn.source_thread_address is None
+    assert turn.thread_id != stored[-1].thread_id
     main = await app.threads.get(stored[0].thread_id)
     assert main is not None
     assert [
         message.id for message in main.messages if message.direction == "inbound"
     ] == [message.id for message in stored]
+
+
+async def test_group_context_excludes_nonhuman_messages_and_model_bindings() -> None:
+    app = Octomate()
+    agent = app.connect(_inkling(app, "task answer"))
+    channel = app.connect(
+        FakeChannelTentacle(
+            config=_entry_config(stream=False).model_copy(
+                update={"recap": ChatRecapConfig(messages=1)}
+            )
+        )
+    )
+    first = _event(message_id="context", text="human context", chat_type="group")
+    main_message = await app.threads.record_inbound(first)
+    actors: list[ChannelActorKind] = ["agent", "bot", "system"]
+    for actor in actors:
+        await app.threads.record_outbound(
+            UserMessageSignal([first]).address,
+            agent_tentacle_id=agent.id,
+            sender=channel.self_profile,
+            actor_kind=actor,
+            segments=[TextSegment(data={"text": "not human context"})],
+        )
+    request = _event(message_id="trigger", text="start task", chat_type="group")
+    trigger = await app.threads.record_inbound(request)
+    requests: list[list[ModelMessage]] = []
+
+    async def stream(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        requests.append(list(messages))
+        yield "task answer"
+
+    with agent.agent.override(model=FunctionModel(stream_function=stream)):
+        await kicked(app, UserMessageSignal([request], trigger_message=trigger))
+
+    prompt = "\n".join(
+        str(part.content)
+        for message in requests[0]
+        for part in message.parts
+        if isinstance(part, UserPromptPart)
+    )
+    assert "#msg:context" in prompt
+    assert "human context" in prompt
+    assert "not human context" not in prompt
+    assert "#msg:trigger" in prompt
+    main = await app.threads.get(main_message.thread_id)
+    assert main is not None
+    assert not main.conversations
+    assert main.source_cursor_message_id is None
+    async with async_session() as session:
+        rows = await session.list(
+            ThreadMessage,
+            expressions=[ThreadMessage["thread_id"] == main.id],
+            limit=None,
+        )
+        for row in rows:
+            assert not await row.model_messages
+    task = await app.threads.get(
+        ThreadKey(
+            channel_tentacle_id="im",
+            chat_type="thread",
+            chat_id="team",
+            channel_thread_id="trigger",
+        ),
+        user_id=GATEWAY_OWNER.id,
+    )
+    assert task is not None
+    assert task.owner_id == GATEWAY_OWNER.id
+    assert len(task.conversations) == 1
+    assert task.active_agent_tentacle_id == agent.id
+    assert await _agent_rows(task.id, "task answer")
+    assert not await _agent_rows(main.id, "task answer")
+    assert channel.sub_threads == []
+    assert len(rows) == 5
+    assert task.id in {
+        row.id for row in await app.threads.list_threads(user_id=GATEWAY_OWNER.id)
+    }
+    [answer] = await _agent_rows(task.id, "task answer")
+    visible = await app.threads.chat_message(request.sender, str(answer.id))
+    assert visible.id == answer.id
+
+
+async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input() -> None:
+    alice = await a_user("alice", profiles={"im": "alice"})
+    bob = await a_user("bob", profiles={"im": "bob"})
+    app = Octomate()
+    agent = app.connect(FakeAgent(reception_output="handled"))
+    channel = app.connect(FakeChannelTentacle(config=_entry_config(stream=False)))
+    for user in (alice, bob):
+        event = _event(
+            message_id=user.username, user_id=user.username, chat_type="group"
+        )
+        event.sender.user_id = user.id
+        stored = await app.threads.record_inbound(event)
+        await kicked(app, UserMessageSignal([event], trigger_message=stored))
+    alice_turn, bob_turn = agent.turns
+    assert alice_turn.thread_id != bob_turn.thread_id
+    assert alice_turn.invocation.owner_id == alice.id
+    assert bob_turn.invocation.owner_id == bob.id
+    task_address = alice_turn.address
+    await channel.ingest(
+        {
+            "message_id": "observer",
+            "user_id": "bob",
+            "chat_id": task_address.chat_id,
+            "chat_type": "thread",
+            "thread_id": task_address.channel_thread_id or "",
+            "shared": True,
+            "segments": [TextSegment(data={"text": "observer detail"})],
+        }
+    )
+    assert len(agent.turns) == 2
+    followup = _event(
+        message_id="continue",
+        text="continue without a mention",
+        chat_type="group",
+        thread_id=task_address.channel_thread_id or "",
+    )
+    followup.sender.user_id = alice.id
+    stored = await app.threads.record_inbound(followup)
+    await kicked(app, UserMessageSignal([followup], trigger_message=stored))
+    continued = agent.turns[-1]
+    assert continued.thread_id == alice_turn.thread_id
+    assert continued.conversation_id == alice_turn.conversation_id
+    assert continued.invocation.owner_id == alice.id
+    assert "observer detail" in str(continued.prompt)
+    assert "continue without a mention" in str(continued.prompt)
+    assert "<chat_recap>" not in str(continued.prompt)
+    assert channel.sub_threads == []
+
+
+async def test_flat_group_tasks_use_an_internal_conversation() -> None:
+    app = Octomate()
+    agent = app.connect(FakeAgent())
+    channel = app.connect(MainOnlyChannelTentacle(config=_entry_config(stream=False)))
+    event = _event(chat_type="group")
+    trigger = await app.threads.record_inbound(event)
+    await kicked(app, UserMessageSignal([event], trigger_message=trigger))
+    main = await app.threads.get(trigger.thread_id)
+    assert main is not None
+    assert not main.conversations
+    assert main.active_agent_tentacle_id is None
+    [turn] = agent.turns
+    assert turn.thread_id is not None
+    task = await app.threads.get(turn.thread_id)
+    assert task is not None
+    assert task.parent_thread_id == main.id
+    assert task.entry_message_id == trigger.id
+    assert task.owner_id == event.sender.user_id
+    assert task.active_agent_tentacle_id == agent.id
+    assert turn.address.chat_type == "group"
+    assert turn.source_thread_message_ids == []
+    assert channel.sub_threads == []
+
+
+@pytest.mark.parametrize(
+    ("platform_threads", "quote_answer"), [(False, False), (False, True), (True, False)]
+)
+@pytest.mark.parametrize("quote_content", [False, True])
+async def test_group_quotes_continue_or_fork_only_the_callers_history(
+    platform_threads: bool,
+    quote_answer: bool,
+    quote_content: bool,
+) -> None:
+    app = Octomate()
+    alice = await a_user("alice", profiles={"im": "alice"})
+    bob = await a_user("bob", profiles={"im": "bob"})
+    inputs: list[str] = []
+
+    async def stream(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        inputs.append(str(messages))
+        yield f"private-result-{len(inputs)}"
+
+    agent = app.connect(_inkling(app, "unused"))
+    config = _entry_config(stream=False)
+    config.recap = ChatRecapConfig(messages=0)
+    channel_type = FakeChannelTentacle if platform_threads else MainOnlyChannelTentacle
+    channel = app.connect(channel_type(config=config))
+    with agent.agent.override(model=FunctionModel(stream_function=stream)):
+        entry = _event(message_id="entry", text="public request", chat_type="group")
+        entry.sender.user_id = alice.id
+        stored = await app.threads.record_inbound(entry)
+        await kicked(app, UserMessageSignal([entry], trigger_message=stored))
+        main = await app.threads.get(stored.thread_id)
+        assert main is not None
+        original = await app.threads.quoted_task(main, "entry", alice.id)
+        assert original is not None
+
+        followup = _event(
+            message_id="followup",
+            text="later private detail",
+            chat_type="group",
+            thread_id=(original.channel_thread_id or "") if platform_threads else "",
+        )
+        followup.sender.user_id = alice.id
+        followup.reply_id = "entry"
+        if quote_answer:
+            main = await app.threads.get(main.id, with_messages=True)
+            assert main is not None
+            reply = next(
+                message for message in main.messages if message.actor_kind == "agent"
+            )
+            assert reply.platform_message_id is not None
+            followup.reply_id = reply.platform_message_id
+        stored = await app.threads.record_inbound(followup)
+        await kicked(app, UserMessageSignal([followup], trigger_message=stored))
+        assert "private-result-1" in inputs[1]
+
+        for user in (alice, bob):
+            quote = _event(
+                message_id=f"quote-{user.username}",
+                user_id=user.username,
+                text="quoted followup",
+                chat_type="group",
+            )
+            quote.sender.user_id = user.id
+            quote.reply_id = "entry"
+            reference = ReplyData(id="entry")
+            if quote_content:
+                reference["content"] = "public request"
+            quote.segments.insert(0, ReplySegment(data=reference))
+            stored = await app.threads.record_inbound(quote)
+            await kicked(app, UserMessageSignal([quote], trigger_message=stored))
+
+    assert len(inputs) == 4
+    assert "private-result-1" in inputs[2]
+    assert "private-result-2" in inputs[2]
+    assert "later private detail" in inputs[2]
+    assert "[reply: entry]" in inputs[3]
+    assert inputs[3].count("public request") == int(quote_content)
+    assert "Quoted message (reference):" not in inputs[3]
+    assert "private-result-1" not in inputs[3]
+    assert "private-result-2" not in inputs[3]
+    assert "later private detail" not in inputs[3]
+    assert channel.sub_threads == []
+    if platform_threads:
+        fork = await app.threads.quoted_task(main, "quote-alice", alice.id)
+        assert fork is not None
+        assert fork.id != original.id
+        assert fork.channel_thread_id == "quote-alice"
+        assert original.channel_thread_id == "entry"
+    source = await app.conversations.ensure(original.id, agent_tentacle_id=agent.id)
+    original_history = str(await app.conversations.history(source.id))
+    assert "private-result-2" in original_history
+    assert ("private-result-3" in original_history) is not platform_threads
+    assert "private-result-4" not in original_history
 
 
 async def _kicked_twice(
@@ -757,9 +1008,7 @@ async def _kicked_twice(
         chat_type=chat_type,
     )
     first = await octomate.threads.record_inbound(settled)
-    await kicked(
-        octomate, UserMessageSignal([settled], trigger_thread_message_id=first.id)
-    )
+    await kicked(octomate, UserMessageSignal([settled], trigger_message=first))
     thread = await octomate.threads.get(first.thread_id, with_messages=False)
     assert thread is not None
     await octomate.threads.advance_prompt_cursor(thread, first.id)
@@ -771,9 +1020,7 @@ async def _kicked_twice(
         chat_type=chat_type,
     )
     second = await octomate.threads.record_inbound(asking)
-    await kicked(
-        octomate, UserMessageSignal([asking], trigger_thread_message_id=second.id)
-    )
+    await kicked(octomate, UserMessageSignal([asking], trigger_message=second))
     return entry
 
 
@@ -789,8 +1036,9 @@ async def test_a_group_kick_sees_the_chat_before_it() -> None:
     assert untagged(prompt) == (
         "anonymous (alice, user:gateway-owner) #msg:m2:\nwhat did we decide"
     )
-    # Context, not the ask: only what the turn must answer is bound as a source.
-    assert len(entry.turns[-1].source_thread_message_ids) == 1
+    assert entry.turns[-1].source_thread_message_ids == []
+    assert entry.turns[0].thread_id != entry.turns[1].thread_id
+    assert entry.turns[0].conversation_id != entry.turns[1].conversation_id
 
 
 @pytest.mark.parametrize("thread_id", ["", "t1"], ids=["dm", "thread"])
@@ -937,9 +1185,7 @@ async def test_dm_model_receives_previous_turn_once() -> None:
         ):
             message = _event(message_id=message_id, text=prompt)
             stored = await app.threads.record_inbound(message)
-            await kicked(
-                app, UserMessageSignal([message], trigger_thread_message_id=stored.id)
-            )
+            await kicked(app, UserMessageSignal([message], trigger_message=stored))
 
     assert len(requests) == 2
     prompts = [

@@ -11,7 +11,7 @@ from arcanus.expression import Expression
 from arcanus.materia.sqlalchemy import aliased, noload, selectinload
 from pydantic import UUID7, AwareDatetime
 from pydantic_ai.messages import FilePart, TextContent, TextPart
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import ColumnElement, and_, or_, select, union
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.database import async_session
@@ -34,7 +34,7 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
 from octomate.schemas.project import Project
-from octomate.schemas.runs import ExternalAgentRun
+from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.schemas.segments import MarkdownSegment, MessageSegment, TextSegment
 from octomate.schemas.thread import (
     ATTRIBUTABLE_KINDS,
@@ -121,7 +121,7 @@ def in_ledger(thread_id: UUID7) -> ColumnElement[bool]:
 
 
 def in_history_of(senders: list[UUID7]) -> ColumnElement[bool]:
-    """The messages shown by threads that received a message from `senders`.
+    """Messages in threads these senders participated in, including task entries.
 
     Inherited messages are readable history, not participation in the destination.
     """
@@ -129,6 +129,13 @@ def in_history_of(senders: list[UUID7]) -> ColumnElement[bool]:
     said = aliased(ThreadMessage)
     spoken_in = select(said["thread_id"]).where(
         said["sender_id"].in_(senders),
+    )
+    spoken_in = spoken_in.union(
+        select(Thread["id"]).where(
+            Thread["entry_message_id"].in_(
+                select(said["id"]).where(said["sender_id"].in_(senders))
+            )
+        )
     )
     return shown_by(ThreadLedger["thread_id"].in_(spoken_in))
 
@@ -171,6 +178,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         new: bool = False,
         native: bool = False,
         owner_id: UUID7 | None = None,
+        entry_message_id: UUID7 | None = None,
     ) -> Thread:
         """The thread this key names, created if it is new.
 
@@ -198,11 +206,15 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         Native intake additionally requires that owner; driven access is governed
         by its existing caller authorization, independently of this attribution.
         DMs require an owner and never claim existing ownerless history.
+        `entry_message_id` links a new platform task to its group-main request;
+        an existing task cannot acquire a different entry.
         """
         if isinstance(address_or_key, ChannelAddress):
             key = ThreadKey.model_validate(address_or_key)
         else:
             key = address_or_key
+        if entry_message_id is not None and (native or key.chat_type != "thread"):
+            raise ValueError("Only a platform task can record an entry here")
         if native and key.chat_type != "thread":
             raise ValueError("Native ingest requires a thread address")
         if project is not None and key.chat_type not in ATTRIBUTABLE_KINDS:
@@ -220,6 +232,12 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             )
             if new and thread is not None:
                 raise ValueError("The thread already exists")
+            if (
+                thread is not None
+                and entry_message_id is not None
+                and thread.entry_message_id != entry_message_id
+            ):
+                raise ValueError("The task already exists with a different entry")
             if native and thread is not None and thread.kind != "native_thread":
                 raise ValueError("Native ingest cannot claim an ordinary thread")
             if (
@@ -235,6 +253,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     channel_thread_id=key.channel_thread_id,
                     kind="native_thread" if native else key.chat_type,
                     owner_id=owner_id,
+                    entry_message_id=entry_message_id,
                     project_id=project.id if project is not None else None,
                 )
                 session.add(thread)
@@ -267,13 +286,16 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         return thread
 
     async def open_sub_thread(
-        self, parent: Thread, *, owner_id: UUID7 | None = None
+        self,
+        parent: Thread,
+        *,
+        owner_id: UUID7 | None = None,
+        entry_message_id: UUID7 | None = None,
     ) -> Thread:
         """The thread one kick in `parent` does its work in.
 
-        Group turns use a separate model context while their visible messages stay
-        on the parent surface. Legacy DM work can also retain this shape; new DM
-        turns use the main conversation.
+        Flat group channels use internal tasks while their messages stay in the
+        group ledger. Platforms with subthreads use their own destinations.
 
         Opened, never looked up: a sub-thread has no address of its own to be found
         by, and each kick wants its own. A redelivered event therefore opens a
@@ -299,6 +321,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             channel_thread_id=key.channel_thread_id,
             kind=key.chat_type,
             parent_thread_id=parent.id,
+            entry_message_id=entry_message_id,
             owner_id=parent.owner_id if parent.kind == "dm" else owner_id,
         )
         async with async_session() as session:
@@ -319,8 +342,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         """The thread a turn arriving at this surface does its work in.
 
         DMs keep a continuous conversation on their main surface, just as platform
-        threads and native threads keep theirs. Group turns still open a separate
-        work sub-thread.
+        threads and native threads keep theirs. A group main is admitted only
+        as a source; routing opens its platform task thread before execution.
 
         `current` is the thread the turn is already in, and it is kept when this
         surface is the chat room that thread was opened in: an agent taking the
@@ -337,7 +360,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             else surface
         )
         if target is surface and surface.kind == "group":
-            return await self.open_sub_thread(surface, owner_id=owner_id)
+            return surface
         if target.owner_id is None or target.owner_id != owner_id:
             raise PermissionError("Only the thread owner may control this task")
         return target
@@ -474,7 +497,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         `related_model_messages` is how a caller asks for it — dragging it here
         would put a query per message behind every thread read.
 
-        `user_id` restricts access to participation in the thread's own ledger;
+        `user_id` restricts access to participation in the thread's own ledger or entry;
         messages inherited from another thread grant no access.
         """
         options = (
@@ -494,6 +517,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     Thread["messages"].any(
                         (ThreadMessage["thread_id"] == Thread["id"])
                         & ThreadMessage["sender"].has(UserProfile["user_id"] == user_id)
+                    )
+                    | Thread["entry_message"].has(
+                        ThreadMessage["sender"].has(UserProfile["user_id"] == user_id)
                     )
                 )
             thread = await session.one_or_none(
@@ -529,6 +555,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 Thread["messages"].any(
                     (ThreadMessage["thread_id"] == Thread["id"])
                     & ThreadMessage["sender"].has(UserProfile["user_id"] == user_id)
+                )
+                | Thread["entry_message"].has(
+                    ThreadMessage["sender"].has(UserProfile["user_id"] == user_id)
                 )
             )
         if channel_tentacle_id is not None:
@@ -848,7 +877,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     ThreadMessage["agent_tentacle_id"].is_(None),
                 ),
             ]
-            if thread.kind == "group" and thread.parent_thread_id is not None:
+            if thread.kind == "group":
                 # Earlier main-chat messages belong to the bounded recap, not
                 # an unbounded backlog of instructions for this new task.
                 expressions.append(ThreadMessage["id"] == trigger_message_id)
@@ -1020,7 +1049,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         self,
         thread_id: UUID7,
         platform_message_id: str,
-        direction: ThreadMessageDirection,
+        direction: ThreadMessageDirection | None,
     ) -> ThreadMessage | None:
         """The row delivered to the thread for one platform message — a turn's
         prompt, or the reply that answered it. Oldest wins, as scanning the ordered
@@ -1042,10 +1071,86 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 expressions=[
                     ThreadMessage["thread_id"] == thread_id,
                     ThreadMessage["platform_message_id"] == platform_message_id,
-                    ThreadMessage["direction"] == direction,
+                    *([ThreadMessage["direction"] == direction] if direction else []),
                 ],
             )
         return rows[0] if rows else None
+
+    async def is_task_entry(self, message_id: UUID7) -> bool:
+        """Whether quoting this public message addresses a task's agent."""
+        async with async_session() as session:
+            return bool(
+                await session.scalar(
+                    select(
+                        select(Thread["id"])
+                        .where(Thread["entry_message_id"] == message_id)
+                        .exists()
+                    )
+                )
+            )
+
+    async def quoted_task(
+        self, surface: Thread, message_id: str, user_id: UUID7
+    ) -> Thread | None:
+        """Resolve an owner's quoted task within the group where it was published.
+
+        A quote can name its original request, a platform thread's opener, or an
+        answer bound to a run. Run ownership identifies the original task, never
+        a fork that inherited that run. A different caller receives no task and
+        may use only the public quoted message as context for fresh work.
+        """
+        quoted = select(ThreadMessage["id"]).where(
+            ThreadMessage["thread_id"] == surface.id,
+            ThreadMessage["platform_message_id"] == message_id,
+            ThreadMessage["kind"] == "message",
+        )
+        candidates = union(
+            select(Thread["id"]).where(Thread["entry_message_id"].in_(quoted)),
+            select(Thread["id"]).where(
+                Thread["channel_tentacle_id"] == surface.channel_tentacle_id,
+                Thread["chat_id"] == surface.chat_id,
+                Thread["chat_type"] == "thread",
+                Thread["channel_thread_id"] == message_id,
+                quoted.exists(),
+            ),
+            # Resolve bound run IDs first; otherwise starts at every root conversation.
+            select(
+                select(Conversation["thread_id"])
+                .where(
+                    Conversation["id"] == AgentRun["conversation_id"],
+                    Conversation["subagent_id"] == "",
+                )
+                .scalar_subquery()
+            )
+            .select_from(AgentRun)
+            .where(
+                AgentRun["id"].in_(
+                    select(MessageBinding["run_id"]).where(
+                        MessageBinding["thread_message_id"].in_(quoted),
+                        MessageBinding["kind"] == "assistant_reply",
+                    )
+                )
+            ),
+        ).subquery()
+        # Filter the bounded candidates before loading threads, avoiding a scan of the chat index.
+        authorized = select(candidates.c.id).where(
+            select(Thread["id"])
+            .where(
+                Thread["id"] == candidates.c.id,
+                Thread["owner_id"] == user_id,
+                Thread["channel_tentacle_id"] == surface.channel_tentacle_id,
+                Thread["chat_id"] == surface.chat_id,
+                Thread["id"] != surface.id,
+            )
+            .correlate(candidates)
+            .exists()
+        )
+        async with async_session() as session:
+            return await session.one_or_none(
+                Thread,
+                expressions=[Thread["id"].in_(authorized)],
+                options=[selectinload(Thread["project"])],
+            )
 
     async def record_native_prompt(
         self,
@@ -1291,6 +1396,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         anchor_id: UUID7,
         *,
         limit: int = 5,
+        actor_kind: ChannelActorKind | None = None,
     ) -> list[ThreadMessage]:
         """The rows standing before `anchor_id` in the thread, oldest last of them
         first. Neighbours in the conversation, which is what the ledger's order means —
@@ -1310,6 +1416,11 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 ],
                 expressions=[
                     in_ledger(thread_id),
+                    *(
+                        [ThreadMessage["actor_kind"] == actor_kind]
+                        if actor_kind
+                        else []
+                    ),
                     or_(
                         ThreadMessage["happened_at"] < anchor.happened_at,
                         and_(

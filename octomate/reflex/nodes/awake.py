@@ -230,11 +230,11 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             mode="main",
         )
         ctx.state.source_target = source_target
-        ctx.state.trigger_thread_message_id = self.signal.trigger_thread_message_id
+        ctx.state.trigger_message = self.signal.trigger_message
         ctx.state.user_profile = self.signal.messages[-1].sender
         user_prompt = "\n\n".join(str(event) for event in self.signal.messages).strip()
         ctx.state.user_prompt = user_prompt
-        if not user_prompt and self.signal.trigger_thread_message_id is None:
+        if not user_prompt and self.signal.trigger_message is None:
             reflex_logfire.info(
                 "awake short-circuit: empty prompt",
                 channel_id=address.channel_tentacle_id,

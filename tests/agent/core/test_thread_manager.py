@@ -108,7 +108,7 @@ async def test_driven_thread_requires_its_owner_but_retains_participant_history(
     assert await manager.get(shared.id, user_id=bob.id) is not None
 
 
-async def test_each_room_invocation_records_its_own_owner() -> None:
+async def test_group_admission_keeps_the_main_ledger_for_each_caller() -> None:
     alice, bob = await a_user("alice"), await a_user("bob")
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
     room = ChannelAddress(
@@ -116,18 +116,10 @@ async def test_each_room_invocation_records_its_own_owner() -> None:
     )
     first = await manager.enter(room, owner_id=alice.id)
     second = await manager.enter(replace(room, user_id="bob"), owner_id=bob.id)
-    surface = await manager.surface(second)
-    with pytest.raises(PermissionError, match="Only the thread owner"):
-        await manager.enter(room, current=second, owner_id=alice.id)
-    continuation = await manager.enter(room, current=second, owner_id=bob.id)
 
-    assert first.id != second.id
-    assert first.owner_id == alice.id
-    assert second.owner_id == bob.id
-    assert first.parent_thread_id == second.parent_thread_id == surface.id
-    assert surface.owner_id == alice.id
-    assert continuation.id == second.id
-    assert continuation.owner_id == bob.id
+    assert first.id == second.id
+    assert first.parent_thread_id is None
+    assert second.parent_thread_id is None
 
 
 @pytest.mark.parametrize("chat_type", ["group", "dm"])
@@ -989,13 +981,14 @@ async def test_a_chat_room_is_one_row_however_its_address_is_spelled() -> None:
     assert (await manager.ensure(blank)).id == (await manager.ensure(chat_room())).id
 
 
-async def test_entering_a_group_opens_a_sub_thread() -> None:
+async def test_entering_a_group_keeps_the_main_until_routing() -> None:
     manager = ThreadManager(nerve=Nerve(), users=UserManager())
     group = ThreadKey(channel_tentacle_id="slack", chat_type="group", chat_id="C9")
 
     entered = await manager.enter(group)
 
-    assert entered.parent_thread_id == (await manager.ensure(group)).id
+    assert entered.id == (await manager.ensure(group)).id
+    assert entered.parent_thread_id is None
 
 
 async def test_entering_a_thread_is_the_thread_itself() -> None:

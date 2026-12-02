@@ -21,6 +21,7 @@ from octomate.config import DiscordChannelConfig
 from octomate.oauth.flows import AuthorizationCodeFlow
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.oauth import DirectHttpOAuthCallbackTransport
+from octomate.schemas.thread import ThreadMessage
 from octomate.tentacles.channel import (
     ChannelSurfaces,
     ChannelTentacle,
@@ -256,13 +257,23 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
 
         task.add_done_callback(finish)
 
-    async def start_thread(self, address: ChannelAddress, hint: str) -> ChannelAddress:
+    async def start_thread(
+        self,
+        address: ChannelAddress,
+        hint: str,
+        *,
+        root_message: ThreadMessage | None = None,
+    ) -> ChannelAddress:
         if not self.accepts_sub_thread(address):
             raise ValueError(
                 "Discord requires a server text or forum channel to create a thread."
             )
         thread_id = await self.ink.open_thread(
-            address.chat_id, hint, user_id=address.user_id, private=not address.shared
+            address.chat_id,
+            hint,
+            user_id=address.user_id,
+            private=not address.shared,
+            root_message=root_message,
         )
         return replace(address, chat_type="thread", channel_thread_id=thread_id)
 

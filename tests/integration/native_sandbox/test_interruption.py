@@ -285,7 +285,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 UserMessageSignal(
                     [message],
                     agent_id=None if harness == "deepseek" else agent.id,
-                    trigger_thread_message_id=inbound.id,
+                    trigger_message=inbound,
                 ),
             )
         )
@@ -345,7 +345,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 UserMessageSignal(
                     [continued],
                     agent_id=None if harness == "deepseek" else agent.id,
-                    trigger_thread_message_id=inbound.id,
+                    trigger_message=inbound,
                 ),
             )
         assert not isinstance(result, CommandError), result

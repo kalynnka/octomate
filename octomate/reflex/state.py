@@ -140,9 +140,11 @@ class PendingHandoff:
         target_conversation = await deps.conversation_manager.ensure(
             thread.id, agent_tentacle_id=decision.agent_id, with_runs=False
         )
-        # A handoff pins who owns the chat, so it is read and written there: a
-        # chat room's sub-thread is new every kick and would forget the owner.
-        chat = await deps.thread_manager.surface(thread)
+        chat = (
+            thread
+            if thread.kind == "group"
+            else await deps.thread_manager.surface(thread)
+        )
         latest = chat.latest_handoff
         if (
             latest is not None
@@ -220,7 +222,7 @@ class ReflexState:
     targets: dict[str, ResponseTarget] = field(default_factory=dict)
     summon_routes: list[AgentRoute] = field(default_factory=list)
     thread: Thread | None = None
-    trigger_thread_message_id: UUID7 | None = None
+    trigger_message: ThreadMessage | None = None  # Persisted incoming message.
     source_thread_address: ChannelAddress | None = None
     source_thread_message_ids: list[UUID7] = field(default_factory=list)
     # The handoff the next React records when it lands, or None when it records
@@ -571,11 +573,13 @@ class ReflexDeps:
         self,
         state: ReflexState,
         active_agent_id: str,
+        *,
+        include_recap: bool = True,
     ) -> None:
         source_target = state.source_target
         if (
             state.thread is None
-            or state.trigger_thread_message_id is None
+            or state.trigger_message is None
             or source_target is None
             or source_target.address is None
         ):
@@ -584,18 +588,19 @@ class ReflexDeps:
         # its triggering request and receives earlier chat through the recap.
         messages = await self.thread_manager.pending_prompt_messages(
             state.thread,
-            state.trigger_thread_message_id,
+            state.trigger_message.id,
             active_agent_id,
         )
         if not messages:
             return
-        state.source_thread_address = source_target.address
-        state.source_thread_message_ids = [message.id for message in messages]
+        if state.thread.kind != "group":
+            state.source_thread_address = source_target.address
+            state.source_thread_message_ids = [message.id for message in messages]
 
         asked = await self.render_chat(messages)
         if not asked:
             return
-        recap = await self.chat_recap(state, messages[0])
+        recap = await self.chat_recap(state, messages[0]) if include_recap else ""
         # The messages the turn must answer are the body, unmarked. What was said
         # before them is the system's addition and stands in a tag.
         state.user_prompt = f"{recap}\n\n{asked}" if recap else asked
@@ -607,23 +612,21 @@ class ReflexDeps:
         and platform subthreads retain their conversation history and consume all
         pending messages as input, without a separate recap window.
 
-        The chat is the parent's, so the rows come from there; how many, and how much
-        of each, is the channel's to say.
+        Read the group ledger before opening the task destination. The channel
+        bounds how many human messages and how much of each to include.
         """
         thread = state.thread
         source_target = state.source_target
-        if (
-            thread is None
-            or thread.kind != "group"
-            or thread.parent_thread_id is None
-            or source_target is None
-        ):
+        if thread is None or thread.kind != "group" or source_target is None:
             return ""
         recap = self.channel(source_target).config.recap
         if not recap.messages:
             return ""
         messages = await self.thread_manager.chat_messages_before(
-            thread.parent_thread_id, earliest.id, limit=recap.messages
+            thread.parent_thread_id or thread.id,
+            earliest.id,
+            limit=recap.messages,
+            actor_kind="human",
         )
         rendered = await self.render_chat(messages, ceiling=recap.characters)
         return tagged("chat_recap", f"{RECAP_HEADER}\n\n{rendered}" if rendered else "")

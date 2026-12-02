@@ -41,6 +41,7 @@ from octomate.schemas.segments import (
     ReplySegment,
     TextSegment,
 )
+from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.todos import Todo
 from octomate.schemas.user import UserProfile
 from octomate.signals import UserMessageSignal
@@ -121,7 +122,7 @@ async def test_ingest_dispatches_event_to_octomate(
     signal = octomate.kicks[0]
     assert isinstance(signal, UserMessageSignal)
     address = signal.address
-    assert signal.trigger_thread_message_id is not None
+    assert signal.trigger_message is not None
 
     assert address.channel_tentacle_id == "chan1"
     assert address.chat_id == "lobby"
@@ -134,8 +135,28 @@ async def test_ingest_dispatches_event_to_octomate(
     assert event.sender.channel_user_id == "alice"
 
     thread = await a_loaded_thread(octomate.threads, address)
-    assert thread.messages[-1].id == signal.trigger_thread_message_id
+    assert thread.messages[-1].id == signal.trigger_message.id
     assert thread.messages[-1].message_text == "hello"
+
+
+async def test_start_thread_replies_under_the_trigger_without_an_opener(
+    channel: FakeChannelTentacle,
+) -> None:
+    address = _key(chat_type="group", chat_id="lobby")
+    root = ThreadMessage(
+        thread_id=uuid7(),
+        sender_id=uuid7(),
+        direction="inbound",
+        actor_kind="human",
+        platform_message_id="m42",
+    )
+    opened = await channel.start_thread(address, "User's request", root_message=root)
+    assert opened.chat_type == "thread"
+    assert opened.channel_thread_id == "m42"
+    assert opened.chat_id == address.chat_id
+    assert opened.user_id == address.user_id
+    assert channel.sent == []
+    assert channel.sub_threads == []
 
 
 @pytest.mark.parametrize("previous_title", [None, "Old opening line"])
@@ -246,6 +267,56 @@ async def test_group_mention_filter_records_unmentioned_events_before_ignore(
         octomate.threads, _key(chat_type="group", chat_id="lobby")
     )
     assert [message.message_text for message in thread.messages] == ["hello"]
+
+
+@pytest.mark.parametrize("caller", ["alice", "bob"])
+@pytest.mark.parametrize("task_entry", [False, True])
+async def test_group_quote_addresses_a_task_entry_without_a_mention(
+    channel: FakeChannelTentacle,
+    in_memory_engine: AsyncEngine,
+    caller: str,
+    task_entry: bool,
+) -> None:
+    owner = await a_user("alice", profiles={channel.id: "alice"})
+    await a_user("bob", profiles={channel.id: "bob"})
+    await channel.ingest(
+        {
+            "message_id": "entry",
+            "user_id": "alice",
+            "chat_id": "lobby",
+            "chat_type": "group",
+            "segments": [TextSegment(data={"text": "public request"})],
+        }
+    )
+    app = channel.octomate
+    assert isinstance(app, FakeOctomate)
+    surface = await a_loaded_thread(
+        app.threads, _key(chat_type="group", chat_id="lobby")
+    )
+    if task_entry:
+        await app.threads.open_sub_thread(
+            surface, owner_id=owner.id, entry_message_id=surface.messages[0].id
+        )
+    await channel.ingest(
+        {
+            "message_id": "quote",
+            "reply_id": "entry",
+            "user_id": caller,
+            "chat_id": "lobby",
+            "chat_type": "group",
+            "segments": [TextSegment(data={"text": "follow up"})],
+        }
+    )
+    assert len(app.kicks) == int(task_entry)
+    if task_entry:
+        signal = app.kicks[0]
+        assert isinstance(signal, UserMessageSignal)
+        assert signal.messages[0].reply_id == "entry"
+        assert signal.messages[0].user_id == caller
+    surface = await a_loaded_thread(
+        app.threads, _key(chat_type="group", chat_id="lobby")
+    )
+    assert len(surface.messages) == 2
 
 
 @pytest.mark.parametrize("chat_type", ["dm", "thread", "group"])
@@ -446,7 +517,7 @@ async def test_mention_filter_answers_a_shared_thread_an_agent_owns(
     assert len(octomate.kicks) == 1
 
 
-async def test_next_mention_prompt_includes_stored_unmentioned_messages(
+async def test_group_trigger_leaves_earlier_messages_for_the_recap(
     in_memory_engine: AsyncEngine,
 ) -> None:
     channel = FakeChannelTentacle(id="chan1")
@@ -477,18 +548,19 @@ async def test_next_mention_prompt_includes_stored_unmentioned_messages(
     assert len(octomate.kicks) == 1
     signal = octomate.kicks[0]
     assert isinstance(signal, UserMessageSignal)
-    assert signal.trigger_thread_message_id is not None
+    assert signal.trigger_message is not None
 
     thread = await octomate.threads.ensure(_key(chat_type="group", chat_id="lobby"))
     pending = await octomate.threads.pending_prompt_messages(
         thread,
-        signal.trigger_thread_message_id,
+        signal.trigger_message.id,
         active_agent_id="inkling",
     )
-    assert [message.message_text for message in pending] == [
-        "quiet context",
-        "wake now",
-    ]
+    assert [message.message_text for message in pending] == ["wake now"]
+    recap = await octomate.threads.chat_messages_before(
+        thread.id, signal.trigger_message.id, actor_kind="human"
+    )
+    assert [message.message_text for message in recap] == ["quiet context"]
 
 
 async def test_submerge_downloads_images_and_rewrites_file(

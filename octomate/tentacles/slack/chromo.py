@@ -33,13 +33,8 @@ AT_RE = re.compile(r"<@(U[A-Z0-9]+)>")
 
 class SlackChromo(Chromo[SlackMessageEvent, SlackOutboundMessage]):
     """Slack translation: `<@U…>` mentions mapped both ways, thread replies keyed
-    on `thread_ts`, and a top-level message the bot answers read as the head of its
-    own thread: private in a DM, shared in a channel."""
-
-    def __init__(self, *, mention_only: bool = True) -> None:
-        self.mention_only = mention_only
-        # The bot's own user id, set once the tentacle has probed Slack.
-        self.bot_user_id = ""
+    on `thread_ts`. Group-main messages stay in the main ledger until routing
+    creates a task destination."""
 
     async def sip(self, raw: SlackMessageEvent) -> MessageEvent | None:
         try:
@@ -50,13 +45,9 @@ class SlackChromo(Chromo[SlackMessageEvent, SlackOutboundMessage]):
             thread_id = thread_ts if thread_ts and thread_ts != message_id else None
             text: str = raw.get("text", "")
 
-            # Every conversation in a DM is a thread, so the promotion below would
-            # otherwise read a private chat as a group one.
             shared = channel_type not in {"im", "app_home"}
-            # Slack streams a reply only into a thread, so a top-level message the bot
-            # answers heads its own: any in a DM, and in a channel one addressed to it.
-            answered = not shared or not self.mention_only
-            if not thread_id and (answered or f"<@{self.bot_user_id}>" in text):
+            # DM streaming still needs the incoming message as its reply root.
+            if not thread_id and not shared:
                 thread_id = message_id or None
             chat_type: ChatType = "group" if shared else "dm"
             if thread_id:
