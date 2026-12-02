@@ -193,7 +193,7 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
                     .splitlines()
                 ]
                 assert records[0]["home"] == str(guest / "home")
-                assert records[0]["codex_home"] == str(guest / "home" / ".codex")
+                assert records[0]["codex_home"] is None
                 assert records[0]["cwd"] == str(guest / "tree")
                 messages = [record["message"] for record in records]
                 request = next(

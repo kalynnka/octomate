@@ -73,9 +73,23 @@ class Habitat(ABC):
     def path(self, volume: Volume) -> Path | PurePosixPath:
         """The volume location visible to the harness in this environment."""
 
-    @abstractmethod
-    async def prepare(self) -> None:
-        """Make the environment ready before an adapter runs in it."""
+    async def prepare(self, *volumes: Volume) -> None:
+        """Make the runtime and requested volume roots ready for an invocation."""
+        preparations: list[asyncio.Task[CommandResult]] = []
+        async with asyncio.TaskGroup() as tasks:
+            for volume in volumes:
+                path = self.path(volume)
+                preparations.append(
+                    tasks.create_task(
+                        self.run(
+                            ["mkdir", "-p", "--", str(path)], workdir=str(path.parent)
+                        )
+                    )
+                )
+        for preparation in preparations:
+            result = preparation.result()
+            if result.exit_code != 0:
+                raise OSError(f"Could not prepare volume directory: {result.stderr}")
 
     @abstractmethod
     async def stop(self) -> None:

@@ -754,6 +754,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     external_id=source.external_id,
                     owner_id=owner_id,
                     habitat=invocation.habitat,
+                    home=invocation.home,
                     env=invocation.environment,
                 ) as imported_id,
             ):
@@ -761,6 +762,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     imported_id,
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
+                    home=invocation.home,
                     env=invocation.environment,
                     last_turn_id=completed_run.id,
                 )
@@ -1074,6 +1076,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             api_key = await self.runtime_api_key(context.user_id)
             codex_thread, _ = await self.ink.open_thread(
                 habitat=invocation.habitat,
+                home=invocation.home,
                 env=invocation.environment,
                 thread_id=thread_id,
                 conversation_id=conversation.id,
@@ -1870,6 +1873,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             api_key = await self.runtime_api_key(invocation.owner_id)
             codex_thread, model_name = await self.ink.open_thread(
                 habitat=invocation.habitat,
+                home=invocation.home,
                 env=invocation.environment,
                 thread_id=conversation.external_id,
                 conversation_id=conversation.id,

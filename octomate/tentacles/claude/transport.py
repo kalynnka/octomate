@@ -71,7 +71,6 @@ async def workspace(
                 "npm_config_store_dir": str(cache / "pnpm"),
             },
         )
-        await anyio.Path(state).mkdir(parents=True, exist_ok=True)
         yield habitat, scoped
 
 

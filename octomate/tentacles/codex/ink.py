@@ -214,7 +214,9 @@ class CodexInk(AgentInk):
         if not isinstance(invocation.habitat, WorkspaceHabitat):
             yield None
             return
-        client = await self.pool.acquire(invocation.habitat, env=invocation.environment)
+        client = await self.pool.acquire(
+            invocation.habitat, home=invocation.home, env=invocation.environment
+        )
         async with execution(client, invocation, sandbox) as environment:
             yield environment
 
@@ -376,6 +378,7 @@ class CodexInk(AgentInk):
         *,
         thread_id: str | None,
         habitat: Habitat | None = None,
+        home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         conversation_id: uuid.UUID,
         api_key_id: uuid.UUID | None,
@@ -395,7 +398,9 @@ class CodexInk(AgentInk):
         """Read native liveness and apply the calling conversation's MCP identity."""
         if not self.running:
             raise RuntimeError("Codex runtime is not running")
-        client = await self.pool.acquire(habitat, env=env, thread_id=thread_id)
+        client = await self.pool.acquire(
+            habitat, home=home, env=env, thread_id=thread_id
+        )
         if client.habitat is not None and model_provider is not None:
             # Model discovery uses core; authentication belongs to the guest runtime.
             settings = await client._client.request(
@@ -696,8 +701,11 @@ class CodexInk(AgentInk):
         owner_id: UUID7,
         habitat: Habitat,
         env: dict[str, str],
+        home: Path | PurePosixPath | None = None,
     ) -> AsyncGenerator[str]:
         """Keep a private Codex import on success; remove it if the fork fails."""
+        if home is not None:
+            env = {**env, "CODEX_HOME": str(home / ".codex")}
         metadata = self.import_metadata(data, external_id=external_id)
         _, remainder = data.split(b"\n", 1)
         # Distinct imports of A must not compete for A's ID in Codex's rollout index.
@@ -771,13 +779,14 @@ class CodexInk(AgentInk):
         *,
         cwd: Path | PurePosixPath,
         habitat: Habitat | None = None,
+        home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         last_turn_id: str | None = None,
     ) -> str:
         """Fork stored native history without carrying the source's MCP identity."""
         if not session_id:
             raise ValueError("Cannot fork a Codex conversation without a session id")
-        client = await self.pool.acquire(habitat, env=env or {})
+        client = await self.pool.acquire(habitat, home=home, env=env or {})
         config = await self.thread_config(str(cwd), None, None, client=client)
         forked = await client._client.thread_fork(
             session_id,

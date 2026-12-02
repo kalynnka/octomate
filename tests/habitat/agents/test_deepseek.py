@@ -137,7 +137,7 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         if srt
         else (habitat(tmp_path), habitat(tmp_path))
     )
-    env = {"DSH_HOME": str(tmp_path / ".dsh")}
+    env = {"UV_CACHE_DIR": str(tmp_path / "cache")}
     async with DeepseekInk(
         DeepseekConfig.model_validate(
             {
@@ -154,12 +154,14 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
     ) as ink:
         connections = await asyncio.gather(
             *(
-                ink.acquire(first, env=env, session_id=f"session-{index}")
+                ink.acquire(
+                    first, home=tmp_path, env=env, session_id=f"session-{index}"
+                )
                 for index in range(4)
             )
         )
         assert all(connection is connections[0] for connection in connections)
-        other = await ink.acquire(second, env=env, session_id="other")
+        other = await ink.acquire(second, home=tmp_path, env=env, session_id="other")
         assert other is not connections[0]
         assert len(processes) == 3  # core discovery plus the two habitats
         assert processes[0].executable == "/native/bin/dsh"
@@ -173,11 +175,13 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         assert await ink.acquire(session_id="other") is other
         assert connections[0].client.base_url == HttpUrl("http://127.0.0.1:4002")
         with pytest.raises(ValueError, match="another habitat"):
-            await ink.acquire(second, env=env, session_id="session-1")
+            await ink.acquire(second, home=tmp_path, env=env, session_id="session-1")
         await first.resources.aclose()
         assert not connections[0].running
         assert other.running
-        replacement = await ink.acquire(first, env=env, session_id="session-1")
+        replacement = await ink.acquire(
+            first, home=tmp_path, env=env, session_id="session-1"
+        )
         assert replacement is not connections[0]
         assert processes[-1].dsh_home == tmp_path / ".dsh"
     await first.resources.aclose()

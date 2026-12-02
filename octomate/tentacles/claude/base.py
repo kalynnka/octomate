@@ -772,6 +772,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     source.external_id,
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
+                    home=invocation.home,
                     env=invocation.environment,
                     transcript=data,
                 )
@@ -1283,6 +1284,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         }
         settings = None
         if managed:
+            if invocation.home is None:
+                raise HabitatError("Managed Claude requires an owner home")
+            env["CLAUDE_CONFIG_DIR"] = str(invocation.home / ".claude")
             key = await self.runtime_api_key(invocation.owner_id)
             if key is None or key.bearer is None:
                 raise HabitatError("Claude transcript upload requires authentication")

@@ -236,7 +236,7 @@ class SbxHabitat(HostedHabitat):
                 "ssh.agentForwardingEnabled false, then sbx daemon restart"
             )
 
-    async def prepare(self) -> None:
+    async def prepare(self, *volumes: Volume) -> None:
         await self.preflight()
         names = (await self.control("ls", quiet=True)).decode().splitlines()
         kit_args: SbxKitArgs = {
@@ -255,9 +255,7 @@ class SbxHabitat(HostedHabitat):
         if self.id not in names:
             # sbx takes host paths only when it makes the sandbox, so the whole
             # root is mounted now and every volume made under it later is seen.
-            # The agents' credential file is written beneath the home volume,
-            # where the harness keeps its persistent state.
-            await anyio.Path(self.home_dir).mkdir(parents=True, exist_ok=True)
+            await anyio.Path(self.root).mkdir(parents=True, exist_ok=True)
             # sbx requires port-free IPv6 addresses in CIDR notation.
             denied_domains = [
                 f"{domain[1:-1]}/128" if domain.endswith("]") else domain
@@ -274,19 +272,20 @@ class SbxHabitat(HostedHabitat):
                 skills="off",
                 no_progress=True,
             )
-            return
-        metadata = await self.control(
-            "exec",
-            self.id,
-            "printenv",
-            *(f"OCTOMATE_HABITAT_{key.upper()}" for key in kit_args),
-        )
-        if metadata.splitlines() != [
-            str(value).encode() for value in kit_args.values()
-        ]:
-            raise HabitatError(
-                "Existing sandbox owner, storage, image, resource or network settings differ; no automatic replacement is allowed"
+        else:
+            metadata = await self.control(
+                "exec",
+                self.id,
+                "printenv",
+                *(f"OCTOMATE_HABITAT_{key.upper()}" for key in kit_args),
             )
+            if metadata.splitlines() != [
+                str(value).encode() for value in kit_args.values()
+            ]:
+                raise HabitatError(
+                    "Existing sandbox owner, storage, image, resource or network settings differ; no automatic replacement is allowed"
+                )
+        await super().prepare(*volumes)
 
     @asynccontextmanager
     async def resident(

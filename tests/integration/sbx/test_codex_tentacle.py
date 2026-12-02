@@ -204,7 +204,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                             "exec",
                             sandbox.id,
                             "cat",
-                            f"{invocation.environment['CODEX_HOME']}/auth.json",
+                            f"{invocation.home}/.codex/auth.json",
                         )
                     ) == {"OPENAI_API_KEY": "proxy-managed"}
                 else:
@@ -218,7 +218,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 assert client.transport.config.env is not None
                 assert (
                     client.transport.config.env["CODEX_HOME"]
-                    == invocation.environment["CODEX_HOME"]
+                    == f"{invocation.home}/.codex"
                 )
                 current_pids = await cli_pids(sandbox, argument_pattern="app-serve[r]")
                 assert len(current_pids) == 1
@@ -284,6 +284,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 external_id,
                 cwd=Path(destination),
                 habitat=sandbox,
+                home=invocation.home,
                 env=invocation.environment,
                 last_turn_id=source.thread.turns[0].id,
             )
@@ -443,7 +444,8 @@ async def exercise_uploaded_history(
     assert len(resumed.thread.turns) == 2
     assert resumed.thread.turns[0].items == source.turns[0].items
     # A failed import must not leave a private rollout behind in the guest.
-    home = invocation.environment["CODEX_HOME"]
+    assert invocation.home is not None
+    home = invocation.home / ".codex"
     imports = f"{home}/sessions/users/{owner_id.hex}"
     before = await habitat.control("exec", habitat.id, "ls", imports)
     with pytest.raises(RuntimeError, match="abort import"):
@@ -452,6 +454,7 @@ async def exercise_uploaded_history(
             external_id=native_id,
             owner_id=owner_id,
             habitat=habitat,
+            home=invocation.home,
             env=invocation.environment,
         ):
             raise RuntimeError("abort import")

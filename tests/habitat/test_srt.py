@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import anyio
 import pytest
 from pydantic import ValidationError
+from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SrtHabitatConfig
@@ -245,6 +246,15 @@ async def test_prepare_checks_platform_and_executable(
     try:
         await habitat.prepare()
         assert habitat.settings is not None
+        settings = habitat.settings
+        volume = Volume(
+            owner_id=habitat.user_id, storage=HostDirectory(habitat.root / "new")
+        )
+        run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
+        monkeypatch.setattr(habitat, "run", run)
+        await habitat.prepare(volume)
+        assert habitat.settings is settings
+        run.assert_awaited_once()
     finally:
         await habitat.stop()
 

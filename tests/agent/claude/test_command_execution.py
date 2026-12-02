@@ -30,6 +30,7 @@ from pydantic_ai.messages import (
     TextPartDelta,
     UserPromptPart,
 )
+from pydantic_ai.workspaces import CommandResult as WorkspaceCommandResult
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -199,6 +200,13 @@ async def test_managed_compactions_read_the_summaries_uploaded_at_stream_exit(
     monkeypatch: pytest.MonkeyPatch,
     finish: str,
 ) -> None:
+    monkeypatch.setattr(
+        SbxHabitat,
+        "run",
+        AsyncMock(
+            return_value=WorkspaceCommandResult(stdout="", stderr="", exit_code=0)
+        ),
+    )
     session_id = str(uuid7())
     summaries = {str(uuid7()): str(uuid7()) for _ in range(2)}
     records: list[JsonObject] = []

@@ -546,7 +546,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         if invocation is None:
             raise ValueError("This command requires a prepared invocation")
         connection = await self.ink.acquire(
-            invocation.habitat, env=invocation.environment, session_id=session_id
+            invocation.habitat,
+            home=invocation.home,
+            env=invocation.environment,
+            session_id=session_id,
         )
         async with (
             self.conversation_locks.hold(str(conversation.id)),
@@ -1013,6 +1016,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         connection = await self.ink.acquire(
             invocation.habitat,
+            home=invocation.home,
             env=invocation.environment,
             session_id=conversation.external_id,
         )
@@ -1096,6 +1100,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     await self.conversations.set_external_id(conversation, session_id)
                     await self.ink.acquire(
                         invocation.habitat,
+                        home=invocation.home,
                         env=invocation.environment,
                         session_id=session_id,
                     )

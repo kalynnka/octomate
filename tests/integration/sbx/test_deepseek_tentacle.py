@@ -205,7 +205,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                     invocation.workspace.path / "proof.txt"
                 ).read_text() == "habitat-proof"
                 current = await tentacle.ink.acquire(
-                    sandbox, env=invocation.environment
+                    sandbox, home=invocation.home, env=invocation.environment
                 )
                 current_pids = await cli_pids(sandbox, argument_pattern=".*/ds[h]")
                 assert len(current_pids) == 1
@@ -241,11 +241,18 @@ async def assert_harness_sharing(
     assert isinstance(sandbox, SbxHabitat)
     assert isinstance(peer, SbxHabitat)
     # A second harness reads the DSH-created file inside the very same VM.
+    home = invocation.workspace.home
+    assert home is not None
+    codex_home = sandbox.path(home) / ".codex"
+    result = await sandbox.run(
+        ["mkdir", "-p", "--", str(codex_home)], workdir=str(sandbox.path(home))
+    )
+    assert result.exit_code == 0
     async with SharedCodex(
         CodexConfig(
             codex_bin="codex",
             cwd=str(invocation.cwd),
-            env={"CODEX_HOME": invocation.environment["CODEX_HOME"]},
+            env={"CODEX_HOME": str(codex_home)},
         ),
         AsyncMock(return_value={"decision": "decline"}),
         instrument=False,

@@ -61,6 +61,7 @@ class ClaudeInk(AgentInk):
         *,
         cwd: Path | PurePosixPath,
         habitat: Habitat,
+        home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         transcript: bytes | None = None,
     ) -> str:
@@ -74,6 +75,8 @@ class ClaudeInk(AgentInk):
         if not session_id:
             raise ValueError("Cannot fork a Claude conversation without a session id")
         if isinstance(habitat, ManagedHabitat):
+            if home is not None:
+                env = {**(env or {}), "CLAUDE_CONFIG_DIR": str(home / ".claude")}
             args = ("--transcript",) if transcript is not None else ()
             async with habitat.resident(
                 "octomate",

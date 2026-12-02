@@ -129,6 +129,7 @@ class AgentInk:
         *,
         cwd: Path | PurePosixPath,
         habitat: Habitat,
+        home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
     ) -> str | None:
         """Octomate-owned history needs no external session copy."""
@@ -1127,6 +1128,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
                     source.external_id,
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
+                    home=invocation.home,
                     env=invocation.environment,
                 )
             if source.external_id is not None and (

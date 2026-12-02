@@ -5,7 +5,7 @@ import json
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from functools import partial
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 import anyio
 from openai_codex import CodexConfig
@@ -115,12 +115,15 @@ class CodexClientPool:
         self,
         habitat: Habitat | None = None,
         *,
+        home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         thread_id: str | None = None,
     ) -> SharedCodex:
         """Select an existing thread's client, a habitat client, or core discovery."""
         if habitat is None and thread_id is not None:
             return self.thread_routes.get(thread_id, self.core_client)
+        if home is not None:
+            env = {**(env or {}), "CODEX_HOME": str(home / ".codex")}
         native_home = (
             env.get("CODEX_HOME")
             if isinstance(habitat, NativeHabitat) and env is not None
@@ -164,9 +167,7 @@ class CodexClientPool:
                 "memories.use_memories=true",
             )
             if isinstance(habitat, NativeHabitat | WorkspaceHabitat):
-                home = anyio.Path(env["CODEX_HOME"])
-                await home.mkdir(parents=True, exist_ok=True)
-                environments = home / "environments.toml"
+                environments = anyio.Path(env["CODEX_HOME"]) / "environments.toml"
                 # Earlier workspace clients persisted their process-only policy here.
                 if (
                     await environments.exists()

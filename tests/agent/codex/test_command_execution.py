@@ -181,7 +181,7 @@ async def request_for(agent: CodexTentacle, context: CommandContext) -> AsyncMoc
         owner_id=context.user_id,
     ) as invocation:
         client = await agent.ink.pool.acquire(
-            invocation.habitat, env=invocation.environment
+            invocation.habitat, home=invocation.home, env=invocation.environment
         )
     request = client._client.request
     assert isinstance(request, AsyncMock)

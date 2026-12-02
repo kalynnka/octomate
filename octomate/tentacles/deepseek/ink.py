@@ -5,7 +5,7 @@ import contextlib
 import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import Self
 
@@ -351,6 +351,7 @@ class DeepseekInk(AgentInk):
         self,
         habitat: Habitat | None = None,
         *,
+        home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         session_id: str | None = None,
     ) -> DeepseekConnection:
@@ -366,6 +367,8 @@ class DeepseekInk(AgentInk):
             if connection is None or not connection.running:
                 raise AgentRunError("DSH session has no active habitat connection")
             return connection
+        if isinstance(habitat, ManagedHabitat) and home is not None:
+            env = {**(env or {}), "DSH_HOME": str(home / ".dsh")}
         name = habitat.id if isinstance(habitat, ManagedHabitat) else "core"
         async with self.lock:
             connection = self.connections.get(name)

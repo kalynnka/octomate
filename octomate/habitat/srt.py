@@ -175,17 +175,17 @@ class SrtHabitat(WorkspaceHabitat):
             request, expected, workdir=str(cwd), on_event=on_event
         )
 
-    async def prepare(self) -> None:
-        if platform.system() != "Darwin":
-            raise HabitatError(
-                "SRT habitat execution is currently qualified for macOS only"
-            )
-        if self.settings is not None:
-            raise HabitatError("SRT habitat is already prepared")
-        executable = shutil.which(self.config.executable)
-        if executable is None:
-            raise HabitatError("Install SRT and configure its executable")
-        await to_thread.run_sync(self.configure, executable)
+    async def prepare(self, *volumes: Volume) -> None:
+        if self.settings is None:
+            if platform.system() != "Darwin":
+                raise HabitatError(
+                    "SRT habitat execution is currently qualified for macOS only"
+                )
+            executable = shutil.which(self.config.executable)
+            if executable is None:
+                raise HabitatError("Install SRT and configure its executable")
+            await to_thread.run_sync(self.configure, executable)
+        await super().prepare(*volumes)
 
     def configure(self, executable: str) -> None:
         """Build a core-owned policy while keeping trusted runtimes outside its write scope."""

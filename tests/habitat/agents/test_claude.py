@@ -699,10 +699,11 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
     ) -> AsyncGenerator[ByteStream]:
-        assert env is not None
-        assert env["OCTOMATE_CLI_URL"] == "http://host.docker.internal:8000"
-        assert env["OCTOMATE_CLI_TOKEN"]
-        executions.append(command)
+        if command[0] != "python":
+            assert env is not None
+            assert env["OCTOMATE_CLI_URL"] == "http://host.docker.internal:8000"
+            assert env["OCTOMATE_CLI_TOKEN"]
+            executions.append(command)
         async with resident(
             habitat, *command, workdir=workdir, env=env, stderr=stderr
         ) as stream:
@@ -803,7 +804,8 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     assert executions[0][0] == "claude"
     assert not host.habitats["native"].residences[owner.id].invocations
     assert info.cwd == str(invocation.cwd)
-    assert info.config == invocation.environment["CLAUDE_CONFIG_DIR"]
+    assert invocation.home is not None
+    assert info.config == str(invocation.home / ".claude")
     assert "--safe-mode" not in info.argv
     settings = json.loads(info.argv[info.argv.index("--settings") + 1])
     assert settings == {

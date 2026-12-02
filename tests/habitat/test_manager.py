@@ -12,6 +12,7 @@ import anyio
 import pytest
 from anyio.abc import ByteStream
 from anyio.lowlevel import checkpoint
+from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
 import octomate.habitat.sbx as sbx_module
@@ -22,6 +23,8 @@ from octomate.habitat.sbx import SbxHabitat, SbxOptions
 from octomate.managers.habitat import HabitatError, HabitatManager
 from octomate.nerve import HabitatTopic, Nerve, UserTopic
 from octomate.schemas.habitat import InvocationScope
+from octomate.schemas.volumes import Volume
+from octomate.schemas.volumes.storage import HostDirectory
 from tests.habitat.test_contracts import IMAGE
 from tests.support.managers import a_workspace_manager
 from tests.support.nerve import held
@@ -271,7 +274,7 @@ async def test_manager_uses_the_habitat_base_class(
         def idle_timeout(self) -> float:
             return 0.01
 
-        async def prepare(self) -> None:
+        async def prepare(self, *volumes: Volume) -> None:
             calls.append("prepare")
 
         @asynccontextmanager
@@ -557,3 +560,65 @@ async def test_linux_preflight_requires_supported_host_and_accessible_kvm(
     else:
         with pytest.raises(HabitatError, match=error):
             await habitat.preflight()
+
+
+async def test_prepare_includes_new_volumes_when_reusing_a_habitat(
+    manager: HabitatManager, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    residence = manager.residence(scope)
+    habitat = residence.habitat
+    first = Volume(
+        owner_id=scope.user_id, storage=HostDirectory(habitat.root / "first")
+    )
+    second = Volume(
+        owner_id=scope.user_id, storage=HostDirectory(habitat.root / "second")
+    )
+    prepare = AsyncMock(wraps=habitat.prepare)
+    run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
+    monkeypatch.setattr(habitat, "prepare", prepare)
+    monkeypatch.setattr(habitat, "run", run)
+    try:
+        async with manager.enter(scope, uuid7(), first):
+            prepare.assert_awaited_once_with(first)
+            run.assert_awaited_once()
+            async with manager.enter(scope, uuid7(), second) as reused:
+                assert reused is residence
+                assert prepare.await_count == 2
+                assert run.await_count == 2
+                assert residence.status.phase == "ready"
+        command = SbxHabitat.control
+        assert isinstance(command, AsyncMock)
+        assert sum(call.args[0] == "create" for call in command.await_args_list) == 1
+    finally:
+        await manager.close()
+
+
+async def test_reused_habitat_preparation_failure_keeps_peer_invocations(
+    manager: HabitatManager, scope: InvocationScope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    residence = manager.residence(scope)
+    volume = Volume(
+        owner_id=scope.user_id,
+        storage=HostDirectory(residence.habitat.root / "blocked"),
+    )
+    monkeypatch.setattr(
+        residence.habitat,
+        "run",
+        AsyncMock(
+            return_value=CommandResult(
+                stdout="", stderr="read-only volume", exit_code=1
+            )
+        ),
+    )
+    peer = uuid7()
+    try:
+        async with manager.enter(scope, peer):
+            with pytest.raises(OSError, match="read-only volume"):
+                async with manager.enter(scope, uuid7(), volume):
+                    pytest.fail("An unprepared invocation was dispatched")
+            assert residence.invocations == {peer}
+            assert residence.conversations[scope.conversation_id] == 1
+            assert residence.status.phase == "ready"
+        assert residence.idle is not None
+    finally:
+        await manager.close()

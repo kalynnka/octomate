@@ -3,8 +3,10 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 from unittest.mock import AsyncMock
 
+import anyio
 import pytest
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.workspaces import CommandResult
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -62,14 +64,16 @@ async def test_a_registered_owners_cache_outlives_their_chat_workspace(
 ) -> None:
     owner = await a_user()
     workspaces = a_workspace_manager()
+    habitat = NativeHabitat()
     async with workspaces.open(await a_thread(), None, owner.id) as workspace:
+        await habitat.prepare(*workspace.volumes)
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(
                 thread_id=workspace.thread_id, agent_tentacle_id="inkling"
             ),
             workspace=workspace,
-            habitat=NativeHabitat(),
+            habitat=habitat,
         )
         volume = workspace.cache
         assert volume is not None
@@ -81,7 +85,6 @@ async def test_a_registered_owners_cache_outlives_their_chat_workspace(
             "UV_CACHE_DIR": str(cache / "uv"),
             "npm_config_cache": str(cache / "npm"),
             "npm_config_store_dir": str(cache / "pnpm"),
-            "CODEX_HOME": str(home.path / ".codex"),
         }
 
     assert not workspace.path.exists()
@@ -147,7 +150,10 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
     stop = AsyncMock()
     monkeypatch.setattr(habitat, "prepare", prepare)
     monkeypatch.setattr(habitat, "stop", stop)
+    run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
+    monkeypatch.setattr(habitat, "run", run)
     async with workspaces.open(await a_thread(), None, owner.id) as workspace:
+        await habitat.prepare(*workspace.volumes)
         assert isinstance(workspace.volume, GitVolume)
         invocation = Invocation(
             id=uuid7(),
@@ -169,16 +175,13 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
             "UV_CACHE_DIR": str(root / "cache" / "uv"),
             "npm_config_cache": str(root / "cache" / "npm"),
             "npm_config_store_dir": str(root / "cache" / "pnpm"),
-            "CLAUDE_CONFIG_DIR": str(root / "home" / ".claude"),
-            "CODEX_HOME": str(root / "home" / ".codex"),
-            "DSH_HOME": str(root / "home" / ".dsh"),
         }
         mirror = await workspace.volume.mirror
         assert mirror is not None
         with pytest.raises(HabitatError, match="owner's own volumes"):
             habitat.path(mirror)
 
-    prepare.assert_not_called()
+    prepare.assert_awaited_once_with(*workspace.volumes)
     stop.assert_not_called()
 
 
@@ -264,6 +267,11 @@ async def test_core_prepares_and_releases_native_chat(
         assert isinstance(invocation.habitat, NativeHabitat)
         assert invocation.cwd == invocation.workspace.path
         assert invocation.workspace.path.is_dir()
+        if registered:
+            assert invocation.home is not None
+            assert await anyio.Path(invocation.home).is_dir()
+        else:
+            assert invocation.environment == {}
     assert not invocation.workspace.path.exists()
 
 
@@ -503,6 +511,11 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
     app.habitats["native"].config = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
+    monkeypatch.setattr(
+        SbxHabitat,
+        "run",
+        AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0)),
+    )
     owner = await a_user()
     thread = await app.threads.ensure(
         ThreadKey(
@@ -544,9 +557,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             assert habitat.root == app.workspaces.root(owner.id)
             assert invocation.workspace.path.is_dir()
             assert invocation.cwd == PurePosixPath(invocation.workspace.path)
-            assert invocation.environment["CLAUDE_CONFIG_DIR"] == str(
-                habitat.home_dir / ".claude"
-            )
+            assert invocation.home == PurePosixPath(habitat.home_dir)
             residence = app.habitats["native"].residences[owner.id]
             assert residence.invocations == {invocation.id}
         assert not residence.invocations
@@ -588,3 +599,33 @@ async def test_core_checkpoints_an_empty_project_without_a_git_index(
     assert invocation.project is not None
     assert invocation.project.id == project.id
     assert await app.workspaces.saved(invocation.volume)
+
+
+async def test_failed_mounted_directory_preparation_prevents_dispatch(
+    in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = await a_user()
+    app = Octomate()
+    thread = await app.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="failed-mount")
+    )
+    monkeypatch.setattr(
+        NativeHabitat,
+        "run",
+        AsyncMock(
+            return_value=CommandResult(
+                stdout="", stderr="read-only volume", exit_code=1
+            )
+        ),
+    )
+    stop = AsyncMock()
+    monkeypatch.setattr(NativeHabitat, "stop", stop)
+    conversation = Conversation(thread_id=thread.id, agent_tentacle_id="unused")
+    with pytest.raises(OSError, match="read-only volume"):
+        async with app.habitats["native"].invoke(
+            thread=thread,
+            conversation=conversation,
+            owner_id=owner.id,
+        ):
+            pytest.fail("An unprepared invocation was dispatched")
+    stop.assert_awaited_once()

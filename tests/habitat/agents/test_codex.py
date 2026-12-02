@@ -113,15 +113,9 @@ async def test_native_clients_isolate_memory_and_preserve_user_configuration(
         (home / "auth.json").write_text('{"OPENAI_API_KEY":"synthetic-user-login"}')
         (home / "config.toml").write_text('model="user-model"\n')
     try:
-        first = await ink.pool.acquire(
-            NativeHabitat(), env={"CODEX_HOME": str(homes[0])}
-        )
-        later = await ink.pool.acquire(
-            NativeHabitat(), env={"CODEX_HOME": str(homes[0])}
-        )
-        other = await ink.pool.acquire(
-            NativeHabitat(), env={"CODEX_HOME": str(homes[1])}
-        )
+        first = await ink.pool.acquire(NativeHabitat(), home=homes[0].parent)
+        later = await ink.pool.acquire(NativeHabitat(), home=homes[0].parent)
+        other = await ink.pool.acquire(NativeHabitat(), home=homes[1].parent)
         assert first is later
         assert first is not other
         assert first is not ink.pool.core_client

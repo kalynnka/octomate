@@ -51,7 +51,7 @@ from octomate.events import (
     ActionBatchEvent,
     RunReadyEvent,
 )
-from octomate.habitat import Habitat, HostedHabitat
+from octomate.habitat import Habitat
 from octomate.managers.habitat import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME
@@ -369,11 +369,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         ] = asyncio.Queue()
         session_id: str | None = None
         env = invocation.environment
-        if isinstance(invocation.habitat, HostedHabitat):
-            home = invocation.workspace.home
-            if home is None:
-                raise ValueError("Managed ACP requires a home volume")
-            env["HOME"] = str(invocation.habitat.path(home))
+        if invocation.home is not None:
+            env["HOME"] = str(invocation.home)
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool

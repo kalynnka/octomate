@@ -33,9 +33,6 @@ class NativeHabitat(Habitat):
     def path(self, volume: Volume) -> Path:
         return volume.path
 
-    async def prepare(self) -> None:
-        return
-
     async def stop(self) -> None:
         return
 

@@ -74,7 +74,7 @@ from octomate.schemas.triage import (
     SchemeDecision,
 )
 from octomate.schemas.user import UserProfile
-from octomate.schemas.volumes import GitVolume, UnregisteredProjectError
+from octomate.schemas.volumes import GitVolume, UnregisteredProjectError, Volume
 from octomate.schemas.volumes.git import run_git
 from octomate.signals import (
     DeferredActionBatchResponse,
@@ -651,7 +651,7 @@ async def test_habitat_preparation_status_arrives_before_the_agent_runs(
     release = asyncio.Event()
     statuses: asyncio.Queue[str] = asyncio.Queue()
 
-    async def prepare(habitat: NativeHabitat) -> None:
+    async def prepare(habitat: NativeHabitat, *volumes: Volume) -> None:
         await release.wait()
         if failed:
             raise RuntimeError("habitat preparation failed")

@@ -190,6 +190,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 source_session_id,
                 cwd=invocation.cwd,
                 habitat=invocation.habitat,
+                home=invocation.home,
                 env=invocation.environment,
             )
             if source_conversation is not None:
