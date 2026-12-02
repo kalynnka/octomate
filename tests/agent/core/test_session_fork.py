@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.test import TestModel
@@ -15,6 +17,7 @@ from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.agent import AgentInk
 from octomate.tentacles.inkling import InklingTentacle
+from tests.support.managers import a_project, a_registry
 from tests.support.users import a_user
 
 
@@ -63,9 +66,12 @@ async def test_fork_refuses_another_owners_destination(
 
 
 @pytest.mark.parametrize("external_id", [None, "unexpected-runtime"])
+@pytest.mark.parametrize("multiple", [False, True])
 async def test_shared_fork_can_share_history_without_an_external_session(
     in_memory_engine: AsyncEngine,
     external_id: str | None,
+    tmp_path: Path,
+    multiple: bool,
 ) -> None:
     app = Octomate()
     agent = InklingTentacle(
@@ -83,7 +89,29 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         chat_id="owner",
         channel_thread_id="source",
     )
-    source_thread = await app.threads.ensure(key, owner_id=owner.id)
+    projects = (
+        [
+            a_project(tmp_path / name, owner_id=owner.id)
+            for name in ("primary", "additional")
+        ]
+        if multiple
+        else []
+    )
+    for project in projects:
+        project.root.mkdir()
+    app.workspaces.projects = await a_registry(*projects)
+    source_thread = await app.threads.ensure(
+        key,
+        project=projects[0] if projects else None,
+        additional_projects=projects[1:],
+        owner_id=owner.id,
+    )
+    if projects:
+        async with app.workspaces.open(
+            source_thread.id, projects[0], owner.id, additional_projects=projects[1:]
+        ) as workspace:
+            for project, tree in zip(projects, workspace.project_trees, strict=True):
+                (tree.path / "work.txt").write_text(project.name)
     await app.threads.record_inbound(
         MessageEvent(
             tentacle_id=key.channel_tentacle_id,
@@ -143,3 +171,12 @@ async def test_shared_fork_can_share_history_without_an_external_session(
     )[0].id
     assert target_thread.active_model == "test"
     assert target_thread.owner_id == owner.id
+    assert [project.id for project in await target_thread.additional_projects] == [
+        project.id for project in projects[1:]
+    ]
+    for project in projects:
+        carried = await app.workspaces.volumes.find(
+            owner.id, target_thread.id, project.id
+        )
+        assert carried is not None
+        assert (carried.path / "work.txt").read_text() == project.name

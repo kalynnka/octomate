@@ -19,11 +19,12 @@ import type {
   ThreadDetail,
 } from '@/lib/api/types'
 import { api, resolveBatch, sendDirective } from '@/lib/api'
-import { castGateway, executeCommand, invalidateThreadConversations, fetchThreadProject, fetchThreads, watchThread } from '@/lib/api/client'
+import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, fetchThreadProjects, fetchThreads, watchThread } from '@/lib/api/client'
 import type {
   ActionBatchAnsweredEvent,
   ActionBatchUpdatedEvent,
   ApiCommandDescriptor,
+  ApiProject,
   BatchResponseBody,
   ChannelAddress,
   CommandContextBody,
@@ -359,6 +360,7 @@ export interface ConsoleActions {
   applyRev(ids: string[]): void
   setComposer(text: string): void
   sendDirective(text: string): void
+  interruptRun(): Promise<void>
   sendReview(text: string): void
   startNewThread(): void
   setNtRoute(
@@ -366,7 +368,7 @@ export interface ConsoleActions {
   ): void
   setNtMenu(menu: ConsoleState['ntMenu'], pos?: { top: number; right: number }): void
   /** file the thread being created under a project, or under none */
-  setNtProject(name: string | null): void
+  setNtProjects(projects: ApiProject[]): void
   /** step the working agent's approval posture one along its own vocabulary */
   cyclePermissionMode(): Promise<void>
   /** choose a mode for the draft or persist it on the current conversation */
@@ -391,6 +393,10 @@ interface ConsoleState {
   /** live overlay items appended by the running turn */
   live: LedgerItem[]
   running: boolean
+  /** Threads whose executing harness has acknowledged it can receive a stop. */
+  readyThreads: string[]
+  /** Threads awaiting the live confirmation that their interrupted run ended. */
+  interruptingThreads: string[]
   /** how many trailing ledger items are rendered; scroll-top reveals more */
   ledgerN: number
   notices: LocalNotice[]
@@ -447,7 +453,7 @@ interface ConsoleState {
   ntRouteId: string | null
   /** the project a new thread will be filed under; null is a real answer —
    *  the thread is then a chat, in no project at all */
-  ntProject: string | null
+  ntProjects: ApiProject[]
   /** the approval posture a new thread's first directive carries; null declares
    *  nothing and leaves the agent's configured default deciding. Held here only
    *  while the thread has no conversation row to hold it */
@@ -623,6 +629,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // one while the run that raised it is still holding the first, so a thread's
   // `running` lifts when the last of them closes rather than the first.
   const streamingOn = new Map<string, number>()
+  const setRunReady = (thId: string, ready: boolean) => set(s => ({
+    readyThreads: ready ? [...s.readyThreads.filter(id => id !== thId), thId] : s.readyThreads.filter(id => id !== thId),
+  }))
   const streamStart = (thId: string) => {
     streamingOn.set(thId, (streamingOn.get(thId) ?? 0) + 1)
     // The run's own socket carries the thread meanwhile; a watch would carry it twice.
@@ -634,7 +643,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   const streamEnd = (thId: string) => {
     const left = (streamingOn.get(thId) ?? 1) - 1
     if (left > 0) streamingOn.set(thId, left)
-    else streamingOn.delete(thId)
+    else {
+      streamingOn.delete(thId)
+      setRunReady(thId, false)
+    }
   }
   // The live overlay of a thread a run still streams into while another is open,
   // handed back when the reader returns to it.
@@ -722,10 +734,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     clearTimeout(rewatch)
     const conversationId = get().selConversationId
     if (viewing?.thId === thId && viewing.conversationId === conversationId) return
+    if (viewing && !viewing.conversationId) setRunReady(viewing.thId, false)
     viewing?.close()
     viewing = undefined
     // A run this console started already carries the thread; its end watches it again.
     if (!conversationId && streamingOn.has(thId)) return
+    if (!conversationId) setRunReady(thId, false)
     let socket: Awaited<ReturnType<typeof watchThread>> | undefined
     const watching = { thId, conversationId, close: () => socket?.close() }
     // Reserve the watch before connecting so overlapping opens share it.
@@ -762,6 +776,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         detail,
         live: s.live.filter((item) => !saved.has(item.uid) && (turnItems.has(item.uid) || item.kind === 'artifact')),
         running: fold !== undefined,
+        readyThreads: fold ? s.readyThreads : s.readyThreads.filter(id => id !== thId),
+        interruptingThreads: fold ? s.interruptingThreads : s.interruptingThreads.filter(id => id !== thId),
       }))
     }
     const onEvent = (event: WireEvent) => {
@@ -777,6 +793,11 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         }
         return
       }
+      if (event.event_kind === 'run_ready') {
+        setRunReady(thId, true)
+        return
+      }
+      if (['reflex_awake', 'run_started', 'run_ended', 'reflex_asleep'].includes(event.event_kind)) setRunReady(thId, false)
       // A native background child can finish after its parent's turn closed.
       if (!fold && (event.event_kind === 'subagent_started' || event.event_kind === 'subagent_settled')) {
         makeFold(event).feed(event)
@@ -795,6 +816,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         set({ running: true })
         if (!reflex) fold.feed(event)
       } else if (event.event_kind === 'reflex_asleep' || (event.event_kind === 'run_ended' && !reflex)) {
+        set(s => ({ interruptingThreads: s.interruptingThreads.filter(id => id !== thId) }))
         // A read under way may already hold the turn, so it does not stay in place.
         if (fold && !reflex && !joined && !reading()) {
           fold.feed(event)
@@ -872,6 +894,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     // The thread the run streams into, until a run starts in another.
     let selId = from
     streamStart(selId)
+    if (!joinsAwake) setRunReady(selId, false)
     const here = () => get().selThreadId === selId && !get().selConversationId
     // The run's overlay: the open panel's while its thread is shown, else parked.
     const edit = (fn: (live: LedgerItem[]) => LedgerItem[]) => {
@@ -911,6 +934,11 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }, get().ntOn ? get().ntAgent : get().detail?.sessions.at(-1)?.agent)
     let fold = turnFold()
     const feed = (event: CommandStreamEvent) => {
+      if (event.event_kind === 'run_ready') {
+        setRunReady(selId, true)
+        return
+      }
+      if (event.event_kind === 'run_ended') setRunReady(selId, false)
       received++
       if (event.event_kind === 'subagent_started' || event.event_kind === 'subagent_settled') void invalidateThreadConversations(selId, 'active')
       if (event.event_kind === 'run_activity_changed' || event.event_kind === 'reflex_phase_changed') clearDots()
@@ -979,12 +1007,15 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         return
       }
       if (event.event_kind === 'reflex_awake') {
+        setRunReady(selId, false)
         clearDots()
         woke = true
         return
       }
       if (!woke) return
       if (event.event_kind === 'reflex_asleep') {
+        setRunReady(selId, false)
+        set(s => ({ interruptingThreads: s.interruptingThreads.filter(id => id !== selId) }))
         settle()
         return
       }
@@ -1007,6 +1038,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         return
       }
       if (event.event_kind === 'run_started') {
+        setRunReady(selId, false)
         const { channel_tentacle_id, channel_thread_id } = event.address
         if (summoning) {
           summoning = false
@@ -1106,10 +1138,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       if (queryClient.isFetching({ queryKey, exact: true })) {
         await queryClient.fetchQuery({ queryKey, queryFn: () => api.getThreadDetail(thId), staleTime: 0, retry: false })
       }
-      const project = await fetchThreadProject(thId)
+      const projects = await fetchThreadProjects(thId) ?? []
       const update = (detail: ThreadDetail | undefined): ThreadDetail | undefined => {
         if (!detail?.reads) return detail
-        const reads = { ...detail.reads, project, thread: { ...detail.reads.thread, project_id: project?.id ?? null } }
+        const reads = { ...detail.reads, projects, thread: { ...detail.reads.thread, project_id: projects[0]?.id ?? null } }
         const fresh = liveThreadDetail(reads)
         return { ...detail, reads, project: fresh.project, vscode: fresh.vscode }
       }
@@ -1145,6 +1177,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
           detail: queryClient.getQueryData<ThreadDetail>(detailKey(thId, conversationId)) ?? null,
           live,
           running: !conversationId && streamingOn.has(thId),
+          interruptingThreads: s.interruptingThreads.filter(id => id !== thId || streamingOn.has(thId)),
           ledgerN: LEDGER_PAGE,
           notices: [],
           gatewayMode: null,
@@ -1738,6 +1771,18 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     /* ---------------------------------------------------- sending -------- */
     setComposer: (text: string) => set({ composer: text }),
 
+    async interruptRun() {
+      const { selThreadId, selConversationId, detail, running, ntOn, readyThreads, interruptingThreads } = get()
+      if (!running || !readyThreads.includes(selThreadId) || ntOn || selConversationId || !detail?.live || detail.kind === 'native_thread' || interruptingThreads.includes(selThreadId)) return
+      set(s => ({ interruptingThreads: [...s.interruptingThreads, selThreadId] }))
+      try {
+        await interruptThread(selThreadId)
+      } catch (error) {
+        set(s => ({ interruptingThreads: s.interruptingThreads.filter(id => id !== selThreadId) }))
+        actions.reportThreadError(selThreadId, `could not interrupt the run — ${error instanceof Error ? error.message : String(error)}`)
+      }
+    },
+
     sendDirective(text: string) {
       const s = get()
       if (s.running) return
@@ -1881,7 +1926,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         ntOn: true,
         ntStarted: false,
         ntTitle: '',
-        ntProject: null,
+        ntProjects: [],
         ntPermissionMode: null,
         ntEffort: 'auto',
         ntMenu: null,
@@ -1915,7 +1960,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       set((s) => ({ ntMenu: s.ntMenu === menu ? null : menu, ...(pos ? { ntMenuPos: pos } : {}) }))
     },
     closeNtMenu: () => set({ ntMenu: null }),
-    setNtProject: (name: string | null) => set({ ntProject: name }),
+    setNtProjects: (projects: ApiProject[]) => set({ ntProjects: projects }),
 
     /**
      * Step the working agent's approval posture one along its own vocabulary —
@@ -2027,11 +2072,11 @@ export const useConsole = create<ConsoleState>()((set, get) => {
           actions.reportThreadError(s.selThreadId, `No Trunkline route is available for ${context.agent_id}.`)
           return
         }
-        const project = s.ntOn ? s.ntProject : s.detail?.project?.name ?? null
+        const projects = s.ntOn ? s.ntProjects : s.detail?.reads?.projects ?? []
         if (!s.ntOn || s.ntStarted || control === 'new_thread') actions.startNewThread()
         set({
           ntMenu: control === 'model' ? 'sel' : control === 'new_thread' ? null : 'proj',
-          ntProject: control === 'new_thread' ? null : project,
+          ntProjects: control === 'new_thread' ? [] : projects,
           ntAgent: route.agent,
           ntModel: route.model ?? 'Harness default',
           ntRouteId: route.id,
@@ -2086,14 +2131,14 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const routeId = started ? undefined : (s.ntRouteId ?? undefined)
       // Same rule for the project: a thread's is frozen when the row is written,
       // so only the directive that creates it carries one.
-      const project = started ? undefined : (s.ntProject ?? undefined)
+      const projects = started ? undefined : s.ntProjects.map(project => project.id)
       // The posture is not frozen — it rides every directive of this flow, since
       // the console holds it until the thread is reopened and its conversation
       // starts answering for it.
       const posture = s.ntPermissionMode ?? undefined
       const effort = !started && s.ntEffort !== 'auto' ? s.ntEffort : undefined
       void runLive(threadId, { key: threadId }, () =>
-        sendDirective(threadId, { text: body, message_id: messageId, model: routeId, project, permission_mode: posture, effort }),
+        sendDirective(threadId, { text: body, message_id: messageId, model: routeId, projects, permission_mode: posture, effort }),
       )
 
     },
@@ -2107,6 +2152,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         detail: null,
         live: [],
         running: false,
+        readyThreads: [],
+        interruptingThreads: [],
         notices: [],
         ntOn: false,
         ntStarted: false,
@@ -2127,6 +2174,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     detail: null,
     live: [],
     running: false,
+    readyThreads: [],
+    interruptingThreads: [],
     ledgerN: LEDGER_PAGE,
     notices: [],
     theme: loadTheme(),
@@ -2163,7 +2212,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     ntOn: false,
     ntStarted: false,
     ntTitle: '',
-    ntProject: null,
+    ntProjects: [],
     ntPermissionMode: null,
     ntAgent: 'claude',
     ntModel: 'opus-4.1',

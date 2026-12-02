@@ -1385,7 +1385,7 @@ async def test_command_completion_waits_for_ledger_commit(
             json=command_body,
         )
     assert response.status_code == 500
-    assert not app.awake_since
+    assert not app.active_reflexes
 
 
 async def test_execution_uses_injected_nerves(
@@ -1471,4 +1471,4 @@ async def test_concurrent_commands_keep_their_own_outcomes(
                 release.set()
     assert command_outcome(first.result()).outcome == CommandResult()
     assert len(agent.intents) == 1
-    assert not app.awake_since
+    assert not app.active_reflexes

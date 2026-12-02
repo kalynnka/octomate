@@ -14,9 +14,11 @@ from octomate.reflex.graph import (
     reflex_graph,
     run_reflex,
 )
+from octomate.reflex.state import ActiveReflex
 from octomate.reflex.suspender import ReflexSuspender
 
 __all__ = [
+    "ActiveReflex",
     "Awake",
     "DeferredResult",
     "ReflexDeps",

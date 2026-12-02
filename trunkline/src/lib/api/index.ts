@@ -20,7 +20,7 @@ import {
   threadConversations,
   invalidateThreadConversations,
   modelMessagePage,
-  fetchThreadProject,
+  fetchThreadProjects,
   fetchThreadUnbound,
   fetchThreadUsage,
   fetchThreads,
@@ -111,12 +111,12 @@ export const api = {
    * come a page at a time.
    */
   async getThreadDetail(id: string, conversationId?: string): Promise<ThreadDetail> {
-    const [thread, model, unbound, conversations, project, batches, usage] = await Promise.all([
+    const [thread, model, unbound, conversations, projects, batches, usage] = await Promise.all([
       fetchThread(id),
       queryClient.fetchQuery(modelMessagePage(id, undefined, conversationId)),
       conversationId ? Promise.resolve({ items: [], total: 0, has_more: false, next_cursor: null }) : fetchThreadUnbound(id),
       queryClient.fetchQuery(threadConversations(id)),
-      fetchThreadProject(id),
+      fetchThreadProjects(id),
       conversationId ? Promise.resolve([]) : fetchThreadBatches(id),
       fetchThreadUsage(id, conversationId),
     ])
@@ -134,7 +134,7 @@ export const api = {
       },
       totals: { model: model.total, unbound: unbound.total },
       conversations,
-      project: project ?? null,
+      projects: projects ?? [],
       batches: batches ?? [],
       usage: usage ?? {},
     })

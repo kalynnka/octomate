@@ -1,7 +1,9 @@
 """The public ACP endpoint drives registered agents through the real reflex graph."""
 
+import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
+from unittest.mock import Mock, call
 from uuid import UUID
 
 import pytest
@@ -26,12 +28,13 @@ from octomate.events import (
     RunEndedEvent,
     RunStartedEvent,
 )
-from octomate.nerve import ThreadTopic
+from octomate.nerve import AgentTopic, ThreadTopic
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import Thread, ThreadMessage
 from octomate.schemas.user import User
 from octomate.schemas.volumes import GitVolume
+from octomate.signals import AsleepSignal
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.claude import ClaudeTentacle
 from octomate.tentacles.claude import ink as claude_ink
@@ -429,7 +432,7 @@ async def test_initialize_required_and_unknown_model_leaves_selection(
 
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_questions_resume_or_cancel_through_reflex(
-    client: TestClient, cancel: bool
+    client: TestClient, cancel: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = client.app
     assert isinstance(app, Octomate)
@@ -489,6 +492,12 @@ async def test_questions_resume_or_cancel_through_reflex(
             assert frame.get("id") != "prompt", frame
             if frame.get("method") == "elicitation/create":
                 break
+        thread = await app.threads.get(UUID(session_id), with_messages=False)
+        assert thread is not None
+        dispatched = Mock(wraps=app.nerves.signals.dispatch)
+        delivered = Mock(wraps=app.nerves.signals.deliver)
+        monkeypatch.setattr(app.nerves.signals, "dispatch", dispatched)
+        monkeypatch.setattr(app.nerves.signals, "deliver", delivered)
         if cancel:
             socket.send_json(
                 {
@@ -510,12 +519,24 @@ async def test_questions_resume_or_cancel_through_reflex(
             if frame.get("id") == "prompt":
                 break
         assert frame["result"] == {"stopReason": "cancelled" if cancel else "end_turn"}
-    assert not app.awake_since
+        interruptions = [
+            sent
+            for sent in dispatched.call_args_list
+            if isinstance(sent.args[1], AsleepSignal)
+        ]
+        # A deferred question may have settled before the client cancels it.
+        assert interruptions in (
+            [[], [call(AgentTopic("questions"), AsleepSignal(thread=thread.key))]]
+            if cancel
+            else [[]]
+        )
+        delivered.assert_not_called()
+    assert not app.active_reflexes
 
 
 @pytest.mark.parametrize("decision", ["allow", "deny", "cancel", "disconnect"])
 async def test_agent_permissions_and_cancellation(
-    client: TestClient, decision: str
+    client: TestClient, decision: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = client.app
     assert isinstance(app, Octomate)
@@ -580,6 +601,12 @@ async def test_agent_permissions_and_cancellation(
             if frame.get("method") == "session/request_permission":
                 assert frame["params"]["toolCall"]["status"] == "pending"
                 break
+        thread = await app.threads.get(UUID(session_id), with_messages=False)
+        assert thread is not None
+        dispatched = Mock(wraps=app.nerves.signals.dispatch)
+        delivered = Mock(wraps=app.nerves.signals.deliver)
+        monkeypatch.setattr(app.nerves.signals, "dispatch", dispatched)
+        monkeypatch.setattr(app.nerves.signals, "deliver", delivered)
         if decision != "disconnect":
             # Configuration remains usable while a request waits for human input.
             selection = rpc(
@@ -614,11 +641,99 @@ async def test_agent_permissions_and_cancellation(
                 "stopReason": "cancelled" if decision == "cancel" else "end_turn"
             }
             assert "second answer" in str(prompt(socket, session_id))
+    interruptions = [
+        sent
+        for sent in dispatched.call_args_list
+        if isinstance(sent.args[1], AsleepSignal)
+    ]
+    # A deferred approval may have settled before cancellation or disconnect.
+    assert interruptions in (
+        [[], [call(AgentTopic("tools"), AsleepSignal(thread=thread.key))]]
+        if decision in {"cancel", "disconnect"}
+        else [[]]
+    )
+    delivered.assert_not_called()
     assert calls == (["echo"] if decision == "allow" else [])
-    assert not app.awake_since
+    assert not app.active_reflexes
     bridge = app.tentacles["bridge"]
     assert isinstance(bridge, AcpChannelTentacle)
     assert not bridge.clients
+
+
+async def test_cancel_targets_the_running_agent_after_selection_changes(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    agent = app.agents["first"]
+    assert isinstance(agent, InklingTentacle)
+    closed = False
+
+    async def reply(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        nonlocal closed
+        try:
+            yield "Still working"
+            await asyncio.Event().wait()
+        finally:
+            closed = True
+
+    agent.models["test"] = FunctionModel(stream_function=reply)
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        session_id = new_session(socket)
+        socket.send_json(
+            {
+                "jsonrpc": "2.0",
+                "id": "prompt",
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": session_id,
+                    "prompt": [{"type": "text", "text": "work"}],
+                },
+            }
+        )
+        while True:
+            frame = socket.receive_json()
+            assert frame.get("id") != "prompt", frame
+            if frame.get("method") == "session/update" and "Still working" in str(
+                frame
+            ):
+                break
+        rpc(
+            socket,
+            "session/set_config_option",
+            {
+                "sessionId": session_id,
+                "configId": "model",
+                "value": "second:test",
+            },
+        )
+        thread = await app.threads.get(UUID(session_id), with_messages=False)
+        assert thread is not None
+        dispatched = Mock(wraps=app.nerves.signals.dispatch)
+        delivered = Mock(wraps=app.nerves.signals.deliver)
+        monkeypatch.setattr(app.nerves.signals, "dispatch", dispatched)
+        monkeypatch.setattr(app.nerves.signals, "deliver", delivered)
+        socket.send_json(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/cancel",
+                "params": {"sessionId": session_id},
+            }
+        )
+        while True:
+            frame = socket.receive_json()
+            if frame.get("id") == "prompt":
+                break
+        assert frame["result"] == {"stopReason": "cancelled"}
+    assert dispatched.call_args_list == [
+        call(AgentTopic("first"), AsleepSignal(thread=thread.key))
+    ]
+    delivered.assert_not_called()
+    assert closed
+    assert not app.active_reflexes
 
 
 async def test_permission_config_and_empty_model_catalog(client: TestClient) -> None:
@@ -833,5 +948,5 @@ async def test_native_live_approval_returns_to_existing_run(
         assert frame["result"] == {"stopReason": "end_turn"}
     async with async_session() as session:
         assert len(await session.list(AgentRun)) == 1
-    assert not app.awake_since
+    assert not app.active_reflexes
     assert not agent.pendings

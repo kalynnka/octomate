@@ -151,7 +151,7 @@ async def _post(
     *,
     thread_id: str = "thread-1",
     model: str | None = None,
-    project: str | None = None,
+    projects: list[uuid.UUID] | None = None,
 ) -> list[JsonObject]:
     key = ThreadKey.model_validate(_console_address(thread_id))
     async with (
@@ -164,7 +164,7 @@ async def _post(
                 thread_id=thread_id,
                 text=prompt,
                 model=model,
-                project=project,
+                projects=projects or [],
             )
         )
         return await settled(live)
@@ -174,7 +174,7 @@ async def _send(
     client: httpx2.AsyncClient,
     octomate: Octomate,
     thread_key: str,
-    body: dict[str, str | ReplyData | None],
+    body: dict[str, str | list[str] | ReplyData | None],
 ) -> httpx2.Response:
     """Post a directive over HTTP and wait for its turn to settle, as the console
     does on the thread's socket."""
@@ -242,7 +242,7 @@ def test_trunkline_router_requires_registered_channel() -> None:
     assert "/api/trunkline/threads/{thread_id}" in paths
     assert "/api/trunkline/threads/{thread_id}/messages" in paths
     assert "/api/trunkline/threads/{thread_id}/conversations" in paths
-    assert "/api/trunkline/threads/{thread_id}/project" in paths
+    assert "/api/trunkline/threads/{thread_id}/projects" in paths
     assert "/api/trunkline/threads/{thread_id}/batches" in paths
     assert "/api/trunkline/threads/{thread_key}/messages" in paths
     assert "/api/trunkline/batches/{batch_id}/resolve" in paths
@@ -1029,19 +1029,27 @@ async def test_a_first_directive_files_the_thread_under_a_project(
     inky.mkdir()
     octomate = Octomate()
     other = await a_user("other")
+    owned = a_project(inky, owner_id=CONSOLE_USER_ID)
+    additional_root = tmp_path / "additional"
+    additional_root.mkdir()
+    additional = a_project(additional_root, owner_id=CONSOLE_USER_ID)
     octomate.workspaces.projects = await a_registry(
         a_project(tmp_path / "other", name="inky", owner_id=other.id),
-        a_project(inky, owner_id=CONSOLE_USER_ID),
+        owned,
+        additional,
     )
     agent, _ = build_scripted_agent(["done"])
     channel = await _register(octomate, agent)
 
-    await _post(channel, "what is this repo?", project="inky")
+    await _post(channel, "what is this repo?", projects=[owned.id, additional.id])
 
     thread = await octomate.threads.ensure(_console_address())
     project = await thread.project
     assert project is not None
     assert project.root == inky
+    assert [project.id for project in await thread.additional_projects] == [
+        additional.id
+    ]
 
 
 async def test_a_directive_naming_no_project_leaves_the_thread_a_chat(
@@ -1073,8 +1081,8 @@ async def test_a_directive_naming_an_unregistered_project_is_refused(
     agent, _ = build_scripted_agent(["done"])
     channel = await _register(octomate, agent)
 
-    with pytest.raises(ValueError, match="no enabled project is registered"):
-        await _post(channel, "hello", project="ghost")
+    with pytest.raises(ValueError, match="Selected project is unavailable"):
+        await _post(channel, "hello", projects=[uuid7()])
 
 
 async def test_a_directive_cannot_bind_another_owners_project(
@@ -1082,14 +1090,13 @@ async def test_a_directive_cannot_bind_another_owners_project(
 ) -> None:
     octomate = Octomate()
     other = await a_user("other")
-    octomate.workspaces.projects = await a_registry(
-        a_project(tmp_path / "private", owner_id=other.id)
-    )
+    private = a_project(tmp_path / "private", owner_id=other.id)
+    octomate.workspaces.projects = await a_registry(private)
     agent, _ = build_scripted_agent(["done"])
     channel = await _register(octomate, agent)
 
-    with pytest.raises(ValueError, match="no enabled project is registered"):
-        await _post(channel, "hello", project="private")
+    with pytest.raises(ValueError, match="Selected project is unavailable"):
+        await _post(channel, "hello", projects=[private.id])
 
     assert (
         await octomate.threads.get(ThreadKey.model_validate(_console_address())) is None
@@ -1125,15 +1132,15 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
             client,
             octomate,
             "trunkline-abc123",
-            {"text": "what is this repo?", "project": offered[0]["name"]},
+            {"text": "what is this repo?", "projects": [offered[0]["id"]]},
         )
         [listed] = (await client.get("/api/trunkline/threads")).json()
         filed = (
-            await client.get(f"/api/trunkline/threads/{listed['id']}/project")
+            await client.get(f"/api/trunkline/threads/{listed['id']}/projects")
         ).json()
 
-    assert filed["name"] == "inky"
-    assert filed["root"] == str(inky)
+    assert filed[0]["name"] == "inky"
+    assert filed[0]["root"] == str(inky)
 
 
 async def test_the_permission_modes_endpoint_lists_each_agents_own_in_order(
@@ -1936,7 +1943,7 @@ async def test_threads_and_detail_endpoints(
             f"/conversations/{conversation['id']}/messages",
             f"/conversations/{conversation['id']}/usage",
             "/conversations",
-            "/project",
+            "/projects",
             "/batches",
         ):
             missing = await client.get(f"/api/trunkline/threads/{stray}{suffix}")
@@ -2028,7 +2035,7 @@ async def test_console_reads_never_load_the_model_ledger(
             base,
             f"{base}/messages",
             f"{base}/conversations",
-            f"{base}/project",
+            f"{base}/projects",
             f"{base}/batches",
         ):
             selects.clear()
@@ -2132,7 +2139,7 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
         assert listed["chat_id"] == "session-1"
 
         thread_url = f"/api/trunkline/threads/{listed['id']}"
-        registered = (await client.get(f"{thread_url}/project")).json()
+        [registered] = (await client.get(f"{thread_url}/projects")).json()
         assert (registered["name"], registered["root"]) == ("inky", "/srv/inky")
         [conversation] = (await client.get(f"{thread_url}/conversations")).json()
         [run] = conversation["runs"]
@@ -2161,7 +2168,7 @@ async def test_a_thread_no_project_claims_reads_back_without_one(
         [listed] = (await client.get("/api/trunkline/threads")).json()
         assert listed["project_id"] is None
         thread_url = f"/api/trunkline/threads/{listed['id']}"
-        assert (await client.get(f"{thread_url}/project")).json() is None
+        assert (await client.get(f"{thread_url}/projects")).json() == []
         [conversation] = (await client.get(f"{thread_url}/conversations")).json()
         [run] = conversation["runs"]
         assert run["cwd"] is not None

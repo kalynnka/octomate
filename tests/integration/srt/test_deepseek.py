@@ -59,7 +59,7 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
         executable=executable,
         port=0,
         extra_args=[],
-        dsh_home=dsh_habitat.root / "config" / ".dsh",
+        dsh_home=dsh_habitat.root / "home" / ".dsh",
         ready_timeout=30,
         habitat=dsh_habitat,
     )
@@ -94,8 +94,16 @@ async def native_call(
     monkeypatch: pytest.MonkeyPatch,
     in_memory_engine: AsyncEngine,
 ) -> AsyncIterator[NativeCall]:
+    executable = os.environ.get("DSH_TEST_EXECUTABLE")
+    if executable is None:
+        pytest.skip("Set DSH_TEST_EXECUTABLE to run the real DeepSeek harness")
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    (binary / "dsh").symlink_to(executable)
+    monkeypatch.setenv("PATH", f"{binary}:{os.environ['PATH']}")
     monkeypatch.setenv(SERVER_CANARY, "synthetic-server-only")
-    project = a_project(sandbox_tree.workspace, name="sandbox-audit")
+    owner = await a_user("sandbox-owner")
+    project = a_project(sandbox_tree.workspace, name="sandbox-audit", owner_id=owner.id)
     octomate = Octomate()
     octomate.habitats["native"].config = dsh_habitat.config
     octomate.workspaces.projects = await a_registry(project)
@@ -110,8 +118,8 @@ async def native_call(
             channel_thread_id="audit",
         ),
         project=project,
+        owner_id=project.owner_id,
     )
-    owner = await a_user("sandbox-owner")
     workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
     sandbox_tree.workspace = await octomate.workspaces.prepare(workspace)
     started: list[DeepseekProcess] = []
@@ -132,22 +140,8 @@ async def native_call(
         await octomate.habitats["native"].close()
 
 
-@pytest.mark.parametrize(
-    "check",
-    [
-        pytest.param(
-            check,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="Accepted SRT directory metadata access permits cd; file access stays confined",
-            ),
-        )
-        if check == "outside_cwd"
-        else check
-        for check in SHELL_CHECKS
-    ],
-)
+@pytest.mark.parametrize("check", SHELL_CHECKS)
 async def test_shell_boundary(
     check: str, sandbox_tree: SandboxTree, native_call: NativeCall
 ) -> None:
-    await check_shell_boundary(check, sandbox_tree, native_call)
+    await check_shell_boundary(check, sandbox_tree, native_call, "deepseek")

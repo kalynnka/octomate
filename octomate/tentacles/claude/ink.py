@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import os
+import sys
 import uuid
 import weakref
 from collections.abc import AsyncGenerator, Callable
@@ -21,8 +22,14 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import Message
 
-from octomate.habitat import Habitat, HabitatError, ManagedHabitat, WorkspaceHabitat
-from octomate.managers.habitat import Interruption
+from octomate.habitat import (
+    Habitat,
+    HabitatError,
+    ManagedHabitat,
+    NativeHabitat,
+    WorkspaceHabitat,
+)
+from octomate.managers.habitat import Interruption, Invocation
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.tentacles.agent import AgentInk
 from octomate.tentacles.claude.catalog import (
@@ -61,6 +68,7 @@ class ClaudeInk(AgentInk):
         *,
         cwd: Path | PurePosixPath,
         habitat: Habitat,
+        home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         transcript: bytes | None = None,
     ) -> str:
@@ -73,7 +81,11 @@ class ClaudeInk(AgentInk):
 
         if not session_id:
             raise ValueError("Cannot fork a Claude conversation without a session id")
-        if isinstance(habitat, ManagedHabitat):
+        if isinstance(habitat, ManagedHabitat) or (
+            isinstance(habitat, NativeHabitat) and home is not None
+        ):
+            if home is not None:
+                env = {**(env or {}), "CLAUDE_CONFIG_DIR": str(home / ".claude")}
             args = ("--transcript",) if transcript is not None else ()
             async with habitat.resident(
                 "octomate",
@@ -130,14 +142,36 @@ class ClaudeInk(AgentInk):
         return ClaudeServerInfo.model_validate(info)
 
     async def compaction_messages(
-        self, boundary: CompactBoundary, *, cwd: Path
+        self, boundary: CompactBoundary, *, invocation: Invocation
     ) -> list[ModelRequest | ModelResponse]:
         """Read the exact summary UUID from a local driven session's SDK history."""
         summary_id = boundary.summary_uuid
         if summary_id is None:
             return []
+        if invocation.home is not None:
+            result = await invocation.habitat.run(
+                [
+                    sys.executable,
+                    "-P",  # Keep sibling mcp.py from shadowing the installed package.
+                    str(Path(__file__).with_name("compaction.py")),
+                    boundary.session_id,
+                    str(invocation.cwd),
+                    summary_id,
+                ],
+                workdir=str(invocation.cwd),
+                env={
+                    **invocation.environment,
+                    "CLAUDE_CONFIG_DIR": str(invocation.home / ".claude"),
+                },
+            )
+            if result.exit_code:
+                raise HabitatError(f"Could not read Claude compaction: {result.stderr}")
+            if result.stdout.strip() == "null":
+                return []
+            message = TranscriptUserMessage.model_validate_json(result.stdout)
+            return [message.compaction_message(summary_id, boundary.timestamp)]
         messages = await asyncio.to_thread(
-            get_session_messages, boundary.session_id, directory=str(cwd)
+            get_session_messages, boundary.session_id, directory=str(invocation.cwd)
         )
         summary = next(
             (

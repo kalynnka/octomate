@@ -171,8 +171,8 @@ async def case(
     fork = AsyncMock(return_value=str(uuid7()))
     monkeypatch.setattr(tentacle.ink, "fork_session", fork)
     workspace = await octomate.workspaces.resolve(target.thread_id, None, owner.id)
-    config = workspace.volumes.get("config")
-    assert config is not None
+    home = workspace.home
+    assert home is not None
     return ForkCase(
         tentacle,
         source,
@@ -180,7 +180,7 @@ async def case(
         owner.id,
         prefix,
         pending,
-        config.path / ".codex",
+        home.path / ".codex",
         fork,
     )
 

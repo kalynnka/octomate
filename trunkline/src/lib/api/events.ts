@@ -397,6 +397,11 @@ export interface HabitatPreparationEvent {
   phase: 'preparing' | 'ready'
 }
 
+/** The harness has started executing and can receive an interruption. */
+export interface RunReadyEvent {
+  event_kind: 'run_ready'
+}
+
 export interface RunActivityChangedEvent {
   event_kind: 'run_activity_changed'
   activity: 'working' | 'thinking' | 'using_tools' | 'writing' | 'compacting'
@@ -527,6 +532,7 @@ export type WireEvent =
   | AgentMessageEvent
   | SystemMessageEvent
   | RunStartedEvent
+  | RunReadyEvent
   | HabitatPreparationEvent
   | RunActivityChangedEvent
   | RunEndedEvent
@@ -715,7 +721,7 @@ export interface ApiThread {
   /** what the thread goes by: the runtime's own name for the session, else the
    *  line the thread opened with. Null until anything has been said in it */
   title: string | null
-  /** the project this thread's work is in; read it with /threads/{id}/project */
+  /** Primary project; the complete selection is read from /threads/{id}/projects. */
   project_id: string | null
   status: 'active' | 'closed'
   created_at: string
@@ -850,9 +856,8 @@ export interface DirectiveBody {
   effort?: string
   message_id?: string
   model?: string
-  /** a project name from /projects; honored on a thread's first directive only,
-   *  and omitted for a thread that is in no project at all */
-  project?: string
+  /** Owned project IDs, primary first; bound on the first directive only. */
+  projects?: string[]
   /** a posture from /permissions, in the picked agent's own vocabulary —
    *  how a thread with no row yet gets one; an owned thread's is PATCHed */
   permission_mode?: string

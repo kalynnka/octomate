@@ -26,7 +26,7 @@ info = {
     "environment": {
         key: value
         for key, value in os.environ.items()
-        if key in {"PWD", "CODEX_HOME", "CORE_ONLY"}
+        if key in {"PWD", "HOME", "CODEX_HOME", "CORE_ONLY"}
     },
 }
 Path(os.environ["CODEX_TEST_LOG"]).write_text(json.dumps(info))

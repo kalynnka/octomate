@@ -10,13 +10,13 @@ from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.project import GithubProject
 from octomate.schemas.thread import Thread, ThreadKey
-from tests.support.managers import PROJECT_OWNER_ID, a_registry
+from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
 
 
 async def test_github_thread_binding_round_trip(
     tmp_path: Path, in_memory_engine: AsyncEngine
 ) -> None:
-    project = GithubProject(
+    project = a_project(
         owner_id=PROJECT_OWNER_ID,
         root=tmp_path / "github",
         remote_url="https://github.com/example/repository.git",

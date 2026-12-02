@@ -72,15 +72,11 @@ async def scenario(
         habitat=habitat,
         workspace=Workspace(
             thread_id=thread_id,
-            volumes={
-                "work": Volume(
-                    owner_id=habitat.user_id, storage=HostDirectory(workspace)
-                ),
-                "config": Volume(
-                    owner_id=habitat.user_id,
-                    storage=HostDirectory(habitat.root / "config"),
-                ),
-            },
+            volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(workspace)),
+            home=Volume(
+                owner_id=habitat.user_id,
+                storage=HostDirectory(habitat.root / "home"),
+            ),
         ),
         conversation=Conversation(thread_id=thread_id, agent_tentacle_id="codex"),
     )
@@ -122,7 +118,9 @@ async def scenario(
         )
         await ink.start(invalidate_commands=Mock())
         try:
-            yield ink, invocation, state
+            async with invocation.workspace():
+                await habitat.prepare(*invocation.workspace.volumes)
+                yield ink, invocation, state
         finally:
             await ink.close()
 
@@ -166,7 +164,8 @@ async def test_native_and_srt_resume_the_same_user_session(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider],
 ) -> None:
     ink, invocation, state = scenario
-    home = Path(invocation.environment["CODEX_HOME"])
+    assert invocation.home is not None
+    home = Path(invocation.home) / ".codex"
     await anyio.Path(home).mkdir(parents=True, exist_ok=True)
     (home / "environments.toml").write_text("include_local = false\n")
     config = home / "config.toml"
@@ -177,10 +176,12 @@ async def test_native_and_srt_resume_the_same_user_session(
     session_id = None
     for habitat in (NativeHabitat(), invocation.habitat, NativeHabitat()):
         current = replace(invocation, habitat=habitat)
-        assert Path(current.environment["CODEX_HOME"]) == home
+        assert current.home is not None
+        assert Path(current.home) / ".codex" == home
         async with ink.workspace(current, Sandbox.workspace_write) as environment:
             thread, _ = await ink.open_thread(
                 habitat=current.habitat,
+                home=current.home,
                 env=current.environment,
                 thread_id=session_id,
                 conversation_id=current.conversation.id,
@@ -225,7 +226,9 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
     ink, invocation, state = scenario
     thread_id = None
     executor_pids = []
-    client = await ink.pool.acquire(invocation.habitat, env=invocation.environment)
+    client = await ink.pool.acquire(
+        invocation.habitat, home=invocation.home, env=invocation.environment
+    )
     assert client.transport.stream is None
     process = client.transport._proc
     assert process is not None
@@ -237,6 +240,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                 thread_id,
                 cwd=invocation.cwd,
                 habitat=invocation.habitat,
+                home=invocation.home,
                 env=invocation.environment,
             )
             assert fork_id != thread_id
@@ -260,6 +264,7 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
                 )
             thread, _ = await ink.open_thread(
                 habitat=invocation.habitat,
+                home=invocation.home,
                 env=invocation.environment,
                 thread_id=thread_id,
                 conversation_id=invocation.conversation.id,
@@ -305,7 +310,9 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             )
             executor_pids.append(int(line.removeprefix("EXECUTOR=")))
             assert (
-                await ink.pool.acquire(invocation.habitat, env=invocation.environment)
+                await ink.pool.acquire(
+                    invocation.habitat, home=invocation.home, env=invocation.environment
+                )
                 is client
             )
             assert client.transport._proc is process
@@ -319,8 +326,9 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             )
     assert len(set(executor_pids)) == 4
     assert isinstance(invocation.habitat, SrtHabitat)
-    assert not invocation.habitat.processes
-    assert not (Path(invocation.cwd) / "config").exists()
+    assert invocation.habitat.executor is not None
+    assert not invocation.habitat.executor.closed
+    assert not (Path(invocation.cwd) / "home").exists()
     assert not (Path(invocation.cwd) / "cache").exists()
 
 
@@ -330,7 +338,9 @@ async def test_workspace_policy_is_enforced_by_executor(
 ) -> None:
     ink, invocation, state = scenario
     async with ink.workspace(invocation, sandbox) as environment:
-        client = await ink.pool.acquire(invocation.habitat, env=invocation.environment)
+        client = await ink.pool.acquire(
+            invocation.habitat, home=invocation.home, env=invocation.environment
+        )
         thread, _ = await ink.start_thread(
             client=client,
             approval_mode=None,
@@ -365,7 +375,9 @@ async def native_call(
     ink, invocation, state = scenario
     monkeypatch.setenv(SERVER_CANARY, "synthetic-server-only")
     async with ink.workspace(invocation, Sandbox.workspace_write) as environment:
-        client = await ink.pool.acquire(invocation.habitat, env=invocation.environment)
+        client = await ink.pool.acquire(
+            invocation.habitat, home=invocation.home, env=invocation.environment
+        )
         thread, _ = await ink.start_thread(
             client=client,
             approval_mode=None,
@@ -388,32 +400,20 @@ async def native_call(
         yield call
 
 
-@pytest.mark.parametrize(
-    "check",
-    [
-        pytest.param(
-            check,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="Accepted SRT directory metadata access permits cd; file access stays confined",
-            ),
-        )
-        if check == "outside_cwd"
-        else check
-        for check in SHELL_CHECKS
-    ],
-)
+@pytest.mark.parametrize("check", SHELL_CHECKS)
 async def test_shell_boundary(
     check: str, sandbox_tree: SandboxTree, native_call: NativeCall
 ) -> None:
-    await check_shell_boundary(check, sandbox_tree, native_call)
+    await check_shell_boundary(check, sandbox_tree, native_call, "codex")
 
 
 async def test_no_executor_does_not_fall_back_to_host(
     scenario: tuple[CodexInk, Invocation, ScriptedProvider],
 ) -> None:
     ink, invocation, state = scenario
-    client = await ink.pool.acquire(invocation.habitat, env=invocation.environment)
+    client = await ink.pool.acquire(
+        invocation.habitat, home=invocation.home, env=invocation.environment
+    )
     thread, _ = await ink.start_thread(
         client=client,
         approval_mode=None,
@@ -454,19 +454,20 @@ async def test_two_workspaces_share_host_without_sharing_execution(
         conversation=Conversation(thread_id=peer_thread, agent_tentacle_id="codex"),
         workspace=Workspace(
             thread_id=peer_thread,
-            volumes={
-                **invocation.workspace.volumes,
-                "work": Volume(
-                    owner_id=invocation.owner_id, storage=HostDirectory(other_path)
-                ),
-            },
+            volume=Volume(
+                owner_id=invocation.owner_id, storage=HostDirectory(other_path)
+            ),
+            cache=invocation.workspace.cache,
+            home=invocation.workspace.home,
         ),
     )
     async with (
         ink.workspace(invocation, Sandbox.workspace_write) as first,
         ink.workspace(other, Sandbox.workspace_write) as second,
     ):
-        client = await ink.pool.acquire(invocation.habitat, env=invocation.environment)
+        client = await ink.pool.acquire(
+            invocation.habitat, home=invocation.home, env=invocation.environment
+        )
         assert await ink.pool.acquire(other.habitat, env=other.environment) is client
         for selected, environment in ((invocation, first), (other, second)):
             thread, _ = await ink.start_thread(
@@ -513,7 +514,9 @@ async def test_native_patch_uses_workspace_executor(
     path.unlink()
     sandbox = Sandbox.read_only if target == "read-only" else Sandbox.workspace_write
     async with ink.workspace(invocation, sandbox) as environment:
-        client = await ink.pool.acquire(invocation.habitat, env=invocation.environment)
+        client = await ink.pool.acquire(
+            invocation.habitat, home=invocation.home, env=invocation.environment
+        )
         thread, _ = await ink.start_thread(
             client=client,
             approval_mode=None,

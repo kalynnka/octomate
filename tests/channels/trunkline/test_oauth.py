@@ -5,6 +5,7 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -224,6 +225,7 @@ async def test_native_identity_sessions_pending_requests_and_live_events(
         ("POST", "/api/trunkline/batches/{id}/resolve"),
         ("POST", "/api/trunkline/threads/{id}/teleport"),
         ("POST", "/api/trunkline/threads/{id}/summon"),
+        ("POST", "/api/trunkline/threads/{id}/interrupt"),
         ("PATCH", "/api/trunkline/conversations/{id}/permission-mode"),
         ("PATCH", "/api/trunkline/conversations/{id}/effort"),
         ("POST", "/api/auth/api-keys"),
@@ -617,3 +619,42 @@ async def test_catalog_reads_remain_protected_without_router_wide_scope(
         response = await connected.client.get(path)
         assert response.status_code == 403
         assert 'scope="api:read"' in response.headers["www-authenticate"]
+
+
+@pytest.mark.parametrize(
+    "connected", ["api:read", "api:write", "api:read api:write"], indirect=True
+)
+async def test_project_reads_and_interrupts_require_their_respective_scopes(
+    connected: NativeConnection,
+    pending_batch: DeferredActionBatch,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with async_session() as session:
+        conversation = await session.get(Conversation, pending_batch.conversation_id)
+        assert conversation is not None
+        thread = await session.get(Thread, conversation.thread_id)
+        assert thread is not None
+    scopes = (connected.tokens.scope or "").split()
+    path = f"/api/trunkline/threads/{thread.id}"
+    response = await connected.client.get(f"{path}/projects")
+    assert response.status_code == (200 if "api:read" in scopes else 403)
+    if "api:read" in scopes:
+        assert response.json() == []
+    interrupt = Mock(return_value=True)
+    monkeypatch.setattr(connected.server, "interrupt_thread", interrupt)
+    response = await connected.client.post(f"{path}/interrupt")
+    assert response.status_code == (202 if "api:write" in scopes else 403)
+    if "api:write" in scopes:
+        interrupt.assert_called_once_with(thread.key)
+    else:
+        interrupt.assert_not_called()
+    interrupt.reset_mock()
+    response = await connected.browser.post(f"{path}/interrupt")
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Missing X-Octomate-Request header"
+    interrupt.assert_not_called()
+    response = await connected.browser.post(
+        f"{path}/interrupt", headers=BROWSER_HEADERS
+    )
+    assert response.status_code == 202
+    interrupt.assert_called_once_with(thread.key)

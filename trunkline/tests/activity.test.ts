@@ -425,10 +425,39 @@ for (const outcome of ['completed', 'failed', 'cancelled', 'deferred'] as const)
     fold.feed({ event_kind: 'run_result', output: null, usage: { requests: 1, tool_calls: 0, input_tokens: 12, output_tokens: 3, cache_read_tokens: 0, cache_write_tokens: 0 } })
     fold.feed({ ...batch, blocks_run: true, questions: [{ id: 'question', kind: 'question', status: 'pending', tool_name: 'ask', tool_call_id: 'call', position: 0, args: { question: 'Where?', choices: ['Here'] } }] })
     fold.feed({ event_kind: 'run_ended', outcome })
+    fold.abort('the run settled without a result', 'warning')
+    assert.equal(items.filter(item => item.kind === 'notice').length, 0)
     const end = items.find(item => item.kind === 'end')
+    assert.equal(end?.outcome, outcome)
     assert.equal(end?.kind === 'end' && end.label, `run ${outcome === 'completed' ? 'complete' : outcome} · 1 request · 12 tokens in · 3 out`)
     assert.equal(items.filter(item => item.kind === 'end').length, 1)
     const pending = items.find(item => item.kind === 'ask')
     assert.equal(pending?.kind === 'ask' && pending.state, 'waiting')
+  })
+}
+
+for (const outcome of ['completed', 'failed', 'cancelled', 'deferred', undefined] as const) {
+  test(`a stream with ${outcome ?? 'no terminal event'} preserves partial output and closes once`, () => {
+    const items: LedgerItem[] = []
+    let completed = 0
+    const fold = new TurnFold({
+      push(draft) {
+        const item = { ...draft, uid: String(items.length) } as LedgerItem
+        items.push(item)
+        return item.uid
+      },
+      patch(uid, patch) { Object.assign(items.find(item => item.uid === uid)!, patch) },
+      done() { completed++ },
+    })
+    fold.feed({ event_kind: 'part_start', index: 0, part: { part_kind: 'text', content: 'Partial reply' } })
+    if (outcome) fold.feed({ event_kind: 'run_ended', outcome })
+    fold.abort('the live socket closed', 'warning')
+    assert.equal(completed, 1)
+    assert.deepEqual(items, [
+      { kind: 'stream', uid: '0', agentId: undefined, label: 'Octomate', text: 'Partial reply', streaming: false },
+      outcome
+        ? { kind: 'end', uid: '1', label: `run ${outcome === 'completed' ? 'complete' : outcome}`, outcome }
+        : { kind: 'notice', uid: '1', text: 'the live socket closed', tone: 'warning' },
+    ])
   })
 }

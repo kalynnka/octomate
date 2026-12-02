@@ -209,7 +209,7 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
     assert target.external_id != session
     project = (
         guest
-        / "config"
+        / "home"
         / ".claude"
         / "projects"
         / project_key_for_directory(guest / "tree")
@@ -259,7 +259,7 @@ async def test_driven_teleport_forks_the_guest_session(
     monkeypatch.setattr(SbxHabitat, "path", guest_path)
     guest = tmp_path / "guest"
     (guest / "tree").mkdir(parents=True)
-    projects = guest / "config" / ".claude" / "projects"
+    projects = guest / "home" / ".claude" / "projects"
     previous = projects / project_key_for_directory(guest / "previous")
     previous.mkdir(parents=True)
     transcript = previous / f"{session_id}.jsonl"
@@ -321,7 +321,7 @@ async def test_driven_teleport_forks_the_guest_session(
         / f"{landed.external_id}.jsonl"
     )
     assert landed.external_id is not None
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(guest / "config" / ".claude"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(guest / "home" / ".claude"))
     [message] = get_session_messages(landed.external_id, directory=str(guest / "tree"))
     assert message.message == row["message"]
     assert message.uuid != row["uuid"]
@@ -698,10 +698,11 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
     ) -> AsyncGenerator[ByteStream]:
-        assert env is not None
-        assert env["OCTOMATE_CLI_URL"] == "http://host.docker.internal:8000"
-        assert env["OCTOMATE_CLI_TOKEN"]
-        executions.append(command)
+        if command[0] != "python":
+            assert env is not None
+            assert env["OCTOMATE_CLI_URL"] == "http://host.docker.internal:8000"
+            assert env["OCTOMATE_CLI_TOKEN"]
+            executions.append(command)
         async with resident(
             habitat, *command, workdir=workdir, env=env, stderr=stderr
         ) as stream:
@@ -802,7 +803,8 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     assert executions[0][0] == "claude"
     assert not host.habitats["native"].residences[owner.id].invocations
     assert info.cwd == str(invocation.cwd)
-    assert info.config == invocation.environment["CLAUDE_CONFIG_DIR"]
+    assert invocation.home is not None
+    assert info.config == str(invocation.home / ".claude")
     assert "--safe-mode" not in info.argv
     settings = json.loads(info.argv[info.argv.index("--settings") + 1])
     assert settings == {

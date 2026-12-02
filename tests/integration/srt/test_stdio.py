@@ -27,7 +27,7 @@ async def test_claude_memory_reads_and_writes_inside_srt(
     habitat: SrtHabitat, mode: PermissionMode
 ) -> None:
     work = habitat.root / "work"
-    config = habitat.root / "config" / ".claude"
+    config = habitat.root / "home" / ".claude"
     memory = config / "memory"
     work.mkdir()
     memory.mkdir(parents=True)

@@ -91,6 +91,7 @@ async def a_thread(octomate: Octomate, chat_id: str, project: str = "") -> Threa
         project=await octomate.projects.get(OWNER_ID, name=project)
         if project
         else None,
+        owner_id=OWNER_ID,
     )
 
 
@@ -203,10 +204,10 @@ async def test_with_nothing_declared_claude_runs_in_a_workspace_of_its_own() -> 
     options = await claude_run(octomate, thread)
 
     workspace = await octomate.workspaces.resolve(thread.id, None, OWNER_ID)
-    config = workspace.volumes.get("config")
-    assert config is not None
+    home = workspace.home
+    assert home is not None
     assert options.cwd == str(workspace.path)
-    assert options.add_dirs == [str(config.path / ".claude/memory")]
+    assert options.add_dirs == [str(home.path / ".claude/memory")]
 
 
 async def test_with_nothing_declared_codex_runs_in_a_workspace_of_its_own() -> None:
@@ -348,12 +349,12 @@ async def test_a_project_extra_root_is_reachable(tmp_path: Path) -> None:
     workspace = await octomate.workspaces.resolve(
         thread.id, await octomate.projects.get(OWNER_ID, thread=thread), OWNER_ID
     )
-    config = workspace.volumes.get("config")
-    assert config is not None
+    home = workspace.home
+    assert home is not None
 
     assert options.add_dirs == [
         str(settings),
-        str(config.path / ".claude/memory"),
+        str(home.path / ".claude/memory"),
     ]
 
 
@@ -529,3 +530,47 @@ async def test_a_turn_whose_work_cannot_be_saved_says_so_and_carries_on(
         str((await volume_for(octomate.workspaces, thread.id, OWNER_ID)).path)
         in caplog.text
     )
+
+
+async def test_claude_and_codex_receive_every_selected_checkout(tmp_path: Path) -> None:
+    projects = [
+        a_project(repo(tmp_path / name), owner_id=OWNER_ID)
+        for name in ("primary", "additional")
+    ]
+    octomate = Octomate(conversations=FakeConversationManager())
+    octomate.workspaces.projects = await a_registry(*projects)
+    thread = await octomate.threads.ensure(
+        ThreadKey(
+            channel_tentacle_id="im",
+            chat_type="thread",
+            chat_id="multi",
+            channel_thread_id="t1",
+        ),
+        project=projects[0],
+        additional_projects=projects[1:],
+        owner_id=OWNER_ID,
+    )
+    options = await claude_run(octomate, thread)
+    workspace = await octomate.workspaces.resolve(
+        thread.id, projects[0], OWNER_ID, additional_projects=projects[1:]
+    )
+    additional = str(workspace.additional_checkouts[0].path)
+    assert options.cwd == str(workspace.path)
+    assert workspace.home is not None
+    assert options.add_dirs == [
+        additional,
+        str(workspace.home.path / ".claude/memory"),
+    ]
+    assert await codex_run(octomate, thread) == str(workspace.path)
+    call = FakeCodex.thread_calls[-1]
+    assert call.config is not None
+    assert call.config["permissions"] == {
+        "octomate-workspace": {
+            "filesystem": {
+                ":minimal": "read",
+                ":workspace_roots": {".": "write"},
+                additional: "write",
+            }
+        }
+    }
+    assert additional in (call.developer_instructions or "")

@@ -20,7 +20,7 @@ import pytest
 
 from octomate.config.mirrors import GitIdentity, MirrorsConfig
 from octomate.managers.workspaces.mirrors import MirrorManager
-from octomate.schemas.project import GithubProject, Project
+from octomate.schemas.project import Project
 from octomate.schemas.volumes.git import GitCommandError, run_git
 from tests.support.managers import PROJECT_OWNER_ID, FakeVolumeManager, a_project
 
@@ -72,7 +72,7 @@ async def a_git_repo(path: Path, files: dict[str, str]) -> Path:
 
 
 def a_remote_project(repo: Path, name: str = "") -> Project:
-    return GithubProject(
+    return a_project(
         owner_id=PROJECT_OWNER_ID,
         root=repo,
         name=name,

@@ -37,7 +37,7 @@ from octomate import Octomate
 from octomate.config import ChannelConfig
 from octomate.config.base import OctomateConfig
 from octomate.database import async_session
-from octomate.events import ActionBatchEvent
+from octomate.events import ActionBatchEvent, RunReadyEvent
 from octomate.managers.gateway import OctomateSession
 from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress, Conversation
@@ -943,6 +943,8 @@ async def test_inkling_tentacle_stream_events_forwards_graph_events() -> None:
     ]
     assert result_events
     assert result_events[-1].result.output == "all done!"
+    assert isinstance(captured_events[0], RunReadyEvent)
+    assert sum(isinstance(event, RunReadyEvent) for event in captured_events) == 1
     assert script.cursor == 1
 
 

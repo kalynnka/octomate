@@ -49,8 +49,9 @@ from octomate.config.acp import AcpAgentConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
+    RunReadyEvent,
 )
-from octomate.habitat import Habitat, HostedHabitat
+from octomate.habitat import Habitat
 from octomate.managers.habitat import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME
@@ -355,6 +356,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             text = "\n".join(parts)
         if not text.strip():
             raise ValueError("ACP requires a non-empty text prompt")
+        if invocation.project_context:
+            text = f"{invocation.project_context}\n\n{text}"
         effort = await self.resolve_effort(conversation, model=model, effort=effort)
         sender = await self.octomate.users.profile(
             address.channel_tentacle_id, address.user_id
@@ -366,11 +369,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         ] = asyncio.Queue()
         session_id: str | None = None
         env = invocation.environment
-        if isinstance(invocation.habitat, HostedHabitat):
-            config = invocation.workspace.volumes.get("config")
-            if config is None:
-                raise ValueError("Managed ACP requires a configuration volume")
-            env["HOME"] = str(invocation.habitat.path(config))
+        if invocation.home is not None:
+            env["HOME"] = str(invocation.home)
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool
@@ -407,7 +407,11 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             )
 
         async with (
-            workspace(invocation.habitat, str(invocation.cwd)) as client_workspace,
+            workspace(
+                invocation.habitat,
+                str(invocation.cwd),
+                additional_dirs=tuple(map(str, invocation.additional_dirs)),
+            ) as client_workspace,
             AsyncExitStack() as credentials,
             NativeAcpClient.connect(
                 provider,
@@ -446,7 +450,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             if conversation.external_id is None:
                 native = await client.new_session(
                     schema.NewSessionRequest(
-                        cwd=str(invocation.cwd), mcp_servers=[*mcp_servers]
+                        cwd=str(invocation.cwd),
+                        additional_directories=list(
+                            map(str, invocation.additional_dirs)
+                        )
+                        or None,
+                        mcp_servers=[*mcp_servers],
                     )
                 )
                 session_id = native.session_id
@@ -462,6 +471,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         schema.LoadSessionRequest(
                             session_id=session_id,
                             cwd=str(invocation.cwd),
+                            additional_directories=list(
+                                map(str, invocation.additional_dirs)
+                            )
+                            or None,
                             mcp_servers=[*mcp_servers],
                         ),
                         schema.LoadSessionResponse,
@@ -477,6 +490,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         schema.ResumeSessionRequest(
                             session_id=session_id,
                             cwd=str(invocation.cwd),
+                            additional_directories=list(
+                                map(str, invocation.additional_dirs)
+                            )
+                            or None,
                             mcp_servers=[*mcp_servers],
                         ),
                         schema.ResumeSessionResponse,
@@ -825,7 +842,11 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         handling = interruption.handling(interrupt)
         await handling.__aenter__()
         try:
+            ready = False
             while (event := await updates.get()) is not None:
+                if not ready:
+                    ready = True
+                    yield RunReadyEvent()
                 if isinstance(event, ActionBatchEvent | ActionBatchAnsweredEvent):
                     yield event
                     continue

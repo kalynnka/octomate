@@ -37,7 +37,7 @@ for (const outcome of [
     const command = { ...receipt, segments: [...receipt.segments], outcome }
     const detail = liveThreadDetail({
       thread, conversations: [], modelMessages: [], unbound: [command], cursors: { model: null, unbound: null },
-      totals: { model: 0, unbound: 0 }, project: null, batches: [], usage: {},
+      totals: { model: 0, unbound: 0 }, projects: [], batches: [], usage: {},
     })
     assert.deepEqual(detail.ledger.map((item) => item.kind), ['user', 'agent'])
     assert.equal(detail.ledger[0].kind === 'user' && detail.ledger[0].text, '/status')
@@ -60,7 +60,7 @@ for (const outcome of [null, { status: 'completed', segments: [] }] satisfies (C
     } satisfies ApiThreadMessage
     const detail = liveThreadDetail({
       thread, conversations: [], modelMessages: [], unbound: [command, reply], cursors: { model: null, unbound: null },
-      totals: { model: 0, unbound: 0 }, project: null, batches: [], usage: {},
+      totals: { model: 0, unbound: 0 }, projects: [], batches: [], usage: {},
     })
     assert.deepEqual(detail.ledger.map((item) => item.kind), ['user', 'agent'])
     const answer = detail.ledger[1]

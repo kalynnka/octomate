@@ -66,6 +66,7 @@ from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
     MessageSentEvent,
+    RunReadyEvent,
 )
 from octomate.managers.habitat import Invocation
 from octomate.nerve import Impulse
@@ -545,7 +546,11 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         if invocation is None:
             raise ValueError("This command requires a prepared invocation")
         connection = await self.ink.acquire(
-            invocation.habitat, env=invocation.environment, session_id=session_id
+            invocation.habitat,
+            home=invocation.home,
+            env=invocation.environment,
+            conversation_id=conversation.id,
+            session_id=session_id,
         )
         async with (
             self.conversation_locks.hold(str(conversation.id)),
@@ -1012,7 +1017,9 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         connection = await self.ink.acquire(
             invocation.habitat,
+            home=invocation.home,
             env=invocation.environment,
+            conversation_id=conversation.id,
             session_id=conversation.external_id,
         )
         client = connection.client
@@ -1044,6 +1051,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         # dsh has no instructions channel on session/prompt, so run-level
         # instructions (a spawner's framing, mostly) travel inside the prompt —
         # marked, because everything else in there is what somebody said.
+        if invocation.project_context:
+            prompt_text = f"{invocation.project_context}\n\n{prompt_text}"
         if isinstance(instructions, str) and instructions:
             prompt_text = f"{tagged('instructions', instructions)}\n\n{prompt_text}"
 
@@ -1093,7 +1102,9 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     await self.conversations.set_external_id(conversation, session_id)
                     await self.ink.acquire(
                         invocation.habitat,
+                        home=invocation.home,
                         env=invocation.environment,
+                        conversation_id=conversation.id,
                         session_id=session_id,
                     )
                 async with self.driving(session_id):
@@ -1151,6 +1162,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         await resources.enter_async_context(
                             invocation.interruption.handling(interrupt)
                         )
+                        yield RunReadyEvent()
                         while not accumulator.turn_ended:
                             frame = await queue.get()
                             if isinstance(

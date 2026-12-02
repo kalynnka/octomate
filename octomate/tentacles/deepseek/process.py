@@ -88,6 +88,7 @@ class DeepseekProcess:
     extra_args: list[str]
     dsh_home: Path
     ready_timeout: float
+    settings_home: Path | None = None  # Native configuration outside owned sessions.
     browser_url: HttpUrl | None = None
     habitat: HostedHabitat | WorkspaceHabitat | None = None
     env: dict[str, str] = field(default_factory=dict)
@@ -364,15 +365,16 @@ class DeepseekProcess:
 
     def driven_patch(self, shared_home: Path) -> DrivenConfigPatch:
         """Isolate extensions while keeping durable data in the runtime home."""
+        settings_home = self.settings_home or shared_home
         patch = DrivenConfigPatch(
             [
                 {
                     "id": "settings",
-                    "config": {"path": shared_home / "settings.yaml"},
+                    "config": {"path": settings_home / "settings.yaml"},
                 },
                 {
                     "id": "credentials",
-                    "config": {"path": shared_home / ".credentials.yaml"},
+                    "config": {"path": settings_home / ".credentials.yaml"},
                 },
                 {
                     "id": "session-persistence-jsonl",

@@ -91,9 +91,9 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
                 async for event in stream
                 if isinstance(event, AgentRunResultEvent)
             ]
-            config = invocation.workspace.volumes.get("config")
-            assert config is not None
-            sessions = config.path / ".claude" / "projects"
+            home = invocation.workspace.home
+            assert home is not None
+            sessions = home.path / ".claude" / "projects"
             stored = await host.conversations.get(
                 invocation.conversation.id, with_runs=False
             )
@@ -125,7 +125,7 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
                 "Then reply with the single word done.",
                 proof=token,
             )
-            # Resuming reads the session the guest kept in the configuration volume.
+            # Resuming reads the session the guest kept in the home volume.
             answer = await turn(
                 "What token did you write to proof.txt in the previous turn? "
                 "Reply with only that token; do not use tools."

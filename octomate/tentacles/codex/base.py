@@ -55,7 +55,7 @@ from octomate_protocol.stream import (
 from octomate_protocol.visualizations import VISUALIZATION_REFERENCE, HtmlReference
 from openai_codex import AsyncThread, AsyncTurnHandle, InputItem, SkillInput, TextInput
 from openai_codex.api import ApprovalMode, Sandbox
-from openai_codex.errors import MethodNotFoundError
+from openai_codex.errors import InvalidRequestError, MethodNotFoundError
 from openai_codex.generated.v2_all import (
     AgentMessageThreadItem,
     BaseBranchReviewTarget,
@@ -71,6 +71,8 @@ from openai_codex.generated.v2_all import (
     ReviewTarget,
     ThreadItem,
     ThreadTokenUsageUpdatedNotification,
+    TurnCompletedNotification,
+    TurnStartedNotification,
     TurnStatus,
     UncommittedChangesReviewTarget,
 )
@@ -106,6 +108,7 @@ from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
     ArtifactAvailableEvent,
+    RunReadyEvent,
 )
 from octomate.managers.habitat import Invocation
 from octomate.mcp.server import OCTOMATE_MCP_PATH
@@ -751,6 +754,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     external_id=source.external_id,
                     owner_id=owner_id,
                     habitat=invocation.habitat,
+                    home=invocation.home,
                     env=invocation.environment,
                 ) as imported_id,
             ):
@@ -758,6 +762,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     imported_id,
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
+                    home=invocation.home,
                     env=invocation.environment,
                     last_turn_id=completed_run.id,
                 )
@@ -1071,6 +1076,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             api_key = await self.runtime_api_key(context.user_id)
             codex_thread, _ = await self.ink.open_thread(
                 habitat=invocation.habitat,
+                home=invocation.home,
                 env=invocation.environment,
                 thread_id=thread_id,
                 conversation_id=conversation.id,
@@ -1794,6 +1800,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 for part in (
                     self.config.developer_instructions,
                     instructions if isinstance(instructions, str) else None,
+                    invocation.project_context,
                 )
                 if part
             )
@@ -1866,12 +1873,14 @@ class CodexTentacle(AgentTentacle[str, None]):
             api_key = await self.runtime_api_key(invocation.owner_id)
             codex_thread, model_name = await self.ink.open_thread(
                 habitat=invocation.habitat,
+                home=invocation.home,
                 env=invocation.environment,
                 thread_id=conversation.external_id,
                 conversation_id=conversation.id,
                 api_key_id=api_key.runtime_nonce if api_key is not None else None,
                 mcp_bearer=api_key.bearer if api_key is not None else None,
                 cwd=run_cwd,
+                additional_dirs=list(map(str, invocation.additional_dirs)),
                 approval_mode=approval_mode,
                 base_instructions=self.config.base_instructions,
                 developer_instructions=developer_instructions,
@@ -1899,6 +1908,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             resources.callback(self.bridge_contexts.pop, codex_thread_id, None)
             if approval is not None:
                 await self.ink.approve_denied_action(codex_thread_id, approval)
+            invocation.interruption.check()
             turn = await self.ink.start_turn(
                 codex_thread,
                 native_input if native_input is not None else prompt_text,
@@ -1916,10 +1926,18 @@ class CodexTentacle(AgentTentacle[str, None]):
             resources.enter_context(self.track_turn(conversation.id, turn))
 
             async def interrupt() -> None:
-                await turn.interrupt()
+                try:
+                    await turn.interrupt()
+                except InvalidRequestError as error:
+                    if (
+                        error.code != -32600
+                        or error.message != "no active turn to interrupt"
+                    ):
+                        raise
+                    # Completion can win the RPC race; consume its terminal event.
 
-            await resources.enter_async_context(
-                invocation.interruption.handling(interrupt)
+            interruptions = await resources.enter_async_context(
+                contextlib.AsyncExitStack()
             )
             completed_items: list[ThreadItem] = []
             resources.push_async_callback(
@@ -1943,6 +1961,22 @@ class CodexTentacle(AgentTentacle[str, None]):
                     # A batch the turn paused on, or its answer, for whoever draws the run.
                     yield notification
                     continue
+                if (
+                    isinstance(notification.payload, TurnStartedNotification)
+                    and notification.payload.thread_id == codex_thread_id
+                    and notification.payload.turn.id == turn.id
+                ):
+                    # turn/start acknowledges submission before interrupts are ready.
+                    await interruptions.enter_async_context(
+                        invocation.interruption.handling(interrupt)
+                    )
+                    yield RunReadyEvent()
+                elif (
+                    isinstance(notification.payload, TurnCompletedNotification)
+                    and notification.payload.thread_id == codex_thread_id
+                    and notification.payload.turn.id == turn.id
+                ):
+                    await interruptions.aclose()
                 if isinstance(notification.payload, ItemCompletedNotification):
                     completed_items.append(notification.payload.item)
                     await self.capture_compactions(

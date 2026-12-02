@@ -4,12 +4,13 @@ Octomate drives to resume."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from anyio.abc import ObjectSendStream
+from claude_agent_sdk import project_key_for_directory
 from octomate_cli.tentacles.claude import CLAUDE_STREAM_PATH
 from octomate_protocol.stream import (
     StreamEof,
@@ -20,6 +21,7 @@ from octomate_protocol.stream import (
 )
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.websockets import WebSocketDisconnect
+from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import ClaudeCodeConfig, OctomateConfig
@@ -28,8 +30,11 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.claude import ink as claude_ink
-from octomate.tentacles.claude.transcript import transcripts_dir
+from octomate.tentacles.claude.transcript import (
+    CompactBoundary,
+    CompactMetadata,
+    CompactSummaryAnchor,
+)
 from tests.agent.claude.test_stream import AUTH, CLIENT_PATH, frames, hello_json
 from tests.agent.claude.test_stream import stream_client as a_stream_client
 from tests.agent.claude.test_tailer import (
@@ -214,20 +219,24 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
     """The kept history up to the last whole turn is laid where the landed
     thread's workspace files sessions and forked there; the staged copy goes."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    session_id = str(uuid7())
     octomate, tentacle, sender = await a_native_session()
     assert sender.user_id is not None
     tailer = tentacle.session_tailer
     state, _ = await tailer.attach_remote(
-        SESSION_ID,
+        session_id,
         CLIENT_PATH,
         sender,
-        SESSION_KEY.address(sender.channel_user_id),
+        ThreadKey(
+            channel_tentacle_id="claude", chat_type="thread", chat_id=session_id
+        ).address(sender.channel_user_id),
         impulses=tail_impulses,
     )
     conversation = state.conversation
     assert conversation is not None
     kept = 0
-    for agent_id, start, end, line in frames(TURN_ONE + TURN_TWO):
+    records = [{**record, "sessionId": session_id} for record in TURN_ONE + TURN_TWO]
+    for agent_id, start, end, line in frames(records):
         await tailer.feed_remote(state, agent_id, line, start, end)
         kept = await tentacle.keep_transcript(
             conversation,
@@ -241,14 +250,6 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
         )
     await tailer.finish_remote(state)
     source = await octomate.conversations.get(conversation.id)
-    forked_from: list[tuple[str, str, bytes]] = []
-
-    def fork_session(session_id: str, directory: str) -> SimpleNamespace:
-        staged = transcripts_dir(Path(directory)) / f"{session_id}.jsonl"
-        forked_from.append((session_id, directory, staged.read_bytes()))
-        return SimpleNamespace(session_id="forked-session")
-
-    monkeypatch.setattr(claude_ink, "fork_session", fork_session)
     # The model the session's turns ran, as a transcript records it.
     tentacle.models = {"anthropic:claude-opus-4-8": "claude-opus-4-8"}
     await tentacle.validate_fork(source, sender=sender)
@@ -264,16 +265,21 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
         sender=sender,
     )
 
-    [(session_id, directory, staged)] = forked_from
-    assert session_id == SESSION_ID
-    assert staged == WHOLE
     volume = await octomate.volumes.find(sender.user_id, landed.id, None)
     assert volume is not None
-    assert directory == str(volume.path)
-    assert not (transcripts_dir(Path(directory)) / f"{SESSION_ID}.jsonl").exists()
+    home = await octomate.volumes.slot(sender.user_id, "home")
+    project = (
+        home.path / ".claude" / "projects" / project_key_for_directory(volume.path)
+    )
+    assert not (project / f"{session_id}.jsonl").exists()
     [copy] = await octomate.conversations.for_thread(landed.id)
     assert copy.agent_tentacle_id == "claude"
-    assert copy.external_id == "forked-session"
+    assert copy.external_id is not None
+    assert copy.external_id != session_id
+    forked = (project / f"{copy.external_id}.jsonl").read_text()
+    assert '"list the files"' in forked
+    assert '"Committed."' in forked
+    assert not (tmp_path / "claude").exists()
 
 
 async def test_a_session_on_a_model_this_server_does_not_offer_cannot_fork(
@@ -323,3 +329,56 @@ async def test_a_native_session_with_nothing_kept_cannot_fork() -> None:
 
     with pytest.raises(ValueError, match="has not been uploaded"):
         await tentacle.validate_fork(source, sender=sender)
+
+
+async def test_native_compaction_reads_the_mounted_owner_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "server-home"))
+    app, agent, sender = await a_native_session()
+    assert sender.user_id is not None
+    thread = await app.threads.ensure(
+        ThreadKey(
+            channel_tentacle_id="trunkline", chat_type="thread", chat_id="compaction"
+        )
+    )
+    conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
+    session_id, summary_id = str(uuid7()), str(uuid7())
+    async with agent.inhabit(
+        thread=thread, conversation=conversation, owner_id=sender.user_id
+    ) as invocation:
+        assert invocation.home is not None
+        project = (
+            Path(invocation.home)
+            / ".claude"
+            / "projects"
+            / project_key_for_directory(str(invocation.cwd))
+        )
+        project.mkdir(parents=True)
+        (project / f"{session_id}.jsonl").write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "uuid": summary_id,
+                    "sessionId": session_id,
+                    "parentUuid": None,
+                    "isCompactSummary": True,
+                    "message": {"role": "user", "content": "Owned summary"},
+                }
+            )
+            + "\n"
+        )
+        [message] = await agent.ink.compaction_messages(
+            CompactBoundary(
+                uuid=str(uuid7()),
+                session_id=session_id,
+                metadata=CompactMetadata(
+                    preserved_messages=CompactSummaryAnchor(anchor_uuid=summary_id)
+                ),
+            ),
+            invocation=invocation,
+        )
+        assert message.message_text == "Owned summary"
+        assert message.metadata == {"native_item_ids": [summary_id]}
+    assert not (tmp_path / "server-home").exists()

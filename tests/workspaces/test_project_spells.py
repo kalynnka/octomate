@@ -228,7 +228,14 @@ async def test_gateway_project_lookup_is_scoped_to_the_owner(tmp_path: Path) -> 
     assert (await inky(harness)).is_dir()
     assert not harness.workspaces.mirrors.path(foreign).exists()
 
-    await harness.threads.bind(harness.thread.id, foreign)
+    with pytest.raises(FileNotFoundError, match=r"^Project not found$"):
+        await harness.threads.bind(harness.thread.id, foreign)
+    # A legacy foreign binding is still refused when read by the gateway.
+    async with async_session() as session:
+        stored = await session.get(Thread, harness.thread.id)
+        assert stored is not None
+        stored.project_id = foreign.id
+        await session.commit()
     with pytest.raises(GatewayRefusal, match=r"^Project not found$"):
         await harness.session.teleport(hint="h", new_thread=False, project="inky")
 

@@ -68,10 +68,12 @@ async def test_interrupt_then_resume_preserves_files_and_history(
     project_root = tmp_path / "project"
     project_root.mkdir()
     (project_root / "README.txt").write_text("Disposable interruption test workspace")
-    project = a_project(project_root, name="interruption-test")
+    project = a_project(project_root, name="interruption-test", owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     thread = await host.threads.ensure(
-        ThreadKey.model_validate(address), project=project
+        ThreadKey.model_validate(address),
+        project=project,
+        owner_id=project.owner_id,
     )
     home = tmp_path / harness
     home.mkdir()
@@ -208,11 +210,15 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 host,
                 auth=host.auth,
                 habitats=host.habitats["native"],
-                config=DeepseekConfig(
-                    executable=executable,
-                    port=port,
-                    dsh_home=home,
-                    extra_args=["--patch", str(patch)],
+                config=DeepseekConfig.model_validate(
+                    {
+                        "native": {
+                            "executable": executable,
+                            "port": port,
+                            "dsh_home": home,
+                        },
+                        "extra_args": ["--patch", str(patch)],
+                    }
                 ),
             )
         else:
@@ -367,7 +373,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
         assert len({run.id for run in resumed.runs}) == expected_runs * 2
         assert not agent.invocations
         assert not agent.reflexes
-        assert not host.awake_since
+        assert not host.active_reflexes
         async with async_session() as session:
             kicks = await session.list(
                 Kick, expressions=[Kick["thread_id"] == thread.id]
@@ -379,6 +385,9 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             "completed",
         ]
         if harness in {"codex", "acp"}:
+            if harness == "codex":
+                assert prepared.home is not None
+                home = prepared.home.path
             transcripts = list(home.rglob("rollout-*.jsonl"))
             transcripts = [
                 path

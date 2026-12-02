@@ -59,6 +59,20 @@ test('answered questions remain editable while their batch is open', () => {
   assert.ok(html.includes('aria-pressed="false"'))
 })
 
+test('settled question summaries keep each question beside its answer', () => {
+  const questions: WireDeferredQuestion[] = [
+    { ...question('region', 0, 'Which region?'), status: 'answered', result: 'Europe' },
+    { ...question('checks', 1, 'Which checks?'), status: 'answered', result: ['lint', 'tests'] },
+  ]
+  for (const count of [1, 2]) {
+    const [card] = batchFeelers('batch', questions.slice(0, count), [], true)
+    const html = renderToStaticMarkup(createElement(LedgerRow, { item: { ...card, uid: 'card' } as LedgerItem, cardMax: '100%' }))
+    assert.ok(html.includes('Which region? — “Europe”'))
+    if (count === 2) assert.ok(html.includes('Which checks? — “lint, tests”'))
+    assert.ok(html.includes('aria-expanded="false"'))
+  }
+})
+
 test('native async questions wait for the human reply, not the tool acknowledgement', () => {
   let items: LedgerItem[] = []
   const fold = new TurnFold({

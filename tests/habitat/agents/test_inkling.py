@@ -57,7 +57,7 @@ async def inkling_habitat(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         root=tmp_path,
-        config_dir=tmp_path,
+        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
     try:
         yield habitat
@@ -96,6 +96,7 @@ async def test_approved_project_tools_run_in_the_habitat(
             channel_thread_id="work",
         ),
         project=project,
+        owner_id=project.owner_id,
     )
     conversation = await app.conversations.ensure(
         thread.id, agent_tentacle_id="inkling"
@@ -106,20 +107,24 @@ async def test_approved_project_tools_run_in_the_habitat(
         workspace=Workspace(
             thread_id=thread.id,
             project=project,
-            volumes={
-                "work": Volume(
-                    owner_id=inkling_habitat.user_id,
-                    storage=HostDirectory(
-                        core if isinstance(inkling_habitat, HostedHabitat) else guest
-                    ),
+            volume=Volume(
+                owner_id=inkling_habitat.user_id,
+                storage=HostDirectory(
+                    core if isinstance(inkling_habitat, HostedHabitat) else guest
                 ),
-                "config": Volume(
-                    owner_id=inkling_habitat.user_id, storage=HostDirectory(core)
+            ),
+            home=Volume(
+                owner_id=inkling_habitat.user_id,
+                storage=HostDirectory(
+                    core if isinstance(inkling_habitat, HostedHabitat) else guest
                 ),
-                "cache": Volume(
-                    owner_id=inkling_habitat.user_id, storage=HostDirectory(core)
+            ),
+            cache=Volume(
+                owner_id=inkling_habitat.user_id,
+                storage=HostDirectory(
+                    core if isinstance(inkling_habitat, HostedHabitat) else guest
                 ),
-            },
+            ),
         ),
         habitat=inkling_habitat,
     )
@@ -234,12 +239,10 @@ async def test_workspace_scope_closes_when_the_graph_fails(
         workspace=Workspace(
             thread_id=thread,
             project=a_project(work),
-            volumes={
-                "work": Volume(owner_id=owner.user_id, storage=HostDirectory(work)),
-                "config": Volume(
-                    owner_id=owner.user_id, storage=HostDirectory(tmp_path / "config")
-                ),
-            },
+            volume=Volume(owner_id=owner.user_id, storage=HostDirectory(work)),
+            home=Volume(
+                owner_id=owner.user_id, storage=HostDirectory(tmp_path / "home")
+            ),
         ),
         habitat=owner,
     )

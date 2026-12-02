@@ -51,7 +51,7 @@ async def context(
     address = ChannelAddress("im", "thread", "shared", "alice", "topic", shared=True)
     target = ResponseTarget(channel_id="im", address=address)
     state = ReflexState(
-        thread=await app.threads.ensure(address),
+        thread=await app.threads.ensure(address, owner_id=owner.id),
         user_profile=UserProfile(
             channel_tentacle_id="im", channel_user_id="alice", user_id=owner.id
         ),
@@ -205,9 +205,19 @@ async def test_workspace_operations_leave_the_other_senders_tree_untouched(
         state.user_profile.user_id, name="demo"
     )
     assert project is not None
-    state.thread = await deps.thread_manager.bind(state.thread.id, project)
+    additional = a_project(
+        project.root.parent / "additional", owner_id=state.user_profile.user_id
+    )
+    additional.root.mkdir()
+    await a_registry(additional)
+    state.thread = await deps.thread_manager.bind(
+        state.thread.id, project, additional_projects=[additional]
+    )
     own = await deps.workspaces.resolve(
-        state.thread.id, project, state.user_profile.user_id
+        state.thread.id,
+        project,
+        state.user_profile.user_id,
+        additional_projects=[additional],
     )
     other_user = await a_user("bob")
     other_project = a_project(project.root.parent / "other", owner_id=other_user.id)
@@ -217,6 +227,7 @@ async def test_workspace_operations_leave_the_other_senders_tree_untouched(
     await deps.workspaces.prepare(own)
     await deps.workspaces.prepare(other)
     (own.path / "work.txt").write_text("Alice's unfinished work")
+    (own.additional_checkouts[0].path / "other.txt").write_text("More unfinished work")
     (other.path / "work.txt").write_text("Bob's unfinished work")
     if operation == "dismiss":
         session, suspender, _ = await deps.runtime.resources(context)
@@ -226,6 +237,7 @@ async def test_workspace_operations_leave_the_other_senders_tree_untouched(
             context, session, suspender, AgentRunResult[ChannelOutput]("Done")
         )
         assert not own.path.exists()
+        assert not own.additional_checkouts[0].path.exists()
     else:
         assert state.target is not None
         assert state.target.address is not None
@@ -248,6 +260,14 @@ async def test_workspace_operations_leave_the_other_senders_tree_untouched(
         )
         assert carried is not None
         assert (carried.path / "work.txt").read_text() == "Alice's unfinished work"
+        assert [project.id for project in await state.thread.additional_projects] == [
+            additional.id
+        ]
+        extra = await deps.workspaces.volumes.find(
+            state.user_profile.user_id, state.thread.id, additional.id
+        )
+        assert extra is not None
+        assert (extra.path / "other.txt").read_text() == "More unfinished work"
         assert (
             await deps.workspaces.volumes.find(
                 other_user.id, state.thread.id, project.id
