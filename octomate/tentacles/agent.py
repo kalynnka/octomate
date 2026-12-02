@@ -936,8 +936,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
                 state=ReflexState(user_profile=profile, interruption=interruption),
                 deps=ReflexDeps(
                     workspaces=host.workspaces,
-                    agents=host.agents,
-                    channels=host.channels,
+                    tentacles=host.tentacles,
                     conversation_manager=host.conversations,
                     thread_manager=host.threads,
                     action_manager=host.deferred_actions,
@@ -1116,6 +1115,8 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
             owner_id=owner_id,
             additional_projects=selected[1:],
         )
+        if thread.owner_id is None or thread.owner_id != owner_id:
+            raise PermissionError("Only the thread owner may control this task")
         if thread.id == source_thread.id:
             raise ValueError("A fork requires an independent destination thread")
         target = await self.conversations.ensure(thread.id, agent_tentacle_id=self.id)

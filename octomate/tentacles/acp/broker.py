@@ -158,7 +158,7 @@ class AcpBroker:
             return None
         try:
             response = await self.request(method, params)
-        except (ValueError, StillAwake) as error:
+        except (ValueError, PermissionError, StillAwake) as error:
             raise acp.RequestError.invalid_params({"reason": str(error)}) from error
         return json_value_adapter.validate_python(
             response.model_dump(mode="json", by_alias=True, exclude_none=True)
@@ -378,6 +378,8 @@ class AcpBroker:
             or thread.chat_id != str(self.sender.user_id)
         ):
             raise ValueError("Session is unavailable")
+        if thread.owner_id is None or thread.owner_id != self.sender.user_id:
+            raise PermissionError("Only the thread owner may control this task")
         await AcpProvider.resolve_workspace(request.cwd, request.additional_directories)
         if request.additional_directories:
             raise ValueError("Server sessions use only their managed workspace")
@@ -528,7 +530,7 @@ class AcpBroker:
             inbound = await app.threads.record_inbound(event)
             signal: UserMessageSignal | DeferredActionBatchResponse = UserMessageSignal(
                 [event],
-                trigger_thread_message_id=inbound.id,
+                trigger_message=inbound,
             )
             while True:
                 response = await self.drive(session, signal, translator)

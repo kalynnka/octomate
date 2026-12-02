@@ -124,7 +124,7 @@ async def execution(
         )
     )
     user = await a_user("alice")
-    thread = await app.threads.ensure(KEY)
+    thread = await app.threads.ensure(KEY, owner_id=user.id)
     await app.threads.record_inbound(
         MessageEvent(
             tentacle_id=KEY.channel_tentacle_id,

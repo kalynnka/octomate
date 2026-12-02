@@ -1,6 +1,4 @@
-"""The one migration check: this tree's migrations extend main's without a conflict,
-and a database at main's head upgrades to this tree's head the way a deployment
-upgrades one."""
+"""Preserve main's history and upgrade either installed branch to the merged head."""
 
 from __future__ import annotations
 
@@ -26,8 +24,12 @@ VERSIONS = "octomate/migrations/versions/"
 @pytest.mark.filterwarnings(
     "error:Cannot correctly sort tables:sqlalchemy.exc.SAWarning"
 )
-def test_migrations_upgrade_a_database_at_main_to_this_head(
-    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("installed", ["main", "b3cf9e3be222"])
+def test_migrations_upgrade_an_installed_branch_to_this_head(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    installed: str,
 ) -> None:
     config = Config(str(deployment.ALEMBIC_INI))
     script = ScriptDirectory.from_config(config)
@@ -68,12 +70,13 @@ def test_migrations_upgrade_a_database_at_main_to_this_head(
     monkeypatch.setattr(database_settings, "db_url", url)
     # In-process Alembic commands must not disable pytest's application loggers.
     monkeypatch.setattr("logging.config.fileConfig", Mock())
-    command.upgrade(config, main_head)
+    installed_revision = main_head if installed == "main" else installed
+    command.upgrade(config, installed_revision)
 
     snapshot = deployment.backup_database(database)
     assert snapshot.backup is not None
     deployment.migrate(snapshot)
 
     assert deployment.revisions(database) == (head,)
-    assert deployment.revisions(snapshot.backup) == (main_head,)
+    assert deployment.revisions(snapshot.backup) == (installed_revision,)
     command.check(config)

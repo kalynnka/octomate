@@ -21,6 +21,7 @@ from octomate.config import DiscordChannelConfig
 from octomate.oauth.flows import AuthorizationCodeFlow
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.oauth import DirectHttpOAuthCallbackTransport
+from octomate.schemas.thread import ThreadMessage
 from octomate.tentacles.channel import (
     ChannelSurfaces,
     ChannelTentacle,
@@ -64,8 +65,10 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
         sub_thread=True, direct_message=True
     )
     client: discord.Client
-    ink: DiscordInk
-    chromo: DiscordChromo
+    # Channel construction fixes these concrete types for its lifetime.
+    # Use checker-independent ignores instead of duplicate attributes.
+    ink: DiscordInk  # type: ignore  # noqa: PGH003
+    chromo: DiscordChromo  # type: ignore  # noqa: PGH003
     gateway_task: asyncio.Task[None] | None
     ingest_tasks: set[asyncio.Task[None]]
     component_router: DiscordComponentRouter
@@ -122,7 +125,7 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
             ),
         )
         self.component_router = DiscordComponentRouter(
-            self.octomate, nerves=self.nerves
+            self.octomate, nerves=self.nerves, channel_tentacle_id=self.id
         )
         self.component_router.bind(self.client)
         self.client.add_dynamic_items(
@@ -254,13 +257,23 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
 
         task.add_done_callback(finish)
 
-    async def start_thread(self, address: ChannelAddress, hint: str) -> ChannelAddress:
+    async def start_thread(
+        self,
+        address: ChannelAddress,
+        hint: str,
+        *,
+        root_message: ThreadMessage | None = None,
+    ) -> ChannelAddress:
         if not self.accepts_sub_thread(address):
             raise ValueError(
                 "Discord requires a server text or forum channel to create a thread."
             )
         thread_id = await self.ink.open_thread(
-            address.chat_id, hint, user_id=address.user_id, private=not address.shared
+            address.chat_id,
+            hint,
+            user_id=address.user_id,
+            private=not address.shared,
+            root_message=root_message,
         )
         return replace(address, chat_type="thread", channel_thread_id=thread_id)
 

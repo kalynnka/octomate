@@ -1,14 +1,23 @@
 """Authenticated thread actions share gateway policy and execute the real graph."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from unittest.mock import AsyncMock
+from typing import Literal
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
 from pydantic import SecretStr, ValidationError
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    UserPromptPart,
+)
+from pydantic_ai.tools import DeferredToolRequests
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -16,9 +25,11 @@ from octomate import Octomate
 from octomate.auth import current_user
 from octomate.config import ChannelConfig, DiscordChannelConfig
 from octomate.config.channels import TrunklineChannelConfig
+from octomate.database import async_session
+from octomate.events import RunActivityChangedEvent
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
-from octomate.nerve import Nerves, ThreadTopic
+from octomate.nerve import Impulse, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
@@ -29,8 +40,11 @@ from octomate.tentacles.discord.base import DiscordTentacle
 from octomate.tentacles.discord.schema import DiscordAddress
 from octomate.tentacles.trunkline import TrunklineTentacle
 from octomate.tentacles.trunkline.base import TrunklineDirective
+from octomate.types.deferred import DeferredResponseMode
+from tests.channels.trunkline.test_web_app import ConsoleSocket
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
+from tests.support.managers import a_project
 from tests.support.nerve import listening, settled
 from tests.support.users import a_user, an_owned_profile
 
@@ -74,7 +88,8 @@ async def case(in_memory_engine: AsyncEngine, tmp_path: Path) -> Case:
             chat_type="thread",
             chat_id=str(owner.id),
             channel_thread_id=uuid7().hex,
-        )
+        ),
+        owner_id=owner.id,
     )
     await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     await app.threads.record_outbound(
@@ -97,6 +112,89 @@ async def client(case: Case) -> AsyncGenerator[httpx2.AsyncClient]:
         ) as client,
     ):
         yield client
+
+
+@pytest.mark.parametrize("mode", ["live", "resume"])
+async def test_participant_can_read_but_cannot_control_the_task(
+    case: Case,
+    client: httpx2.AsyncClient,
+    mode: DeferredResponseMode,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bob = await a_user("bob")
+    await case.app.threads.record_inbound(
+        MessageEvent(
+            tentacle_id=case.thread.channel_tentacle_id,
+            chat_type=case.thread.chat_type,
+            chat_id=case.thread.chat_id,
+            channel_thread_id=case.thread.channel_thread_id,
+            user_id="bob",
+            sender=UserProfile(channel_user_id="bob", user_id=bob.id),
+            segments=[TextSegment(data={"text": "A participant's message"})],
+        )
+    )
+    [conversation] = await case.app.conversations.for_thread(case.thread.id)
+    batch = await case.app.deferred_actions.create_batch(
+        conversation=conversation,
+        agent_tentacle_id=case.agent.id,
+        run_name="react",
+        source_address=case.thread.key.address(str(case.owner.id)),
+        target_address=case.thread.key.address(str(case.owner.id)),
+        target_mode="main",
+        decision=None,
+        requests=DeferredToolRequests(
+            approvals=[ToolCallPart(tool_name="shell", args={}, tool_call_id="work")]
+        ),
+        response_mode=mode,
+    )
+    dispatch = Mock()
+    monkeypatch.setattr(case.app.nerves.signals, "dispatch", dispatch)
+    case.app.dependency_overrides[current_user] = lambda: bob
+    path = f"/api/trunkline/threads/{case.thread.id}"
+    assert (await client.get(f"{path}/messages")).status_code == 200
+    refused = [
+        await client.get(f"{path}/operations"),
+        await client.post(
+            f"{path}/teleport",
+            json={
+                "destination": {
+                    "channel_tentacle_id": "trunkline",
+                    "chat_type": "thread",
+                    "chat_id": str(bob.id),
+                    "user_id": str(bob.id),
+                },
+                "hint": "export",
+            },
+        ),
+        await client.post(
+            f"{path}/summon",
+            json={
+                "agent_id": "second",
+                "model": "test",
+                "brief": "take over",
+                "hint": "change",
+            },
+        ),
+        await client.patch(
+            f"/api/trunkline/conversations/{conversation.id}/permission-mode",
+            json={"permission_mode": "default"},
+        ),
+        await client.patch(
+            f"/api/trunkline/conversations/{conversation.id}/effort",
+            json={"effort": "high"},
+        ),
+        await client.post(
+            f"/api/trunkline/batches/{batch.id}/resolve",
+            json={"approvals": {str(batch.approvals[0].id): True}},
+        ),
+    ]
+    assert [response.status_code for response in refused] == [403] * len(refused)
+    dispatch.assert_not_called()
+    stored = await case.app.conversations.get(conversation.id)
+    assert stored.permission_mode == conversation.permission_mode
+    assert stored.effort == conversation.effort
+    assert (await case.app.deferred_actions.get_batch(batch.id)).status == "pending"
+    assert not case.app.gateway.sessions
 
 
 async def test_options_and_summon_here(case: Case, client: httpx2.AsyncClient) -> None:
@@ -160,7 +258,8 @@ async def test_inherited_chat_does_not_grant_access_to_a_private_fork(
             chat_type="thread",
             chat_id=str(case.owner.id),
             channel_thread_id=uuid7().hex,
-        )
+        ),
+        owner_id=case.owner.id,
     )
     target = await case.app.conversations.ensure(
         destination.id, agent_tentacle_id=case.agent.id
@@ -634,7 +733,8 @@ async def test_external_thread_unknown_privacy_does_not_export_history(
             chat_type="thread",
             chat_id="room",
             channel_thread_id=uuid7().hex,
-        )
+        ),
+        owner_id=case.owner.id,
     )
     await case.app.conversations.ensure(thread.id, agent_tentacle_id="first")
     profile = await case.app.users.profile("far", "alice")
@@ -677,7 +777,8 @@ async def test_external_thread_its_channel_calls_private_exports_history(
             chat_type="thread",
             chat_id="alice",
             channel_thread_id=uuid7().hex,
-        )
+        ),
+        owner_id=case.owner.id,
     )
     await case.app.conversations.ensure(thread.id, agent_tentacle_id="first")
     profile = await case.app.users.profile("far", "alice")
@@ -763,6 +864,7 @@ async def test_native_teleport_requires_a_transcript_fork_agent(
             channel_thread_id=uuid7().hex,
         ),
         native=True,
+        owner_id=case.owner.id,
     )
     await case.app.conversations.ensure(
         thread.id, agent_tentacle_id="codex", native=True
@@ -1021,3 +1123,138 @@ async def test_address_listing_says_why_it_cannot_list(
     other = await a_user("other")
     case.app.dependency_overrides[current_user] = lambda: other
     assert (await client.get(f"{path}/far/addresses")).status_code == 404
+
+
+@pytest.mark.parametrize("viewer", ["owner", "participant", "stranger", "unowned"])
+async def test_execution_details_require_the_owner(
+    case: Case,
+    client: httpx2.AsyncClient,
+    tmp_path: Path,
+    viewer: Literal["owner", "participant", "stranger", "unowned"],
+) -> None:
+    participant = await a_user("participant")
+    await case.app.threads.record_inbound(
+        MessageEvent(
+            tentacle_id=case.thread.channel_tentacle_id,
+            chat_type=case.thread.chat_type,
+            chat_id=case.thread.chat_id,
+            channel_thread_id=case.thread.channel_thread_id,
+            user_id="participant",
+            sender=UserProfile(channel_user_id="participant", user_id=participant.id),
+            segments=[TextSegment(data={"text": "Public participant message"})],
+        )
+    )
+    [conversation] = await case.app.conversations.for_thread(case.thread.id)
+    await case.app.conversations.record_external_run(
+        conversation,
+        run_id=str(uuid7()),
+        native_session_id="private-session",
+        messages=[ModelRequest(parts=[UserPromptPart("private-transcript-canary")])],
+        cwd=tmp_path / "private-workspace-canary",
+    )
+    project = a_project(tmp_path / "private-project-canary", owner_id=case.owner.id)
+    async with async_session() as session:
+        session.add(project)
+        await session.commit()
+    await case.app.threads.bind(case.thread.id, project)
+    await case.app.deferred_actions.create_batch(
+        conversation=conversation,
+        agent_tentacle_id=case.agent.id,
+        run_name="react",
+        source_address=case.thread.key.address(str(case.owner.id)),
+        target_address=case.thread.key.address(str(case.owner.id)),
+        target_mode="main",
+        decision=None,
+        requests=DeferredToolRequests(
+            approvals=[
+                ToolCallPart(
+                    tool_name="private-approval-canary", args={}, tool_call_id="work"
+                )
+            ]
+        ),
+        response_mode="resume",
+    )
+    match viewer:
+        case "owner":
+            user = case.owner
+            expected = 200
+        case "participant":
+            user = participant
+            expected = 403
+        case "stranger":
+            user = await a_user("stranger")
+            expected = 404
+        case "unowned":
+            user = case.owner
+            expected = 403
+            async with async_session() as session:
+                stored = await session.get(Thread, case.thread.id)
+                assert stored is not None
+                stored.owner_id = None
+                await session.commit()
+    case.app.dependency_overrides[current_user] = lambda: user
+    path = f"/api/trunkline/threads/{case.thread.id}"
+    for suffix, canary in (
+        ("conversations/messages", "private-transcript-canary"),
+        (f"conversations/{conversation.id}/messages", "private-transcript-canary"),
+        ("conversations", "private-workspace-canary"),
+        ("batches", "private-approval-canary"),
+        ("projects", "private-project-canary"),
+        ("usage", "input_tokens"),
+        (f"conversations/{conversation.id}/usage", "input_tokens"),
+    ):
+        response = await client.get(f"{path}/{suffix}")
+        assert response.status_code == expected, (suffix, response.text)
+        assert (canary in response.text) is (viewer == "owner")
+    ledger = await client.get(f"{path}/messages")
+    assert ledger.status_code == (404 if viewer == "stranger" else 200)
+    if viewer != "stranger":
+        assert "Public participant message" in ledger.text
+        assert "Original history" in ledger.text
+        assert "private-transcript-canary" not in ledger.text
+
+
+@pytest.mark.parametrize("replay", [False, True])
+@pytest.mark.parametrize("by_key", [False, True])
+@pytest.mark.parametrize("ownership", ["owner", "participant", "unowned"])
+async def test_raw_socket_checks_ownership_before_subscribing_or_replaying(
+    case: Case,
+    replay: bool,
+    by_key: bool,
+    ownership: Literal["owner", "participant", "unowned"],
+) -> None:
+    if ownership != "owner":
+        other = await a_user("other-owner")
+        async with async_session() as session:
+            stored = await session.get(Thread, case.thread.id)
+            assert stored is not None
+            stored.owner_id = other.id if ownership == "participant" else None
+            await session.commit()
+    topic = ThreadTopic(case.thread.key)
+    event = RunActivityChangedEvent(
+        activity="using_tools", display_text="private-live-canary"
+    )
+    case.app.nerves.events.retained[topic] = [Impulse(event)]
+    query = (
+        f"thread_key={case.thread.channel_thread_id}"
+        if by_key
+        else f"thread_id={case.thread.id}"
+    )
+    socket = ConsoleSocket(case.app, f"{query}&replay={str(replay).lower()}")
+    try:
+        response = await asyncio.wait_for(socket.outbound.get(), 5)
+        if ownership != "owner":
+            assert response["type"] == "websocket.close"
+            assert response["code"] == 1008
+            assert topic not in case.app.nerves.events.subscribers
+            assert socket.outbound.empty()
+            return
+        assert response["type"] == "websocket.accept"
+        if not replay:
+            assert socket.outbound.empty()
+            case.app.nerves.events.deliver(topic, Impulse(event))
+        received = await asyncio.wait_for(socket.outbound.get(), 5)
+        assert "private-live-canary" in received["text"]
+    finally:
+        await socket.leave()
+    assert topic not in case.app.nerves.events.subscribers

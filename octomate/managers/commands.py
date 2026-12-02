@@ -203,10 +203,11 @@ class CommandManager(Manager):
     ) -> AsyncGenerator[ValidatedCommand | CommandOutcome]:
         """Hold the turn guard while validating a delivery and its execution.
 
-        Refresh the catalog, then check access and current context once. Refusals
-        and matching retries yield their outcome. Otherwise yield a ValidatedCommand
-        with the authorized surface, profile and descriptor. Before a conversation
-        exists the surface may be absent and its profile is transient. Prepare user
+        Refresh the catalog, then check access and current context. Ownership is
+        admitted at request or signal entry. Refusals and matching retries yield
+        their outcome. Otherwise yield a ValidatedCommand with the authorized
+        surface, profile and descriptor. Before a conversation exists the surface
+        may be absent and its profile is transient. Prepare user
         capabilities and call `execute` inside this scope; validation never dispatches
         a command. The guard remains held through the caller's runtime cleanup.
         """

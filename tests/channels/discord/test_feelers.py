@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
+from octomate.database import async_session
 from octomate.events import OAuthDeviceAuthorizationEvent
 from octomate.fibers import MemoryFiber
 from octomate.managers.conversation import ConversationManager
@@ -27,6 +28,7 @@ from octomate.schemas.deferred import (
     QuestionRequest,
 )
 from octomate.schemas.triage import SummonDecision
+from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse, Signal
 from octomate.tentacles.discord.feelers.actions import DiscordComponentRouter
 from octomate.tentacles.discord.feelers.approvals import (
@@ -56,7 +58,7 @@ from octomate.tentacles.discord.schema import DiscordOutboundMessage
 from octomate.types.deferred import DeferredResponseMode
 from tests.channels.discord.fakes import a_user
 from tests.support.channels import RecordingSignals
-from tests.support.managers import a_thread
+from tests.support.managers import THREAD_OWNER_ID, a_thread
 
 
 @dataclass(frozen=True)
@@ -200,12 +202,28 @@ async def create_batch(
     questions: list[QuestionRequest] | None = None,
     approval: bool = False,
     response_mode: DeferredResponseMode = "resume",
+    shared: bool = False,
 ) -> DeferredActionBatch:
-    address = discord_address()
+    address = discord_address(shared=shared)
     conversation = await ConversationManager().ensure(
         await a_thread(f"discord-{uuid7()}"),
         agent_tentacle_id="inkling",
     )
+    async with async_session() as session:
+        profile = await session.one_or_none(
+            UserProfile,
+            channel_tentacle_id="discord",
+            channel_user_id="100",
+        )
+        if profile is None:
+            session.add(
+                UserProfile(
+                    channel_tentacle_id="discord",
+                    channel_user_id="100",
+                    user_id=THREAD_OWNER_ID,
+                )
+            )
+            await session.commit()
     requests = DeferredToolRequests(
         calls=(
             [
@@ -428,7 +446,9 @@ async def test_approval_callback_reloads_after_restart_and_resolves_once(
     events: list[str] = []
     octomate = ResolvingOctomate(events)
     client = discord.Client(intents=discord.Intents.none())
-    DiscordComponentRouter(octomate, nerves=octomate.nerves).bind(client)
+    DiscordComponentRouter(
+        octomate, nerves=octomate.nerves, channel_tentacle_id="discord"
+    ).bind(client)
     interaction = FakeInteraction(client, events)
     custom_id = DiscordApprovalButton(
         batch.id,
@@ -484,7 +504,9 @@ async def test_approval_callback_persists_before_settling_the_message(
     events: list[str] = []
     octomate = ResolvingOctomate(events)
     client = discord.Client(intents=discord.Intents.none())
-    DiscordComponentRouter(octomate, nerves=octomate.nerves).bind(client)
+    DiscordComponentRouter(
+        octomate, nerves=octomate.nerves, channel_tentacle_id="discord"
+    ).bind(client)
     interaction = FakeInteraction(client, events)
 
     async def fail_resolution(
@@ -525,7 +547,9 @@ async def test_unrelated_batches_do_not_wait_for_an_agent_run(
         received.append(await signals.receive())
 
     client = discord.Client(intents=discord.Intents.none())
-    DiscordComponentRouter(octomate, nerves=octomate.nerves).bind(client)
+    DiscordComponentRouter(
+        octomate, nerves=octomate.nerves, channel_tentacle_id="discord"
+    ).bind(client)
     first_interaction = FakeInteraction(client, events)
     second_interaction = FakeInteraction(client, events)
     with octomate.nerves.signals.accept(
@@ -564,7 +588,9 @@ async def test_approval_callback_rejects_unknown_and_mismatched_actions(
     events: list[str] = []
     octomate = ResolvingOctomate(events)
     client = discord.Client(intents=discord.Intents.none())
-    DiscordComponentRouter(octomate, nerves=octomate.nerves).bind(client)
+    DiscordComponentRouter(
+        octomate, nerves=octomate.nerves, channel_tentacle_id="discord"
+    ).bind(client)
 
     for batch_id, action_id, expected in [
         (uuid7(), first_action.id, "no longer available"),
@@ -591,7 +617,9 @@ async def test_live_question_submission_leaves_validation_to_the_owner(
     octomate = Octomate()
     kick = Mock()
     monkeypatch.setattr(octomate.nerves.signals, "dispatch", kick)
-    router = DiscordComponentRouter(octomate, nerves=octomate.nerves)
+    router = DiscordComponentRouter(
+        octomate, nerves=octomate.nerves, channel_tentacle_id="discord"
+    )
 
     await router.submit_questions(batch_id=batch.id, responder_id="100")
 
@@ -606,6 +634,42 @@ async def test_live_question_submission_leaves_validation_to_the_owner(
     saved = await octomate.deferred_actions.get_batch(batch.id)
     assert not saved.closed
     assert saved.questions[0].status == "pending"
+    assert saved.questions[0].result is None
+
+
+@pytest.mark.parametrize("approval", [True, False], ids=["approval", "modal-draft"])
+async def test_non_owner_callback_keeps_cards_and_drafts_unchanged(
+    in_memory_engine: AsyncEngine, approval: bool
+) -> None:
+    batch = await create_batch(questions=[{"question": "Why?"}], approval=True)
+    events: list[str] = []
+    octomate = ResolvingOctomate(events)
+    client = discord.Client(intents=discord.Intents.none())
+    router = DiscordComponentRouter(
+        octomate, nerves=octomate.nerves, channel_tentacle_id="discord"
+    )
+    router.bind(client)
+    question = batch.questions[0]
+    router.question_answers[batch.id] = {question.id: "owner draft"}
+    interaction = FakeInteraction(client, events, user_id=101)
+    if approval:
+        await DiscordApprovalButton(batch.id, batch.approvals[0].id, True).callback(
+            cast("discord.Interaction[discord.Client]", interaction)
+        )
+    else:
+        modal = DiscordQuestionModal(batch.id, question.id, question="Why?")
+        modal.answer._value = "replacement"
+        await modal.on_submit(cast("discord.Interaction[discord.Client]", interaction))
+    assert events == ["defer", "followup"]
+    assert interaction.followup.messages == [
+        ("Only the thread owner may answer this request", True)
+    ]
+    assert not interaction.edits
+    assert not octomate.kicks
+    assert router.question_answers == {batch.id: {question.id: "owner draft"}}
+    saved = await octomate.deferred_actions.get_batch(batch.id)
+    assert saved.status == "pending"
+    assert saved.approvals[0].result is None
     assert saved.questions[0].result is None
 
 
@@ -624,7 +688,9 @@ async def test_question_navigator_preserves_drafts_and_submits_the_batch(
     events: list[str] = []
     octomate = ResolvingOctomate(events)
     client = discord.Client(intents=discord.Intents.none())
-    router = DiscordComponentRouter(octomate, nerves=octomate.nerves)
+    router = DiscordComponentRouter(
+        octomate, nerves=octomate.nerves, channel_tentacle_id="discord"
+    )
     router.bind(client)
 
     original_choice = DiscordQuestionChoiceButton(
@@ -699,7 +765,7 @@ async def test_question_navigator_preserves_drafts_and_submits_the_batch(
     )
     assert question_display.content == "**Why?**"
     modal.answer._value = exact_text
-    modal_interaction = FakeInteraction(client, events, user_id=101)
+    modal_interaction = FakeInteraction(client, events)
     await modal.on_submit(
         cast("discord.Interaction[discord.Client]", modal_interaction)
     )
@@ -749,7 +815,7 @@ async def test_question_navigator_preserves_drafts_and_submits_the_batch(
     assert not submit.item.disabled
     submit_match = QUESTION_NAV_CUSTOM_ID_TEMPLATE.fullmatch(submit.custom_id)
     assert submit_match is not None
-    submit_interaction = FakeInteraction(client, events, user_id=101)
+    submit_interaction = FakeInteraction(client, events)
     restored_submit = await DiscordQuestionNavButton.from_custom_id(
         cast("discord.Interaction[discord.Client]", submit_interaction),
         discord.ui.Button(label="Submit", custom_id=submit.custom_id),
@@ -814,7 +880,9 @@ async def test_multi_select_question_records_every_pick_and_submits_them(
     events: list[str] = []
     octomate = ResolvingOctomate(events)
     client = discord.Client(intents=discord.Intents.none())
-    router = DiscordComponentRouter(octomate, nerves=octomate.nerves)
+    router = DiscordComponentRouter(
+        octomate, nerves=octomate.nerves, channel_tentacle_id="discord"
+    )
     router.bind(client)
 
     picks = next(

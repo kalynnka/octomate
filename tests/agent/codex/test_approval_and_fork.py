@@ -490,7 +490,8 @@ async def test_fork_of_an_im_run_uses_the_authorized_parent_surface(
     execution: tuple[CodexTentacle, CommandContext, AsyncMock],
 ) -> None:
     agent, context, _ = execution
-    child = await agent.threads.enter(context.address)
+    parent = await agent.threads.ensure(context.address, owner_id=context.user_id)
+    child = await agent.threads.open_sub_thread(parent, owner_id=context.user_id)
     assert child.parent_thread_id is not None
     context = replace(
         context,

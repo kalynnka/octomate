@@ -229,6 +229,52 @@ async def test_composer_discovery_and_completion_create_no_rows_or_workspace(
         assert await session.list(Conversation, limit=None) == []
 
 
+@pytest.mark.parametrize("endpoint", ["catalog", "execute"])
+async def test_participant_cannot_control_another_owners_conversation(
+    app: Octomate,
+    agent: ExecutingAgent,
+    address: ChannelAddress,
+    conversation: Conversation,
+    endpoint: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bob = await a_user("bob")
+    await app.threads.record_inbound(
+        MessageEvent(
+            tentacle_id=address.channel_tentacle_id,
+            chat_type=address.chat_type,
+            chat_id=address.chat_id,
+            channel_thread_id=address.channel_thread_id,
+            user_id="bob",
+            sender=UserProfile(channel_user_id="bob", user_id=bob.id),
+        )
+    )
+    assert await app.threads.get(conversation.thread_id, user_id=bob.id) is not None
+    app.dependency_overrides[current_user] = lambda: bob
+    find_volume = AsyncMock()
+    monkeypatch.setattr(app.workspaces.volumes, "find", find_volume)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            f"/api/commands/{endpoint}",
+            headers={"X-Octomate-Request": "1"},
+            json={
+                "agent_id": agent.id,
+                "address": asdict(replace(address, user_id="bob")),
+                "conversation_id": str(conversation.id),
+                "command_id": "review",
+                "delivery_id": "foreign-command",
+            },
+        )
+    assert response.status_code == 403
+    assert "Only the thread owner" in response.json()["detail"]
+    find_volume.assert_not_awaited()
+    assert not agent.calls
+    assert not agent.intents
+    assert not app.gateway.sessions
+
+
 @pytest.mark.parametrize("address", ["im", "trunkline"], indirect=True)
 @pytest.mark.parametrize("behavior", ["direct", "raise", "stream_complete"])
 async def test_http_direct_command_before_conversation_creates_no_runtime_records(
@@ -517,7 +563,7 @@ async def test_cache_hit_rechecks_channel_agent_configuration(
     assert len(agent.calls) == 1
 
 
-async def test_inspection_needs_no_profile_or_conversation_membership(
+async def test_inspection_refuses_another_owners_conversation(
     app: Octomate,
     agent: DiscoveringAgent,
     address: ChannelAddress,
@@ -527,17 +573,16 @@ async def test_inspection_needs_no_profile_or_conversation_membership(
     async with async_session() as session:
         session.add(other)
         await session.commit()
-    result = await discover(
-        app=app,
-        user=other,
-        agent_id=agent.id,
-        address=replace(address, user_id="bob"),
-        conversation_id=conversation.id,
-    )
-    assert result.status == "ready"
-    assert result.context.user_id == other.id
-    assert result.context.conversation is not None
-    assert result.context.conversation.id == conversation.id
+    with pytest.raises(HTTPException, match="Only the thread owner") as error:
+        await discover(
+            app=app,
+            user=other,
+            agent_id=agent.id,
+            address=replace(address, user_id="bob"),
+            conversation_id=conversation.id,
+        )
+    assert error.value.status_code == 403
+    assert not agent.calls
     assert await app.users.profile("im", "bob") is None
 
 
@@ -774,7 +819,7 @@ async def test_subthread_uses_surface_model_but_its_own_workspace(
 ) -> None:
     parent = await app.threads.get(conversation.thread_id)
     assert parent is not None
-    child = await app.threads.open_sub_thread(parent)
+    child = await app.threads.open_sub_thread(parent, owner_id=user.id)
     child_conversation = await app.conversations.ensure(
         child.id, agent_tentacle_id=agent.id
     )
@@ -992,11 +1037,17 @@ async def test_http_execution_uses_manager_refusals(
                 json=command_body,
             )
         carried = published(live)
+    if refusal == "other_user":
+        assert response.status_code == 403
+        assert "Only the thread owner" in response.text
+        assert not carried
+        assert not agent.calls
+        assert not agent.intents
+        return
     outcome = command_outcome(response)
     assert isinstance(outcome.outcome, CommandError)
     assert outcome.outcome.status == {
         "composer": "unavailable",
-        "other_user": "unavailable",
     }.get(refusal, refusal)
     assert carried == [
         ReflexAwakeEvent(),

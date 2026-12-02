@@ -82,7 +82,7 @@ def test_home_rename_preserves_storage_and_owner_uniqueness(
                 ).fetchone()[0]
             )["path"]
         )
-    command.upgrade(config, "b3cf9e3be222")
+    command.upgrade(config, "head")
     command.check(config)
     engine = create_engine(f"sqlite:///{database}")
     try:

@@ -49,9 +49,12 @@ class DiscordComponentRouter:
         WeakKeyDictionary()
     )
 
-    def __init__(self, octomate: Octomate, *, nerves: Nerves) -> None:
+    def __init__(
+        self, octomate: Octomate, *, nerves: Nerves, channel_tentacle_id: str
+    ) -> None:
         self.octomate = octomate
         self.nerves = nerves
+        self.channel_tentacle_id = channel_tentacle_id
         self.callback_locks: WeakValueDictionary[UUID7, asyncio.Lock] = (
             WeakValueDictionary()
         )
@@ -79,7 +82,11 @@ class DiscordComponentRouter:
         callback_lock = self.callback_locks.setdefault(batch_id, asyncio.Lock())
         async with callback_lock:
             try:
-                batch = await self.octomate.deferred_actions.get_batch(batch_id)
+                batch = await self.octomate.deferred_actions.get_batch(
+                    batch_id,
+                    channel_tentacle_id=self.channel_tentacle_id,
+                    user_id=responder_id,
+                )
             except ValueError as error:
                 raise DiscordActionUnavailable(
                     "This approval is no longer available."
@@ -114,9 +121,15 @@ class DiscordComponentRouter:
     async def load_questions(
         self,
         batch_id: UUID7,
+        *,
+        responder_id: str,
     ) -> tuple[list[DeferredQuestion], dict[UUID7, QuestionAnswer]]:
         try:
-            batch = await self.octomate.deferred_actions.get_batch(batch_id)
+            batch = await self.octomate.deferred_actions.get_batch(
+                batch_id,
+                channel_tentacle_id=self.channel_tentacle_id,
+                user_id=responder_id,
+            )
         except ValueError as error:
             raise DiscordActionUnavailable(
                 "These questions are no longer available."
@@ -144,11 +157,14 @@ class DiscordComponentRouter:
         *,
         batch_id: UUID7,
         action_id: UUID7,
+        responder_id: str,
         answer: str | DiscordChoiceAnswer | list[DiscordChoiceAnswer],
     ) -> tuple[list[DeferredQuestion], dict[UUID7, QuestionAnswer]]:
         callback_lock = self.callback_locks.setdefault(batch_id, asyncio.Lock())
         async with callback_lock:
-            actions, answers = await self.load_questions(batch_id)
+            actions, answers = await self.load_questions(
+                batch_id, responder_id=responder_id
+            )
             action = next(
                 (candidate for candidate in actions if candidate.id == action_id),
                 None,
@@ -175,7 +191,9 @@ class DiscordComponentRouter:
     ) -> list[DeferredQuestion]:
         callback_lock = self.callback_locks.setdefault(batch_id, asyncio.Lock())
         async with callback_lock:
-            actions, stored_answers = await self.load_questions(batch_id)
+            actions, stored_answers = await self.load_questions(
+                batch_id, responder_id=responder_id
+            )
             answers = dict(stored_answers)
             dispatch = await self.resolve(
                 DeferredActionBatchResponse(

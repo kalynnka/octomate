@@ -10,9 +10,11 @@ from unittest.mock import AsyncMock, Mock
 import discord
 import httpx2
 import pytest
+from uuid_utils.compat import uuid7
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import ImageData, ImageSegment
+from octomate.schemas.thread import ThreadMessage
 from octomate.tentacles.discord import DiscordInk
 from octomate.tentacles.discord.schema import DiscordOutboundMessage
 from tests.channels.discord.fakes import (
@@ -530,6 +532,40 @@ async def test_open_thread_posts_safe_hint_and_bounds_the_name(
     assert len(thread_names[0]) == 100
     assert not thread_names[0].startswith("#")
     assert "**" not in thread_names[0]
+
+
+async def test_open_thread_attaches_to_the_human_message_without_sending_a_hint(
+    client: discord.Client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    channel = a_text_channel()
+    channel._state = client._connection
+    send = AsyncMock()
+    created: list[int] = []
+
+    async def create_thread(
+        message: discord.PartialMessage, *, name: str
+    ) -> discord.Thread:
+        created.append(message.id)
+        assert name == "User's request"
+        return a_thread(500, parent_id=channel.id, guild=channel.guild)
+
+    monkeypatch.setattr(client, "get_channel", lambda channel_id: channel)
+    monkeypatch.setattr(discord.TextChannel, "send", send)
+    monkeypatch.setattr(discord.PartialMessage, "create_thread", create_thread)
+    root = ThreadMessage(
+        thread_id=uuid7(),
+        sender_id=uuid7(),
+        direction="inbound",
+        actor_kind="human",
+        platform_message_id="700",
+    )
+    thread_id = await DiscordInk(client).open_thread(
+        str(channel.id), "User's request", root_message=root
+    )
+    assert thread_id == "500"
+    assert created == [700]
+    send.assert_not_awaited()
 
 
 async def test_open_thread_rejects_a_dm(

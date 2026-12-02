@@ -31,7 +31,7 @@ def test_additional_memberships_preserve_primary_bindings(
     monkeypatch.setattr("logging.config.fileConfig", Mock())
     assert make_url(database_settings.db_url).database == str(database)
     config = Config(str(deployment.ALEMBIC_INI))
-    command.upgrade(config, "3b056ca1c824")
+    command.upgrade(config, "fbe6670fd7ad")
     owner_id, primary_id, additional_id, thread_id = [uuid7().hex for _ in range(4)]
     with sqlite3.connect(database) as db:
         db.execute("PRAGMA foreign_keys=ON")
@@ -83,11 +83,11 @@ def test_additional_memberships_preserve_primary_bindings(
     with monkeypatch.context() as patch:
         patch.setattr(MigrationContext, "run_migrations", fail_after_backfill)
         with pytest.raises(RuntimeError, match="after volume backfill"):
-            command.upgrade(config, "b3cf9e3be222")
+            command.upgrade(config, "head")
     with sqlite3.connect(database) as db:
         assert list(db.iterdump()) == before
 
-    command.upgrade(config, "b3cf9e3be222")
+    command.upgrade(config, "head")
     command.check(config)
     engine = create_engine(f"sqlite:///{database}")
     try:
@@ -170,12 +170,12 @@ def test_additional_memberships_preserve_primary_bindings(
     with sqlite3.connect(database) as db:
         before = list(db.iterdump())
     with pytest.raises(RuntimeError, match="threads have additional projects"):
-        command.downgrade(config, "3b056ca1c824")
+        command.downgrade(config, "b3cf9e3be222@3b056ca1c824")
     with sqlite3.connect(database) as db:
         assert list(db.iterdump()) == before
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         db.execute("DELETE FROM thread_additional_projects")
-    command.downgrade(config, "3b056ca1c824")
+    command.downgrade(config, "b3cf9e3be222@3b056ca1c824")
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT * FROM projects ORDER BY id").fetchall() == projects
         assert db.execute("SELECT * FROM threads ORDER BY id").fetchall() == threads
@@ -183,5 +183,5 @@ def test_additional_memberships_preserve_primary_bindings(
             db.execute("PRAGMA table_info(thread_additional_projects)").fetchall() == []
         )
         assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "3b056ca1c824",
+            "fbe6670fd7ad",
         )

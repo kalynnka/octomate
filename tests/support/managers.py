@@ -182,12 +182,20 @@ async def the_sub_thread(chat_room: Thread) -> Thread:
     return rows[0]
 
 
+THREAD_OWNER_ID = uuid7()
+
+
 async def a_thread(chat_id: str = "chat") -> UUID7:
     """A persisted `threads` row to hang conversations off, idempotent per
     `chat_id`. A conversation's `thread_id` is a real foreign key, so a bare
     `uuid7()` names a parent that does not exist."""
+    async with async_session() as session:
+        if await session.get(User, THREAD_OWNER_ID) is None:
+            session.add(User(id=THREAD_OWNER_ID, username="thread-owner"))
+            await session.commit()
     thread = await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(
-        ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id=chat_id)
+        ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id=chat_id),
+        owner_id=THREAD_OWNER_ID,
     )
     return thread.id
 
@@ -511,6 +519,7 @@ class FakeThreadManager(ThreadManager):
         title: str | None = None,
         native: bool = False,
         owner_id: UUID7 | None = None,
+        entry_message_id: UUID7 | None = None,
     ) -> Thread:
         key = (
             ThreadKey.model_validate(address_or_key)
@@ -528,6 +537,7 @@ class FakeThreadManager(ThreadManager):
                 kind="native_thread" if native else key.chat_type,
                 # As the real manager does: a thread being created takes the
                 # project, one that already exists keeps what it started with.
+                entry_message_id=entry_message_id,
                 project_id=project.id if project is not None else None,
                 project=Relation(project),
             )
@@ -539,7 +549,11 @@ class FakeThreadManager(ThreadManager):
         return thread
 
     async def open_sub_thread(
-        self, parent: Thread, *, owner_id: UUID7 | None = None
+        self,
+        parent: Thread,
+        *,
+        owner_id: UUID7 | None = None,
+        entry_message_id: UUID7 | None = None,
     ) -> Thread:
         key = parent.key
         thread = Thread(
@@ -550,6 +564,7 @@ class FakeThreadManager(ThreadManager):
             channel_thread_id=key.channel_thread_id,
             kind=key.chat_type,
             parent_thread_id=parent.id,
+            entry_message_id=entry_message_id,
             owner_id=owner_id,
             project=Relation(None),
         )
@@ -619,6 +634,7 @@ class FakeThreadManager(ThreadManager):
         reply_id: str = "",
         happened_at: datetime | None = None,
         sender: UserProfile,
+        owner_id: UUID7 | None = None,
         actor_kind: ChannelActorKind = "agent",
         message_text: str | None = None,
         raw: str = "",
@@ -626,7 +642,10 @@ class FakeThreadManager(ThreadManager):
         if isinstance(thread_or_address, Thread):
             thread = thread_or_address
         else:
-            thread = await self.ensure(thread_or_address)
+            thread = await self.ensure(
+                thread_or_address,
+                owner_id=owner_id if thread_or_address.chat_type == "dm" else None,
+            )
         message = ThreadMessage(
             id=uuid7(),
             thread_id=thread.id,

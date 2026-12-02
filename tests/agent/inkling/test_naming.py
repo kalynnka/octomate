@@ -25,6 +25,7 @@ from octomate.tentacles.inkling import base as inkling_base
 from octomate.tentacles.inkling.capabilities.ask import AskCapability
 from octomate.tentacles.inkling.naming import SessionName
 from tests.support.invocations import invocation_for
+from tests.support.users import a_user
 
 pytestmark = pytest.mark.usefixtures("in_memory_engine")
 
@@ -114,10 +115,11 @@ async def test_group_naming_only_runs_inside_a_work_subthread(
         models={"test": naming_model},
     )
     address = ChannelAddress("test", chat_type, "room", "test")
-    group = await octomate.threads.ensure(address)
+    owner = await a_user("test")
+    group = await octomate.threads.ensure(address, owner_id=owner.id)
     thread = await octomate.threads.open_sub_thread(group) if subthread else group
     async with invocation_for(
-        tentacle, conversation_address=address, thread_id=thread.id
+        tentacle, conversation_address=address, thread_id=thread.id, owner_id=owner.id
     ) as invocation:
         await tentacle.run(
             "Investigate the gateway",

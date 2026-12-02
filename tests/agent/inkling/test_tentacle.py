@@ -49,7 +49,6 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import MessageSegment, Segment, TextSegment
 from octomate.schemas.triage import TELEPORT_DEFER_KIND
-from octomate.schemas.user import UserProfile
 from octomate.signals import UserMessageSignal
 from octomate.tentacles.inkling import (
     InklingTentacle,
@@ -1276,12 +1275,13 @@ async def test_signal_interrupts_the_model_stream(
     host.connect(
         MainOnlyChannelTentacle(config=ChannelConfig(type="fake", agents=[agent.id]))
     )
+    owner = await a_user("alice")
     message = MessageEvent(
         tentacle_id="im",
         chat_type="dm",
         chat_id="alice",
         user_id="alice",
-        sender=UserProfile(channel_tentacle_id="im", channel_user_id="alice"),
+        sender=an_owned_profile(user=owner),
         segments=[TextSegment(data={"text": "Work"})],
     )
     await interrupt_and_wait(

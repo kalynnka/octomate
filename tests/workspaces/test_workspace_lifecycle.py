@@ -66,8 +66,7 @@ async def context(
         yield GraphRunContext(
             state=state,
             deps=ReflexDeps(
-                channels=app.channels,
-                agents=app.agents,
+                tentacles=app.tentacles,
                 thread_manager=app.threads,
                 conversation_manager=app.conversations,
                 action_manager=app.deferred_actions,

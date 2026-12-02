@@ -79,7 +79,7 @@ async def scenario(
     )
     user = await a_user()
     address = ChannelAddress(channel.id, "thread", str(user.id), str(user.id), "topic")
-    thread = await app.threads.ensure(address)
+    thread = await app.threads.ensure(address, owner_id=user.id)
     await app.threads.record_inbound(
         MessageEvent(
             tentacle_id=channel.id,

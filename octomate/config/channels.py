@@ -64,12 +64,10 @@ class NapcatStreamConfig(ChannelStreamConfig):
 
 
 class ChatRecapConfig(BaseModel):
-    """What a kick in a dm or a group chat is shown of the chat it woke in.
+    """The group-main context window supplied when an agent task starts.
 
-    Those surfaces have no end, so a kick answers in a thread of its own and its
-    model context starts empty every time. Without this the agent answers a chat it
-    cannot see; with all of it, the context grows with the chat room's tenure, which
-    is the thing the sub-thread exists to stop.
+    DMs and platform subthreads retain their conversation history and include
+    all pending messages as input; these limits do not apply to them.
     """
 
     messages: int = Field(

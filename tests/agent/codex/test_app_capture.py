@@ -66,7 +66,7 @@ async def test_driven_app_survives_its_session_and_reuses_the_owned_viewer(
         channel_thread_id="app-test",
         user_id="alice",
     )
-    thread = await host.threads.enter(address)
+    thread = await host.threads.enter(address, owner_id=owner.id)
     await host.threads.record_inbound(
         MessageEvent(
             tentacle_id="im",

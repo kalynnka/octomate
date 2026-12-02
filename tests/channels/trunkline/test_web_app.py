@@ -1779,6 +1779,15 @@ async def test_threads_and_detail_endpoints(
     channel = await _register(octomate, agent)
     await _post(channel, "triage the failing checks", thread_id="thread-9")
     # Bound profiles make this user's other channels visible too.
+    await octomate.threads.ensure(
+        ThreadKey(
+            channel_tentacle_id="slack",
+            chat_type="thread",
+            chat_id="C123",
+            channel_thread_id="171234.5678",
+        ),
+        owner_id=CONSOLE_USER_ID,
+    )
     await octomate.threads.record_inbound(
         MessageEvent(
             tentacle_id="slack",
@@ -2386,7 +2395,7 @@ async def test_native_history_endpoints_page_by_message_id() -> None:
     key = ThreadKey(
         channel_tentacle_id="claude", chat_type="thread", chat_id="native-session"
     )
-    thread = await octomate.threads.ensure(key)
+    thread = await octomate.threads.ensure(key, owner_id=CONSOLE_USER_ID)
     conversation = await octomate.conversations.ensure(
         thread.id, agent_tentacle_id="claude"
     )

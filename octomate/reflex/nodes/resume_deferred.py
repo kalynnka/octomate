@@ -17,7 +17,6 @@ from octomate.reflex.state import (
     ReflexGraphResult,
     ReflexResult,
     ReflexState,
-    ResponseTarget,
 )
 from octomate.schemas.triage import SummonDecision
 from octomate.signals import DeferredActionBatchResponse
@@ -46,6 +45,11 @@ class ResumeDeferred(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             batch = await ctx.deps.action_manager.get_batch(self.awake.batch_id)
             if batch.response_mode != "resume":
                 raise ValueError("A live request cannot resume a suspended run")
+            source = ctx.deps.resolve_target(batch.source_address)
+            target = ctx.deps.resolve_target(
+                batch.target_address, mode=batch.target_mode
+            )
+            ctx.deps.agent(batch.agent_tentacle_id)
             batch = await ctx.deps.action_manager.resolve_batch(self.awake)
             span.set_attribute("run_name", batch.run_name)
             span.set_attribute("batch_status", batch.status)
@@ -54,28 +58,8 @@ class ResumeDeferred(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         await ctx.deps.impulses.send(
             Impulse(ActionBatchAnsweredEvent.of(self.awake), batch.target_address)
         )
-        target_channel = ctx.deps.channels.get(batch.target_address.channel_tentacle_id)
-        ctx.deps.agent(batch.agent_tentacle_id)
-        target = ResponseTarget(
-            channel_id=batch.target_address.channel_tentacle_id,
-            address=batch.target_address,
-            thread_strategy=target_channel.thread_strategy
-            if target_channel
-            else "main_only",
-            mode=batch.target_mode,
-        )
-        source_channel = ctx.deps.channels.get(batch.source_address.channel_tentacle_id)
         state.target = target
-        state.source_target = ResponseTarget(
-            channel_id=batch.source_address.channel_tentacle_id,
-            address=batch.source_address,
-            thread_strategy=(
-                source_channel.thread_strategy
-                if source_channel is not None
-                else target.thread_strategy
-            ),
-            mode="main",
-        )
+        state.source_target = source
 
         if isinstance(batch.decision, SummonDecision):
             decision = batch.decision

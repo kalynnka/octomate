@@ -16,6 +16,7 @@ import httpx2
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import ImageSegment
+from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.channel import (
     ChannelInk,
@@ -400,10 +401,12 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
         *,
         user_id: str | None = None,
         private: bool = False,
+        root_message: ThreadMessage | None = None,
     ) -> str:
         """Start a thread with the hint as its first message, and answer its id: a
         public one off a message in a text channel, a `private` one only the
-        requester and the bot are in, or a post in a forum. A supplied requester's
+        requester and the bot are in, or a post in a forum. With `root_message`, attach
+        to that existing message without posting a hint. A supplied requester's
         membership and access are checked again."""
         destination = await self.resolve_parent(chat_id)
         if user_id is not None:
@@ -419,6 +422,17 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
         )
         thread_name = " ".join(strip_markdown(hint_text).split())[:100]
         name = thread_name or "Octomate thread"
+        if root_message is not None:
+            if not root_message.platform_message_id:
+                raise ValueError("The thread root needs a platform message ID")
+            if private or not isinstance(destination, discord.TextChannel):
+                raise ValueError(
+                    "A message-rooted thread requires a public text channel"
+                )
+            thread = await destination.get_partial_message(
+                int(root_message.platform_message_id)
+            ).create_thread(name=name)
+            return str(thread.id)
         if isinstance(destination, discord.ForumChannel):
             post = await destination.create_thread(
                 name=name, content=hint_text, allowed_mentions=mentions

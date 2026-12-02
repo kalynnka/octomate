@@ -166,6 +166,7 @@ def codex_model(
             "model": name,
             "displayName": name,
             "description": "Native description",
+            "inputModalities": ["text", "image"],
             "isDefault": default,
             "hidden": hidden,
             "defaultReasoningEffort": "high",

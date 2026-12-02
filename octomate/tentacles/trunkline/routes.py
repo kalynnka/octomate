@@ -28,7 +28,7 @@ that carries a thread's wire events for as long as it is open, named by the
 thread's row id or, for a Trunkline thread with no row yet, by the key its
 directives carry. The kick's `reflex_asleep` arrives there last.
 
-Thread operations act on a thread of any channel the user can access.
+Thread operations act on a thread of any channel the user owns.
 `GET threads/{id}/operations` answers a `ThreadOperations`, which the console reads
 when its operation controls open. `GET threads/{id}/channels/{channel}/addresses`
 lists one level of a connected channel's destinations as `ChannelAddress` rows
@@ -213,9 +213,20 @@ async def accessible_thread(
     return thread
 
 
+async def controlled_thread(
+    thread_id: UUID7,
+    threads: Annotated[ThreadManager, Depends(thread_manager)],
+    user: Annotated[User, Depends(current_user)],
+) -> Thread:
+    thread = await accessible_thread(thread_id, threads, user)
+    if thread.owner_id is None or thread.owner_id != user.id:
+        raise HTTPException(403, "Only the thread owner may control this task")
+    return thread
+
+
 async def accessible_conversation_id(
     conversation_id: UUID7,
-    thread: Annotated[Thread, Depends(accessible_thread)],
+    thread: Annotated[Thread, Depends(controlled_thread)],
     conversations: Annotated[ConversationManager, Depends(conversation_manager)],
 ) -> UUID7:
     if await conversations.thread_id(conversation_id) != thread.id:
@@ -224,7 +235,7 @@ async def accessible_conversation_id(
 
 
 async def thread_gateway(
-    thread: Annotated[Thread, Depends(accessible_thread)],
+    thread: Annotated[Thread, Depends(controlled_thread)],
     user: Annotated[User, Depends(current_user)],
     app: Annotated[Octomate, Depends(application)],
     gateway: Annotated[GatewayManager, Depends(gateway_manager)],
@@ -511,7 +522,7 @@ def build_trunkline_router(
         },
     )
     async def thread_model_messages(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
@@ -527,7 +538,7 @@ def build_trunkline_router(
 
     @router.get("/threads/{thread_id}/usage")
     async def thread_usage(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     ) -> RequestUsage:
         """Every token the thread's own conversations spent, summed over their
@@ -543,7 +554,7 @@ def build_trunkline_router(
         },
     )
     async def conversation_model_messages(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         conversation_id: Annotated[UUID7, Depends(accessible_conversation_id)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         cursor: str | None = None,
@@ -560,7 +571,7 @@ def build_trunkline_router(
 
     @router.get("/threads/{thread_id}/conversations/{conversation_id}/usage")
     async def conversation_usage(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         conversation_id: Annotated[UUID7, Depends(accessible_conversation_id)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     ) -> RequestUsage:
@@ -578,7 +589,7 @@ def build_trunkline_router(
         },
     )
     async def thread_conversations(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     ) -> list[Conversation]:
         """Subagent conversations included — they name their parent, so a reader
@@ -590,7 +601,7 @@ def build_trunkline_router(
 
     @router.get("/threads/{thread_id}/projects")
     async def thread_projects(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
     ) -> list[Project]:
         """The saved selection, primary first; empty for an unbound chat."""
         primary = await thread.project
@@ -604,7 +615,7 @@ def build_trunkline_router(
         response_model_exclude={"__all__": {"requests"}},
     )
     async def thread_batches(
-        thread: Annotated[Thread, Depends(accessible_thread)],
+        thread: Annotated[Thread, Depends(controlled_thread)],
         deferred_actions: Annotated[
             DeferredActionManager, Depends(deferred_action_manager)
         ],
@@ -672,7 +683,7 @@ def build_trunkline_router(
             conversation = await conversations.get(conversation_id)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        thread = await accessible_thread(conversation.thread_id, threads, user)
+        thread = await controlled_thread(conversation.thread_id, threads, user)
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
         try:
@@ -711,7 +722,7 @@ def build_trunkline_router(
             conversation = await conversations.get(conversation_id, with_runs=False)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        thread = await accessible_thread(conversation.thread_id, threads, user)
+        thread = await controlled_thread(conversation.thread_id, threads, user)
         agent = octomate.agents.get(conversation.agent_tentacle_id)
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
@@ -766,7 +777,7 @@ def build_trunkline_router(
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         conversation = await conversations.get(batch.conversation_id)
-        thread = await accessible_thread(conversation.thread_id, threads, user)
+        thread = await controlled_thread(conversation.thread_id, threads, user)
         if thread.kind == "native_thread":
             raise HTTPException(409, "Synced native sessions are read-only.")
         if batch.status != "pending":
@@ -829,7 +840,7 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         thread_id: Annotated[
             UUID7 | None,
-            Query(description="A thread the user can read, by row id — any channel's."),
+            Query(description="A thread the user owns, by row id — any channel's."),
         ] = None,
         thread_key: Annotated[
             str | None,
@@ -875,9 +886,15 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
                 chat_id=str(user.id),
                 channel_thread_id=thread_key or None,
             )
+            thread = await threads.get(key, with_messages=False)
         else:
             await websocket.close(
                 code=1008, reason="Name the thread by its id or by its key, not both"
+            )
+            return
+        if thread is not None and thread.owner_id != user.id:
+            await websocket.close(
+                code=1008, reason="Only the thread owner may read execution details"
             )
             return
         await channel.siphon.watch(websocket, ThreadTopic(key), replay=replay)

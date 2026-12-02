@@ -223,6 +223,20 @@ class Thread(Base, TransmuterProxiedMixin):
         ),
     )
 
+    entry_message_id: Mapped[UUID7 | None] = mapped_column(
+        Uuid,
+        ForeignKey(
+            "thread_messages.id",
+            name="threads_entry_message_id_fkey",
+            ondelete="SET NULL",
+            use_alter=True,
+        ),
+        nullable=True,
+        unique=True,
+        index=True,
+        comment="The group-main message that started this task; NULL for tasks without a recorded entry.",
+    )
+
     title: Mapped[str | None] = mapped_column(
         String,
         nullable=True,
@@ -299,6 +313,12 @@ class Thread(Base, TransmuterProxiedMixin):
     parent: Mapped[Thread | None] = relationship(
         "Thread",
         remote_side="Thread.id",
+        lazy="raise_on_sql",
+    )
+
+    entry_message: Mapped[ThreadMessage | None] = relationship(
+        "ThreadMessage",
+        foreign_keys=[entry_message_id],
         lazy="raise_on_sql",
     )
 

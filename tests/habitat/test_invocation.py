@@ -402,7 +402,8 @@ async def test_core_stops_native_habitat_when_volume_preparation_fails(
     app = Octomate()
     owner = await a_user()
     thread = await app.threads.ensure(
-        ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="alice")
+        ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="alice"),
+        owner_id=owner.id,
     )
     stop = AsyncMock()
     monkeypatch.setattr(NativeHabitat, "stop", stop)
@@ -497,7 +498,7 @@ async def test_core_releases_chat_on_failure_and_cancellation(
 ) -> None:
     app = Octomate()
     thread = await app.threads.ensure(
-        ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="alice")
+        ThreadKey(channel_tentacle_id="im", chat_type="thread", chat_id="alice")
     )
     with pytest.raises(error):
         async with app.habitats["native"].invoke(
@@ -674,7 +675,8 @@ async def test_failed_mounted_directory_preparation_prevents_dispatch(
     owner = await a_user()
     app = Octomate()
     thread = await app.threads.ensure(
-        ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="failed-mount")
+        ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="failed-mount"),
+        owner_id=owner.id,
     )
     monkeypatch.setattr(
         NativeHabitat,
