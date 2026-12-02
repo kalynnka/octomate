@@ -226,6 +226,7 @@ async def test_thread_round_trips_with_messages_and_handoffs() -> None:
     async with async_session() as session:
         session.add(sender)
         session.add(thread)
+        await session.flush()
         session.add(
             ThreadMessage(
                 thread_id=thread_id,
@@ -347,6 +348,7 @@ async def test_message_binding_round_trips_as_orm() -> None:
     async with async_session() as session:
         session.add(sender)
         session.add(thread)
+        await session.flush()
         session.add(thread_message)
         await session.commit()
 
