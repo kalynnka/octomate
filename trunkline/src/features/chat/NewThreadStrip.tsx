@@ -85,7 +85,7 @@ export function NewThreadStrip() {
           title={
             ntStarted
               ? `Projects: ${ntProjects.map(project => project.name).join(', ')} — fixed with the first directive`
-              : 'Choose projects; the primary project is the working directory'
+              : 'Choose projects; the first selected project is primary'
           }
           className={ntStarted ? undefined : 'hov-border'}
           style={{
@@ -187,17 +187,17 @@ export function NewThreadStrip() {
             {ntProjects.length > 0 && (
               <span role="group" aria-label="Selected projects" style={{ display: 'flex', flexDirection: 'column', maxHeight: 100, overflowY: 'auto', flexShrink: 0, borderBottom: '1px solid var(--line-color)' }}>
                 {ntProjects.map((project, index) => (
-                  <span key={project.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', ...mono(9) }}>
-                    <span style={{ ...ellipsis, flex: 1, minWidth: 0, color: 'var(--color-accent)' }}>{project.name}</span>
-                    {index === 0 ? <span style={{ color: 'var(--fg-3)' }}>primary</span> : (
-                      <button type="button" data-gateway-option aria-label={`Make ${project.name} primary`}
-                        onClick={() => setNtProjects([project, ...ntProjects.filter(selected => selected.id !== project.id)])}
-                        className="hov-wash" style={{ ...mono(8), background: 'transparent', border: 0, color: 'var(--fg-2)', cursor: 'pointer' }}>Make primary</button>
-                    )}
-                    <button type="button" data-gateway-option aria-label={`Remove ${project.name}`}
-                      onClick={() => setNtProjects(ntProjects.filter(selected => selected.id !== project.id))}
-                      className="hov-wash" style={{ ...mono(12), background: 'transparent', border: 0, color: 'var(--fg-2)', cursor: 'pointer' }}>×</button>
-                  </span>
+                  <ProjectOption
+                    key={project.id}
+                    name={project.name}
+                    root={project.description ?? project.root}
+                    on
+                    primary={index === 0}
+                    onPick={() => {
+                      setNtProjects(ntProjects.filter(selected => selected.id !== project.id))
+                      searchInput.current?.focus()
+                    }}
+                  />
                 ))}
               </span>
             )}
@@ -208,15 +208,16 @@ export function NewThreadStrip() {
               aria-busy={searching}
               style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}
             >
-              {!searching && (projects ?? []).map((project) => (
+              {!searching && (projects ?? []).filter(project => !ntProjects.some(selected => selected.id === project.id)).map((project) => (
                 <ProjectOption
                   key={project.id}
                   name={project.name}
                   root={project.description ?? project.root}
-                  on={ntProjects.some(selected => selected.id === project.id)}
-                  onPick={() => setNtProjects(ntProjects.some(selected => selected.id === project.id)
-                    ? ntProjects.filter(selected => selected.id !== project.id)
-                    : [...ntProjects, project])}
+                  on={false}
+                  onPick={() => {
+                    setNtProjects([...ntProjects, project])
+                    searchInput.current?.focus()
+                  }}
                 />
               ))}
               {searching && <span role="status" style={{ ...mono(10), padding: '8px 12px' }}>Searching…</span>}
@@ -255,11 +256,13 @@ function ProjectOption({
   name,
   root,
   on,
+  primary = false,
   onPick,
 }: {
   name: string
   root: string
   on: boolean
+  primary?: boolean
   onPick: () => void
 }) {
   return (
@@ -267,6 +270,7 @@ function ProjectOption({
       type="button"
       data-gateway-option
       aria-pressed={on}
+      aria-label={on ? `Remove ${name}` : undefined}
       onClick={(e) => {
         e.stopPropagation()
         onPick()
@@ -278,14 +282,18 @@ function ProjectOption({
         gap: 3,
         padding: '8px 12px',
         cursor: 'pointer',
-        background: on ? 'color-mix(in srgb, var(--color-accent) 7%, transparent)' : 'transparent',
+        background: primary ? 'color-mix(in srgb, var(--color-accent) 18%, transparent)' : on ? 'color-mix(in srgb, var(--color-accent) 7%, transparent)' : 'transparent',
         border: 0,
         textAlign: 'left',
         flexShrink: 0,
         borderBottom: '1px solid var(--line-color)',
       }}
     >
-      <span style={{ ...mono(10, 700), color: on ? 'var(--color-accent)' : 'var(--fg-1)' }}>{name}</span>
+      <span style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
+        <span style={{ ...mono(10, 700), ...ellipsis, flex: 1, minWidth: 0, color: on ? 'var(--color-accent)' : 'var(--fg-1)' }}>{name}</span>
+        {primary && <span style={{ ...mono(8), color: 'var(--color-accent)' }}>primary</span>}
+        {on && <span aria-hidden="true" style={{ ...mono(12), width: 20, flexShrink: 0, textAlign: 'center', color: 'var(--fg-2)' }}>×</span>}
+      </span>
       <span style={{ ...mono(8), color: 'var(--fg-3)', lineHeight: 1.55, ...ellipsis }}>{root}</span>
     </button>
   )
