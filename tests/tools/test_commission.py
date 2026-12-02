@@ -482,6 +482,7 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
     gate = replace(gate, user_profile=profile)
     parent = await conversations.ensure(thread.id, agent_tentacle_id="inkling")
     ctx["parent_id"] = parent.id
+    parent_workspace = await app.workspaces.resolve(thread.id, project, owner.id)
     result = await gate.commission(
         **ctx, name="audit", agent_id="claude", model="opus", brief="Audit."
     )
@@ -493,3 +494,9 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
     assert turn.invocation.owner_id == owner.id
     assert turn.invocation.thread_id == thread.id
     assert turn.invocation.workspace.path.is_dir()
+    assert all(
+        volume.owner_id == owner.id for volume in turn.invocation.workspace.entries
+    )
+    assert [volume.id for volume in turn.invocation.workspace.entries] == [
+        volume.id for volume in parent_workspace.entries
+    ]
