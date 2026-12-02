@@ -202,8 +202,9 @@ async def create_batch(
     questions: list[QuestionRequest] | None = None,
     approval: bool = False,
     response_mode: DeferredResponseMode = "resume",
+    shared: bool = False,
 ) -> DeferredActionBatch:
-    address = discord_address()
+    address = discord_address(shared=shared)
     conversation = await ConversationManager().ensure(
         await a_thread(f"discord-{uuid7()}"),
         agent_tentacle_id="inkling",

@@ -28,15 +28,20 @@ from tests.support.managers import THREAD_OWNER_ID
 type Responder = Literal["owner", "alias", "other", "visitor", "unknown", "collision"]
 
 
-@pytest.fixture(params=["live", "resume"])
+@pytest.fixture(
+    params=[("live", False), ("live", True), ("resume", False), ("resume", True)],
+    ids=["live-private", "live-public", "resume-private", "resume-public"],
+)
 async def owned_request(
     request: pytest.FixtureRequest, in_memory_engine: AsyncEngine
 ) -> tuple[FakeOctomate, DeferredActionBatch]:
     app = FakeOctomate()
+    response_mode, shared = request.param
     batch = await create_batch(
         questions=[{"question": "Deploy?"}],
         approval=True,
-        response_mode=request.param,
+        response_mode=response_mode,
+        shared=shared,
     )
     other = User(username="other")
     async with async_session() as session:
