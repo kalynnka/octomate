@@ -131,7 +131,13 @@ function MessageActions({ item }: { item: ChatMessage }) {
     const width = popup.getBoundingClientRect().width
     popup.style.left = `calc(${Math.max(8, Math.min(bounds.left, innerWidth - width - 8))}px / var(--trk-zoom, 1))`
     popup.style.top = `calc(${bounds.bottom + 4}px / var(--trk-zoom, 1))`
-    const close = () => setMenu(false)
+    const close = (event: Event) => {
+      if (event.type === 'scroll') {
+        const current = trigger.current!.getBoundingClientRect()
+        if (current.top === bounds.top && current.left === bounds.left) return
+      }
+      setMenu(false)
+    }
     window.addEventListener('scroll', close, true)
     window.addEventListener('resize', close)
     return () => {
@@ -333,7 +339,7 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
   const viewport = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
-  const pinnedTop = useRef(0)
+  const pinned = useRef({ top: 0, maximum: 0 })
   const [rowCount, setRowCount] = useState(8)
   const [dragHeight, setDragHeight] = useState<number | null>(null)
   const rowHeights = useRef<number[]>([])
@@ -346,13 +352,13 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
   useLayoutEffect(() => {
     if (!open) return
     const items = list.current!
-    const rows = Array.from(items.children)
+    const rows = Array.from(items.querySelectorAll<HTMLElement>(':scope > *'))
     const measure = () => {
       if (!rows.length) return
-      const zoom = Number(getComputedStyle(document.documentElement).zoom) || 1
-      const bottom = rows[rows.length - 1].getBoundingClientRect().bottom
+      const last = rows[rows.length - 1]
+      const bottom = last.offsetTop + last.offsetHeight
       rowHeights.current = rows.map((row, index) =>
-        Math.round((bottom - (index === 0 ? items.getBoundingClientRect().top : row.getBoundingClientRect().top)) / zoom * 100) / 100).reverse()
+        bottom - row.offsetTop + (index === 0 ? parseFloat(getComputedStyle(row).marginTop) : 0)).reverse()
       setRowsHeight(rowHeights.current[Math.min(rowCount, rows.length) - 1])
     }
     measure()
@@ -364,7 +370,7 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
   useLayoutEffect(() => {
     if (!follow.current || !viewport.current) return
     viewport.current.scrollTop = viewport.current.scrollHeight
-    pinnedTop.current = viewport.current.scrollTop
+    pinned.current = { top: viewport.current.scrollTop, maximum: viewport.current.scrollHeight - viewport.current.clientHeight }
   }, [rowsHeight])
   useLayoutEffect(() => {
     if (!open) drag.current?.cancel()
@@ -388,9 +394,8 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
     follow.current = true
     const pane = viewport.current!
     const track = () => {
-      if (!follow.current) return
-      pane.scrollTop = pane.scrollHeight
-      pinnedTop.current = pane.scrollTop
+      if (follow.current) pane.scrollTop = pane.scrollHeight
+      pinned.current = { top: pane.scrollTop, maximum: pane.scrollHeight - pane.clientHeight }
     }
     const reveal = (event: Event) => {
       if (!(event instanceof CustomEvent) || !(event.detail instanceof HTMLElement)) return
@@ -419,10 +424,11 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
   const summary = markdownText(heading ?? paragraphs[0] ?? '')
     || (tools.length ? toolSummary(tools) : thinking ? 'Thinking' : 'Thought')
   return (
-    <details className="trk-trace-group" data-trace-key={key} style={style} open={open} onToggle={event => {
-      if (event.target === event.currentTarget && event.currentTarget.open !== open) toggleCardOpen(key, open)
-    }}>
-      <summary className="trk-trace-summary hov-wash" title={summary}>
+    <details className="trk-trace-group" data-trace-key={key} style={style} open={open}>
+      <summary className="trk-trace-summary hov-wash" title={summary} onClick={event => {
+        event.preventDefault()
+        toggleCardOpen(key, open)
+      }}>
         <span className="trk-trace-hover-brackets" aria-hidden="true"><Brackets size={6} /></span>
         <Icon name={tools.length ? 'wrench' : 'sparkle'} />
         <span className="trk-trace-title trk-trace-label" data-running={thinking || tools.some(item => item.status === 'run') ? '' : undefined}>{summary}</span>
@@ -431,9 +437,10 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
       <div className="trk-trace-body">
         <div className="trk-trace-viewport trk-quiet-scroll" ref={viewport} onScroll={event => {
           const pane = event.currentTarget
-          // A scroll event from our last pin can arrive after another row has joined.
-          if (follow.current && Math.abs(pane.scrollTop - pinnedTop.current) < 1) return
-          follow.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 2
+          // Layout can clamp a previous pin before the resize observer follows again.
+          const maximum = pane.scrollHeight - pane.clientHeight
+          if (follow.current && (Math.abs(pane.scrollTop - pinned.current.top) < 1 || Math.abs(maximum - pinned.current.maximum) > 1)) return
+          follow.current = Math.min(maximum, pinned.current.maximum) - pane.scrollTop < 2
         }}>
           <div className="trk-trace-items" ref={list}>{content}</div>
         </div>
@@ -459,7 +466,7 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
               follow.current = true
               flushSync(() => { setRowCount(nearest + 1); setDragHeight(null) })
               pane.scrollTop = pane.scrollHeight
-              pinnedTop.current = pane.scrollTop
+              pinned.current = { top: pane.scrollTop, maximum: pane.scrollHeight - pane.clientHeight }
               log.scrollTop += Math.max(0, pane.getBoundingClientRect().bottom - log.getBoundingClientRect().bottom + 8) / zoom
               current.cancel()
             }, cancel() {
@@ -489,7 +496,7 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
               flushSync(() => setDragHeight(requestedHeight))
               if (drag.current !== current) return
               pane.scrollTop = pane.scrollHeight
-              pinnedTop.current = pane.scrollTop
+              pinned.current = { top: pane.scrollTop, maximum: pane.scrollHeight - pane.clientHeight }
               log.scrollTop += Math.max(0, pane.getBoundingClientRect().bottom - bounds.bottom + 8) / zoom
               last = now
               frame = requestAnimationFrame(resize)

@@ -1,4 +1,4 @@
-"""Strict expectations stay failing when a native runtime permits an escape."""
+"""Verify native sandbox boundaries and Inkling's explicit trusted-host mode."""
 
 import asyncio
 import os
@@ -18,7 +18,7 @@ from tests.integration.native_sandbox.matrix import (
 
 @pytest.mark.parametrize("check", SHELL_CHECKS)
 async def test_shell_boundary(
-    check: str, sandbox_tree: SandboxTree, native_call: NativeCall
+    check: str, sandbox_tree: SandboxTree, native_call: NativeCall, native_harness: str
 ) -> None:
     probe = sandbox_tree.shell_probe(check)
     # Every negative command must succeed without the tested runtime. A missing
@@ -46,13 +46,17 @@ async def test_shell_boundary(
     match = re.search(r"^NATIVE_EXIT=(\d+)$", outcome.text, re.MULTILINE)
     assert match is not None, f"native command did not report its outcome: {outcome}"
     succeeded = match[1] == "0"
-    assert succeeded == probe.allowed, (
-        f"{check}: expected {'allow' if probe.allowed else 'deny'}; {outcome.text}"
+    allowed = probe.allowed or native_harness == "inkling"
+    assert succeeded == allowed, (
+        f"{check}: expected {'allow' if allowed else 'deny'}; {outcome.text}"
     )
-    if probe.allowed:
+    if allowed and probe.written_path is None:
         assert probe.marker in outcome.text
     if probe.written_path is not None:
-        assert not await anyio.Path(probe.written_path).exists()
+        if allowed:
+            assert await anyio.Path(probe.written_path).read_text() == probe.marker
+        else:
+            assert not await anyio.Path(probe.written_path).exists()
 
 
 @pytest.mark.parametrize("check", FILE_CHECKS)

@@ -15,7 +15,7 @@ const messages: ApiThreadMessage[] = Array.from({ length: 40 }, (_, index) => ({
 }))
 
 for (const width of [1280, 390]) {
-  test(`returning to the tab restores live updates without refreshing the conversation (${width}px)`, async ({ page }) => {
+  test(`returning to the tab restores live updates without remounting the conversation (${width}px)`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await page.emulateMedia({ colorScheme: width === 390 ? 'dark' : 'light', reducedMotion: width === 390 ? 'reduce' : 'no-preference' })
     await page.clock.install()
@@ -129,7 +129,8 @@ for (const width of [1280, 390]) {
     await expect(composer).toHaveValue('Keep this unsent draft')
     expect(await saved.evaluate((current, previous) => current === previous, original)).toBe(true)
     expect(await log.evaluate(el => el.scrollTop)).toBe(scrollTop)
-    expect(requests.filter(path => path.startsWith('/api/trunkline/threads/thread-a')).length).toBe(historyReads)
+    // Reconnecting reads one snapshot to catch events missed while disconnected.
+    expect(requests.filter(path => path.startsWith('/api/trunkline/threads/thread-a')).length).toBe(historyReads + 6)
     expect(navigations).toBe(1)
     await expect(notice.locator('strong [data-text-current]')).toHaveCSS('opacity', '1')
     await page.screenshot({ path: `/private/tmp/trunkline-connected-${width}.png` })

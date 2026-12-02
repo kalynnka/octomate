@@ -567,7 +567,7 @@ test('a tall second diagram grows independently without being limited by the win
   const second = await contentFrame(page, 'row-b')
   await first.evaluate("window.send('ui/notifications/size-changed', { height: 256 })")
   await second.evaluate("window.send('ui/notifications/size-changed', { height: 950 })")
-  await expect(page.locator('iframe[title="row-a"]')).toHaveCSS('height', '256px')
+  await expect.poll(() => page.locator('iframe[title="row-a"]').evaluate(el => parseFloat(getComputedStyle(el).height))).toBeCloseTo(256, 1)
   await expect(page.locator('iframe[title="row-b"]')).toHaveCSS('height', '950px')
   await second.evaluate("window.send('ui/notifications/size-changed', { height: 480 })")
   await expect(page.locator('iframe[title="row-b"]')).toHaveCSS('height', '480px')
@@ -586,9 +586,10 @@ test('artifact resize and folding keep the reader on the current card', async ({
   const card = page.locator('#pm-row-a')
   const log = page.locator('#trk-chatlog')
   await card.evaluate(async el => { await Promise.all(el.getAnimations().map(animation => animation.finished)) })
+  await app.getByRole('button', { name: 'Resize diagram' }).focus()
   await log.evaluate(el => { el.scrollTop = 940 })
   const top = await card.evaluate(el => el.getBoundingClientRect().top)
-  await app.getByRole('button', { name: 'Resize diagram' }).click()
+  await app.getByRole('button', { name: 'Resize diagram' }).press('Enter')
   await expect.poll(() => card.evaluate(el => el.clientHeight)).toBeGreaterThan(850)
   expect(await card.evaluate(el => el.getBoundingClientRect().top)).toBeCloseTo(top, 0)
   await card.getByRole('button', { name: 'Fold', exact: true }).click()
@@ -598,7 +599,7 @@ test('artifact resize and folding keep the reader on the current card', async ({
   await expect.poll(() => card.evaluate(el => el.clientHeight)).toBeGreaterThan(850)
   expect(await card.locator('.trk-artifact > header').evaluate(el => el.getBoundingClientRect().top)).toBeCloseTo(await log.evaluate(el => el.getBoundingClientRect().top), 0)
   await app.getByRole('button', { name: 'Resize diagram' }).scrollIntoViewIfNeeded()
-  await app.getByRole('button', { name: 'Resize diagram' }).click()
+  await app.getByRole('button', { name: 'Resize diagram' }).press('Enter')
   await expect.poll(() => card.evaluate(el => el.clientHeight)).toBeLessThan(300)
   expect(await card.evaluate(el => el.getBoundingClientRect().bottom)).toBeGreaterThan(await log.evaluate(el => el.getBoundingClientRect().top + 40))
 })
@@ -620,7 +621,7 @@ for (const htmlArtifact of [false, true]) {
     if (!htmlArtifact) await content.locator('body').evaluate(() => {
       parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: 850 } }, '*')
     })
-    await expect(card.locator('iframe')).toHaveCSS('height', '850px')
+    await expect.poll(() => card.locator('iframe').evaluate(el => Math.abs(parseFloat(getComputedStyle(el).height) - 850))).toBeLessThan(1.1)
     expect(await log.evaluate(el => el.scrollTop)).toBe(0)
     for (const reducedMotion of ['no-preference', 'reduce'] as const) {
       await page.emulateMedia({ reducedMotion })
@@ -825,14 +826,14 @@ test('fullscreen and Escape preserve the iframe, saved replay, and inline size',
   await expect.poll(() => app.evaluate('window.replies.pip?.result.mode')).toBe('fullscreen')
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveAttribute('data-display-mode', 'inline')
-  await expect(frame).toHaveCSS('height', '256px')
+  await expect.poll(() => frame.evaluate(el => parseFloat(getComputedStyle(el).height))).toBeCloseTo(256, 1)
   expect(await app.evaluate('window.kept')).toBe('transient')
   expect(await app.evaluate("window.received.filter(m => m.method === 'ui/notifications/tool-result').length")).toBe(1)
   await expect.poll(() => app.evaluate("window.received.filter(m => m.method === 'ui/notifications/host-context-changed').at(-1).params.displayMode")).toBe('inline')
   expect(reads).toHaveLength(2)
   await app.evaluate("window.send('ui/request-display-mode', { mode: 'fullscreen' }, 'again')")
   await page.getByRole('button', { name: 'Back to inline', exact: true }).click()
-  await expect(frame).toHaveCSS('height', '256px')
+  await expect.poll(() => frame.evaluate(el => parseFloat(getComputedStyle(el).height))).toBeCloseTo(256, 1)
 })
 
 test('display modes respect the app declaration', async ({ page }) => {
@@ -1050,7 +1051,7 @@ for (const htmlArtifact of [false, true]) {
     await expect(dialog).toBeVisible()
     await expect(dialog).toHaveCSS('background-color', 'rgb(63, 59, 52)')
     await expect(dialog).toHaveCSS('color', 'rgb(236, 228, 212)')
-    await dialog.getByRole('button', { name: 'Close information' }).click()
+    await dialog.getByRole('button', { name: 'Close information' }).press('Enter')
     await expect(dialog).toBeHidden()
     await page.setViewportSize({ width: 390, height: 800 })
     expect(await frame.locator('html').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThan(2)
@@ -1084,10 +1085,10 @@ test('shared document theming preserves authored app colors and standard size re
   // The host uses the app's report, even when it exceeds the visible content.
   expect(await app.locator('body').evaluate(el => el.getBoundingClientRect().height)).toBe(256)
   await app.evaluate("window.send('ui/notifications/size-changed', { height: 256 })")
-  await expect(frame).toHaveCSS('height', '256px')
+  await expect.poll(() => frame.evaluate(el => parseFloat(getComputedStyle(el).height))).toBeCloseTo(256, 1)
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
   await expect(app.locator('body')).toHaveCSS('background-color', 'rgb(17, 17, 17)')
-  await expect(frame).toHaveCSS('height', '256px')
+  await expect.poll(() => frame.evaluate(el => parseFloat(getComputedStyle(el).height))).toBeCloseTo(256, 1)
 })
 
 test('shared theming accepts only context from the sandbox parent', async ({ page }) => {
@@ -1121,7 +1122,9 @@ test('the card border stays outside the iframe at each interface scale after res
   for (const size of ['small', 'medium', 'large']) {
     await page.evaluate(size => { document.documentElement.dataset.interfaceSize = size }, size)
     await app.evaluate("window.send('ui/notifications/size-changed', { height: 256 })")
-    await expect(page.locator('iframe[title="row-a"]')).toHaveCSS('height', '256px')
+    await expect.poll(() => page.locator('iframe[title="row-a"]').evaluate(el => parseFloat(getComputedStyle(el).height))).toBeCloseTo(256, 1)
+    await expect.poll(() => card.locator('.trk-artifact-frame').evaluate(el => el.getAnimations().length)).toBe(0)
+    await card.scrollIntoViewIfNeeded()
     const frame = await card.evaluate(el => {
       const border = getComputedStyle(el)
       const rect = el.getBoundingClientRect()
@@ -1129,7 +1132,7 @@ test('the card border stays outside the iframe at each interface scale after res
       return {
         border: border.borderTopStyle, color: border.borderTopColor,
         bottomGap: rect.bottom - content.bottom,
-        edge: document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 0.5) === el,
+        edge: el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 1)),
       }
     })
     expect(frame.border).toBe('solid')

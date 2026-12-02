@@ -207,7 +207,10 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                     invocation.workspace.path / "proof.txt"
                 ).read_text() == "habitat-proof"
                 current = await tentacle.ink.acquire(
-                    sandbox, home=invocation.home, env=invocation.environment
+                    sandbox,
+                    home=invocation.home,
+                    env=invocation.environment,
+                    conversation_id=invocation.conversation.id,
                 )
                 current_pids = await cli_pids(sandbox, argument_pattern=".*/ds[h]")
                 assert len(current_pids) == 1

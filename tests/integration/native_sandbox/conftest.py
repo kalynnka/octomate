@@ -71,8 +71,14 @@ def sandbox_tree(
 
 
 @pytest.fixture(params=("inkling", "codex", "claude", "deepseek"))
+def native_harness(request: pytest.FixtureRequest) -> str:
+    return request.param
+
+
+@pytest.fixture
 async def native_call(
     request: pytest.FixtureRequest,
+    native_harness: str,
     sandbox_tree: SandboxTree,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -84,8 +90,8 @@ async def native_call(
         "claude": "claude-agent-sdk",
     }
     request.node.user_properties.append(("host", platform()))
-    if request.param in distributions:
-        distribution = distributions[request.param]
+    if native_harness in distributions:
+        distribution = distributions[native_harness]
         request.node.user_properties.append((distribution, version(distribution)))
     monkeypatch.setenv(SERVER_CANARY, "synthetic-server-only")
     owner = await a_user("sandbox-owner")
@@ -107,15 +113,15 @@ async def native_call(
     )
     workspace = await octomate.workspaces.resolve(thread.id, project, owner.id)
     sandbox_tree.workspace = await octomate.workspaces.prepare(workspace)
-    if request.param == "inkling":
+    if native_harness == "inkling":
         async with inkling_runner(octomate, thread.id, owner_id=owner.id) as call:
             yield call
-    elif request.param == "codex":
+    elif native_harness == "codex":
         async with codex_runner(
             octomate, thread.id, tmp_path, owner_id=owner.id
         ) as call:
             yield call
-    elif request.param == "claude":
+    elif native_harness == "claude":
         async with claude_runner(
             octomate, thread.id, tmp_path, monkeypatch, owner_id=owner.id
         ) as call:

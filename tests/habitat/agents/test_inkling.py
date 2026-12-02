@@ -113,8 +113,18 @@ async def test_approved_project_tools_run_in_the_habitat(
                     core if isinstance(inkling_habitat, HostedHabitat) else guest
                 ),
             ),
-            home=Volume(owner_id=inkling_habitat.user_id, storage=HostDirectory(core)),
-            cache=Volume(owner_id=inkling_habitat.user_id, storage=HostDirectory(core)),
+            home=Volume(
+                owner_id=inkling_habitat.user_id,
+                storage=HostDirectory(
+                    core if isinstance(inkling_habitat, HostedHabitat) else guest
+                ),
+            ),
+            cache=Volume(
+                owner_id=inkling_habitat.user_id,
+                storage=HostDirectory(
+                    core if isinstance(inkling_habitat, HostedHabitat) else guest
+                ),
+            ),
         ),
         habitat=inkling_habitat,
     )

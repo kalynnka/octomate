@@ -78,7 +78,7 @@ for (const width of [1280, 390]) {
     await page.mouse.down()
     await page.mouse.move(grip.x + grip.width / 2, grip.y + 205, { steps: 8 })
     await page.mouse.up()
-    expect((await frame.boundingBox())!.height).toBeCloseTo(full.height - 200, 0)
+    expect(Math.abs((await frame.boundingBox())!.height - (full.height - 200))).toBeLessThan(1)
     expect((await page.locator('.trk-chat-history').boundingBox())!.height).toBeGreaterThan(190)
     await expand.click()
     expect((await frame.boundingBox())!.height).toBeCloseTo(full.height, 0)

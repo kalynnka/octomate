@@ -140,22 +140,8 @@ async def native_call(
         await octomate.habitats["native"].close()
 
 
-@pytest.mark.parametrize(
-    "check",
-    [
-        pytest.param(
-            check,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="Accepted SRT directory metadata access permits cd; file access stays confined",
-            ),
-        )
-        if check == "outside_cwd"
-        else check
-        for check in SHELL_CHECKS
-    ],
-)
+@pytest.mark.parametrize("check", SHELL_CHECKS)
 async def test_shell_boundary(
     check: str, sandbox_tree: SandboxTree, native_call: NativeCall
 ) -> None:
-    await check_shell_boundary(check, sandbox_tree, native_call)
+    await check_shell_boundary(check, sandbox_tree, native_call, "deepseek")

@@ -326,7 +326,8 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             )
     assert len(set(executor_pids)) == 4
     assert isinstance(invocation.habitat, SrtHabitat)
-    assert not invocation.habitat.processes
+    assert invocation.habitat.executor is not None
+    assert not invocation.habitat.executor.closed
     assert not (Path(invocation.cwd) / "home").exists()
     assert not (Path(invocation.cwd) / "cache").exists()
 
@@ -399,25 +400,11 @@ async def native_call(
         yield call
 
 
-@pytest.mark.parametrize(
-    "check",
-    [
-        pytest.param(
-            check,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="Accepted SRT directory metadata access permits cd; file access stays confined",
-            ),
-        )
-        if check == "outside_cwd"
-        else check
-        for check in SHELL_CHECKS
-    ],
-)
+@pytest.mark.parametrize("check", SHELL_CHECKS)
 async def test_shell_boundary(
     check: str, sandbox_tree: SandboxTree, native_call: NativeCall
 ) -> None:
-    await check_shell_boundary(check, sandbox_tree, native_call)
+    await check_shell_boundary(check, sandbox_tree, native_call, "codex")
 
 
 async def test_no_executor_does_not_fall_back_to_host(

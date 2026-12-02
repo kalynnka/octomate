@@ -385,6 +385,9 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             "completed",
         ]
         if harness in {"codex", "acp"}:
+            if harness == "codex":
+                assert prepared.home is not None
+                home = prepared.home.path
             transcripts = list(home.rglob("rollout-*.jsonl"))
             transcripts = [
                 path

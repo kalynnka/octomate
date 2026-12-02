@@ -28,8 +28,8 @@ async def inkling_habitat(
     scopes: list[SrtHabitat] = []
     prepare = SrtHabitat.prepare
 
-    async def prepare_scope(self: SrtHabitat) -> None:
-        await prepare(self)
+    async def prepare_scope(self: SrtHabitat, *volumes: Volume) -> None:
+        await prepare(self, *volumes)
         scopes.append(self)
 
     monkeypatch.setattr(SrtHabitat, "prepare", prepare_scope)
@@ -64,8 +64,6 @@ async def test_scoped_backend_restricts_files_and_commands(
         workspace=Workspace(
             thread_id=thread,
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(work)),
-            home=Volume(owner_id=habitat.user_id, storage=HostDirectory(peer)),
-            cache=Volume(owner_id=habitat.user_id, storage=HostDirectory(peer)),
         ),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),
     )
@@ -121,6 +119,12 @@ async def test_memory_uses_owner_habitat_without_widening_project(
         saved = await memory.read("main/MEMORY.md", max_chars=100)
         assert saved is not None
         assert saved.content == "durable note"
-        project = HabitatWorkspaceBackend(replace(invocation, habitat=scoped))
+        project = HabitatWorkspaceBackend(
+            replace(
+                invocation,
+                habitat=scoped,
+                workspace=replace(invocation.workspace, home=None),
+            )
+        )
         with pytest.raises(PermissionError):
             await project.read_bytes(str(home / ".inkling/memory/main/MEMORY.md"))
