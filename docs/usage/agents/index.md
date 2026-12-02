@@ -21,6 +21,8 @@ also follow the [client setup](../../installation/clients/quickstart.md).
 
 Use [ACP](acp.md) to choose among enabled agents through one Octomate connection,
 or connect another installed ACP harness as an agent.
+The independent [ZCode integration](../../concepts/zcode-integration.md) describes
+its SRT execution, native observation paths and current limitations.
 
 ## Configuration
 

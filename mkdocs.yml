@@ -111,6 +111,7 @@ nav:
           - Feelers: concepts/feelers.md
           - The tentacle model: concepts/tentacles.md
           - MCP design: concepts/mcp.md
+          - ZCode integration: concepts/zcode-integration.md
       - Storage:
           - Persistence: concepts/persistence.md
           - Workspace design: concepts/workspaces.md
@@ -150,6 +151,7 @@ nav:
           - Nerve and siphon: api/tentacles/nerve.md
           - Trunkline: api/tentacles/trunkline.md
           - ACP: api/tentacles/acp.md
+          - ZCode: api/tentacles/zcode.md
       - Reflex graph:
           - api/reflex.md
           - Graph, state and dependencies: api/reflex/graph.md

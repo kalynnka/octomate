@@ -235,8 +235,13 @@ class Event(WireModel):
     trace_id: str | None = None
 
 
+class StartedPayload(WireModel):
+    message_id: str | None = None
+
+
 class StartedEvent(Event):
     type: Literal["turn.started"]
+    payload: StartedPayload = Field(default_factory=StartedPayload)
 
 
 class StreamingEvent(Event):

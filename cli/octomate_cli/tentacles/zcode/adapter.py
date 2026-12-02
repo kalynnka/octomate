@@ -60,6 +60,7 @@ class Session:
     completion: asyncio.Future[JsonValue] | None = None
     configuration: asyncio.Future[ExecutionState] | None = None
     last_sequence: int = -1
+    product_turn_id: str | None = None
     text_emitted: bool = False
     tool_inputs: dict[str, JsonValue] = field(default_factory=dict)
     tools: set[str] = field(default_factory=set)
@@ -554,6 +555,7 @@ class ZcodeAdapter:
             method, payload = await self.command_payload(request, payload, intents[0])
         session.completion = asyncio.get_running_loop().create_future()
         session.text_emitted = False
+        session.product_turn_id = None
         session.tools.clear()
         session.tool_updates.clear()
         session.tool_inputs.clear()
@@ -681,6 +683,8 @@ class ZcodeAdapter:
             return
         session.last_sequence = event.seq
         if isinstance(event, StartedEvent):
+            # v4 groups rows by the persisted trigger message, not the runtime turn.
+            session.product_turn_id = event.payload.message_id or event.turn_id
             await self.run_info(event, session, "started")
         elif isinstance(event, StreamingEvent):
             if event.payload.kind == "tool_call" and event.payload.tool_call_id:
@@ -754,7 +758,7 @@ class ZcodeAdapter:
             timestamp=datetime.fromtimestamp(event.timestamp / 1000, UTC)
             if event.timestamp is not None
             else None,
-            turn_id=event.turn_id,
+            turn_id=session.product_turn_id or event.turn_id,
             trace_id=event.trace_id,
             model=settings.model.current.id
             if settings is not None and settings.model.current is not None

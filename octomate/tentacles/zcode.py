@@ -6,6 +6,7 @@ import mimetypes
 import sys
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
+from functools import cached_property
 from pathlib import PurePath
 from typing import TYPE_CHECKING, ClassVar
 
@@ -13,13 +14,14 @@ import acp
 import anyio
 from acp import schema
 from acp.utils import request_model
+from fastapi import APIRouter
 from octomate_protocol.acp import AcpCommand
 from octomate_protocol.zcode import (
     ZcodeCommandProbe,
     ZcodeCommands,
     ZcodeSkill,
 )
-from pydantic import JsonValue
+from pydantic import UUID7, JsonValue
 from pydantic_ai import AgentCapability, BinaryContent
 from pydantic_ai.messages import TextContent, UserContent
 from uuid_utils.compat import uuid7
@@ -35,13 +37,16 @@ from octomate.schemas.commands import (
     CommandOutcome,
     CommandResult,
 )
+from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.segments import TextSegment
+from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.client import NativeAcpClient
 from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
+from octomate.tentacles.zcode_native import ZcodeNativeSessions
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -67,6 +72,7 @@ class ZcodeTentacle(AcpAgentTentacle):
 
     type: ClassVar[str] = "zcode"
     description: str = "ZCode coding agent running inside SRT."
+    native_observer: ZcodeNativeSessions
 
     def __init__(
         self,
@@ -110,6 +116,37 @@ class ZcodeTentacle(AcpAgentTentacle):
                     execution="habitat",
                 ),
             ),
+        )
+        self.native_observer = ZcodeNativeSessions(self)
+
+    @cached_property
+    def hook_router(self) -> APIRouter:
+        return self.native_observer.router
+
+    @property
+    def native_running_threads(self) -> set[ThreadKey]:
+        return {
+            ThreadKey.model_validate(state.address)
+            for state in self.native_observer.sessions.values()
+            if state.turns
+        }
+
+    async def resolve_conversation(
+        self,
+        thread_id: UUID7,
+        *,
+        conversation_address: ChannelAddress,
+        conversation_id: UUID7 | None = None,
+    ) -> Conversation:
+        thread = await self.threads.get(thread_id, with_messages=False)
+        if thread is not None and thread.kind == "native_thread":
+            raise ValueError(
+                "Observed ZCode sessions are read-only; import history before driving a copy"
+            )
+        return await super().resolve_conversation(
+            thread_id,
+            conversation_address=conversation_address,
+            conversation_id=conversation_id,
         )
 
     def runtime_environment(self, invocation: Invocation) -> dict[str, str]:

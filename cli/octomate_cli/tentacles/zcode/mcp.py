@@ -1,7 +1,7 @@
 """Manage ZCode's native Octomate MCP entry without replacing other settings."""
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Self
 
 import typer
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
@@ -34,7 +34,7 @@ class Settings(BaseModel):
     mcp: McpConfig = Field(default_factory=McpConfig)
 
     @classmethod
-    def read(cls, path: Path) -> "Settings":
+    def read(cls, path: Path) -> Self:
         if not path.exists():
             return cls()
         try:
