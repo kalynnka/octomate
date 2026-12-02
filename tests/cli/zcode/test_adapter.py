@@ -4,11 +4,13 @@ import asyncio
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import acp
 import pytest
 from acp import schema
 from acp.utils import notify_model, request_model
+from octomate_cli.tentacles.zcode.adapter import ZcodeAdapter
 from octomate_cli.tentacles.zcode.wire import object_adapter
 from pydantic import JsonValue, SecretStr
 from uuid_utils.compat import uuid7
@@ -19,6 +21,31 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.tentacles.acp.client import NativeAcpClient
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
+
+
+async def test_resume_rejects_native_workspace_mismatch(tmp_path: Path) -> None:
+    adapter = ZcodeAdapter()
+    adapter.backend = AsyncMock()
+    adapter.backend.send_request.return_value = {
+        "session": {
+            "sessionId": "forked",
+            "workspace": {
+                "workspacePath": str(tmp_path / "other"),
+                "workspaceKey": "other",
+            },
+        },
+        "settings": {
+            "model": {"available": []},
+            "thoughtLevel": {"enabled": False, "available": []},
+            "mode": {"current": "build"},
+        },
+    }
+    with pytest.raises(ValueError, match="another workspace"):
+        await adapter.open_session(
+            "session/resume", {"sessionId": "forked", "cwd": str(tmp_path)}
+        )
+    assert not adapter.sessions
+    adapter.backend.send_request.assert_awaited_once()
 
 
 @dataclass

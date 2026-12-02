@@ -106,6 +106,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     type: ClassVar[str] = "acp"
     in_process: ClassVar[bool] = True
+    validates_session_cwd: ClassVar[bool] = (
+        False  # The provider checks stored cwd on resume.
+    )
     config: AcpAgentConfig
     ink: AcpInk
     conversation_locks: SessionLocks
@@ -409,6 +412,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             self.check_conversation(conversation, thread_id=invocation.thread_id)
             if (
                 conversation.external_id
+                and not self.validates_session_cwd
                 and await self.conversations.latest_cwd(conversation.id)
                 != invocation.workspace.path
             ):

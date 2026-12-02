@@ -82,6 +82,9 @@ class ZcodeTentacle(AcpAgentTentacle):
     """Run an installed ZCode app-server inside the selected SRT workspace."""
 
     type: ClassVar[str] = "zcode"
+    validates_session_cwd: ClassVar[bool] = (
+        True  # Native resume checks the fork's destination.
+    )
     description: str = "ZCode coding agent running inside SRT."
     native_observer: ZcodeNativeSessions
     ink: ZcodeInk

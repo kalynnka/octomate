@@ -130,12 +130,20 @@ read access to its runtime and the worktree's shared Git metadata, plus the loca
 uv Python metadata required by the bridge. It did not broaden the product's SRT
 defaults. Test credentials were temporary encrypted copies of the existing login.
 
+Additional native-history acceptance used GLM-5.4 inside SRT:
+
+| Check | Observed result |
+|---|---|
+| Browser import and continuation | Teleport created an independent driven session with inherited history. The model recalled a token from before import, and the reply remained after a browser reload. This exposed and fixed a directory check that compared the fork destination with inherited source-run history. ZCode's native resume still rejects a mismatched destination directory. |
+| Compaction recovery | Cold resume after completed, interrupted and failed compaction preserved the test memories. An independent fork after completed compaction also preserved them. Full model requests excluded a canary inserted only into retired history in each case; this does not establish complete context membership for arbitrary histories. |
+| Larger archive | A roughly 20 MB expanded native-history fixture failed to find a stable forkable assistant boundary; the small source-history control succeeded. The failure does not establish a transport-size limit. Large-history import remains a failed acceptance case. |
+| Failure after child creation | Fault injection after durable native child creation, both for a lost reply and failed subscription cleanup, left unreturned children. Retrying twice created two children in each case. Recovery and retry deduplication remain incomplete; these are current integration gaps, not established upstream limitations. |
+
 Queued product-turn splitting, large-history transport limits and live browser
 rendering throughout an uninterrupted model turn remain unqualified. The browser
-check above read the persisted result after reconnect. Video and tool-generated
-artifact migration, interrupted compaction followed by real model resume, native
-import through the browser UI, and fork failure recovery after upstream child
-creation remain unqualified. A driven invocation interrupted before its final
+checks read completed results; they do not qualify every intermediate rendering
+state. Video and tool-generated artifact migration remain unqualified.
+A driven invocation interrupted before its final
 compaction read may leave that boundary unrecorded until observation or a later
 successful invocation. Full context membership and child lifecycle mapping remain
 unimplemented. No full test suite is claimed here.

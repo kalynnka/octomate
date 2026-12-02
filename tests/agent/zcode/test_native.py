@@ -4,7 +4,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import opendal
@@ -46,6 +46,7 @@ from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.zcode import ZcodeTentacle
 from octomate.tentacles.zcode_native import ObservedSession
+from tests.support.invocations import a_native_invocation
 from tests.support.managers import a_project, a_registry, a_thread
 from tests.support.users import a_api_key, a_user, an_owned_profile, auth_config
 
@@ -577,3 +578,40 @@ async def test_import_uses_destination_habitat_and_persists_only_after_fork(
         assert call.kwargs["history"].session_id == "sess-one"
     finally:
         await agent.habitats.close()
+
+
+@pytest.mark.parametrize("provider_validates", [True, False])
+async def test_imported_resume_uses_native_cwd_validation(
+    portable: tuple[ZcodeTentacle, ObservedSession, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    provider_validates: bool,
+) -> None:
+    agent, state, _ = portable
+    target = await agent.conversations.ensure(
+        await a_thread(), agent_tentacle_id=agent.id
+    )
+    await agent.conversations.fork(state.conversation, target, external_id=str(uuid7()))
+    target = await agent.conversations.get(target.id)
+    assert await agent.conversations.latest_cwd(target.id) != tmp_path
+    monkeypatch.setattr(agent, "validates_session_cwd", provider_validates)
+    execute = Mock(side_effect=RuntimeError("provider boundary reached"))
+    monkeypatch.setattr(agent, "execute", execute)
+    expected = RuntimeError if provider_validates else ValueError
+    reason = (
+        "provider boundary reached" if provider_validates else "unverified workspace"
+    )
+    with pytest.raises(expected, match=reason):
+        async for _ in agent.stream(
+            "continue",
+            state.address,
+            a_native_invocation(target, tmp_path),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ):
+            pass
+    assert execute.call_count == int(provider_validates)
