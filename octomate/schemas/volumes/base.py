@@ -50,7 +50,6 @@ class Volume(BaseTransmuter):
     )
     ephemeral: bool = Field(
         default=False,
-        frozen=True,
         description="Whether contents are discarded after the last active use; the logical identity remains.",
     )
     thread_id: UUID7 | None = Field(

@@ -88,6 +88,49 @@ class ProjectManager(Manager, Locks[UUID7]):
                 raise
             return project
 
+    async def promote(
+        self,
+        owner_id: UUID7,
+        volume_id: UUID7,
+        *,
+        name: str,
+        description: str | None = None,
+    ) -> Project:
+        """Name and retain an active temporary volume without moving its files.
+
+        Keep its source thread association so later turns reuse the same directory.
+        Project attribution remains the caller's choice through ThreadManager.bind.
+        """
+        async with self.lock(owner_id), async_session() as session:
+            volume = await session.one_or_none(
+                Volume,
+                expressions=[
+                    Volume["id"] == volume_id,
+                    Volume["owner_id"] == owner_id,
+                ],
+            )
+            if volume is None:
+                raise FileNotFoundError("Volume not found")
+            if not volume.ephemeral or volume.usage != "tree":
+                raise ValueError("Promotion requires a temporary working volume")
+            await self.volumes.resolve(volume)
+            storage = volume.storage
+            async with storage.lock:
+                if not storage.uses:
+                    raise ValueError("Promotion requires an active workspace")
+                project = Project(
+                    owner_id=owner_id,
+                    volume_id=volume.id,
+                    volume=Relation(volume),
+                    name=name,
+                    description=description,
+                )
+                volume.ephemeral = False
+                session.add(project)
+                await session.commit()
+                storage.retained = True
+            return project
+
     async def update(
         self, owner_id: UUID7, project_id: UUID7, update: BaseModel
     ) -> Project:
