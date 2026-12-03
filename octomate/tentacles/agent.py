@@ -20,7 +20,7 @@ from functools import cached_property
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType, TracebackType
-from typing import TYPE_CHECKING, ClassVar, Self, TypeVar, overload
+from typing import TYPE_CHECKING, ClassVar, Self, overload
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -110,11 +110,6 @@ if TYPE_CHECKING:
     from octomate.reflex.state import ReflexGraphResult
     from octomate.tentacles.deferred import DeferredSuspender
 
-# The tentacle's output type is whatever its builder's agent produces (a deferring
-# agent includes DeferredToolRequests in it); run-level output_type overrides are
-# generic over RunOutputDataT, mirroring pydantic-ai's own run signatures.
-AgentOutputT = TypeVar("AgentOutputT")
-AgentDepsT = TypeVar("AgentDepsT")
 type AgentSpecInput = JsonObject | AgentSpec
 
 
@@ -145,7 +140,10 @@ class AgentInk:
         """Move workspace-indexed history; runtimes with global IDs need no move."""
 
 
-class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
+# The tentacle's output type is whatever its builder's agent produces (a deferring
+# agent includes DeferredToolRequests in it); run-level output_type overrides are
+# generic over RunOutputDataT, mirroring pydantic-ai's own run signatures.
+class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     """Base class for Octomate agents wrapping pydantic-ai run entrypoints."""
 
     resources: AsyncExitStack  # Closed after the receiver and active reflexes.
@@ -1230,7 +1228,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT = None,
+        deps: AgentDepsT | None = None,
         model_settings: AgentModelSettings[AgentDepsT] | None = None,
         usage_limits: UsageLimits | None = None,
         metadata: AgentMetadata[AgentDepsT] | None = None,
@@ -1260,7 +1258,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT = None,
+        deps: AgentDepsT | None = None,
         model_settings: AgentModelSettings[AgentDepsT] | None = None,
         usage_limits: UsageLimits | None = None,
         metadata: AgentMetadata[AgentDepsT] | None = None,
@@ -1290,7 +1288,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT = None,
+        deps: AgentDepsT | None = None,
         model_settings: AgentModelSettings[AgentDepsT] | None = None,
         usage_limits: UsageLimits | None = None,
         metadata: AgentMetadata[AgentDepsT] | None = None,
@@ -1377,7 +1375,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT = None,
+        deps: AgentDepsT | None = None,
         model_settings: AgentModelSettings[AgentDepsT] | None = None,
         usage_limits: UsageLimits | None = None,
         metadata: AgentMetadata[AgentDepsT] | None = None,
@@ -1406,7 +1404,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT = None,
+        deps: AgentDepsT | None = None,
         model_settings: AgentModelSettings[AgentDepsT] | None = None,
         usage_limits: UsageLimits | None = None,
         metadata: AgentMetadata[AgentDepsT] | None = None,
@@ -1435,7 +1433,7 @@ class AgentTentacle(Tentacle[AgentOutputT, AgentDepsT], ABC):
         effort: str | None = None,
         interactive: bool = True,
         instructions: AgentInstructions[AgentDepsT] = None,
-        deps: AgentDepsT = None,
+        deps: AgentDepsT | None = None,
         model_settings: AgentModelSettings[AgentDepsT] | None = None,
         usage_limits: UsageLimits | None = None,
         metadata: AgentMetadata[AgentDepsT] | None = None,

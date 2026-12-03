@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class AcpChannelTentacle(Tentacle[None, None]):
+class AcpChannelTentacle(Tentacle):
     """Expose the ACP API and track attached public sessions.
 
     The Octomate host mounts the router at connect time. Each broker dispatches
