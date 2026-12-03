@@ -74,7 +74,11 @@ from octomate.tentacles.inkling.capabilities.ask import AskCapability
 from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
-from tests.support.managers import a_habitat_manager, a_workspace_manager
+from tests.support.managers import (
+    FakeVolumeManager,
+    a_habitat_manager,
+    a_workspace_manager,
+)
 
 FakeRunOutput = ChannelOutput
 FAKE_CONTEXT = cast(RunContext[None], None)
@@ -176,7 +180,9 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     octomate: Octomate | None = None
     nerves: Nerves = field(default_factory=Nerves)
     conversations: ConversationManager = field(default_factory=ConversationManager)
-    projects: ProjectManager = field(default_factory=ProjectManager)
+    projects: ProjectManager = field(
+        default_factory=lambda: ProjectManager(volumes=FakeVolumeManager())
+    )
     workspaces: WorkspaceManager = field(default_factory=a_workspace_manager)
     habitats: HabitatManager = field(init=False)
     reception_output: ChannelOutput = "handled"

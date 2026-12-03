@@ -117,3 +117,10 @@ class GithubProject(Project):
         nullable=True,
         comment="The GitHub repository URL; present only for GitHub projects.",
     )
+    mcp_id: Mapped[UUID7 | None] = mapped_column(
+        Uuid,
+        ForeignKey("mcp.id", name="fk_projects_mcp_id_mcp", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="The owner's selected GitHub MCP installation; null when no connection is selected or the installation was removed.",
+    )

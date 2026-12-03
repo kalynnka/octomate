@@ -1,21 +1,169 @@
-"""Database-backed project lookup and native working-directory resolution."""
+"""Owned project creation, lookup and native working-directory resolution."""
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from anyio import Path as AsyncPath
-from arcanus import Cursor, Page
+from arcanus import Cursor, Page, Relation
 from pydantic import UUID7
+from sqlalchemy import select
+from uuid_utils.compat import uuid7
 
+from octomate.config.mirrors import GitIdentity
 from octomate.database import async_session
-from octomate.managers.base import Manager
+from octomate.managers.base import Locks, Manager
+from octomate.managers.volumes import VolumeManager
+from octomate.schemas.mcp import BearerMcp, Mcp, McpServerSummary, OAuthMcp
+from octomate.schemas.oauth import OAuthConnection
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
+from octomate.schemas.user import User
+from octomate.schemas.volumes import GitVolume
+from octomate.schemas.volumes.git import run_git
+
+GITHUB_MCP_ENDPOINT = "https://api.githubcopilot.com/mcp"
 
 
-class ProjectManager(Manager):
-    """Read persisted projects without retaining a process-local catalog."""
+class GithubConnectionRequired(ValueError):
+    """Creation needs the owner to choose among their eligible GitHub connections."""
+
+    connections: list[McpServerSummary]
+
+    def __init__(self, connections: list[McpServerSummary]) -> None:
+        super().__init__("Select a GitHub connection")
+        self.connections = connections
+
+
+class ProjectManager(Manager, Locks[UUID7]):
+    """Manage persisted projects without retaining a process-local catalog."""
+
+    def __init__(
+        self, *, volumes: VolumeManager, identity: GitIdentity | None = None
+    ) -> None:
+        self.volumes: VolumeManager = volumes
+        self.identity: GitIdentity = identity if identity is not None else GitIdentity()
+
+    async def github_connections(self, owner_id: UUID7) -> list[McpServerSummary]:
+        """Enabled official GitHub MCP installations with a stored credential.
+
+        This lists choices without decrypting credentials or making provider calls.
+        Repository access must still be verified by the Git transport.
+        """
+        authorized = select(OAuthConnection["mcp_id"]).where(
+            OAuthConnection["user_id"] == owner_id,
+            OAuthConnection["status"] == "active",
+            OAuthConnection["mcp_id"].is_not(None),
+        )
+        eligible = select(BearerMcp["id"]).union_all(
+            select(OAuthMcp["id"]).where(OAuthMcp["id"].in_(authorized))
+        )
+        async with async_session() as session:
+            installations = await session.list(
+                Mcp,
+                expressions=[
+                    Mcp["user_id"] == owner_id,
+                    Mcp["enabled"].is_(True),
+                    (Mcp["url"] == GITHUB_MCP_ENDPOINT)
+                    | Mcp["url"].startswith(f"{GITHUB_MCP_ENDPOINT}/"),
+                    ~Mcp["url"].contains("?"),
+                    ~Mcp["url"].contains("#"),
+                    Mcp["id"].in_(eligible),
+                ],
+                order_bys=[Mcp["id"].asc()],
+                limit=None,
+            )
+        return [installation.summary for installation in installations]
+
+    async def select_github_connection(
+        self, owner_id: UUID7, mcp_id: UUID7 | None = None
+    ) -> McpServerSummary:
+        """Use an explicit owner-bound choice or the owner's sole eligible connection."""
+        connections = await self.github_connections(owner_id)
+        if mcp_id is not None:
+            for connection in connections:
+                if connection.id == mcp_id:
+                    return connection
+            raise FileNotFoundError("GitHub connection not found")
+        if not connections:
+            raise ValueError(
+                "Connect a GitHub MCP installation before creating a GitHub project"
+            )
+        if len(connections) != 1:
+            raise GithubConnectionRequired(connections)
+        return connections[0]
+
+    async def create(
+        self,
+        owner_id: UUID7,
+        *,
+        name: str,
+        description: str | None = None,
+    ) -> Project:
+        """Create an owned blank repository, publishing its row only once usable.
+
+        The canonical volume lives under immutable owner and project IDs. Failed
+        initialization or persistence removes only this attempt's new directory.
+        """
+        name = name.strip()
+        if not name:
+            raise ValueError("Project name must not be empty")
+        async with self.lock(owner_id):
+            async with async_session() as session:
+                if await session.get(User, owner_id) is None:
+                    raise FileNotFoundError("Project owner not found")
+                if (
+                    await session.one_or_none(
+                        Project,
+                        expressions=[
+                            Project["owner_id"] == owner_id,
+                            Project["name"] == name,
+                        ],
+                    )
+                    is not None
+                ):
+                    raise ValueError("A project with this name already exists")
+            project_id = uuid7()
+            path = (
+                self.volumes.host_storage.volumes_dir
+                / str(owner_id)
+                / "projects"
+                / str(project_id)
+            )
+            volume = GitVolume(
+                owner_id=owner_id, storage=self.volumes.host_storage.get(path)
+            )
+            project = Project(
+                id=project_id,
+                owner_id=owner_id,
+                volume_id=volume.id,
+                volume=Relation(volume),
+                root=path,
+                name=name,
+                description=description,
+            )
+            await AsyncPath(path).mkdir(parents=True)
+            try:
+                await run_git(
+                    "init", "--template=", "-b", "main", str(path), isolated=True
+                )
+                await run_git(
+                    *self.identity.commit_flags,
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "empty",
+                    cwd=path,
+                    isolated=True,
+                )
+                async with async_session() as session:
+                    session.add(project)
+                    await session.commit()
+            except BaseException:
+                shutil.rmtree(path)
+                raise
+            return project
 
     async def get(
         self,

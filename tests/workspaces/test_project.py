@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers.project import ProjectManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
@@ -66,7 +65,7 @@ async def test_pages_filter_before_limiting_and_keep_stable_order(
         a_project(tmp_path / "disabled", enabled=False),
         a_project(tmp_path / "foreign", owner_id=other.id),
     )
-    manager = ProjectManager()
+    manager = await a_registry()
     first = await manager.list(PROJECT_OWNER_ID, enabled=True, limit=2)
     assert [project.id for project in first] == [p.id for p in projects[:2]]
     assert first.total == 5
@@ -158,13 +157,15 @@ async def test_search_filters_names_and_descriptions_before_paging(
 
 @pytest.mark.parametrize("limit", [0, -1, 101])
 async def test_project_pages_reject_invalid_limits(limit: int) -> None:
+    manager = await a_registry()
     with pytest.raises(ValueError, match="between 1 and 100"):
-        await ProjectManager().list(PROJECT_OWNER_ID, limit=limit)
+        await manager.list(PROJECT_OWNER_ID, limit=limit)
 
 
 async def test_project_pages_reject_invalid_cursors() -> None:
+    manager = await a_registry()
     with pytest.raises(ValueError, match="cursor"):
-        await ProjectManager().list(PROJECT_OWNER_ID, cursor="not-a-cursor")
+        await manager.list(PROJECT_OWNER_ID, cursor="not-a-cursor")
 
 
 async def test_a_cwd_under_a_registered_root_resolves_to_that_project(
@@ -368,7 +369,7 @@ async def test_a_new_manager_reads_every_row_without_preloading(tmp_path: Path) 
     project = a_project(root)
     await a_registry(project)
 
-    fresh = ProjectManager()
+    fresh = await a_registry()
 
     assert {stored.id for stored in await fresh.list(PROJECT_OWNER_ID)} == {project.id}
     resolved = await fresh.resolve(PROJECT_OWNER_ID, root / "octomate")
@@ -400,7 +401,7 @@ async def test_get_is_none_for_a_name_nothing_is_registered_as(tmp_path: Path) -
 async def test_existing_managers_see_new_projects_without_reloading(
     tmp_path: Path,
 ) -> None:
-    manager = ProjectManager()
+    manager = await a_registry()
     assert await manager.get(PROJECT_OWNER_ID, name="inky") is None
     assert not await manager.list(PROJECT_OWNER_ID)
     assert await manager.resolve(PROJECT_OWNER_ID, tmp_path / "inky") is None
@@ -522,8 +523,9 @@ async def test_project_lookup_combines_filters(tmp_path: Path) -> None:
 
 
 async def test_project_lookup_requires_a_filter() -> None:
+    manager = await a_registry()
     with pytest.raises(ValueError, match="requires an ID, name, or thread"):
-        await ProjectManager().get(PROJECT_OWNER_ID)
+        await manager.get(PROJECT_OWNER_ID)
 
 
 async def test_a_threads_project_is_the_registered_one(tmp_path: Path) -> None:
@@ -592,10 +594,8 @@ async def test_renaming_a_project_preserves_thread_resolution(tmp_path: Path) ->
 async def test_an_unattributed_thread_is_in_no_project() -> None:
     # Every thread until one is declared for it, and every thread of a kind that
     # cannot carry one.
-    assert (
-        await ProjectManager().get(PROJECT_OWNER_ID, thread=await a_work_thread(None))
-        is None
-    )
+    manager = await a_registry()
+    assert await manager.get(PROJECT_OWNER_ID, thread=await a_work_thread(None)) is None
 
 
 async def test_a_thread_filed_under_a_disabled_project_is_in_none(
@@ -619,7 +619,8 @@ async def test_a_threads_project_is_available_to_another_manager(
     registry = await a_registry(a_project(directory(tmp_path / "inky")))
     thread = await a_work_thread(await registry.get(PROJECT_OWNER_ID, name="inky"))
 
-    resolved = await ProjectManager().get(PROJECT_OWNER_ID, thread=thread)
+    fresh = await a_registry()
+    resolved = await fresh.get(PROJECT_OWNER_ID, thread=thread)
     assert resolved is not None
     assert resolved.id == thread.project_id
 

@@ -137,6 +137,10 @@ class GithubProject(Project):
         pattern=r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[^/\s?#]+/[^/\s?#]+/?$",
         description="The GitHub repository URL, using HTTPS or Git over SSH.",
     )
+    mcp_id: UUID7 | None = Field(
+        default=None,
+        description="The owner's selected GitHub MCP installation. Unset projects require a connection before remote Git operations.",
+    )
 
 
 type ProjectVariant = Annotated[Project | GithubProject, Field(discriminator="kind")]

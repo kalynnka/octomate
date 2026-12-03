@@ -97,7 +97,7 @@ def a_workspace_manager(
             else HostStorageManager()
         )
     return WorkspaceManager(
-        projects=projects if projects is not None else ProjectManager(),
+        projects=projects if projects is not None else ProjectManager(volumes=volumes),
         volumes=volumes,
         mirrors=MirrorManager(volumes=volumes, config=mirror_config),
         config=config,
@@ -149,7 +149,7 @@ async def a_registry(*projects: Project) -> ProjectManager:
             for project in projects:
                 session.add(project)
             await session.commit()
-    return ProjectManager()
+    return ProjectManager(volumes=VolumeManager(host_storage=HostStorageManager()))
 
 
 async def a_loaded_thread(
@@ -903,7 +903,7 @@ class RecordingWorkspaceManager(WorkspaceManager):
     def __init__(self) -> None:
         volumes = FakeVolumeManager()
         super().__init__(
-            projects=ProjectManager(),
+            projects=ProjectManager(volumes=volumes),
             volumes=volumes,
             mirrors=MirrorManager(volumes=volumes),
         )

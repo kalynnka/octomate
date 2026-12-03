@@ -188,7 +188,9 @@ class Octomate(FastAPI):
         )
         volumes = VolumeManager(host_storage=HostStorageManager())
         self.workspaces = WorkspaceManager(
-            projects=ProjectManager(),
+            projects=ProjectManager(
+                volumes=volumes, identity=self.config.mirrors.identity
+            ),
             volumes=volumes,
             mirrors=MirrorManager(config=self.config.mirrors, volumes=volumes),
             config=self.config.workspaces,
