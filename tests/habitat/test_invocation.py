@@ -692,10 +692,14 @@ async def test_native_mounts_persist_owner_files_and_reject_a_conflicting_link(
         first = NativeHabitat()
         await first.prepare(volume)
         assert alias.is_symlink()
+        assert alias.readlink() == Path("../home")
         assert alias.resolve() == first.path(volume) == volume.path.resolve()
         (first.path(volume) / "session").write_text("retained")
+        alias.unlink()
+        alias.symlink_to(volume.path, target_is_directory=True)
         second = NativeHabitat()
         await second.prepare(volume)
+        assert alias.readlink() == Path("../home")
         assert (second.path(volume) / "session").read_text() == "retained"
         alias.unlink()
         other = tmp_path / "other-owner"

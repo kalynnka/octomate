@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pydantic import UUID7
 
+from octomate.habitat.base import Habitat, HabitatError
 from octomate.managers.base import Manager
 from octomate.managers.project import ProjectManager
 from octomate.managers.storages import HostStorageManager
@@ -109,6 +110,59 @@ class WorkspaceManager(Manager):
             raise ValueError("A project handoff requires a project")
         async with workspace():
             return workspace.path
+
+    async def worktree(
+        self,
+        habitat: Habitat,
+        source: Volume,
+        destination: Volume,
+        *,
+        ref: str = "HEAD",
+    ) -> None:
+        """Create or reuse a detached Git worktree in a mounted persistent volume.
+
+        Both volumes must belong to the same registered owner and stay mounted
+        during use. Git 2.48+ is required for links that survive habitat mount
+        roots changing. A reused checkout keeps its current branch and files;
+        `ref` chooses the starting commit only when creating it.
+        """
+        if source.owner_id is None or destination.owner_id != source.owner_id:
+            raise ValueError("Worktree volumes require the same registered owner")
+        if source.ephemeral or destination.ephemeral:
+            raise ValueError(
+                "Worktrees require persistent source and destination volumes"
+            )
+        mounted = habitat.mounts["working"]
+        if source.id not in mounted or destination.id not in mounted:
+            raise ValueError(
+                "Mount both worktree volumes before preparing the checkout"
+            )
+        source_path = habitat.path(source)
+        destination_path = habitat.path(destination)
+        if source_path == destination_path:
+            raise ValueError("A worktree requires a separate destination volume")
+        home = habitat.mounts["home"]
+        if home is None:
+            raise ValueError("Worktree preparation requires the owner's mounted home")
+        script = Path(__file__).with_name("worktree.sh").read_text()
+        async with self.volumes.lock(destination.id):
+            result = await habitat.run(
+                [
+                    "/bin/sh",
+                    "-c",
+                    script,
+                    "worktree",
+                    str(source_path),
+                    str(destination_path),
+                    ref,
+                ],
+                workdir=str(source_path),
+                env={"HOME": str(home)},
+            )
+        if result.exit_code:
+            raise HabitatError(
+                f"Could not prepare Git worktree: {result.stderr.strip()}"
+            )
 
     async def projects_for(self, thread: Thread, owner_id: UUID7) -> list[Project]:
         """Read the enabled selection in primary-first order, checking every owner."""
