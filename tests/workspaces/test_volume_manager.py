@@ -16,6 +16,7 @@ from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces.mirrors import MirrorManager
 from octomate.schemas.project import Project
 from octomate.schemas.volumes import GitVolume, Volume
+from octomate.schemas.volumes.git import run_git
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.types.volumes import VolumeUsage
 from tests.support.managers import a_project, a_registry, a_thread, a_workspace_manager
@@ -296,6 +297,39 @@ async def test_mirror_identity_and_location_survive_registry_recreation(
     assert not reloaded.path.exists()
     async with async_session() as session:
         assert await session.count(Volume) == 1
+
+
+async def test_existing_named_mirror_keeps_its_checkpoint_after_rename(
+    in_memory_engine: AsyncEngine, tmp_path: Path
+) -> None:
+    project = a_project(tmp_path / "source", name="original")
+    project.root.mkdir()
+    (project.root / "readme.md").write_text("source")
+    projects = await a_registry(project)
+    volumes = VolumeManager(host_storage=HostStorageManager(root=tmp_path))
+    legacy_path = tmp_path / "mirrors" / project.name
+    original = await volumes.mirror(project.id, legacy_path)
+    await MirrorManager(volumes=volumes).sync(project)
+    checkpoint = f"refs/octomate/trees/{uuid7()}"
+    await run_git("update-ref", checkpoint, "HEAD", cwd=legacy_path)
+    head = await run_git("rev-parse", checkpoint, cwd=legacy_path)
+
+    async with async_session() as session:
+        stored = await session.get(Project, project.id)
+        assert stored is not None
+        stored.name = "renamed"
+        await session.commit()
+    reloaded = await projects.get(project.owner_id, project_id=project.id)
+    assert reloaded is not None
+    fresh = MirrorManager(
+        volumes=VolumeManager(host_storage=HostStorageManager(root=tmp_path))
+    )
+    mirror = await fresh.sync(reloaded)
+
+    assert mirror.id == original.id
+    assert mirror.path == legacy_path
+    assert await run_git("rev-parse", checkpoint, cwd=mirror.path) == head
+    assert not fresh.path(reloaded).exists()
 
 
 async def test_tree_reloads_its_service_mirror_without_an_attachment(

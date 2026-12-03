@@ -7,6 +7,9 @@ import logging
 import shutil
 import time
 from pathlib import Path
+from uuid import UUID
+
+from pydantic import UUID7
 
 from octomate.config.mirrors import MirrorsConfig
 from octomate.managers.base import Locks, Manager
@@ -24,14 +27,13 @@ BATCH_GIT_ENV = {
     "GIT_SSH_COMMAND": "ssh -o BatchMode=yes",
 }
 
-# The empty repository every thread in no project forks from. Dot-prefixed to keep
-# it out of the way of the project mirrors it sits among, which are named after
-# projects and so after directories people actually have.
+# The empty repository every thread in no project forks from.
 BLANK_MIRROR = ".blank"
+BLANK_MIRROR_ID: UUID7 = UUID("01a239be-93f6-7672-91c6-daeaadbc08bb")
 
 
-class MirrorManager(Manager, Locks[str]):
-    """Every project's mirror: a pristine git checkout at ``mirrors_dir/<project>``,
+class MirrorManager(Manager, Locks[UUID7]):
+    """Every project's mirror: a checkout at ``mirrors_dir/<owner-id>/<project-id>``,
     made from the project's upstream and kept current by syncing from it.
 
     A remote upstream is cloned and freshened by fetching; a directory upstream is
@@ -51,7 +53,7 @@ class MirrorManager(Manager, Locks[str]):
         volumes: VolumeManager,
     ) -> None:
         self.config = config if config is not None else MirrorsConfig()
-        self.synced: dict[str, float] = {}
+        self.synced: dict[UUID7, float] = {}
         self.volumes: VolumeManager = volumes
 
     def path(self, project: Project | None = None) -> Path:
@@ -62,20 +64,16 @@ class MirrorManager(Manager, Locks[str]):
         Absolute, because directory sync points `GIT_DIR` here while running in the
         upstream folder, where a relative path would resolve against the wrong tree.
         """
-        return self.volumes.host_storage.mirrors_dir / self.name(project)
+        root = self.volumes.host_storage.mirrors_dir
+        if project is None:
+            return root / BLANK_MIRROR
+        return root / str(project.owner_id) / str(project.id)
 
     async def resolve(self, project: Project | None = None) -> GitVolume:
         """The service-owned mirror volume, without synchronizing its files."""
         return await self.volumes.mirror(
             project.id if project is not None else None, self.path(project)
         )
-
-    def name(self, project: Project | None) -> str:
-        """What this mirror is filed under, which is also what its lock and its
-        freshness stamp are keyed by. The blank mirror is dot-prefixed, to keep it
-        out of the way of the mirrors it sits among — those are named after
-        projects, and so after directories people actually have."""
-        return project.name if project is not None else BLANK_MIRROR
 
     async def sync(self, project: Project) -> GitVolume:
         """The mirror, current enough to fork from: created from the upstream when
@@ -97,11 +95,11 @@ class MirrorManager(Manager, Locks[str]):
         missing = not (await self.resolve(project)).path.is_dir()
         volume = await self.create(project)
         path = volume.path
-        async with self.lock(project.name):
+        async with self.lock(project.id):
             if missing:
-                self.synced[project.name] = time.monotonic()
+                self.synced[project.id] = time.monotonic()
                 return volume
-            last = self.synced.get(project.name)
+            last = self.synced.get(project.id)
             window = self.config.freshness_window
             if last is not None and time.monotonic() - last < window:
                 return volume
@@ -110,7 +108,7 @@ class MirrorManager(Manager, Locks[str]):
             except (GitCommandError, OSError) as error:
                 logger.warning("mirror for %s is stale: %s", project.name, error)
                 return volume
-            self.synced[project.name] = time.monotonic()
+            self.synced[project.id] = time.monotonic()
         return volume
 
     async def create(self, project: Project | None = None) -> GitVolume:
@@ -134,7 +132,7 @@ class MirrorManager(Manager, Locks[str]):
         """
         volume = await self.resolve(project)
         path = volume.path
-        async with self.lock(self.name(project)):
+        async with self.lock(project.id if project is not None else BLANK_MIRROR_ID):
             if path.is_dir():
                 return volume
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -17,6 +17,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from uuid_utils.compat import uuid7
 
 from octomate.config.mirrors import GitIdentity, MirrorsConfig
 from octomate.managers.workspaces.mirrors import MirrorManager
@@ -90,9 +91,10 @@ async def test_a_remote_upstream_is_cloned_onto_its_default_branch(
     repo = await a_git_repo(tmp_path / "upstream", {"readme.md": "hello"})
     manager = a_mirror_manager(tmp_path)
 
-    mirror = (await manager.sync(a_remote_project(repo, name="inky"))).storage.path
+    project = a_remote_project(repo, name="inky")
+    mirror = (await manager.sync(project)).storage.path
 
-    assert mirror == tmp_path / "mirrors" / "inky"
+    assert mirror == tmp_path / "mirrors" / str(project.owner_id) / str(project.id)
     assert (await run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=mirror)).strip() == (
         "main"
     )
@@ -239,7 +241,7 @@ async def test_a_mirror_that_cannot_be_created_is_a_hard_failure(
     with pytest.raises(GitCommandError):
         await manager.sync(project)
 
-    assert not (tmp_path / "mirrors" / "ghost").exists()
+    assert not manager.path(project).exists()
 
 
 async def test_a_fresh_mirror_is_not_resynced_within_the_window(
@@ -280,7 +282,7 @@ async def test_two_syncs_of_one_mirror_serialize(tmp_path: Path) -> None:
     project = a_project(folder)
     await manager.sync(project)
 
-    lock = manager.locks[project.name]
+    lock = manager.locks[project.id]
     await lock.acquire()
     second = asyncio.create_task(manager.sync(project))
     for _ in range(5):
@@ -289,6 +291,49 @@ async def test_two_syncs_of_one_mirror_serialize(tmp_path: Path) -> None:
 
     lock.release()
     assert (await second).storage.path == manager.path(project)
+
+
+async def test_same_named_projects_have_independent_storage_and_locks(
+    tmp_path: Path,
+) -> None:
+    manager = a_mirror_manager(tmp_path, window=3600.0)
+    first = a_project(a_folder(tmp_path / "first", {"first.md": "first"}), name="same")
+    second = a_project(
+        a_folder(tmp_path / "second", {"second.md": "second"}),
+        name="same",
+        owner_id=uuid7(),
+    )
+    async with asyncio.TaskGroup() as tasks:
+        first_sync = tasks.create_task(manager.sync(first))
+        second_sync = tasks.create_task(manager.sync(second))
+    first_path, second_path = first_sync.result().path, second_sync.result().path
+    assert first_path != second_path
+    assert await run_git("ls-files", cwd=first_path) == "first.md\n"
+    assert await run_git("ls-files", cwd=second_path) == "second.md\n"
+
+    (second.root / "late.md").write_text("new")
+    manager.synced.pop(second.id)
+    async with manager.lock(first.id), asyncio.timeout(10):
+        await manager.sync(second)
+    assert (second_path / "late.md").read_text() == "new"
+
+
+async def test_rename_preserves_mirror_lock_and_freshness(tmp_path: Path) -> None:
+    manager = a_mirror_manager(tmp_path, window=3600.0)
+    project = a_project(a_folder(tmp_path / "source", {"readme.md": "initial"}))
+    mirror = await manager.sync(project)
+    lock = manager.lock(project.id)
+    stamp = manager.synced[project.id]
+
+    project.name = "renamed"
+    (project.root / "readme.md").write_text("later")
+    resolved = await manager.sync(project)
+
+    assert resolved.id == mirror.id
+    assert resolved.path == manager.path(project) == mirror.path
+    assert manager.lock(project.id) is lock
+    assert manager.synced[project.id] == stamp
+    assert (resolved.path / "readme.md").read_text() == "initial"
 
 
 async def test_the_blank_mirror_is_an_empty_repository_with_a_head(
