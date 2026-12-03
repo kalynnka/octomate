@@ -16,9 +16,7 @@
       // Stop sends SIGINT so the server shuts its tentacles and their children
       // down; the default is a SIGKILL nothing can clean up after.
       "onTerminate": "KeyboardInterrupt",
-      "justMyCode": false,
-      "preLaunchTask": "Octomate: auto debug attachment on",
-      "postDebugTask": "Octomate: auto debug attachment off"
+      "justMyCode": false
     },
     {
       "name": "Octomate (reload)",
@@ -36,9 +34,7 @@
       // Stop sends SIGINT so the server shuts its tentacles and their children
       // down; the default is a SIGKILL nothing can clean up after.
       "onTerminate": "KeyboardInterrupt",
-      "justMyCode": false,
-      "preLaunchTask": "Octomate: auto debug attachment on",
-      "postDebugTask": "Octomate: auto debug attachment off"
+      "justMyCode": false
     },
     {
       "name": "MkDocs (reload)",

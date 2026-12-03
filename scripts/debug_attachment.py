@@ -447,16 +447,10 @@ def cmd_on(
     *,
     debug_config: Path | None,
     with_mcp: bool,
-    if_installed: bool,
 ) -> None:
     root = debug_dir()
-    if if_installed and not shim_is_installed(root):
-        return
-
     resolved_config = find_debug_config(workspace, debug_config)
     if resolved_config is None:
-        if if_installed:
-            return
         raise RuntimeError(
             "No debug client config found. Create ./.octomate/cli.debug.toml "
             "or ~/.config/octomate/cli.debug.toml, or pass --debug-config."
@@ -485,23 +479,19 @@ def cmd_on(
     if with_mcp:
         switch_mcp(runtime["cli"], resolved_config)
 
-    if not if_installed:
-        print("Debug attachment ON (dual upload)")
-        print(f"  debug target: {dev_url} ({resolved_config})")
-        print(f"  workspace:    {workspace}")
-        if not shim_is_installed(root):
-            print(
-                "  note: stable hook shims are not installed yet; "
-                "run `scripts/debug_attachment.py install` once."
-            )
+    print("Debug attachment ON (dual upload)")
+    print(f"  debug target: {dev_url} ({resolved_config})")
+    print(f"  workspace:    {workspace}")
+    if not shim_is_installed(root):
+        print(
+            "  note: stable hook shims are not installed yet; "
+            "run `scripts/debug_attachment.py install` once."
+        )
 
 
-def cmd_off(*, with_mcp: bool, if_installed: bool) -> None:
+def cmd_off(*, with_mcp: bool) -> None:
     root = debug_dir()
     state_path = root / "state.json"
-    if if_installed and not state_path.is_file():
-        return
-
     existing: dict[str, JsonValue] = (
         json.loads(state_path.read_text()) if state_path.is_file() else {}
     )
@@ -512,8 +502,7 @@ def cmd_off(*, with_mcp: bool, if_installed: bool) -> None:
         primary = resolve_primary_runtime()
         switch_mcp(primary["cli"], None)
 
-    if not if_installed:
-        print("Debug attachment OFF (primary deploy continues receiving hooks)")
+    print("Debug attachment OFF (primary deploy continues receiving hooks)")
 
 
 def resolve_primary_url(workspace: Path) -> str:
@@ -590,11 +579,6 @@ def main() -> None:
         action="store_true",
         help="Also switch Codex/Claude MCP entries to the debug target.",
     )
-    on_parser.add_argument(
-        "--if-installed",
-        action="store_true",
-        help="Exit silently when stable hook shims or debug config are not configured.",
-    )
 
     off_parser = subparsers.add_parser(
         "off", help="Disable debug fan-out (primary deploy continues receiving)."
@@ -603,11 +587,6 @@ def main() -> None:
         "--mcp",
         action="store_true",
         help="Also restore Codex/Claude MCP entries to the primary deploy.",
-    )
-    off_parser.add_argument(
-        "--if-installed",
-        action="store_true",
-        help="Exit silently when no debug state file exists.",
     )
 
     parsed = parser.parse_args()
@@ -623,10 +602,9 @@ def main() -> None:
             workspace,
             debug_config=parsed.debug_config,
             with_mcp=parsed.mcp,
-            if_installed=parsed.if_installed,
         )
     elif parsed.command == "off":
-        cmd_off(with_mcp=parsed.mcp, if_installed=parsed.if_installed)
+        cmd_off(with_mcp=parsed.mcp)
 
 
 if __name__ == "__main__":

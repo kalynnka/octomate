@@ -72,44 +72,6 @@
         "showReuseMessage": false,
         "close": false
       }
-    },
-    {
-      "label": "Octomate: auto debug attachment on",
-      "type": "process",
-      "command": "${workspaceFolder}/.venv/bin/python",
-      "args": [
-        "${workspaceFolder}/scripts/debug_attachment.py",
-        "on",
-        "--if-installed"
-      ],
-      "options": { "cwd": "${workspaceFolder}" },
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "never",
-        "echo": false,
-        "panel": "shared",
-        "showReuseMessage": false,
-        "close": true
-      }
-    },
-    {
-      "label": "Octomate: auto debug attachment off",
-      "type": "process",
-      "command": "${workspaceFolder}/.venv/bin/python",
-      "args": [
-        "${workspaceFolder}/scripts/debug_attachment.py",
-        "off",
-        "--if-installed"
-      ],
-      "options": { "cwd": "${workspaceFolder}" },
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "never",
-        "echo": false,
-        "panel": "shared",
-        "showReuseMessage": false,
-        "close": true
-      }
     }
   ]
 }
