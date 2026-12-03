@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated
 
 from arcanus import BaseTransmuter, Identity, Relation
 from pydantic import (
@@ -10,9 +10,11 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    GetPydanticSchema,
+    StringConstraints,
     TypeAdapter,
-    model_validator,
 )
+from pydantic_core import core_schema
 from uuid_utils.compat import uuid7
 
 from octomate.models import project as project_models
@@ -53,10 +55,18 @@ LocalPath = Annotated[Path, BeforeValidator(local_path)]
 class Project(BaseTransmuter):
     """A user-owned local directory whose files are tracked in Git volumes."""
 
-    model_config = ConfigDict(from_attributes=True, extra="forbid")
+    model_config = ConfigDict(
+        from_attributes=True, extra="forbid", validate_assignment=True
+    )
 
     id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
-    kind: Literal["project"] = Field(default="project", frozen=True)
+    # The shared attribute is a string; each variant validates its own literal.
+    kind: Annotated[
+        str,
+        GetPydanticSchema(
+            lambda source, handler: core_schema.literal_schema(["project"])
+        ),
+    ] = Field(default="project", frozen=True)
     owner_id: UUID7 = Field(
         frozen=True,
         description="The registered user who owns this project.",
@@ -71,17 +81,18 @@ class Project(BaseTransmuter):
         exclude=True,
         description="The required canonical Git volume, loaded with the project.",
     )
-    name: str = Field(
-        default="",
-        description=(
-            "Project name, unique within its owner. Defaults to the root's directory name."
-        ),
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] = (
+        Field(
+            description="Project name, unique within its owner.",
+        )
     )
     root: LocalPath = Field(
-        description="The directory this project is, as an absolute local path."
+        frozen=True,
+        description="The directory this project is, as an absolute local path.",
     )
     extra_roots: list[LocalPath] = Field(
         default_factory=list,
+        frozen=True,
         description=(
             "Further directories that are also this project — a settings tree, a "
             "sibling checkout — each an absolute local path."
@@ -102,15 +113,6 @@ class Project(BaseTransmuter):
             "their identities and existing thread bindings."
         ),
     )
-
-    @model_validator(mode="after")
-    def name_from_root(self) -> Self:
-        """A project with no name of its own is called after its root's directory.
-
-        The database enforces name uniqueness within the owning user.
-        """
-        self.name = self.name or self.root.name
-        return self
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -133,7 +135,12 @@ class Project(BaseTransmuter):
 class GithubProject(Project):
     """A locally Git-tracked project connected to a GitHub repository."""
 
-    kind: Literal["github"] = Field(default="github", frozen=True)
+    kind: Annotated[
+        str,
+        GetPydanticSchema(
+            lambda source, handler: core_schema.literal_schema(["github"])
+        ),
+    ] = Field(default="github", frozen=True)
     remote_url: str = Field(
         pattern=r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[^/\s?#]+/[^/\s?#]+/?$",
         description="The GitHub repository URL, using HTTPS or Git over SSH.",

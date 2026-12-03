@@ -7,7 +7,7 @@ from pathlib import Path
 
 from anyio import Path as AsyncPath
 from arcanus import Cursor, Page, Relation
-from pydantic import UUID7
+from pydantic import UUID7, BaseModel
 from uuid_utils.compat import uuid7
 
 from octomate.config.mirrors import GitIdentity
@@ -120,6 +120,28 @@ class ProjectManager(Manager, Locks[UUID7]):
             except BaseException:
                 shutil.rmtree(path)
                 raise
+            return project
+
+    async def update(
+        self, owner_id: UUID7, project_id: UUID7, update: BaseModel
+    ) -> Project:
+        """Apply Project.Update metadata without moving storage or deleting work.
+
+        Setting enabled to false archives the project; true restores it. Passing
+        description=None clears it, while omitting it preserves the description.
+        """
+        async with self.lock(owner_id), async_session() as session:
+            project = await session.one_or_none(
+                Project,
+                expressions=[
+                    Project["owner_id"] == owner_id,
+                    Project["id"] == project_id,
+                ],
+            )
+            if project is None:
+                raise FileNotFoundError("Project not found")
+            project.absorb(update)
+            await session.commit()
             return project
 
     async def get(

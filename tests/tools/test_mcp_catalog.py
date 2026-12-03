@@ -175,7 +175,10 @@ async def test_tentacle_requires_explicit_install_and_keeps_users_isolated(
         "provider", BareMcpConfig(url="https://mcp.example/mcp", token=token), host
     )
     host.mcp.tentacles[tentacle.id] = tentacle
-    scopes = [a_turn(profile) for profile in profiles]
+    scopes = []
+    for profile in profiles:
+        assert profile is not None
+        scopes.append(a_turn(profile))
     tentacle.instructions = "Use the connected workspace for every request."
     servers = [
         tentacles_mcp(fixed_session(scope), manager=host.mcp) for scope in scopes

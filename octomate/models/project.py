@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7
@@ -16,7 +16,7 @@ from sqlalchemy import (
     Uuid,
     true,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs, PathString
@@ -35,11 +35,14 @@ class Project(Base, TransmuterProxiedMixin):
         UniqueConstraint("owner_id", "name", name="uq_projects_owner_name"),
         UniqueConstraint("volume_id", name="uq_projects_volume_id"),
     )
-    __mapper_args__: ClassVar[MapperArgs] = {
-        "polymorphic_on": "kind",
-        "polymorphic_identity": "project",
-        "with_polymorphic": "*",
-    }
+
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {
+            "polymorphic_on": "kind",
+            "polymorphic_identity": "project",
+            "with_polymorphic": "*",
+        }
 
     id: Mapped[UUID7] = mapped_column(Uuid, primary_key=True, default=uuid7)
     owner_id: Mapped[UUID7] = mapped_column(
@@ -66,7 +69,7 @@ class Project(Base, TransmuterProxiedMixin):
     name: Mapped[str] = mapped_column(
         String,
         nullable=False,
-        comment="Project name, unique within its owner; defaults to its root's directory name.",
+        comment="Project name, unique within its owner.",
     )
     root: Mapped[Path] = mapped_column(
         PathString,
@@ -110,7 +113,9 @@ class Project(Base, TransmuterProxiedMixin):
 class GithubProject(Project):
     """A locally Git-tracked project connected to a GitHub repository."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "github"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "github"}
 
     remote_url: Mapped[str] = mapped_column(
         String,

@@ -854,7 +854,7 @@ async def test_a_finished_turn_leaves_saving_to_its_volume() -> None:
         ),
     )
 
-    assert host.saved == []
+    assert host.saved_threads == []
 
 
 async def test_a_turn_that_failed_still_saves_its_workspace(
@@ -903,7 +903,7 @@ async def test_a_turn_that_failed_still_saves_its_workspace(
             ),
         )
 
-    assert host.saved == [thread.id]
+    assert host.saved_threads == [thread.id]
 
 
 async def test_a_turn_with_no_thread_saves_nothing() -> None:
@@ -940,7 +940,7 @@ async def test_a_turn_with_no_thread_saves_nothing() -> None:
             ensure_thread=False,
         )
 
-    assert host.saved == []
+    assert host.saved_threads == []
 
 
 async def test_react_keys_the_octomate_session_by_the_turns_conversation() -> None:
@@ -1916,7 +1916,7 @@ async def test_a_recorded_teleport_ends_the_turn_as_the_same_deferral(
         # An anonymous turn has no persistent tree to checkpoint.
         assert len(entry.turns) == 1
         workspaces = cast(RecordingWorkspaceManager, deps.workspaces)
-        assert workspaces.saved == []
+        assert workspaces.saved_threads == []
         return
     assert len(entry.turns) == 2
     resumed = entry.turns[-1]

@@ -18,7 +18,7 @@ from typing import cast
 from unittest.mock import AsyncMock
 
 from arcanus import Relation
-from pydantic import UUID7
+from pydantic import UUID7, TypeAdapter
 from pydantic_ai import Conversation as PydanticConversation
 from pydantic_ai._conversation_marks import mark_stored
 from pydantic_ai.messages import ModelMessage
@@ -72,6 +72,8 @@ from octomate.types.deferred import DeferredBatchStatus, DeferredResponseMode
 from octomate.types.permissions import AgentPermissionMode
 from octomate.types.volumes import VolumeUsage
 
+history_adapter = TypeAdapter(list[ModelRequest | ModelResponse])
+
 
 def a_habitat_manager(workspaces: WorkspaceManager) -> HabitatManager:
     """A native habitat manager preparing runs in `workspaces`."""
@@ -110,7 +112,7 @@ PROJECT_OWNER_ID = uuid7()
 def a_project(
     root: Path,
     *,
-    name: str = "",
+    name: str | None = None,
     owner_id: UUID7 = PROJECT_OWNER_ID,
     extra_roots: list[Path] | None = None,
     enabled: bool = True,
@@ -123,7 +125,7 @@ def a_project(
         volume_id=volume.id,
         volume=Relation(volume),
         root=root,
-        name=name,
+        name=root.name if name is None else name,
         extra_roots=extra_roots or [],
         enabled=enabled,
     )
@@ -254,7 +256,11 @@ class FakeConversationManager(ConversationManager):
     async def latest_model(self, conversation_id: UUID7) -> str | None:
         conversation = await self.get(conversation_id)
         return next(
-            (run.model_name for run in reversed(conversation.runs) if run.model_name),
+            (
+                run.model_name
+                for run in reversed(conversation.runs[:])
+                if run.model_name
+            ),
             None,
         )
 
@@ -310,15 +316,10 @@ class FakeConversationManager(ConversationManager):
 
     async def history(
         self, conversation_id: UUID7, *, limit: int | None = None
-    ) -> list[ModelMessage]:
+    ) -> list[ModelRequest | ModelResponse]:
         messages = (await self.get(conversation_id)).messages
-        return (
-            list(messages)
-            if limit is None
-            else list(messages[-limit:])
-            if limit
-            else []
-        )
+        selected = messages if limit is None else messages[-limit:] if limit else []
+        return history_adapter.validate_python([vars(message) for message in selected])
 
     async def has_history(self, conversation_id: UUID7) -> bool:
         return bool((await self.get(conversation_id)).messages)
@@ -516,11 +517,17 @@ class FakeThreadManager(ThreadManager):
         address_or_key: ChannelAddress | ThreadKey,
         *,
         project: Project | None = None,
+        additional_projects: list[Project] | None = None,
         title: str | None = None,
+        new: bool = False,
         native: bool = False,
         owner_id: UUID7 | None = None,
         entry_message_id: UUID7 | None = None,
     ) -> Thread:
+        if additional_projects or new:
+            raise NotImplementedError(
+                "FakeThreadManager does not create explicit project selections or fresh tasks"
+            )
         key = (
             ThreadKey.model_validate(address_or_key)
             if isinstance(address_or_key, ChannelAddress)
@@ -572,8 +579,18 @@ class FakeThreadManager(ThreadManager):
         return thread
 
     async def get(
-        self, thread_id: UUID7, *, with_messages: bool = True
+        self,
+        thread_id: UUID7 | ThreadKey,
+        *,
+        with_messages: bool = True,
+        user_id: UUID7 | None = None,
     ) -> Thread | None:
+        if user_id is not None:
+            raise NotImplementedError(
+                "FakeThreadManager does not query ledger participation"
+            )
+        if isinstance(thread_id, ThreadKey):
+            return self.threads_by_key.get(thread_id)
         return next(
             (
                 one
@@ -583,8 +600,9 @@ class FakeThreadManager(ThreadManager):
             None,
         )
 
-    async def rename(self, thread: Thread, title: str) -> Thread:
-        thread.title = title
+    async def rename(self, thread: Thread, title: str | None) -> Thread:
+        if title is not None:
+            thread.title = title
         return thread
 
     async def record_handoff(
@@ -907,10 +925,10 @@ class RecordingWorkspaceManager(WorkspaceManager):
             volumes=volumes,
             mirrors=MirrorManager(volumes=volumes),
         )
-        self.saved: list[UUID7] = []
+        self.saved_threads: list[UUID7] = []
 
     async def save(self, thread: Thread, owner_id: UUID7) -> None:
-        self.saved.append(thread.id)
+        self.saved_threads.append(thread.id)
 
 
 @dataclass

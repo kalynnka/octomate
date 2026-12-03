@@ -444,12 +444,16 @@ async def test_same_named_projects_remain_distinct(tmp_path: Path) -> None:
     assert second_named.id == second.id
 
 
-async def test_a_project_is_named_after_its_root_directory(tmp_path: Path) -> None:
-    manager = await a_registry(a_project(directory(tmp_path / "octoverse" / "kraken")))
+@pytest.mark.parametrize("name", ["", "   "])
+def test_project_requires_a_nonblank_name(tmp_path: Path, name: str) -> None:
+    with pytest.raises(ValidationError, match="name"):
+        a_project(tmp_path / "kraken", name=name)
 
-    assert [project.name for project in await manager.list(PROJECT_OWNER_ID)] == [
-        "kraken"
-    ]
+
+def test_project_requires_an_explicit_name(tmp_path: Path) -> None:
+    project = a_project(tmp_path / "kraken")
+    with pytest.raises(ValidationError, match="name"):
+        Project.model_validate(project.model_dump(exclude={"name"}))
 
 
 async def test_project_reads_hide_another_owners_projects(tmp_path: Path) -> None:
