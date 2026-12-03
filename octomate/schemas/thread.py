@@ -190,7 +190,7 @@ class ThreadCommand(ThreadMessage):
     invoking the runtime; an absent outcome does not make replay safe.
     """
 
-    kind: Literal["command"] = Field(default="command", frozen=True)
+    kind: Literal["command"] = Field(default="command", frozen=True)  # ty: ignore[incompatible-attribute-override]
     conversation_id: UUID7 | None = Field(
         description="The command's target conversation; null after that conversation is deleted."
     )
@@ -219,7 +219,7 @@ class ThreadArtifact(ThreadMessage):
     Artifact data requires an independently authorized read.
     """
 
-    kind: Literal["artifact"] = Field(default="artifact", frozen=True)
+    kind: Literal["artifact"] = Field(default="artifact", frozen=True)  # ty: ignore[incompatible-attribute-override]
     artifact_id: UUID7 = Field(
         frozen=True,
         description="Referenced artifact UUID, distinct from this ledger row's UUID.",
@@ -417,7 +417,7 @@ class Thread(BaseTransmuter):
         handoff = self.latest_handoff
         if handoff is not None:
             return handoff.to_agent_tentacle_id
-        conversations = [
+        conversations: list[Conversation] = [
             conversation
             for conversation in self.conversations
             if not conversation.subagent_id
