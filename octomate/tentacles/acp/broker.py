@@ -25,7 +25,7 @@ from anyio.abc import ObjectReceiveStream
 from pydantic import UUID7, JsonValue, TypeAdapter
 from uuid_utils.compat import uuid7
 
-from octomate.events import ActionBatchEvent, ReflexAsleepEvent
+from octomate.events import ActionBatchEvent, ReflexAsleepEvent, RunErrorEvent
 from octomate.nerve import AgentTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import MessageSegment
@@ -486,15 +486,14 @@ class AcpBroker:
         segments = prompt_segments(request)
         if session.selection not in self.routes.values():
             raise ValueError("The selected model is unavailable")
+        stop_reason: schema.StopReason = "cancelled"
         with CancelScope() as scope:
             session.prompt_scope = scope
             try:
-                await self.run_prompt(session, segments)
+                stop_reason = await self.run_prompt(session, segments)
             finally:
                 session.prompt_scope = None
-        return schema.PromptResponse(
-            stop_reason="cancelled" if scope.cancel_called else "end_turn"
-        )
+        return schema.PromptResponse(stop_reason=stop_reason)
 
     async def settle(self, session: AcpSession) -> None:
         """Interrupt via the signal nerve and observe cleanup before detaching."""
@@ -513,7 +512,7 @@ class AcpBroker:
 
     async def run_prompt(
         self, session: AcpSession, segments: list[MessageSegment]
-    ) -> None:
+    ) -> schema.StopReason:
         app = self.tentacle.octomate
         event = MessageEvent(
             tentacle_id=self.tentacle.id,
@@ -534,8 +533,8 @@ class AcpBroker:
             )
             while True:
                 response = await self.drive(session, signal, translator)
-                if response is None:
-                    return
+                if not isinstance(response, DeferredActionBatchResponse):
+                    return response
                 signal = response
         finally:
             await self.settle(session)
@@ -545,7 +544,7 @@ class AcpBroker:
         session: AcpSession,
         signal: UserMessageSignal | DeferredActionBatchResponse,
         translator: AcpTranslator,
-    ) -> DeferredActionBatchResponse | None:
+    ) -> DeferredActionBatchResponse | schema.StopReason:
         async with self.nerves.events.subscribe(
             ThreadTopic(session.thread.key)
         ) as stream:
@@ -558,7 +557,6 @@ class AcpBroker:
             self.nerves.signals.dispatch(AgentTopic(recipient), signal)
             session.running = True
             response = await self.read_events(session, stream, translator)
-            session.running = False
         return response
 
     async def read_events(
@@ -566,14 +564,26 @@ class AcpBroker:
         session: AcpSession,
         stream: ObjectReceiveStream[Impulse],
         translator: AcpTranslator,
-    ) -> DeferredActionBatchResponse | None:
+    ) -> DeferredActionBatchResponse | schema.StopReason:
         """Translate the turn and answer live actions before awaiting its completion."""
         app = self.tentacle.octomate
         response: DeferredActionBatchResponse | None = None
+        failure: RunErrorEvent | None = None
         async for impulse in stream:
             event = impulse.event
             if isinstance(event, ReflexAsleepEvent):
-                return response
+                session.running = False
+                if event.outcome == "failed":
+                    raise acp.RequestError.internal_error(
+                        {"reason": failure.message, "trace_id": failure.trace_id}
+                        if failure is not None
+                        else {"reason": "Agent run failed"}
+                    )
+                if event.outcome == "cancelled":
+                    return "cancelled"
+                return response or "end_turn"
+            if isinstance(event, RunErrorEvent):
+                failure = event
             if isinstance(event, ActionBatchEvent):
                 answer = await self.answer(str(session.thread.id), event)
                 batch = await app.deferred_actions.get_batch(answer.batch_id)

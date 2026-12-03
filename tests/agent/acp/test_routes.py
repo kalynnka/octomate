@@ -198,6 +198,50 @@ async def test_unified_model_selection_stream_and_history(
         assert len(await session.list(ThreadMessage)) == 4
 
 
+@pytest.mark.parametrize("partial", [False, True])
+async def test_failed_prompt_reports_error_after_cleanup_and_can_continue(
+    client: TestClient, partial: bool
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    agent = app.agents["first"]
+    assert isinstance(agent, InklingTentacle)
+    closed = False
+    attempts = 0
+
+    async def reply(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        nonlocal closed, attempts
+        attempts += 1
+        if attempts > 1:
+            yield "Recovered answer"
+            return
+        try:
+            if partial:
+                yield "Partial answer"
+            raise RuntimeError("Scripted model failure")
+        finally:
+            closed = True
+
+    agent.models["test"] = FunctionModel(stream_function=reply)
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        session_id = new_session(socket)
+        frames = prompt(socket, session_id)
+        assert closed
+        assert not app.active_reflexes
+        assert "result" not in frames[-1]
+        error = frames[-1]["error"]
+        assert isinstance(error, dict)
+        assert error["code"] == -32603
+        assert "Scripted model failure" in str(error)
+        assert ("Partial answer" in str(frames[:-1])) == partial
+        continued = prompt(socket, session_id)
+        assert continued[-1]["result"] == {"stopReason": "end_turn"}
+        assert "Recovered answer" in str(continued)
+
+
 @pytest.mark.parametrize("method", ["session/load", "session/resume"])
 @pytest.mark.parametrize(
     ("choice", "answer"),
@@ -660,8 +704,9 @@ async def test_agent_permissions_and_cancellation(
     assert not bridge.clients
 
 
+@pytest.mark.parametrize("source", ["acp", "core"])
 async def test_cancel_targets_the_running_agent_after_selection_changes(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     app = client.app
     assert isinstance(app, Octomate)
@@ -716,18 +761,24 @@ async def test_cancel_targets_the_running_agent_after_selection_changes(
         delivered = Mock(wraps=app.nerves.signals.deliver)
         monkeypatch.setattr(app.nerves.signals, "dispatch", dispatched)
         monkeypatch.setattr(app.nerves.signals, "deliver", delivered)
-        socket.send_json(
-            {
-                "jsonrpc": "2.0",
-                "method": "session/cancel",
-                "params": {"sessionId": session_id},
-            }
-        )
+        if source == "acp":
+            socket.send_json(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "session/cancel",
+                    "params": {"sessionId": session_id},
+                }
+            )
+        else:
+            assert client.portal is not None
+            assert client.portal.call(app.interrupt_thread, thread.key)
         while True:
             frame = socket.receive_json()
             if frame.get("id") == "prompt":
                 break
         assert frame["result"] == {"stopReason": "cancelled"}
+        assert closed
+        assert not app.active_reflexes
     assert dispatched.call_args_list == [
         call(AgentTopic("first"), AsleepSignal(thread=thread.key))
     ]
