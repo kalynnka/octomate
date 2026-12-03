@@ -55,6 +55,7 @@ from octomate.signals import AsleepSignal
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
+from octomate.tentacles.github import GithubTentacle
 from octomate.tentacles.mcp import McpTentacle
 
 TentacleT = TypeVar("TentacleT", bound=Tentacle)
@@ -129,7 +130,7 @@ class Octomate(FastAPI):
     oauth: OAuthManager = field(init=False)
     mcp: McpManager = field(init=False)
     artifacts: ArtifactManager = field(init=False)
-    users: UserManager = field(default_factory=UserManager)
+    users: UserManager = field(init=False)
     files: FileManager = field(default_factory=FileManager)
     skills: SkillManager = field(init=False)
 
@@ -186,13 +187,40 @@ class Octomate(FastAPI):
             redoc_url=None,
             lifespan=self.lifespan,
         )
+        self.users = UserManager(
+            authorization_base_uri=(
+                self.config.oauth.callback_base_uri
+                if self.config.auth is not None
+                else None
+            ),
+            authorization_lifetime=self.config.oauth.authorization_lifetime,
+        )
+        self.oauth = OAuthManager(
+            users=self.users,
+            encryption_key=self.oauth_encryption_key,
+            callback_base_uri=self.config.oauth.callback_base_uri,
+            authorization_lifetime=self.config.oauth.authorization_lifetime,
+            client_metadata_url=self.config.oauth.client_metadata_url,
+            token_refresh_leeway=self.config.oauth.token_refresh_leeway,
+        )
+        self.mcp = McpManager(
+            users=self.users,
+            cipher=self.oauth.cipher,
+            idle_timeout=self.config.mcp_pool.idle_timeout,
+            oauth=self.oauth,
+        )
+        github = self.connect(GithubTentacle(id="github-projects", octomate=self))
         volumes = VolumeManager(host_storage=HostStorageManager())
         self.workspaces = WorkspaceManager(
             projects=ProjectManager(
-                volumes=volumes, identity=self.config.mirrors.identity
+                volumes=volumes,
+                identity=self.config.mirrors.identity,
+                github=github.ink,
             ),
             volumes=volumes,
-            mirrors=MirrorManager(config=self.config.mirrors, volumes=volumes),
+            mirrors=MirrorManager(
+                config=self.config.mirrors, volumes=volumes, github=github.ink
+            ),
             config=self.config.workspaces,
         )
         self.threads = ThreadManager(users=self.users, nerve=self.nerves.events)
@@ -214,26 +242,6 @@ class Octomate(FastAPI):
             AuthManager(self.config.auth) if self.config.auth is not None else None
         )
         self.bearers = KnownBearers(self.auth, users=self.users)
-        self.users.authorization_base_uri = (
-            self.config.oauth.callback_base_uri
-            if self.config.auth is not None
-            else None
-        )
-        self.users.authorization_lifetime = self.config.oauth.authorization_lifetime
-        self.oauth = OAuthManager(
-            users=self.users,
-            encryption_key=self.oauth_encryption_key,
-            callback_base_uri=self.config.oauth.callback_base_uri,
-            authorization_lifetime=self.config.oauth.authorization_lifetime,
-            client_metadata_url=self.config.oauth.client_metadata_url,
-            token_refresh_leeway=self.config.oauth.token_refresh_leeway,
-        )
-        self.mcp = McpManager(
-            users=self.users,
-            cipher=self.oauth.cipher,
-            idle_timeout=self.config.mcp_pool.idle_timeout,
-            oauth=self.oauth,
-        )
         self.artifacts = ArtifactManager(
             config=self.config.artifacts,
             mcp=self.mcp,

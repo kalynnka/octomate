@@ -17,15 +17,9 @@ from octomate.managers.volumes import VolumeManager
 from octomate.schemas.project import GithubProject, Project
 from octomate.schemas.volumes import GitVolume
 from octomate.schemas.volumes.git import GitCommandError, run_git
+from octomate.tentacles.github.ink import GithubInk
 
 logger = logging.getLogger(__name__)
-
-# Network git must fail fast rather than wait on stdin: a passphrase or password
-# prompt with no terminal leaves a fetch looking hung instead of failed.
-BATCH_GIT_ENV = {
-    "GIT_TERMINAL_PROMPT": "0",
-    "GIT_SSH_COMMAND": "ssh -o BatchMode=yes",
-}
 
 # The empty repository every thread in no project forks from.
 BLANK_MIRROR = ".blank"
@@ -51,10 +45,12 @@ class MirrorManager(Manager, Locks[UUID7]):
         config: MirrorsConfig | None = None,
         *,
         volumes: VolumeManager,
+        github: GithubInk | None = None,
     ) -> None:
         self.config = config if config is not None else MirrorsConfig()
         self.synced: dict[UUID7, float] = {}
         self.volumes: VolumeManager = volumes
+        self.github: GithubInk | None = github
 
     def path(self, project: Project | None = None) -> Path:
         """The initial storage location for a project's mirror or the blank mirror.
@@ -105,6 +101,8 @@ class MirrorManager(Manager, Locks[UUID7]):
                 return volume
             try:
                 await self.freshen(project, path)
+            except PermissionError:
+                raise
             except (GitCommandError, OSError) as error:
                 logger.warning("mirror for %s is stale: %s", project.name, error)
                 return volume
@@ -130,6 +128,9 @@ class MirrorManager(Manager, Locks[UUID7]):
         every later sync into a stale-mirror warning — so a creation that fails or
         is cancelled removes what it left before the error travels on.
         """
+        github = self.github
+        if isinstance(project, GithubProject) and github is None:
+            raise ValueError("GitHub project support is not configured")
         volume = await self.resolve(project)
         path = volume.path
         async with self.lock(project.id if project is not None else BLANK_MIRROR_ID):
@@ -137,10 +138,8 @@ class MirrorManager(Manager, Locks[UUID7]):
                 return volume
             path.parent.mkdir(parents=True, exist_ok=True)
             try:
-                if isinstance(project, GithubProject):
-                    await run_git(
-                        "clone", project.remote_url, str(path), env=BATCH_GIT_ENV
-                    )
+                if isinstance(project, GithubProject) and github is not None:
+                    await github.clone(project, path)
                     return volume
                 await run_git("init", "-b", "main", str(path))
                 if project is None:
@@ -170,7 +169,9 @@ class MirrorManager(Manager, Locks[UUID7]):
         here, so the default branch simply follows upstream, force-pushes included.
         """
         if isinstance(project, GithubProject):
-            await run_git("fetch", "--prune", "origin", cwd=path, env=BATCH_GIT_ENV)
+            if self.github is None:
+                raise ValueError("GitHub project support is not configured")
+            await self.github.fetch(project, path)
             await run_git("reset", "--hard", "@{upstream}", cwd=path)
         else:
             source = await self.volumes.resolve(await project.volume)

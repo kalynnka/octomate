@@ -24,6 +24,7 @@ from octomate.config import (
     DiscordChannelConfig,
     DiscordStreamConfig,
     DiscoveredOAuthMcpConfig,
+    GithubConfig,
     InklingConfig,
     LarkChannelConfig,
     ModelConfig,
@@ -42,6 +43,7 @@ from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.claude.base import ClaudeTentacle
 from octomate.tentacles.codex.base import CodexTentacle
 from octomate.tentacles.deepseek.base import DeepseekTentacle
+from octomate.tentacles.github import GithubTentacle
 from tests.support.config import ISOLATED_HOME
 from tests.support.mcp import configured_mcp
 
@@ -707,7 +709,8 @@ def test_config_parses_each_mcp_tentacle_type() -> None:
     assert linear.url == "https://mcp.linear.app/mcp"
 
 
-def test_a_linked_account_needs_the_encryption_key() -> None:
+@pytest.mark.parametrize("kind", ["oauth", "github"])
+def test_a_linked_account_needs_the_encryption_key(kind: str) -> None:
     # The tokens it stores are what the key protects; a bare server stores none.
     OctomateConfig.model_validate(
         {
@@ -725,7 +728,14 @@ def test_a_linked_account_needs_the_encryption_key() -> None:
         match=r"oauth\.encryption_key is required when tentacles\.github",
     ):
         OctomateConfig.model_validate(
-            {"tentacles": {"github": configured_mcp(client_id="Iv1.test")}}
+            {
+                "tentacles": {
+                    "github": configured_mcp(client_id="Iv1.test").model_dump(
+                        mode="json"
+                    )
+                    | {"type": kind, "url": "https://api.githubcopilot.com/mcp"}
+                }
+            }
         )
 
 
@@ -863,6 +873,12 @@ def test_a_mirrors_block_validates() -> None:
 
     assert config.mirrors.freshness_window == 300
     assert config.mirrors.identity.name == "Lu Hui"
+
+
+def test_system_git_identity_cannot_be_mutated() -> None:
+    identity = OctomateConfig().mirrors.identity
+    with pytest.raises(ValidationError, match="frozen"):
+        identity.name = "another owner"
 
 
 def test_a_workspaces_block_validates() -> None:
@@ -1191,8 +1207,10 @@ def test_configured_oauth_requires_https_endpoints(url: str) -> None:
         OAuthMcpConfig.model_validate(payload)
 
 
-def test_authorization_code_mcp_requires_callback_configuration() -> None:
+@pytest.mark.parametrize("kind", ["oauth", "github"])
+def test_authorization_code_mcp_requires_callback_configuration(kind: str) -> None:
     payload = configured_mcp().model_dump(mode="json")
+    payload.update(type=kind, url="https://api.githubcopilot.com/mcp")
     payload["flows"] = [
         {
             "type": "authorization_code",
@@ -1230,11 +1248,11 @@ def test_acp_connects_only_when_configured_and_enabled(
     ]
     if enabled:
         assert isinstance(host.tentacles["bridge"], AcpChannelTentacle)
-        assert list(host.tentacles) == ["bridge"]
+        assert list(host.tentacles) == ["github-projects", "bridge"]
         assert not host.agents
         assert routes.count("/api/acp") == 1
     else:
-        assert host.tentacles == {}
+        assert list(host.tentacles) == ["github-projects"]
         assert "/api/acp" not in routes
 
 
@@ -1396,6 +1414,8 @@ def test_startup_builds_tentacles_by_type_and_keeps_their_ids(
                 "claude": {"type": "claude"},
                 "bridge": {"type": "acp"},
                 "tools": {"type": "bare", "url": "https://mcp.example/mcp"},
+                "github": configured_mcp().model_dump(mode="json")
+                | {"type": "github", "url": "https://api.githubcopilot.com/mcp"},
                 "linear": {
                     "type": "oauth_discovery",
                     "url": "https://mcp.linear.app/mcp",
@@ -1416,19 +1436,24 @@ def test_startup_builds_tentacles_by_type_and_keeps_their_ids(
     with patch("logfire.configure"), patch("logging.basicConfig"):
         host = application.create_app()
     assert list(host.tentacles) == [
+        "github-projects",
         "web",
         "codex",
         "claude",
         "bridge",
         "tools",
+        "github",
         "linear",
     ]
     assert list(host.agents) == ["codex", "claude"]
     assert list(host.channels) == ["web"]
-    assert list(host.mcp.tentacles) == ["tools", "linear"]
+    assert list(host.mcp.tentacles) == ["github-projects", "tools", "github", "linear"]
     assert host.channels["web"].agent_ids == ["codex", "claude"]
     assert isinstance(config.tentacles["linear"], DiscoveredOAuthMcpConfig)
     assert host.mcp.tentacles["linear"].info.auth_kind == "oauth"
+
+    assert isinstance(config.tentacles["github"], GithubConfig)
+    assert isinstance(host.mcp.tentacles["github"], GithubTentacle)
 
 
 @pytest.mark.parametrize("setting", ["encryption_key", "callback_base_uri"])
@@ -1474,3 +1499,22 @@ def test_the_console_stream_cannot_be_turned_off() -> None:
         TrunklineChannelConfig.model_validate(
             {"agents": ["inkling"], "stream": {"enabled": False}}
         )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.githubcopilot.com.evil.example/mcp",
+        "https://api.githubcopilot.com/other",
+        "https://api.githubcopilot.com/mcpevil",
+        "https://api.githubcopilot.com:8443/mcp",
+        "https://user:secret@api.githubcopilot.com/mcp",
+        "https://api.githubcopilot.com/mcp?query=1",
+        "https://api.githubcopilot.com/mcp#fragment",
+    ],
+)
+def test_github_config_rejects_invalid_provider_endpoints(url: str) -> None:
+    payload = configured_mcp().model_dump(mode="json")
+    payload.update(type="github", url=url)
+    with pytest.raises(ValidationError, match="GitHub MCP URL"):
+        GithubConfig.model_validate(payload)

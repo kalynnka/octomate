@@ -26,6 +26,8 @@ from octomate.managers.project import ProjectManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import MirrorManager, WorkspaceManager
+from octomate.tentacles.github import GithubTentacle
+from octomate.tentacles.mcp import BareMcpTentacle
 
 
 def test_manager_construction_is_independent() -> None:
@@ -36,8 +38,25 @@ def test_manager_construction_is_independent() -> None:
     assert other.lock(("slack", "U1")) is not users.lock(("slack", "U1"))
 
 
+def test_github_tentacle_owns_the_shared_project_ink() -> None:
+    app = Octomate()
+    github = app.tentacles["github-projects"]
+    assert isinstance(github, GithubTentacle)
+    assert app.projects.github is github.ink
+    assert app.mirrors.github is github.ink
+    assert github.ink.oauth is app.oauth
+    assert not app.agents
+    assert not app.channels
+    assert app.mcp.tentacles["github-projects"] is github
+    assert app.mcp.available() == []
+    connection = app.connect(
+        BareMcpTentacle("github", app, url="https://api.githubcopilot.com/mcp/")
+    )
+    assert app.mcp.tentacles["github"] is connection
+
+
 async def test_dependency_reuses_the_configured_manager_across_requests() -> None:
-    octomate = Octomate(users=UserManager())
+    octomate = Octomate()
     key = OAuthLockKey(uuid7(), None, "linear")
     lock = octomate.oauth.lock(key)
     assert isinstance(octomate, FastAPI)

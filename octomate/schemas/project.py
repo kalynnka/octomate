@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -141,6 +142,18 @@ class GithubProject(Project):
         default=None,
         description="The owner's selected GitHub MCP installation. Unset projects require a connection before remote Git operations.",
     )
+
+    @property
+    def https_url(self) -> str:
+        """The repository's canonical HTTPS endpoint, without credentials or URL escapes."""
+        match = re.fullmatch(
+            r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+            r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)/?",
+            self.remote_url,
+        )
+        if match is None or match[2].removesuffix(".git") in {"", ".", ".."}:
+            raise ValueError("Invalid GitHub repository URL")
+        return f"https://github.com/{match[1]}/{match[2].removesuffix('.git')}.git"
 
 
 type ProjectVariant = Annotated[Project | GithubProject, Field(discriminator="kind")]

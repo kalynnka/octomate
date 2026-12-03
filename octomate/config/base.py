@@ -53,7 +53,10 @@ from octomate.config.channels import (
     SlackChannelConfig,
 )
 from octomate.config.habitat import HabitatConfig, HabitatName, NativeHabitatConfig
-from octomate.config.mcp import DiscoveredOAuthMcpConfig, OAuthMcpConfig
+from octomate.config.mcp import (
+    DiscoveredOAuthMcpConfig,
+    OAuthMcpConfig,
+)
 from octomate.config.mcp.base import AuthorizationCodeFlowConfig
 from octomate.config.mcp.pool import McpPoolConfig
 from octomate.config.mirrors import MirrorsConfig

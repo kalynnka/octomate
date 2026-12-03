@@ -14,15 +14,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from uuid_utils.compat import uuid7
 
 from octomate.config.mirrors import GitIdentity, MirrorsConfig
+from octomate.managers.oauth import OAuthManager
+from octomate.managers.user import UserManager
 from octomate.managers.workspaces.mirrors import MirrorManager
-from octomate.schemas.project import Project
+from octomate.schemas.project import GithubProject, Project
 from octomate.schemas.volumes.git import GitCommandError, run_git
+from octomate.tentacles.github import GithubTentacle
+from octomate.tentacles.github.ink import GithubInk
 from tests.support.managers import PROJECT_OWNER_ID, FakeVolumeManager, a_project
 
 # For commits the *tests* make in their upstream repos — a person's, distinct from
@@ -37,17 +42,42 @@ IDENTITY = (
 )
 
 
-@pytest.fixture(autouse=True)
-def local_github_transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{tmp_path.as_uri()}/.insteadOf")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/test/")
+class LocalGithubInk(GithubInk):
+    async def run(
+        self, project: GithubProject, *args: str, cwd: Path | None = None
+    ) -> None:
+        """Mirror filesystem tests use a local repository as the authorized source."""
+        await run_git(
+            *(
+                project.root.as_uri() if arg == project.https_url else arg
+                for arg in args
+            ),
+            cwd=cwd,
+            isolated=True,
+        )
+        if args[0] == "clone":
+            await run_git(
+                "remote",
+                "set-url",
+                "origin",
+                project.https_url,
+                cwd=Path(args[-1]),
+                isolated=True,
+            )
 
 
 def a_mirror_manager(tmp_path: Path, window: float = 0.0) -> MirrorManager:
     return MirrorManager(
         volumes=FakeVolumeManager(root=tmp_path),
         config=MirrorsConfig(freshness_window=window),
+        github=LocalGithubInk(
+            OAuthManager(
+                users=UserManager(),
+                authorization_lifetime=timedelta(minutes=10),
+                token_refresh_leeway=timedelta(seconds=30),
+            ),
+            endpoint=GithubTentacle.upstream,
+        ),
     )
 
 

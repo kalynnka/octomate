@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar, Self
 
 from fastapi import APIRouter
@@ -62,7 +63,13 @@ class Tentacle[TentaclePrimaryT, TentacleSecondaryT]:
         """Start any long-lived platform resources owned by the tentacle."""
         return self
 
-    async def __aexit__(self, *exc: object) -> None:
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+        /,
+    ) -> None:
         """Stop any long-lived platform resources owned by the tentacle."""
 
 

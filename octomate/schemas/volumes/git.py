@@ -6,10 +6,11 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import signal
 import stat
 import tempfile
 from collections.abc import AsyncGenerator, Generator
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,13 +72,34 @@ async def run_git(
         env=environment,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
-    stdout, stderr = await process.communicate()
+    try:
+        stdout, stderr = await process.communicate()
+    except asyncio.CancelledError:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        await process.communicate()
+        raise
     if process.returncode != 0:
         raise GitCommandError(
             f"git {' '.join(args)} failed: {stderr.decode(errors='replace').strip()}"
         )
     return stdout.decode(errors="replace")
+
+
+async def initialize(path: Path, *, identity: GitIdentity) -> None:
+    """Initialize a blank repository with one commit so workspaces can fork it."""
+    await run_git("init", "--template=", "-b", "main", str(path), isolated=True)
+    await run_git(
+        *identity.commit_flags,
+        "commit",
+        "--allow-empty",
+        "-m",
+        "empty",
+        cwd=path,
+        isolated=True,
+    )
 
 
 async def export(source: Path, target: Path, snapshot: str) -> None:

@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class GitIdentity(BaseModel):
-    """The identity on commits Octomate itself makes — a directory mirror's sync
-    commits today, thread-branch turn commits later. The machine's by default, so
-    its record-keeping is never attributed to whoever's dotfiles are installed,
-    and a fresh server commits without a `git config --global` first."""
+    """The system identity for initialization, mirror syncs and checkpoints.
+
+    Agent-authored commits use the owner's Git configuration instead.
+    """
+
+    model_config = ConfigDict(frozen=True)
 
     name: str = "octomate"
     # example.com because it is the domain RFC 2606 reserves for exactly this:

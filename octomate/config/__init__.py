@@ -38,6 +38,7 @@ from octomate.config.channels import (
     SlackStreamConfig,
 )
 from octomate.config.database import DatabaseSettings, database_settings
+from octomate.config.github import GithubConfig
 from octomate.config.habitat import (
     NativeHabitatConfig,
     SbxHabitatConfig,
@@ -82,6 +83,7 @@ __all__ = [  # noqa: RUF022
     "AcpAgentConfig",
     "AcpChannelConfig",
     "ArtifactConfig",
+    "GithubConfig",
     "NativeHabitatConfig",
     "SbxHabitatConfig",
     "SrtHabitatConfig",

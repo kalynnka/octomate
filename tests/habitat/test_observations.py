@@ -71,7 +71,7 @@ async def test_snapshot_is_owner_scoped_and_does_not_create_residences(
     ]
     assert all(row["event"] is None for row in statuses)
     assert all(owner.id not in manager.residences for manager in app.habitats.values())
-    assert not app.tentacles
+    assert list(app.tentacles) == ["github-projects"]
 
 
 async def test_anonymous_snapshot_and_stream_are_refused(
