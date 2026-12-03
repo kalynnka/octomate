@@ -1,4 +1,4 @@
-"""Explicit local VM acceptance with disposable identities and no host mounts."""
+"""Explicit local VM acceptance with disposable identities and owner-scoped volumes."""
 
 import asyncio
 import os
@@ -20,7 +20,7 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
-from tests.integration.sbx import remove_sandbox
+from tests.integration.sbx import a_home_volume, remove_sandbox
 from tests.support.managers import a_workspace_manager
 
 
@@ -54,7 +54,9 @@ async def test_cancelled_command_preserves_concurrent_invocation(
                 if b"\n" in output[key]:
                     ready[key].set()
 
-        async with manager.enter(scope, key) as residence:
+        async with manager.enter(
+            scope, key, a_home_volume(manager, scope)
+        ) as residence:
             assert residence is state
             return await sandbox.request(
                 CommandRequest(
@@ -69,7 +71,7 @@ async def test_cancelled_command_preserves_concurrent_invocation(
                     ],
                 ),
                 CommandResponse,
-                workdir=str(sandbox.host_path),
+                workdir=str(sandbox.mount_path),
                 on_event=receive,
             )
 
@@ -100,16 +102,18 @@ async def test_cancelled_command_preserves_concurrent_invocation(
                 str(first_pid),
                 str(peer_pid),
             ],
-            workdir=str(sandbox.host_path),
+            workdir=str(sandbox.mount_path),
         )
         assert proof.exit_code == 0, proof.stderr
         assert (await peer).result.exit_code == 0
         assert output[peer_id].endswith(b"peer-completed\n")
         assert not state.invocations
-        async with manager.enter(owner, uuid7()) as resumed:
+        async with manager.enter(
+            owner, uuid7(), a_home_volume(manager, owner)
+        ) as resumed:
             assert resumed is state
             result = await sandbox.run(
-                ["cat", "release-peer"], workdir=str(sandbox.host_path)
+                ["cat", "release-peer"], workdir=str(sandbox.mount_path)
             )
             assert result.stdout == "retained"
     finally:
@@ -137,7 +141,9 @@ async def test_command_attachment_reuse_and_stop_start_persistence(
     assert manager.residence(owner).habitat.id not in existing
     assert manager.residence(other).habitat.id not in existing
     try:
-        async with manager.enter(owner, uuid7()) as first:
+        async with manager.enter(
+            owner, uuid7(), a_home_volume(manager, owner)
+        ) as first:
             async with sandbox.resident(
                 "cat", workdir="/home/agent/workspace"
             ) as stream:
@@ -148,11 +154,15 @@ async def test_command_attachment_reuse_and_stop_start_persistence(
                 )
                 await stream.send_eof()
             assert len(first.invocations) == 1
-            async with manager.enter(owner, uuid7()) as peer:
+            async with manager.enter(
+                owner, uuid7(), a_home_volume(manager, owner)
+            ) as peer:
                 assert first is peer
                 assert first.status.phase == "ready"
                 assert len(first.invocations) == 2
-            async with manager.enter(other, uuid7()) as second:
+            async with manager.enter(
+                other, uuid7(), a_home_volume(manager, other)
+            ) as second:
                 assert first.habitat.id != second.habitat.id
             await sandbox.control(
                 "exec",
@@ -170,7 +180,9 @@ async def test_command_attachment_reuse_and_stop_start_persistence(
         assert not first.invocations
         await manager.stop(manager.residence(owner))
         assert manager.status(owner).phase == "stopped"
-        async with manager.enter(owner, uuid7()) as restarted:
+        async with manager.enter(
+            owner, uuid7(), a_home_volume(manager, owner)
+        ) as restarted:
             output = await sandbox.control(
                 "exec",
                 "--workdir",

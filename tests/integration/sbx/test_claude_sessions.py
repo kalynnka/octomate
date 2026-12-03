@@ -15,7 +15,7 @@ from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from octomate.tentacles.claude.ink import ClaudeInk
-from tests.integration.sbx import remove_sandbox
+from tests.integration.sbx import a_home_volume, remove_sandbox
 from tests.support.managers import a_workspace_manager
 
 
@@ -41,9 +41,9 @@ async def test_retained_and_guest_session_forks_land_in_the_destination(
         "message": {"role": "user", "content": "retained history"},
     }
     transcript = (json.dumps(row) + "\n").encode()
-    home = sandbox.mounts["home"]
-    assert home is not None
-    config = Path(home) / ".claude"
+    home = a_home_volume(manager, scope)
+    config = home.path / ".claude"
+    guest_config = sandbox.path(home) / ".claude"
     source, destination = (
         sandbox.host_path / "source",
         sandbox.host_path / "destination",
@@ -54,27 +54,32 @@ async def test_retained_and_guest_session_forks_land_in_the_destination(
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(core_config))
     ink = ClaudeInk()
     try:
-        async with manager.enter(scope, uuid7()):
+        async with manager.enter(scope, uuid7(), home):
             imported = await ink.fork_session(
                 session,
-                cwd=source,
+                cwd=sandbox.mount_path / "source",
                 habitat=sandbox,
-                env={"CLAUDE_CONFIG_DIR": str(config)},
+                env={"CLAUDE_CONFIG_DIR": str(guest_config)},
                 transcript=transcript,
             )
             moved = await ink.fork_session(
                 imported,
-                cwd=destination,
+                cwd=sandbox.mount_path / "destination",
                 habitat=sandbox,
-                env={"CLAUDE_CONFIG_DIR": str(config)},
+                env={"CLAUDE_CONFIG_DIR": str(guest_config)},
             )
-            await ink.relocate_session(moved, cwd=destination, habitat=sandbox)
+            await ink.relocate_session(
+                moved, cwd=sandbox.mount_path / "destination", habitat=sandbox
+            )
         assert len({session, imported, moved}) == 3
         assert not core_config.exists()
         assert not list(config.rglob(f"{session}.jsonl"))
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
-        for session_id, directory in ((imported, source), (moved, destination)):
-            path = config / "projects" / project_key_for_directory(directory)
+        for session_id, directory in (
+            (imported, sandbox.mount_path / "source"),
+            (moved, sandbox.mount_path / "destination"),
+        ):
+            path = config / "projects" / project_key_for_directory(str(directory))
             assert (path / f"{session_id}.jsonl").is_file()
             [message] = get_session_messages(session_id, directory=str(directory))
             assert message.message == row["message"]

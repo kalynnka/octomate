@@ -9,6 +9,19 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import HabitatTopic
 from octomate.schemas.habitat import InvocationScope
+from octomate.schemas.volumes import Volume
+
+
+def a_home_volume(manager: HabitatManager, scope: InvocationScope) -> Volume:
+    """Prepare owner storage for tests that lease a habitat without a workspace."""
+    storage = manager.workspaces.host_storage
+    home = Volume(
+        owner_id=scope.user_id,
+        usage="home",
+        storage=storage.get(storage.slot(scope.user_id, "home")),
+    )
+    home.path.mkdir(parents=True, exist_ok=True)
+    return home
 
 
 async def remove_sandbox(sandbox: SbxHabitat) -> None:
@@ -52,7 +65,7 @@ async def expire_idle(manager: HabitatManager, scope: InvocationScope) -> bytes:
     sandbox.config = config.model_copy(update={"idle_timeout": 0.1})
     try:
         async with manager.nerve.subscribe(HabitatTopic(scope.user_id)) as events:
-            async with manager.enter(scope, uuid7()):
+            async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
                 boot = await sandbox.control(
                     "exec",
                     sandbox.id,

@@ -118,6 +118,8 @@ async def test_codex_acp_tools_and_fresh_process_resume(
         )
         address = thread.key.address(sender.channel_user_id)
         async with agent:
+            # Catalog discovery runs on core; driven sessions use the guest copy.
+            agent.config.provider.args = [str(sandbox.mount_path / adapter.name)]
             session_id = None
             boot = None
             for command in (

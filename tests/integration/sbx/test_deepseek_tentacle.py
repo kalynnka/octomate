@@ -27,7 +27,7 @@ from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.codex.client import SharedCodex
 from octomate.tentacles.deepseek import DeepseekTentacle
-from tests.integration.sbx import cli_pids, expire_idle, remove_sandbox
+from tests.integration.sbx import a_home_volume, cli_pids, expire_idle, remove_sandbox
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_project, a_registry
 from tests.support.users import a_user, auth_config
@@ -136,7 +136,11 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     monkeypatch.setattr(tentacle, "answer_approval", approval)
     monkeypatch.setattr(tentacle, "answer_questions", question)
     async with tentacle:
-        async with host.habitats["shared-sbx"].enter(owner_scope, uuid7()):
+        async with host.habitats["shared-sbx"].enter(
+            owner_scope,
+            uuid7(),
+            a_home_volume(host.habitats["shared-sbx"], owner_scope),
+        ):
             guest_module = await sandbox.control(
                 "exec",
                 "--workdir=/opt/dsh",
@@ -269,7 +273,11 @@ async def assert_harness_sharing(
             response_model=FsReadFileResponse,
         )
         assert b64decode(content.data_base64) == b"habitat-proof"
-        async with host.habitats["shared-sbx"].enter(other_scope, uuid7()):
+        async with host.habitats["shared-sbx"].enter(
+            other_scope,
+            uuid7(),
+            a_home_volume(host.habitats["shared-sbx"], other_scope),
+        ):
             assert peer.id != sandbox.id
             hidden = await peer.control(
                 "exec",
