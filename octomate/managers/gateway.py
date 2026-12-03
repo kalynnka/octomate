@@ -16,7 +16,6 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from anyio.abc import ObjectSendStream
-from arcanus import Page
 from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
 from pydantic_ai.models import Model
@@ -38,7 +37,6 @@ from octomate.schemas.triage import (
     GatewayDecision,
     HereTarget,
     InspectFacet,
-    ProjectSummary,
     SchemeDecision,
     SchemeTarget,
     SendTarget,
@@ -581,26 +579,6 @@ class OctomateSession:
             )
         return route
 
-    async def projects(
-        self, *, cursor: str | None = None, limit: int = 20
-    ) -> Page[ProjectSummary]:
-        """A page of the caller's enabled projects, without filesystem paths."""
-        try:
-            page = await self.workspaces.projects.list(
-                self.owner_id, cursor=cursor, limit=limit, enabled=True
-            )
-        except ValueError as error:
-            raise GatewayRefusal(str(error)) from error
-        return Page(
-            items=tuple(
-                ProjectSummary(name=project.name, description=project.description)
-                for project in page.items
-            ),
-            total=page.total,
-            next_cursor=page.next_cursor,
-            has_more=page.has_more,
-        )
-
     async def resolve_send(self, destination: SendTarget) -> ChannelAddress | None:
         """The address a send delivers to, or None for this conversation itself.
 
@@ -695,9 +673,6 @@ class OctomateSession:
         reveal: Literal["routes"],
         channel: str | None = None,
         inside: str | None = None,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
     ) -> list[AgentRoute]: ...
 
     @overload
@@ -706,40 +681,21 @@ class OctomateSession:
         reveal: Literal["destinations"],
         channel: str | None = None,
         inside: str | None = None,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
     ) -> list[ChannelAddress]: ...
-
-    @overload
-    async def inspect(
-        self,
-        reveal: Literal["projects"],
-        channel: str | None = None,
-        inside: str | None = None,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
-    ) -> Page[ProjectSummary]: ...
 
     async def inspect(
         self,
         reveal: InspectFacet,
         channel: str | None = None,
         inside: str | None = None,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
-    ) -> list[AgentRoute] | list[ChannelAddress] | Page[ProjectSummary]:
-        """Reveal current or selected-channel routes, addresses, or projects.
+    ) -> list[AgentRoute] | list[ChannelAddress]:
+        """Reveal current or selected-channel routes or addresses.
 
         Only the requested facet is computed. Destinations with no channel are the
         suggested addresses; with one they are a level of that channel, the top
         or what `inside` holds, as `list_addresses` lists it. Neither limits which
         addresses execution can validate.
         """
-        if reveal != "projects" and (cursor is not None or limit is not None):
-            raise GatewayRefusal("Pagination is only available for projects.")
         if reveal == "destinations" and channel is not None:
             return await self.list_addresses(channel, inside)
         if inside is not None:
@@ -766,10 +722,6 @@ class OctomateSession:
                 return self.other_routes
             case "destinations":
                 return await self.destinations()
-            case "projects":
-                return await self.projects(
-                    cursor=cursor, limit=20 if limit is None else limit
-                )
 
     async def summon(
         self,
@@ -836,7 +788,7 @@ class OctomateSession:
             if registered is None or not registered.enabled:
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "
-                    f"Use `{GatewayTool.INSPECT}` with reveal='projects' to discover available projects."
+                    "Use `projects_list` to discover available projects."
                 )
         try:
             opened = await channel.start_thread(destination, hint)
@@ -965,7 +917,7 @@ class OctomateSession:
             if registered is None or not registered.enabled:
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "
-                    f"Use `{GatewayTool.INSPECT}` with reveal='projects' to discover available projects."
+                    "Use `projects_list` to discover available projects."
                 )
         decision = TeleportDecision(
             agent_id=agent_id,

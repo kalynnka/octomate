@@ -132,20 +132,29 @@ class ProjectManager(Manager, Locks[UUID7]):
             return project
 
     async def update(
-        self, owner_id: UUID7, project_id: UUID7, update: BaseModel
+        self,
+        owner_id: UUID7,
+        project_id: UUID7,
+        update: BaseModel,
+        *,
+        enabled: bool | None = None,
     ) -> Project:
         """Apply Project.Update metadata without moving storage or deleting work.
 
         Setting enabled to false archives the project; true restores it. Passing
         description=None clears it, while omitting it preserves the description.
+        The enabled filter restricts which projects the caller may update.
         """
         async with self.lock(owner_id), async_session() as session:
+            expressions = [
+                Project["owner_id"] == owner_id,
+                Project["id"] == project_id,
+            ]
+            if enabled is not None:
+                expressions.append(Project["enabled"].is_(enabled))
             project = await session.one_or_none(
                 Project,
-                expressions=[
-                    Project["owner_id"] == owner_id,
-                    Project["id"] == project_id,
-                ],
+                expressions=expressions,
             )
             if project is None:
                 raise FileNotFoundError("Project not found")
@@ -161,18 +170,21 @@ class ProjectManager(Manager, Locks[UUID7]):
         project_id: UUID7 | None = None,
         name: str | None = None,
         thread: Thread | None = None,
+        enabled: bool | None = None,
     ) -> Project | None:
         """The owner's project matching all supplied filters; at least one is required.
 
-        ID and name lookups include disabled projects. A thread lookup uses its
-        stored project ID, refuses missing or foreign bindings, and returns None
-        for unbound threads or disabled projects.
+        ID and name lookups include disabled projects unless filtered. A thread
+        lookup uses its stored project ID, refuses missing or foreign bindings,
+        and returns None for unbound threads or disabled projects.
         """
         if project_id is None and name is None and thread is None:
             raise ValueError("Project lookup requires an ID, name, or thread")
         if thread is not None and thread.project_id is None:
             return None
         expressions = [Project["owner_id"] == owner_id]
+        if enabled is not None:
+            expressions.append(Project["enabled"].is_(enabled))
         if project_id is not None:
             expressions.append(Project["id"] == project_id)
         if name is not None:

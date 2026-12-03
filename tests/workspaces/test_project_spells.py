@@ -12,6 +12,7 @@ from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
+from arcanus import Page
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from pydantic import UUID7
@@ -30,8 +31,9 @@ from octomate.managers.workspaces import WorkspaceManager
 from octomate.mcp.server import octomate_mcp
 from octomate.nerve import Nerve, Nerves
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.project import ProjectSummary
 from octomate.schemas.thread import Thread, ThreadKey
-from octomate.schemas.triage import ProjectSummary, TeleportDecision
+from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.inkling.mcp import OctomateTools
 from octomate.types.json import JsonObject
@@ -133,6 +135,15 @@ async def inky(harness: Harness) -> Path:
     return project.root
 
 
+async def project_names(session: OctomateSession) -> tuple[str, ...]:
+    async with Client(core_tool_server(session)) as client:
+        result = await client.call_tool("projects_list", {})
+    return tuple(
+        project.name
+        for project in Page[ProjectSummary].model_validate(result.structured_content)
+    )
+
+
 async def test_a_visitor_is_refused_before_a_gateway_is_built(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="registered owner"):
         await a_harness(tmp_path, registered=False)
@@ -141,44 +152,25 @@ async def test_a_visitor_is_refused_before_a_gateway_is_built(tmp_path: Path) ->
 async def test_a_registered_user_inspects_the_enabled_projects(tmp_path: Path) -> None:
     harness = await a_harness(tmp_path)
 
-    assert (await harness.session.inspect("projects")).items == (
-        ProjectSummary(name="inky", description=None),
-    )
+    assert await project_names(harness.session) == ("inky",)
 
 
-async def test_gateway_project_discovery_exposes_continuation(tmp_path: Path) -> None:
+async def test_project_mcp_discovery_exposes_continuation(tmp_path: Path) -> None:
     harness = await a_harness(tmp_path)
     await a_registry(a_project(tmp_path / "later", owner_id=harness.owner_id))
-    page = await harness.session.inspect("projects", limit=1)
-    assert [p.name for p in page] == ["inky"]
-    assert page.has_more
-    last = await harness.session.inspect("projects", cursor=page.next_cursor, limit=1)
-    assert [p.name for p in last] == ["later"]
-    assert not last.has_more
-    with pytest.raises(GatewayRefusal, match="cursor"):
-        await harness.session.inspect("projects", cursor="invalid")
-    with pytest.raises(GatewayRefusal, match="only available for projects"):
-        await harness.session.inspect("routes", limit=1)
-    server = octomate_mcp(
-        fixed_session(harness.session),
-        harness.threads,
-        nerves=harness.session.nerves,
-        manager=McpManager(users=harness.threads.users, cipher=None),
-        conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
-    )
-    async with Client(server) as client:
-        first = await client.call_tool(
-            "gateway_inspect", {"reveal": "projects", "limit": 1}
+    async with Client(core_tool_server(harness.session)) as client:
+        result = await client.call_tool("projects_list", {"limit": 1})
+        page = Page[ProjectSummary].model_validate(result.structured_content)
+        assert [p.name for p in page] == ["inky"]
+        assert page.has_more
+        result = await client.call_tool(
+            "projects_list", {"cursor": page.next_cursor, "limit": 1}
         )
-        assert "- inky" in first.data
-        assert "- later" not in first.data
-        assert page.next_cursor in first.data
-        final = await client.call_tool(
-            "gateway_inspect",
-            {"reveal": "projects", "cursor": page.next_cursor, "limit": 1},
-        )
-        assert final.data == "- later"
+        last = Page[ProjectSummary].model_validate(result.structured_content)
+        assert [p.name for p in last] == ["later"]
+        assert not last.has_more
+        with pytest.raises(ToolError, match="cursor"):
+            await client.call_tool("projects_list", {"cursor": "invalid"})
 
 
 async def test_project_discovery_reuses_the_gateway_owner(
@@ -188,9 +180,7 @@ async def test_project_discovery_reuses_the_gateway_owner(
     lookup = AsyncMock(side_effect=AssertionError("Gateway already has its owner"))
     monkeypatch.setattr(harness.session.users, "owner", lookup)
 
-    assert (await harness.session.inspect("projects")).items == (
-        ProjectSummary(name="inky", description=None),
-    )
+    assert await project_names(harness.session) == ("inky",)
     lookup.assert_not_called()
 
 
@@ -203,11 +193,9 @@ async def test_gateway_project_lookup_is_scoped_to_the_owner(tmp_path: Path) -> 
         a_project(tmp_path / "other-inky", name="inky", owner_id=other.id),
     )
 
-    assert (await harness.session.inspect("projects")).items == (
-        ProjectSummary(name="inky", description=None),
-    )
+    assert await project_names(harness.session) == ("inky",)
     for name in ("private", "missing"):
-        with pytest.raises(GatewayRefusal, match="reveal='projects'"):
+        with pytest.raises(GatewayRefusal, match="projects_list"):
             await harness.session.teleport(hint="h", new_thread=False, project=name)
     decision = await harness.session.teleport(
         hint="h", new_thread=False, project="inky"
@@ -271,9 +259,9 @@ async def test_an_unregistered_project_is_refused_with_the_list(
     # project is neither bindable nor listed.
     harness = await a_harness(tmp_path)
 
-    with pytest.raises(GatewayRefusal, match="reveal='projects'"):
+    with pytest.raises(GatewayRefusal, match="projects_list"):
         await harness.session.teleport(hint="h", new_thread=False, project="kraken")
-    with pytest.raises(GatewayRefusal, match="reveal='projects'"):
+    with pytest.raises(GatewayRefusal, match="projects_list"):
         await harness.session.teleport(hint="h", new_thread=False, project="off")
 
 
@@ -312,9 +300,7 @@ async def test_a_native_session_may_list_but_neither_move_nor_dismiss(
     harness = await a_harness(tmp_path)
     harness.session.native = True
 
-    assert (await harness.session.inspect("projects")).items == (
-        ProjectSummary(name="inky", description=None),
-    )
+    assert await project_names(harness.session) == ("inky",)
     with pytest.raises(GatewayRefusal, match="requires a new destination"):
         await harness.session.teleport(hint="h", new_thread=False, project="inky")
 
@@ -335,7 +321,7 @@ async def test_a_gateway_without_a_thread_can_list_projects_but_not_move_or_dism
         workspaces=a_workspace_manager(),
     )
 
-    assert not await session.inspect("projects")
+    assert not await project_names(session)
     with pytest.raises(RuntimeError):
         await session.teleport(hint="h", new_thread=False, project="inky")
 
@@ -400,8 +386,8 @@ async def test_an_mcp_runtime_reads_the_list_and_hears_a_refusal_as_a_tool_error
     )
 
     async with Client(server) as client:
-        listed = await client.call_tool("gateway_inspect", {"reveal": "projects"})
-        with pytest.raises(ToolError, match="reveal='projects'"):
+        listed = await client.call_tool("projects_list", {})
+        with pytest.raises(ToolError, match="projects_list"):
             await client.call_tool(
                 "gateway_teleport",
                 {
@@ -418,4 +404,6 @@ async def test_an_mcp_runtime_reads_the_list_and_hears_a_refusal_as_a_tool_error
         assert project is not None
         await harness.threads.bind(harness.thread.id, project)
 
-    assert listed.data == "- inky"
+    assert [
+        p.name for p in Page[ProjectSummary].model_validate(listed.structured_content)
+    ] == ["inky"]

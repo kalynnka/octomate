@@ -145,7 +145,7 @@ a sub-thread of the current chat; moving to another address requires a private
 source. If a requested new thread cannot be created, the move fails without
 silently continuing at its parent.
 
-To work on a project, add `project` (from `{inspect}` with `reveal="projects"`).
+To work on a project, add `project` (a name from `projects_list`).
 The thread uses its persistent volume directly. Git operations belong to the agent.
 A thread about no project runs in a throwaway tree, so do this before
 you start work, not after. From inside a thread, use `destination=null`,
@@ -398,8 +398,6 @@ def mount_gateway(
         reveal: InspectFacet,
         channel: str | None = None,
         inside: str | None = None,
-        cursor: str | None = None,
-        limit: Annotated[int | None, Field(ge=1, le=100)] = None,
         # Depends declares injection; FastMCP resolves it separately for each call.
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
@@ -412,7 +410,6 @@ def mount_gateway(
                 `destinations` — optional address suggestions, validated independently
                 when used; known addresses need not appear in this list. With
                 `channel`, one level of that channel's addresses instead.
-                `projects` — the projects this deployment can work on, for `teleport`.
             channel: A connected channel ID from an address. For `routes`, omit it
                 to inspect the current conversation's routes. For `destinations`,
                 name it to browse that channel as the requesting user: an address
@@ -421,24 +418,9 @@ def mount_gateway(
             inside: For `destinations` with `channel`, the `metadata.inside` of a
                 listed address, to list what that place holds. Omit it for the
                 channel's top level.
-            cursor: For `projects`, the continuation returned by the previous page.
-            limit: For `projects`, page size from 1 to 100; defaults to 20.
         """
-        if reveal == "projects":
-            page = await session.inspect(
-                "projects", channel, inside, cursor=cursor, limit=limit
-            )
-            content = "\n".join(map(str, page.items)) or "- (none)"
-            if page.has_more:
-                content += (
-                    f"\nNext page: call inspect with reveal='projects', "
-                    f"cursor={page.next_cursor!r}."
-                )
-            return content
         if reveal == "destinations":
-            addresses = await session.inspect(
-                "destinations", channel, inside, cursor=cursor, limit=limit
-            )
+            addresses = await session.inspect("destinations", channel, inside)
             return (
                 TypeAdapter(list[ChannelAddress]).dump_json(addresses).decode()
                 if addresses
@@ -447,10 +429,7 @@ def mount_gateway(
         # Lines, never the list: FastMCP renders an empty list as no content at all.
         return (
             "\n".join(
-                str(one)
-                for one in await session.inspect(
-                    reveal, channel, inside, cursor=cursor, limit=limit
-                )
+                str(one) for one in await session.inspect(reveal, channel, inside)
             )
             or "- (none)"
         )
@@ -498,7 +477,7 @@ def mount_gateway(
             destination: A parent address at which to create a new thread. Use
                 this channel's inspected routes and the requester's linked identity.
                 Omit for an in-place handoff. Existing threads cannot be parents.
-            project: An enabled project for the new thread; requires a destination
+            project: A project for the new thread; requires a destination
                 and a registered user. Omit for a throwaway workspace.
         """
         return await session.summon(
@@ -544,8 +523,8 @@ def mount_gateway(
                 the current thread to a project without opening another one.
                 Binding the current thread always resumes your work.
                 For creation, the address must have no `channel_thread_id`.
-            project: A project's name, copied exactly from `inspect`
-                (`reveal="projects"`), for a conversation about no project: the
+            project: A project's name, copied exactly from `projects_list`,
+                for a conversation about no project: the
                 thread you land in is bound to it, and you resume in its workspace,
                 where work is kept. A conversation about a project carries it
                 wherever it goes, so omit this there.

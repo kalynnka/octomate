@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Literal, Self
 from unittest.mock import AsyncMock, call
@@ -73,6 +73,11 @@ OCTOMATE_TOOLS = [
     "gateway_send",
     "gateway_commission",
     "gateway_whisper",
+    "projects_list",
+    "projects_get",
+    "projects_create",
+    "projects_update",
+    "projects_promote",
     *map(history_tool, HISTORY_TOOLS),
     "read_todos",
     "write_todos",
@@ -93,7 +98,7 @@ async def db(in_memory_engine: AsyncEngine) -> None:
 @asynccontextmanager
 async def served(
     octomate: Octomate | None = None,
-) -> AsyncIterator[tuple[Octomate, FastAPI]]:
+) -> AsyncGenerator[tuple[Octomate, FastAPI]]:
     """Octomate's app with its MCP server up: the transport lives in the app
     lifespan, which Starlette never runs for a mounted app on its own. A context
     rather than a fixture because the transport's task group must be left from
@@ -135,7 +140,7 @@ def over(
     headers: dict[str, str],
     *,
     mode: Literal["auto", "legacy", "2026-07-28"] = "auto",
-) -> Client:
+) -> Client[StreamableHttpTransport]:
     """An MCP client speaking streamable HTTP into `app` without a socket."""
 
     def asgi(
@@ -268,6 +273,8 @@ async def test_a_provider_adds_the_link_tools_and_lists_nothing_of_its_own() -> 
         if tool.annotations is not None and tool.annotations.read_only_hint
     ] == [
         "gateway_inspect",
+        "projects_list",
+        "projects_get",
         *map(history_tool, HISTORY_TOOLS),
         LIST_MCP_TENTACLES,
         LIST_MCPS,
