@@ -16,7 +16,8 @@ from pydantic_ai.workspaces import (
     WorkspaceRef,
 )
 
-from octomate.habitat import Habitat, WorkspaceHabitat
+from octomate.habitat import WorkspaceHabitat
+from octomate.habitat.base import Habitat
 from octomate.habitat.executor import (
     DirectoryRequest,
     DirectoryResponse,

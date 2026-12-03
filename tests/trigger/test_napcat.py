@@ -37,6 +37,7 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.tentacles.napcat import NapcatTentacle
+from octomate.tentacles.napcat.ink import NapcatInk
 from octomate.tentacles.napcat.schema import (
     ActionResponse,
     NapcatAtSegment,
@@ -74,6 +75,7 @@ async def napcat_run(
         )
     target = trigger_targets.napcat
     channel = NapcatTentacle("napcat", Octomate(config=live_config), config=config)
+    assert isinstance(channel.ink, NapcatInk)
     address = ChannelAddress(
         channel_tentacle_id="napcat",
         chat_type=target.chat_type,
@@ -107,6 +109,7 @@ async def test_napcat_renders_artifact_overview(
 
     assert message_id is not None
     assert not [r for r in caplog.records if r.name.startswith("octomate")]
+    assert isinstance(channel.ink, NapcatInk)
     message = await channel.ink.call_api(
         "/get_msg", {"message_id": message_id}, ActionResponse[JsonObject]
     )
@@ -186,6 +189,7 @@ async def test_napcat_renders_native_segments(
 
     assert message_id is not None
     assert "timeline render failed" not in caplog.text
+    assert isinstance(channel.ink, NapcatInk)
     message = await channel.ink.call_api(
         "/get_msg", {"message_id": message_id}, ActionResponse[JsonObject]
     )

@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import AsyncExitStack
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 from unittest.mock import AsyncMock
 
 import anyio
@@ -14,7 +14,8 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config.acp import AcpAgentConfig, AcpProvider
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
-from octomate.habitat import Habitat, HabitatError, NativeHabitat
+from octomate.habitat import HabitatError, NativeHabitat
+from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import Invocation
@@ -113,6 +114,7 @@ async def test_native_invocation_borrows_the_owners_chat_workspace(
         assert isinstance(invocation.cwd, Path)
 
     await habitat.stop()
+    assert invocation is not None
     assert not invocation.workspace.path.exists()
 
 
@@ -339,6 +341,7 @@ async def test_core_prepares_and_releases_native_chat(
             assert await anyio.Path(invocation.home).is_dir()
         else:
             assert invocation.environment == {}
+    assert invocation is not None
     assert not invocation.workspace.path.exists()
 
 
@@ -455,6 +458,7 @@ async def test_core_and_workspace_contexts_share_the_same_storage(
         assert invocation.volume.storage.uses == 1
         assert invocation.workspace.path.exists()
     assert invocation.volume.storage.uses == 0
+    assert invocation is not None
     assert not invocation.workspace.path.exists()
 
 
@@ -500,6 +504,7 @@ async def test_core_releases_chat_on_failure_and_cancellation(
     thread = await app.threads.ensure(
         ThreadKey(channel_tentacle_id="im", chat_type="thread", chat_id="alice")
     )
+    invocation: Invocation | None = None
     with pytest.raises(error):
         async with app.habitats["native"].invoke(
             thread=thread,
@@ -507,6 +512,7 @@ async def test_core_releases_chat_on_failure_and_cancellation(
             owner_id=None,
         ) as invocation:
             raise error()
+    assert invocation is not None
     assert not invocation.workspace.path.exists()
 
 
@@ -593,7 +599,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             channel_thread_id="turn",
         )
     )
-    agent: AgentTentacle
+    agent: AgentTentacle[Any, Any]
     if kind == "acp":
         agent = AcpAgentTentacle(
             kind,

@@ -22,8 +22,9 @@ from octomate.config.habitat import (
     SrtHabitatConfig,
 )
 from octomate.events import HabitatEvent, HabitatFailedEvent, HabitatProgressEvent
-from octomate.habitat import Habitat, ManagedHabitat, NativeHabitat
 from octomate.habitat import HabitatError as HabitatError
+from octomate.habitat import ManagedHabitat, NativeHabitat
+from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.workspaces import WorkspaceManager

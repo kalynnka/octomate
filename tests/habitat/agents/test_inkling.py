@@ -21,7 +21,8 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
-from octomate.habitat import HostedHabitat, ManagedHabitat
+from octomate.habitat import HostedHabitat
+from octomate.habitat.base import ManagedHabitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import Invocation

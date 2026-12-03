@@ -6,7 +6,13 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Self
 
-from pydantic import AnyHttpUrl, BaseModel, Field, SecretStr, model_validator
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    Field,
+    SecretStr,
+    model_validator,
+)
 
 from octomate.config.agents import AgentRouteModelName, ConfigPath
 
@@ -212,11 +218,11 @@ class SlackOAuthClientConfig(BaseModel):
 class SlackChannelConfig(ChannelConfig):
     """A Slack app, selected by `type: slack`."""
 
-    type: Literal["slack"] = "slack"
+    type: Literal["slack"] = "slack"  # ty: ignore[incompatible-mutable-override]
     app_id: str
     bot_token: SecretStr
     app_token: SecretStr
-    stream: SlackStreamConfig = Field(default_factory=SlackStreamConfig)
+    stream: SlackStreamConfig = Field(default_factory=SlackStreamConfig)  # ty: ignore[incompatible-mutable-override]
     oauth: SlackOAuthClientConfig | None = Field(
         default=None,
         description="The app as an OAuth client, which its own MCP tools need: "
@@ -258,10 +264,10 @@ class LarkOAuthClientConfig(BaseModel):
 class LarkChannelConfig(ChannelConfig):
     """A Lark app, selected by `type: lark`."""
 
-    type: Literal["lark"] = "lark"
+    type: Literal["lark"] = "lark"  # ty: ignore[incompatible-mutable-override]
     app_id: str
     app_secret: SecretStr
-    stream: LarkStreamConfig = Field(default_factory=LarkStreamConfig)
+    stream: LarkStreamConfig = Field(default_factory=LarkStreamConfig)  # ty: ignore[incompatible-mutable-override]
     oauth: LarkOAuthClientConfig | None = Field(
         default=None,
         description="User OAuth settings, using this channel's app_id and app_secret. "
@@ -296,9 +302,9 @@ class DiscordOAuthClientConfig(BaseModel):
 class DiscordChannelConfig(ChannelConfig):
     """A Discord bot, selected by `type: discord`."""
 
-    type: Literal["discord"] = "discord"
+    type: Literal["discord"] = "discord"  # ty: ignore[incompatible-mutable-override]
     bot_token: SecretStr
-    stream: DiscordStreamConfig = Field(default_factory=DiscordStreamConfig)
+    stream: DiscordStreamConfig = Field(default_factory=DiscordStreamConfig)  # ty: ignore[incompatible-mutable-override]
     oauth: DiscordOAuthClientConfig | None = Field(
         default=None,
         description="Optional user authorization for profile linking; requests identify only.",
@@ -313,8 +319,8 @@ class VercelStreamConfig(ChannelStreamConfig):
 
 
 class VercelChannelConfig(ChannelConfig):
-    type: Literal["vercel"] = "vercel"
-    mention_only: Literal[False] = False  # The dev UI is always mention-free.
+    type: Literal["vercel"] = "vercel"  # ty: ignore[incompatible-mutable-override]
+    mention_only: Literal[False] = False  # ty: ignore[incompatible-mutable-override]  # The dev UI is always mention-free.
     stream: ChannelStreamConfig = Field(default_factory=VercelStreamConfig)
 
 
@@ -324,7 +330,7 @@ class TrunklineStreamConfig(ChannelStreamConfig):
     # The console renders tokens as it receives them; stream every event
     # straight through (the timeline feeler forwards raw events, so batching
     # is moot). The stream is the console's only delivery, so it cannot be off.
-    enabled: Literal[True] = True
+    enabled: Literal[True] = True  # ty: ignore[incompatible-mutable-override]
     flush_interval: float = 0.0
 
 
@@ -333,7 +339,7 @@ class TrunklineChannelConfig(ChannelConfig):
     applies to it (there is nothing to be mentioned in). Configured agents set
     entry order; every registered agent's models are available in the console."""
 
-    type: Literal["trunkline"] = "trunkline"
+    type: Literal["trunkline"] = "trunkline"  # ty: ignore[incompatible-mutable-override]
     static_dir: ConfigPath | None = Field(
         default=None,
         description=(
@@ -342,16 +348,15 @@ class TrunklineChannelConfig(ChannelConfig):
             "paths use the server's working directory. The directory must exist."
         ),
     )
-    # Annotated as the subclass so a YAML `stream:` override keeps the
-    # console defaults (the base class would flip `enabled` back to False).
-    stream: TrunklineStreamConfig = Field(default_factory=TrunklineStreamConfig)
+    # Validate YAML overrides with the console defaults, including mandatory streaming.
+    stream: TrunklineStreamConfig = Field(default_factory=TrunklineStreamConfig)  # ty: ignore[incompatible-mutable-override]
 
 
 class NapcatChannelConfig(ChannelConfig):
     """A NapCat connection over WebSocket and HTTP, selected by `type: napcat`."""
 
-    type: Literal["napcat"] = "napcat"
-    stream: NapcatStreamConfig = Field(default_factory=NapcatStreamConfig)
+    type: Literal["napcat"] = "napcat"  # ty: ignore[incompatible-mutable-override]
+    stream: NapcatStreamConfig = Field(default_factory=NapcatStreamConfig)  # ty: ignore[incompatible-mutable-override]
     ws_url: str
     http_url: str
     access_token: SecretStr | None = None

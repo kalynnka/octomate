@@ -4,12 +4,13 @@ clients."""
 from __future__ import annotations
 
 import asyncio
+import builtins
 import logging
 from base64 import b64decode
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, overload
 
 from cachetools import LRUCache
 from fastmcp import Client
@@ -112,14 +113,14 @@ class McpManager(Manager, Locks[UUID7]):
         self.httpx_client_factory: McpHttpClientFactory = httpx_client_factory
         self.tentacles: dict[str, McpTentacle] = {}
         self.oauth = oauth
-        self.clients: dict[McpClientKey, Client] = {}
+        self.clients: dict[McpClientKey, Client[StreamableHttpTransport]] = {}
         # Latest discovery per pooled connection, bounded by least-recent use.
         self.tool_catalogs: LRUCache[McpClientKey, McpToolCatalog] = LRUCache(
             maxsize=256
         )
         self.sweaps: dict[McpClientKey, asyncio.Task[None]] = {}
 
-    def available(self) -> list[McpTentacleInfo]:
+    def available(self) -> builtins.list[McpTentacleInfo]:
         return [
             tentacle.info for tentacle in self.tentacles.values() if tentacle.serving
         ]
@@ -217,13 +218,30 @@ class McpManager(Manager, Locks[UUID7]):
                 raise ValueError("MCP namespace is already installed") from error
         return instance
 
+    @overload
     async def list[McpT: Mcp](
         self,
         user_id: UUID7,
         *,
         enabled: bool = False,
-        mcp_type: type[McpT] = Mcp,
-    ) -> list[McpT]:
+        mcp_type: type[McpT],
+    ) -> builtins.list[McpT]: ...
+
+    @overload
+    async def list(
+        self,
+        user_id: UUID7,
+        *,
+        enabled: bool = False,
+    ) -> builtins.list[Mcp]: ...
+
+    async def list[McpT: Mcp](
+        self,
+        user_id: UUID7,
+        *,
+        enabled: bool = False,
+        mcp_type: type[McpT] | type[Mcp] = Mcp,
+    ) -> builtins.list[McpT] | builtins.list[Mcp]:
         expressions = [Mcp["user_id"] == user_id]
         if enabled:
             expressions.append(Mcp["enabled"].is_(True))
@@ -680,7 +698,7 @@ class McpManager(Manager, Locks[UUID7]):
         namespace: str | None = None,
         *,
         mcp_id: UUID7 | None = None,
-    ) -> AsyncGenerator[Client]:
+    ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
         user_id = user.id
         async with self.lock(instance.id):

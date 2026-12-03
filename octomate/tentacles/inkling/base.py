@@ -191,7 +191,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     """Inkling agent wrapper with pydantic-ai-style run entrypoints."""
 
     brand_color: ClassVar[Style | None] = Style(color="#C29145", bold=True)
-    config: InklingConfig | None = None
+    config: InklingConfig | None = None  # ty: ignore[incompatible-mutable-override]
 
     ink: AgentInk = field(init=False)
     agent: Agent[None, InklingOutput] = field(init=False)
@@ -724,7 +724,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 result = event.result
         if result is None:
             raise RuntimeError("react graph completed without an AgentRunResult")
-        return result
+        return result  # ty: ignore[unsound-return]
 
     async def subagent_run(
         self,
@@ -761,7 +761,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 result = event.result
         if result is None:
             raise RuntimeError("react graph completed without an AgentRunResult")
-        return result
+        return result  # ty: ignore[unsound-return]
 
     @overload
     def run_stream_events(
@@ -1041,7 +1041,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         async def interrupt() -> None:
             cancellation.cancel()
 
-        graph_deps = ReactDeps(
+        graph_deps = ReactDeps[InklingOutput | RunOutputDataT, None](
             agent=self.agent,
             conversation_manager=self.conversation_manager,
             thread_manager=self.threads,

@@ -88,6 +88,7 @@ from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.acp.ink import AcpInk
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelOutput, ChannelSurfaces
+from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from tests.support.agents import FakeAgent, RecordedRun
 from tests.support.channels import (
@@ -985,10 +986,22 @@ class SlowAgent(FakeAgent):
 
     delay: float = 0.1
 
-    # Only delays; every argument passes through to the fake untouched.
-    async def run(self, *args: object, **kwargs: object):  # pyright: ignore[reportIncompatibleMethodOverride]
+    async def reception(
+        self,
+        conversation_address: ChannelAddress,
+        *,
+        deferred_tool_results: DeferredToolResults | None,
+        deferred_suspender: DeferredSuspender | None,
+        session: OctomateSession | None,
+    ) -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         await asyncio.sleep(self.delay)
-        return await super().run(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+        async for event in super().reception(
+            conversation_address,
+            deferred_tool_results=deferred_tool_results,
+            deferred_suspender=deferred_suspender,
+            session=session,
+        ):
+            yield event
 
 
 @pytest.mark.parametrize("gateway", [True, False])
@@ -1687,6 +1700,7 @@ async def test_teleport_carries_the_history_across_to_a_far_sub_thread(
         )
     )
     deps = _summon_deps(im, entry, second, far)
+    result: ReflexGraphResult | None = None
     with expected:
         result = await _run(
             React(),

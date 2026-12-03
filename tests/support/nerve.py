@@ -7,7 +7,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Literal
+from typing import Any, Literal
 
 import anyio
 from anyio.abc import ObjectReceiveStream
@@ -106,7 +106,7 @@ async def listening(octomate: Octomate) -> AsyncGenerator[None]:
 
 
 @asynccontextmanager
-async def drawing(*channels: ChannelTentacle) -> AsyncGenerator[None]:
+async def drawing(*channels: ChannelTentacle[Any, Any]) -> AsyncGenerator[None]:
     """The channels' siphons started, as entering a channel starts its own. Leaving
     ends each one's stream on its host's nerve, and returns once every siphon has
     drawn everything it heard — what a kick published is on the page by then."""
@@ -128,7 +128,7 @@ async def drawing(*channels: ChannelTentacle) -> AsyncGenerator[None]:
                 await channel.siphon.__aexit__(None, None, None)
 
 
-async def drained(*channels: ChannelTentacle) -> None:
+async def drained(*channels: ChannelTentacle[Any, Any]) -> None:
     """Returns once each started channel's siphon has drawn everything handed to
     it so far. The caller owns the deadline, including any test-wide timeout."""
     # A started siphon tells no one it is done; what it still holds shows it.
@@ -192,7 +192,7 @@ async def publish_signal(octomate: Octomate, signal: Signal) -> None:
 
 
 async def interrupt_and_wait(
-    agent: AgentTentacle,
+    agent: AgentTentacle[Any, Any],
     signal: UserMessageSignal | CommandSignal,
     ready: asyncio.Event,
     *,
@@ -237,6 +237,7 @@ async def kick_and_wait(
 ) -> ReflexGraphResult | None:
     """Observe completion; inspect receiver tasks only for graph result assertions."""
     async with listening(octomate):
+        batch = None
         if isinstance(signal, DeferredActionBatchResponse):
             batch = await octomate.deferred_actions.get_batch(signal.batch_id)
             if batch.response_mode != "resume":
@@ -265,6 +266,7 @@ async def kick_and_wait(
             case NativeGatewaySignal() | DrivenGatewaySignal():
                 origin = signal.source
             case DeferredActionBatchResponse():
+                assert batch is not None
                 origin = batch.source_address
             case _:
                 raise AssertionError("Unsupported awake")

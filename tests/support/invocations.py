@@ -3,6 +3,7 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
@@ -35,7 +36,7 @@ def a_native_invocation(conversation: Conversation, cwd: Path) -> Invocation:
 
 @asynccontextmanager
 async def invocation_for(
-    agent: AgentTentacle,
+    agent: AgentTentacle[Any, Any],
     *,
     conversation_address: ChannelAddress,
     thread_id: UUID7,
