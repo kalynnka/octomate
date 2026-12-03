@@ -11,12 +11,12 @@ import anyio
 from openai_codex import CodexConfig
 
 from octomate.habitat import (
-    Habitat,
     HabitatError,
     ManagedHabitat,
     NativeHabitat,
     WorkspaceHabitat,
 )
+from octomate.habitat.base import Habitat
 from octomate.telemetry import codex_logfire
 from octomate.tentacles.codex.client import RequestHandler, SharedCodex
 from octomate.types.json import JsonObject

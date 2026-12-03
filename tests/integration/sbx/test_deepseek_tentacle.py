@@ -175,6 +175,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
             )
         connection = None
         session_id = None
+        conversation = None
         pids: list[int] = []
         boot = None
         for turn, prompt in enumerate(
@@ -234,6 +235,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 await assert_harness_sharing(host, invocation, other_scope)
             if turn == 1:
                 boot = await expire_idle(host.habitats["shared-sbx"], owner_scope)
+        assert conversation is not None
         assert len(conversation.runs) == 3
         assert approval.await_count == question.await_count == 3
         assert not list(core_home.glob("sessions/**/*"))

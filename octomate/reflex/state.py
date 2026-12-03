@@ -287,7 +287,7 @@ class ReflexDeps:
     )
 
     @property
-    def channels(self) -> dict[str, ChannelTentacle]:
+    def channels(self) -> dict[str, ChannelTentacle[Any, Any]]:
         return {
             id: tentacle
             for id, tentacle in self.tentacles.items()
@@ -295,7 +295,7 @@ class ReflexDeps:
         }
 
     @property
-    def agents(self) -> dict[str, AgentTentacle]:
+    def agents(self) -> dict[str, AgentTentacle[Any, Any]]:
         return {
             id: tentacle
             for id, tentacle in self.tentacles.items()
@@ -377,19 +377,19 @@ class ReflexDeps:
         return ReflexRuntime()
 
     @overload
-    def channel(self, target: ResponseTarget) -> ChannelTentacle: ...
+    def channel(self, target: ResponseTarget) -> ChannelTentacle[Any, Any]: ...
 
     @overload
-    def channel(self, target: str) -> ChannelTentacle: ...
+    def channel(self, target: str) -> ChannelTentacle[Any, Any]: ...
 
-    def channel(self, target: ResponseTarget | str) -> ChannelTentacle:
+    def channel(self, target: ResponseTarget | str) -> ChannelTentacle[Any, Any]:
         channel_id = target.channel_id if isinstance(target, ResponseTarget) else target
         channel = self.tentacles.get(channel_id)
         if not isinstance(channel, ChannelTentacle):
             raise ValueError(f"unknown channel {channel_id!r}")
         return channel
 
-    def agent(self, agent_id: str) -> AgentTentacle:
+    def agent(self, agent_id: str) -> AgentTentacle[Any, Any]:
         agent = self.tentacles.get(agent_id)
         if not isinstance(agent, AgentTentacle):
             raise ValueError(f"unknown agent {agent_id!r}")
@@ -464,7 +464,7 @@ class ReflexDeps:
 
     async def octomate_session(
         self,
-        agent: AgentTentacle,
+        agent: AgentTentacle[Any, Any],
         *,
         user_profile: UserProfile,
         thread_id: UUID7 | None,

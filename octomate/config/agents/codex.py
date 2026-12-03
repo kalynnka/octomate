@@ -40,7 +40,7 @@ class CodexConfig(AgentConfig):
         HabitatType.hosted,
     )
 
-    type: Literal["codex"] = "codex"
+    type: Literal["codex"] = "codex"  # ty: ignore[incompatible-mutable-override]
 
     enabled: bool = Field(
         default=True,

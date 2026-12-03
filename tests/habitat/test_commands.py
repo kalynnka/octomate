@@ -14,7 +14,8 @@ from pydantic_ai.workspaces import WorkspaceTimeoutError, WorkspaceUnavailableEr
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.habitat import Habitat, ManagedHabitat, NativeHabitat
+from octomate.habitat import ManagedHabitat, NativeHabitat
+from octomate.habitat.base import Habitat
 from octomate.habitat.client import ExecutorClient
 from octomate.habitat.executor import CancelRequest, ExecutionRequest
 from octomate.habitat.sbx import SbxHabitat

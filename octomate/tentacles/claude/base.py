@@ -206,9 +206,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "claude"
-    id: ClassVar[str] = type
-    config: ClaudeCodeConfig = field(init=False)
-    ink: ClaudeInk = field(init=False, repr=False)
+    id: str = field(default=type, init=False)
+    config: ClaudeCodeConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
+    ink: ClaudeInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
     server_info: ClaudeServerInfo | None = field(default=None, init=False, repr=False)
     inspection_lock: asyncio.Lock = field(init=False, repr=False)
     conversations: ConversationManager = field(init=False, repr=False)
@@ -1714,7 +1714,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         # str for the stream; restore the declared output type here.
         if output_type is not None:
             return cast("AgentRunResult[RunOutputDataT]", result)
-        return result
+        # ty loses the stream's output type when narrowing with isinstance.
+        return result  # ty: ignore[unsound-return]
 
     @overload
     def run_stream_events(

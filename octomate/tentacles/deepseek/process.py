@@ -308,7 +308,7 @@ class DeepseekProcess:
         self.unknown_option = None
         self.launch_token = None
         self.runtime_home = await asyncio.to_thread(
-            TemporaryDirectory, prefix="octomate-dsh-"
+            lambda: TemporaryDirectory(prefix="octomate-dsh-")
         )
         shared_home = await asyncio.to_thread(self.dsh_home.resolve)
         patch = Path(self.runtime_home.name) / "driven.json"
@@ -457,7 +457,7 @@ class DeepseekProcess:
             plugin = Path(__file__).with_name("workspace.mjs")
             plugins: list[WorkspacePlugin] = []
             for entry in patch.root:
-                if "id" not in entry:
+                if "insert" in entry:
                     continue
                 if entry["id"] == "sandbox-policy":
                     entry["config"]["workspaceRoot"] = str(habitat.host_path)

@@ -7,6 +7,7 @@ import sys
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import acp
 import anyio
@@ -14,6 +15,7 @@ import pytest
 from acp import schema
 from anyio.abc import ByteStream
 from anyio.streams.stapled import StapledByteStream
+from pydantic import JsonValue
 from pydantic_ai.workspaces import WorkspaceTimeoutError
 from uuid_utils.compat import uuid7
 
@@ -25,7 +27,7 @@ from octomate.habitat.executor import (
     CommandResponse,
 )
 from octomate.habitat.srt import SrtHabitat
-from octomate.tentacles.acp.workspace import AcpWorkspace, Terminal
+from octomate.tentacles.acp.workspace import AcpWorkspace, Terminal, workspace
 
 
 @pytest.fixture
@@ -71,6 +73,32 @@ async def client(
     finally:
         await instance.close()
         await habitat.resources.aclose()
+
+
+async def test_workspace_scope_resolves_cwd_and_routes_file_writes(
+    client: AcpWorkspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SrtHabitat, "prepare", AsyncMock())
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(checkout, target_is_directory=True)
+    async with workspace(client.habitat, str(alias)) as scoped:
+        assert scoped is not None
+        assert scoped.cwd == str(checkout.resolve())
+        scoped.session_id = client.session_id
+        assert (
+            await scoped.handle(
+                "fs/write_text_file",
+                {
+                    "sessionId": scoped.session_id,
+                    "path": str(checkout / "proof"),
+                    "content": "scoped workspace",
+                },
+            )
+            == {}
+        )
+    assert (checkout / "proof").read_text() == "scoped workspace"
 
 
 async def test_files_lines_and_missing_parents(client: AcpWorkspace) -> None:
@@ -141,7 +169,10 @@ async def test_terminal_exit_environment_stderr_and_release(
             },
         )
     )
-    params = {"sessionId": client.session_id, "terminalId": created.terminal_id}
+    params: dict[str, JsonValue] = {
+        "sessionId": client.session_id,
+        "terminalId": created.terminal_id,
+    }
     assert await client.handle("terminal/wait_for_exit", params) == {"exitCode": 7}
     output = schema.TerminalOutputResponse.model_validate(
         await client.handle("terminal/output", params)
@@ -187,7 +218,10 @@ async def test_running_output_cancelled_wait_kill_and_cleanup(
             },
         )
     )
-    params = {"sessionId": client.session_id, "terminalId": created.terminal_id}
+    params: dict[str, JsonValue] = {
+        "sessionId": client.session_id,
+        "terminalId": created.terminal_id,
+    }
     terminal = client.terminals[created.terminal_id]
     with anyio.fail_after(5):
         while not terminal.output:  # noqa: ASYNC110 - Wait for a real subprocess output boundary.
@@ -298,7 +332,10 @@ async def test_streaming_output_limit_retains_tail_without_stopping_command(
             },
         )
     )
-    params = {"sessionId": client.session_id, "terminalId": created.terminal_id}
+    params: dict[str, JsonValue] = {
+        "sessionId": client.session_id,
+        "terminalId": created.terminal_id,
+    }
     assert await client.handle("terminal/wait_for_exit", params) == {"exitCode": 0}
     output = schema.TerminalOutputResponse.model_validate(
         await client.handle("terminal/output", params)

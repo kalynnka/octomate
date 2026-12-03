@@ -42,6 +42,7 @@ from octomate.schemas.todos import Todo
 from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
 from octomate.tentacles.napcat import NapcatTentacle
+from octomate.tentacles.napcat.ink import NapcatInk
 from octomate.types.json import JsonObject
 from tests.support.channels import drive
 from tests.support.scenarios import ChannelScript, play, streamed_text
@@ -60,6 +61,7 @@ async def napcat_output() -> AsyncIterator[
             http_url="http://napcat.test",
         ),
     )
+    assert isinstance(channel.ink, NapcatInk)
     await channel.ink.httpx.aclose()
     posts: list[JsonObject] = []
 

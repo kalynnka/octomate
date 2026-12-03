@@ -12,7 +12,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from itertools import count
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -274,7 +274,7 @@ class Octomate(FastAPI):
         return self.workspaces.mirrors
 
     @property
-    def agents(self) -> dict[str, AgentTentacle]:
+    def agents(self) -> dict[str, AgentTentacle[Any, Any]]:
         """The tentacles that run turns, by id."""
         return {
             id: tentacle
@@ -283,7 +283,7 @@ class Octomate(FastAPI):
         }
 
     @property
-    def channels(self) -> dict[str, ChannelTentacle]:
+    def channels(self) -> dict[str, ChannelTentacle[Any, Any]]:
         """The tentacles that front a platform, by id."""
         return {
             id: tentacle

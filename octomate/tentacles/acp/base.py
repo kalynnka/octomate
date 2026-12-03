@@ -51,7 +51,7 @@ from octomate.events import (
     ActionBatchEvent,
     RunReadyEvent,
 )
-from octomate.habitat import Habitat
+from octomate.habitat.base import Habitat
 from octomate.managers.habitat import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME
@@ -96,8 +96,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
 
     type: ClassVar[str] = "acp"
     in_process: ClassVar[bool] = True
-    config: AcpAgentConfig
-    ink: AcpInk
+    config: AcpAgentConfig  # ty: ignore[incompatible-mutable-override]
+    ink: AcpInk  # ty: ignore[incompatible-mutable-override]
     provider_permission_mode: str | None = None
 
     def __init__(
@@ -233,7 +233,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         if event_stream_handler is not None:
             raise ValueError("Use run_stream_events to observe outbound ACP events")
         result: AgentRunResult[str | RunOutputDataT] | None = None
-        async with self.run_stream_events(
+        stream: ReactEventStream[str | RunOutputDataT] = self.run_stream_events(
             user_prompt,
             conversation_address=conversation_address,
             invocation=invocation,
@@ -257,13 +257,15 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             builtin_tools=builtin_tools,
             capabilities=capabilities,
             spec=spec,
-        ) as events:
+        )
+        async with stream as events:
             async for event in events:
                 if isinstance(event, AgentRunResultEvent):
                     result = event.result
         if result is None:
             raise RuntimeError("The ACP stream ended without a result")
-        return result
+        # ty loses the stream's output type when narrowing with isinstance.
+        return result  # ty: ignore[unsound-return]
 
     def run_stream_events(
         self,

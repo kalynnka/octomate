@@ -23,7 +23,7 @@ class BareMcpConfig(McpConfig):
     """A vendor's MCP server spoken to with one operator credential for every
     caller: the deployment's identity, not the person's."""
 
-    type: Literal["bare"] = "bare"
+    type: Literal["bare"] = "bare"  # ty: ignore[incompatible-mutable-override]
     url: str
     token: SecretStr | None = None
 
@@ -33,7 +33,7 @@ class DiscoveredOAuthMcpConfig(McpConfig):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["oauth_discovery"] = "oauth_discovery"
+    type: Literal["oauth_discovery"] = "oauth_discovery"  # ty: ignore[incompatible-mutable-override]
     url: HttpsUrl
 
 
@@ -62,7 +62,7 @@ class AuthorizationCodeFlowConfig(BaseModel):
 class OAuthMcpConfig(McpConfig):
     """A configured OAuth application whose grants belong to individual users."""
 
-    type: Literal["oauth"] = "oauth"
+    type: Literal["oauth"] = "oauth"  # ty: ignore[incompatible-mutable-override]
     url: HttpsUrl
     client_id: str = Field(min_length=1)
     client_secret: SecretStr | None = None

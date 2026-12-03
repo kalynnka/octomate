@@ -13,7 +13,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from anyio.abc import ObjectSendStream
 from arcanus import Page
@@ -111,10 +111,10 @@ class OctomateSession:
 
     # Every connected channel, so `surfaces` can be read for any of them and not
     # just this run's own — what a cross-channel move needs.
-    channels: dict[str, ChannelTentacle] = field(default_factory=dict)
+    channels: dict[str, ChannelTentacle[Any, Any]] = field(default_factory=dict)
     # Which agents are live, narrowing destinations to channels somebody
     # actually serves; also what the accomplice spells run with.
-    agents: dict[str, AgentTentacle] | None = None
+    agents: dict[str, AgentTentacle[Any, Any]] | None = None
     thread_id: UUID7 | None = None
     # Where this run lives; also what `allow_here` and `private_blocked_by` read.
     conversation_address: ChannelAddress | None = None
@@ -162,7 +162,7 @@ class OctomateSession:
 
     def commission_deps(
         self,
-    ) -> tuple[dict[str, AgentTentacle], UUID7, ChannelAddress]:
+    ) -> tuple[dict[str, AgentTentacle[Any, Any]], UUID7, ChannelAddress]:
         """Require the core dependencies for running an accomplice."""
         if (
             self.agents is None
@@ -484,7 +484,7 @@ class OctomateSession:
                 return "The source agent does not support independent session forking."
         return None
 
-    async def channel_profile(self, channel: ChannelTentacle) -> UserProfile:
+    async def channel_profile(self, channel: ChannelTentacle[Any, Any]) -> UserProfile:
         """The requester's identity usable by this channel, never supplied by a tool."""
         profile = self.user_profile
         if channel.thread_user_id(profile) is not None:
@@ -1198,8 +1198,8 @@ class GatewayManager(Manager):
 
     def available_routes(
         self,
-        channels: dict[str, ChannelTentacle],
-        agents: dict[str, AgentTentacle],
+        channels: dict[str, ChannelTentacle[Any, Any]],
+        agents: dict[str, AgentTentacle[Any, Any]],
     ) -> dict[str, list[AgentRoute]]:
         """What each channel can route to: every connected agent it exposes, each
         answering with its own discovered or configured model routes.

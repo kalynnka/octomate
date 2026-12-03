@@ -286,6 +286,8 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
     workspace.mkdir(parents=True)
     state.mkdir(parents=True)
     (state / "history").write_text("retained")
+    settings: Path | None = None
+    temporary: Path | None = None
     # Check unwinding after inspecting the live scope and raising from its body.
     with pytest.raises(RuntimeError, match="turn failed"):  # noqa: PT012
         async with habitat.scope(
@@ -313,6 +315,8 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
             assert habitat.config.read_paths == []
             assert habitat.settings is None
             raise RuntimeError("turn failed")
+    assert settings is not None
+    assert temporary is not None
     assert not await anyio.Path(settings).exists()
     assert not await anyio.Path(temporary).exists()
     assert await anyio.Path(state / "history").read_text() == "retained"

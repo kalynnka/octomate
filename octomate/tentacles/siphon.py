@@ -18,7 +18,7 @@ import math
 from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager, suppress
 from types import TracebackType
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import anyio
 from anyio.abc import ObjectReceiveStream
@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 class Siphon:
     """Draws what the nerve carries to one channel, thread by thread."""
 
-    def __init__(self, channel: ChannelTentacle) -> None:
+    def __init__(self, channel: ChannelTentacle[Any, Any]) -> None:
         self.channel = channel
         # Each thread's lane: the impulses it has yet to draw.
         self.lanes: dict[ThreadKey, MemoryObjectSendStream[Impulse]] = {}

@@ -65,7 +65,7 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
     )
     patch = process.driven_patch(process.dsh_home)
     config = next(
-        entry["insert"][0]["config"] for entry in patch.root if "insert" in entry
+        entry["insert"][0]["config"] for entry in patch.root if "id" not in entry
     )
     child = await asyncio.create_subprocess_exec(
         "node",

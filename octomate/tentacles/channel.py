@@ -19,7 +19,6 @@ from typing import (
     ClassVar,
     Literal,
     Self,
-    TypeVar,
 )
 
 import anyio
@@ -27,8 +26,8 @@ from opentelemetry import trace
 from pydantic_ai.tools import DeferredToolRequests
 from uuid_utils.compat import uuid7
 
-from octomate.config import ChannelConfig
 from octomate.config.channels import (
+    ChannelConfig,
     ChannelConfigVariant,
     DiscordChannelConfig,
     LarkChannelConfig,
@@ -64,14 +63,17 @@ from octomate.utils import guess_image_ext
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
+    from octomate.tentacles.discord import DiscordTentacle
+    from octomate.tentacles.lark import LarkTentacle
+    from octomate.tentacles.napcat import NapcatTentacle
+    from octomate.tentacles.slack import SlackTentacle
+    from octomate.tentacles.trunkline import TrunklineTentacle
 
 logger = logging.getLogger(__name__)
 
 DMStrategy = Literal["continuous", "thread"]
 ThreadStrategy = Literal["main_only", "flat_thread"]
 type ChannelOutput = str | Sequence[MessageSegment] | DeferredToolRequests | None
-MessageT = TypeVar("MessageT")
-RawT = TypeVar("RawT")
 
 
 @dataclass(frozen=True)
@@ -227,9 +229,7 @@ class ChannelInk[MessageT](ABC):
         return None
 
 
-class ChannelTentacle(
-    Tentacle[RawT, MessageT],
-):
+class ChannelTentacle[RawT, MessageT](Tentacle):
     """Base class for IM channels.
 
     A channel receives native platform events, converts them to MessageEvents,
@@ -678,7 +678,9 @@ def build_channel(
     id: str,
     config: ChannelConfigVariant,
     octomate: Octomate,
-) -> ChannelTentacle:
+) -> (
+    SlackTentacle | LarkTentacle | DiscordTentacle | NapcatTentacle | TrunklineTentacle
+):
     """Compose one configured channel into its tentacle.
 
     The one place a `type:` becomes a platform, mirroring `build_mcp`. The

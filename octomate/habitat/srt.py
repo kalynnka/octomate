@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class SrtHabitat(WorkspaceHabitat):
     os_sandbox: ClassVar[bool] = False
-    config: SrtHabitatConfig
+    config: SrtHabitatConfig  # ty: ignore[incompatible-mutable-override]
     user_id: UUID7
     host_path: Path  # Owner storage and the shared trust scope for its processes.
     additional_dirs: tuple[Path, ...] = field(
@@ -66,7 +66,7 @@ class SrtHabitat(WorkspaceHabitat):
         read_only: bool = False,
         read_paths: tuple[Path, ...] = (),
         state_paths: tuple[Path, ...] = (),
-    ) -> AsyncGenerator[WorkspaceHabitat]:
+    ) -> AsyncGenerator[SrtHabitat]:
         root = Path(await anyio.Path(cwd).resolve())
         states = tuple(
             [
@@ -353,16 +353,16 @@ class SrtHabitat(WorkspaceHabitat):
                     await process.wait()
             await self.reap(process)
             errors = await reader
-        if process.returncode and (errors or not failed):
-            logger.error(
-                "SRT process failed (exit %s): %s",
-                process.returncode,
-                errors.decode("utf-8", "replace"),
-            )
-        if process.returncode and not failed:
-            raise HabitatError(
-                f"SRT process failed (exit {process.returncode}); check process stderr"
-            )
+            if process.returncode and (errors or not failed):
+                logger.error(
+                    "SRT process failed (exit %s): %s",
+                    process.returncode,
+                    errors.decode("utf-8", "replace"),
+                )
+            if process.returncode and not failed:
+                raise HabitatError(
+                    f"SRT process failed (exit {process.returncode}); check process stderr"
+                )
 
     async def reap(self, process: asyncio.subprocess.Process) -> None:
         """Terminate the process group, including children left after the leader exits."""
