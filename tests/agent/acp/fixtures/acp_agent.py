@@ -117,6 +117,11 @@ def main() -> None:
                                         "list": {},
                                         "resume": {},
                                         **(
+                                            {"additionalDirectories": {}}
+                                            if os.getenv("ACP_TEST_DIRECTORIES") != "0"
+                                            else {}
+                                        ),
+                                        **(
                                             {"close": {}}
                                             if os.getenv("ACP_TEST_CLOSE") == "1"
                                             else {}

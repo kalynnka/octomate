@@ -115,6 +115,45 @@ async def test_native_session_preserves_workspace_mcp_and_extensions(
         os.kill(records[0]["pid"], 0)
 
 
+@pytest.mark.parametrize("supports_directories", [False, True])
+@pytest.mark.parametrize("directories", [None, [], ["/extra"]])
+async def test_additional_roots_require_provider_capability(
+    adapter_environment: dict[str, str],
+    supports_directories: bool,
+    directories: list[str] | None,
+) -> None:
+    request = schema.NewSessionRequest(
+        cwd="/project", additional_directories=directories, mcp_servers=[]
+    )
+    async with NativeAcpClient.connect(
+        AcpProvider(command="codex-acp"),
+        Callbacks(),
+        schema.InitializeRequest(protocol_version=1),
+        env={
+            **adapter_environment,
+            "ACP_TEST_DIRECTORIES": "1" if supports_directories else "0",
+        },
+    ) as client:
+        if directories and not supports_directories:
+            with pytest.raises(ValueError, match="additional workspace directories"):
+                await client.new_session(request)
+        else:
+            await client.new_session(request)
+    records = [
+        json.loads(line)["message"]
+        for line in (
+            await AsyncPath(adapter_environment["ACP_TEST_LOG"]).read_text()
+        ).splitlines()
+    ]
+    assert request.additional_directories == directories
+    if directories and not supports_directories:
+        assert [record["method"] for record in records] == ["initialize"]
+    elif directories:
+        assert records[1]["params"]["additionalDirectories"] == directories
+    else:
+        assert "additionalDirectories" not in records[1]["params"]
+
+
 @pytest.mark.parametrize("config_selector", [True, False])
 async def test_mode_uses_config_selector_or_advertised_legacy_modes(
     adapter_environment: dict[str, str], config_selector: bool

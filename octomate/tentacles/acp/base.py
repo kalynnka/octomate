@@ -439,6 +439,8 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 env=env,
             ) as client,
         ):
+            additional_directories = list(map(str, invocation.additional_dirs)) or None
+            client.check_additional_directories(additional_directories)
             if client_workspace is not None:
                 client_workspace.session_id = conversation.external_id
             mcp_servers = await credentials.enter_async_context(
@@ -453,10 +455,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 native = await client.new_session(
                     schema.NewSessionRequest(
                         cwd=str(invocation.cwd),
-                        additional_directories=list(
-                            map(str, invocation.additional_dirs)
-                        )
-                        or None,
+                        additional_directories=additional_directories,
                         mcp_servers=[*mcp_servers],
                     )
                 )
@@ -473,10 +472,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         schema.LoadSessionRequest(
                             session_id=session_id,
                             cwd=str(invocation.cwd),
-                            additional_directories=list(
-                                map(str, invocation.additional_dirs)
-                            )
-                            or None,
+                            additional_directories=additional_directories,
                             mcp_servers=[*mcp_servers],
                         ),
                         schema.LoadSessionResponse,
@@ -492,10 +488,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         schema.ResumeSessionRequest(
                             session_id=session_id,
                             cwd=str(invocation.cwd),
-                            additional_directories=list(
-                                map(str, invocation.additional_dirs)
-                            )
-                            or None,
+                            additional_directories=additional_directories,
                             mcp_servers=[*mcp_servers],
                         ),
                         schema.ResumeSessionResponse,
