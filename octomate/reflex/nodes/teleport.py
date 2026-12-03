@@ -160,7 +160,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             state.thread = await ctx.deps.thread_manager.bind(
                 landed.id, carried[0], additional_projects=carried[1:]
             )
-            await ctx.deps.workspaces.carry(source, state.thread, state.owner_id)
+
             sentence = (
                 "Continuing the conversation here, in a workspace of "
                 f"{carried[0].name!r} that holds your work as you left it."
@@ -298,11 +298,11 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         thread: Thread,
         name: str,
     ) -> Thread:
-        """Bind the thread landed in to the project the request names, and fork
-        its workspace, so the resumed run starts in the project's code. The gate
-        validated the project and the ref; a project missing here is a wiring
+        """Bind the destination thread to the project and prepare its volume,
+        so the resumed run starts in the project's directory. The gate
+        validated the project; a project missing here is a wiring
         bug. Answers the bound thread, re-read: the state's copy predates the
-        binding, and the turn-end save reads the project off it."""
+        binding."""
         project = await ctx.deps.workspaces.projects.get(ctx.state.owner_id, name=name)
         if project is None:
             raise RuntimeError(
@@ -312,7 +312,6 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             thread.id,
             project,
             ctx.state.owner_id,
-            self.request.ref,
         )
         await ctx.deps.workspaces.prepare(workspace)
         return await ctx.deps.thread_manager.bind(thread.id, project)

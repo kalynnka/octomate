@@ -125,7 +125,7 @@ not see this chat. Omit `destination` to hand over here; this is refused on a
 group's main conversation and in native sessions. Supply a parent address to start
 independent work there while continuing here, inspecting that channel's routes first.
 The call returns the new thread's address without waiting for its result. A `project`
-and optional `ref` select its workspace. Native sessions may use this mode without
+selects its workspace. Native sessions may use this mode without
 uploading history. You yourself are not a valid summon target.
 
 The `hint` visibly opens the thread; `brief` is the receiver's self-contained task.
@@ -145,10 +145,9 @@ a sub-thread of the current chat; moving to another address requires a private
 source. If a requested new thread cannot be created, the move fails without
 silently continuing at its parent.
 
-To work on a project, add `project` (from `{inspect}` with `reveal="projects"`), and
-`ref` — a branch, tag or commit — only when the default branch is the wrong place to
-start: the thread you land in is bound to it and you resume in its workspace, where
-work is kept. A thread about no project runs in a throwaway tree, so do this before
+To work on a project, add `project` (from `{inspect}` with `reveal="projects"`).
+The thread uses its persistent volume directly. Git operations belong to the agent.
+A thread about no project runs in a throwaway tree, so do this before
 you start work, not after. From inside a thread, use `destination=null`,
 `new_thread=false` and `project` to bind this one without opening another.
 Binding the current thread always resumes your work in its project workspace.
@@ -166,15 +165,6 @@ the work is moving, not what it is. Its destination is a target object with
 account there. Omitting the destination uses this channel's DM; that local move
 requires a shared source. Another connected channel's DM can also be selected
 from a private source. The tool refuses unsupported or unlinked destinations.
-
-### `{dismiss}` — give the workspace back when the work is done
-A thread about a project keeps its workspace between turns, which is what makes its
-next turn a resume. When the work is finished for good — merged, delivered, or
-dropped — say so with `{dismiss}`: the tree is released when this turn ends, after
-this turn's work is saved to the project's mirror, and a later message here forks it
-afresh from there, so nothing is lost but the disk. Not for a pause — a thread
-waiting on someone keeps its tree, and idle ones are swept on their own. Wrap up in
-the same turn; your working directory goes with it.
 """
 
 HANDOFF_INSTRUCTION = """
@@ -225,7 +215,6 @@ def gateway_instructions(tool_name: Callable[[GatewayTool], str]) -> str:
         "teleport": tool_name(GatewayTool.TELEPORT),
         "scheme": tool_name(GatewayTool.SCHEME),
         "send": tool_name(GatewayTool.SEND),
-        "dismiss": tool_name(GatewayTool.DISMISS),
         "commission": tool_name(GatewayTool.COMMISSION),
         "whisper": tool_name(GatewayTool.WHISPER),
     }
@@ -477,7 +466,6 @@ def mount_gateway(
         effort: str | None = None,
         destination: ChannelAddress | None = None,
         project: str | None = None,
-        ref: str | None = None,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str | ChannelAddress:
         """Hand over here, or start another agent in a new independent thread.
@@ -512,7 +500,6 @@ def mount_gateway(
                 Omit for an in-place handoff. Existing threads cannot be parents.
             project: An enabled project for the new thread; requires a destination
                 and a registered user. Omit for a throwaway workspace.
-            ref: A starting branch, tag or commit for that project; requires project.
         """
         return await session.summon(
             agent_id=agent_id,
@@ -523,7 +510,6 @@ def mount_gateway(
             effort=effort,
             destination=destination,
             project=project,
-            ref=ref,
         )
 
     @mcp.tool(name=GatewayTool.TELEPORT)
@@ -532,7 +518,6 @@ def mount_gateway(
         hint: str,
         destination: ChannelAddress | None = None,
         project: str | None = None,
-        ref: str | None = None,
         new_thread: bool = True,
         resume: bool = False,
         session_id: Annotated[
@@ -564,8 +549,6 @@ def mount_gateway(
                 thread you land in is bound to it, and you resume in its workspace,
                 where work is kept. A conversation about a project carries it
                 wherever it goes, so omit this there.
-            ref: The branch, tag or commit that workspace starts from; omit it for
-                the project's default branch.
             resume: Carry on working in a new thread at once, as after any tool
                 call. Leave it false when the move is all that was asked: you
                 continue when the user next writes there. Ignored when
@@ -579,7 +562,6 @@ def mount_gateway(
             destination=destination,
             new_thread=new_thread,
             project=project,
-            ref=ref,
             resume=resume,
         )
         request = get_context().request_context
@@ -695,20 +677,6 @@ def mount_gateway(
         )
         await session.publish(target, sent, private=private)
         return notice
-
-    @mcp.tool(name=GatewayTool.DISMISS)
-    @spoken
-    async def dismiss(
-        session: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> str:
-        """Give this thread's workspace back, now that the work in it is done —
-        merged, delivered, or dropped for good, not paused. It is released when
-        this turn ends, after this turn's work is saved to the project's mirror,
-        so nothing is lost: a later message on this thread forks it afresh from
-        there. Only the disk goes, and it goes now rather than after the idle
-        window the sweep would otherwise wait out.
-        """
-        return await session.dismiss()
 
     def parent_call(session: OctomateSession) -> str | None:
         if session.conversation_id is None:

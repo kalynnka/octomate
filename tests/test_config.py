@@ -861,35 +861,6 @@ def test_projects_are_not_deployment_configuration() -> None:
     assert "projects.yaml" not in CONFIG_FILES
 
 
-def test_a_mirrors_block_validates() -> None:
-    config = OctomateConfig.model_validate(
-        {
-            "mirrors": {
-                "freshness_window": 300,
-                "identity": {"name": "Lu Hui", "email": "lu@example.com"},
-            }
-        }
-    )
-
-    assert config.mirrors.freshness_window == 300
-    assert config.mirrors.identity.name == "Lu Hui"
-
-
-def test_system_git_identity_cannot_be_mutated() -> None:
-    identity = OctomateConfig().mirrors.identity
-    with pytest.raises(ValidationError, match="frozen"):
-        identity.__setattr__("name", "another owner")
-
-
-def test_a_workspaces_block_validates() -> None:
-    config = OctomateConfig.model_validate(
-        {"workspaces": {"idle_window": 3600, "sweep_interval": 600}}
-    )
-
-    assert config.workspaces.idle_window == 3600
-    assert config.workspaces.sweep_interval == 600
-
-
 def test_artifact_config_loads_from_yaml_and_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1029,22 +1000,6 @@ def test_shared_authorization_uri_requires_a_public_origin(uri: str) -> None:
 def test_mcp_pool_rejects_invalid_timeout(timeout: float) -> None:
     with pytest.raises(ValidationError, match="idle_timeout"):
         OctomateConfig.model_validate({"mcp_pool": {"idle_timeout": timeout}})
-
-
-def test_a_workspaces_block_defaults_to_a_day_and_an_hour() -> None:
-    config = OctomateConfig()
-
-    assert config.workspaces.idle_window == 24 * 60 * 60
-    assert config.workspaces.sweep_interval == 60 * 60
-
-
-def test_a_sweep_that_never_runs_is_refused() -> None:
-    # A zero interval is a busy loop and a zero window reclaims a workspace the
-    # moment a turn ends, which is the fork paid for on every single turn.
-    with pytest.raises(ValidationError):
-        OctomateConfig.model_validate({"workspaces": {"sweep_interval": 0}})
-    with pytest.raises(ValidationError):
-        OctomateConfig.model_validate({"workspaces": {"idle_window": 0}})
 
 
 def test_one_vendor_can_be_mounted_once_per_account() -> None:
@@ -1248,11 +1203,11 @@ def test_acp_connects_only_when_configured_and_enabled(
     ]
     if enabled:
         assert isinstance(host.tentacles["bridge"], AcpChannelTentacle)
-        assert list(host.tentacles) == ["github-projects", "bridge"]
+        assert list(host.tentacles) == ["bridge"]
         assert not host.agents
         assert routes.count("/api/acp") == 1
     else:
-        assert list(host.tentacles) == ["github-projects"]
+        assert list(host.tentacles) == []
         assert "/api/acp" not in routes
 
 
@@ -1436,7 +1391,6 @@ def test_startup_builds_tentacles_by_type_and_keeps_their_ids(
     with patch("logfire.configure"), patch("logging.basicConfig"):
         host = application.create_app()
     assert list(host.tentacles) == [
-        "github-projects",
         "web",
         "codex",
         "claude",
@@ -1447,7 +1401,7 @@ def test_startup_builds_tentacles_by_type_and_keeps_their_ids(
     ]
     assert list(host.agents) == ["codex", "claude"]
     assert list(host.channels) == ["web"]
-    assert list(host.mcp.tentacles) == ["github-projects", "tools", "github", "linear"]
+    assert list(host.mcp.tentacles) == ["tools", "github", "linear"]
     assert host.channels["web"].agent_ids == ["codex", "claude"]
     assert isinstance(config.tentacles["linear"], DiscoveredOAuthMcpConfig)
     assert host.mcp.tentacles["linear"].info.auth_kind == "oauth"

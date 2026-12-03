@@ -33,7 +33,7 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import Thread, ThreadMessage
 from octomate.schemas.user import User
-from octomate.schemas.volumes import GitVolume
+from octomate.schemas.volumes import Volume
 from octomate.signals import AsleepSignal
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.claude import ClaudeTentacle
@@ -783,19 +783,24 @@ def test_invalid_frames_close_the_connection(client: TestClient, frame: str) -> 
         assert error.value.code == 1008
 
 
-async def test_workspace_filter_distinguishes_one_checkout_from_project(
-    client: TestClient, tmp_path: Path
+@pytest.mark.parametrize("managed_path", [False, True])
+async def test_workspace_filter_lists_sessions_sharing_the_project_volume(
+    client: TestClient, tmp_path: Path, managed_path: bool
 ) -> None:
     app = client.app
     assert isinstance(app, Octomate)
-    root = tmp_path / "project"
-    root.mkdir()
     async with async_session() as session:
         owner = await session.one(User, expressions=[User["username"] == "alice"])
+    app.workspaces.host_storage.root = tmp_path / ".octomate"
+    root = (
+        app.workspaces.root(owner.id) / "projects" / "demo"
+        if managed_path
+        else tmp_path / "project"
+    )
+    root.mkdir(parents=True)
     app.workspaces.projects = await a_registry(
         a_project(root, name="demo", owner_id=owner.id)
     )
-    app.workspaces.host_storage.root = root / ".octomate"
     alias = tmp_path / "project-alias"
     alias.symlink_to(root, target_is_directory=True)
     with client.websocket_connect("/api/acp") as socket:
@@ -809,21 +814,12 @@ async def test_workspace_filter_distinguishes_one_checkout_from_project(
         assert isinstance(first, dict)
         assert isinstance(second, dict)
         assert isinstance(first["sessionId"], str)
-        async with async_session() as session:
-            volume = await session.one_or_none(
-                GitVolume,
-                expressions=[GitVolume["thread_id"] == UUID(first["sessionId"])],
-            )
-        assert volume is not None
-        checkout = (await app.volumes.resolve(volume)).path
-        workspace_alias = tmp_path / "workspace-alias"
-        workspace_alias.symlink_to(checkout, target_is_directory=True)
-        single = rpc(socket, "session/list", {"cwd": str(workspace_alias)})
-        assert first["sessionId"] in str(single)
-        assert str(second["sessionId"]) not in str(single)
-        project = rpc(socket, "session/list", {"cwd": str(alias)})
-        assert first["sessionId"] in str(project)
-        assert str(second["sessionId"]) in str(project)
+        subdirectory = root / "src"
+        subdirectory.mkdir()
+        for cwd in (root, alias, subdirectory):
+            listing = rpc(socket, "session/list", {"cwd": str(cwd)})
+            assert first["sessionId"] in str(listing)
+            assert str(second["sessionId"]) in str(listing)
 
 
 async def test_listing_sessions_does_not_create_or_touch_volumes(
@@ -837,15 +833,14 @@ async def test_listing_sessions_does_not_create_or_touch_volumes(
         missing = new_session(socket)
         async with async_session() as session:
             volume = await session.one_or_none(
-                GitVolume,
-                expressions=[GitVolume["thread_id"] == UUID(missing)],
+                Volume,
+                expressions=[Volume["thread_id"] == UUID(missing)],
             )
             assert volume is not None
             await session.delete(volume)
             await session.commit()
             before = {
-                volume.id: volume.last_used_at
-                for volume in await session.list(GitVolume)
+                volume.id: volume.last_used_at for volume in await session.list(Volume)
             }
         listing = rpc(socket, "session/list", {})[-1]["result"]
         assert isinstance(listing, dict)
@@ -856,7 +851,7 @@ async def test_listing_sessions_does_not_create_or_touch_volumes(
         ]
     async with async_session() as session:
         assert {
-            volume.id: volume.last_used_at for volume in await session.list(GitVolume)
+            volume.id: volume.last_used_at for volume in await session.list(Volume)
         } == before
     assert not list(app.workspaces.volumes_dir.glob("*/tree/*"))
 

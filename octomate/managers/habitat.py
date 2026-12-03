@@ -134,9 +134,9 @@ class Invocation:
 
     @property
     def additional_dirs(self) -> list[Path | PurePosixPath]:
-        """Additional project checkouts, resolved inside this invocation's habitat."""
+        """Additional project volumes, resolved inside this invocation's habitat."""
         return [
-            self.habitat.path(volume) for volume in self.workspace.additional_checkouts
+            self.habitat.path(volume) for volume in self.workspace.additional_volumes
         ]
 
     @property

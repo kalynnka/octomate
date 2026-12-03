@@ -12,7 +12,7 @@ from octomate.database import async_session
 from octomate.managers.thread import BindRefusal, ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
-from octomate.schemas.project import GithubProject, Project
+from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread, ThreadKey
 from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
 from tests.support.users import a_user
@@ -26,13 +26,11 @@ async def selection(
         a_project(
             owner_id=PROJECT_OWNER_ID,
             root=tmp_path / "primary",
-            remote_url="https://github.com/example/primary.git",
         ),
         a_project(tmp_path / "local"),
         a_project(
             owner_id=PROJECT_OWNER_ID,
             root=tmp_path / "github",
-            remote_url="https://github.com/example/additional.git",
         ),
     ]
     await a_registry(*projects)
@@ -71,10 +69,10 @@ async def test_selection_round_trips_through_thread_reads(
     for loaded in reads:
         assert loaded is not None
         assert loaded.project_id == projects[0].id
-        assert isinstance(await loaded.project, GithubProject)
+        assert isinstance(await loaded.project, Project)
         additional = await loaded.additional_projects
         assert [p.id for p in additional] == [p.id for p in projects[1:]]
-        assert isinstance(additional[1], GithubProject)
+        assert isinstance(additional[1], Project)
 
     with pytest.raises(BindRefusal, match="binds once"):
         await manager.bind(thread.id, projects[0], additional_projects=[projects[1]])

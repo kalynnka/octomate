@@ -181,7 +181,6 @@ async def test_the_server_offers_the_shared_spells() -> None:
         "gateway_teleport",
         "gateway_scheme",
         "gateway_send",
-        "gateway_dismiss",
         "gateway_commission",
         "gateway_whisper",
         "history_search",
@@ -189,7 +188,7 @@ async def test_the_server_offers_the_shared_spells() -> None:
         "history_read_after",
     ]
     assert "gateway_dispel" not in {tool.name for tool in tools}
-    assert "gateway_dismiss" in {tool.name for tool in tools}
+    assert "gateway_dismiss" not in {tool.name for tool in tools}
     assert "gateway_dispel" not in {tool.name for tool in tools}
 
 
@@ -327,7 +326,6 @@ def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
         "teleport",
         "scheme",
         "send",
-        "dismiss",
         "commission",
         "whisper",
     ):

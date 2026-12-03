@@ -25,7 +25,7 @@ from octomate.habitat import HabitatError
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import Conversation
-from octomate.schemas.volumes import GitVolume, Volume
+from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
 from tests.habitat.test_contracts import IMAGE
@@ -48,7 +48,7 @@ def test_volume_paths_and_invocation_context_are_guest_local(
     root = tmp_path / "Users" / "operator" / "private-repository" / str(owner)
     habitat = SbxHabitat(SbxHabitatConfig(image=IMAGE), owner, root)
     trees = [
-        GitVolume(
+        Volume(
             owner_id=owner,
             thread_id=thread,
             usage="tree",
@@ -66,7 +66,7 @@ def test_volume_paths_and_invocation_context_are_guest_local(
         workspace=Workspace(
             thread_id=thread,
             volume=trees[0],
-            additional_checkouts=trees[1:],
+            additional_volumes=trees[1:],
             project=projects[0],
             additional_projects=projects[1:],
             home=home,

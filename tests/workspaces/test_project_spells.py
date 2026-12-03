@@ -1,14 +1,7 @@
-"""A chat thread says which project it is about, on every driven runtime.
+"""Gateway inspection and project selection use the registered owner's catalog.
 
-Three operations, all gateway spells: the `projects` facet of `inspect`, `teleport`
-with a `project`, and `dismiss`. They ride the registered identity the gateway
-requires at construction, for driven turns and native sessions alike. The
-gateway validates the project and the ref and records the move; binding the thread
-is the graph's, on the thread that turns out to be landed in. The ref is resolved
-against the mirror *before* any move, because a thread binds once — a branch that
-turns out not to exist has to leave the thread free to ask again for the one that
-was meant. A `dismiss` is recorded the same way and performed by the graph once the
-turn is out of the tree.
+The gateway validates a selection and records the move. The reflex graph binds
+it to the destination thread; neither operation runs Git or discards files.
 """
 
 from __future__ import annotations
@@ -27,7 +20,6 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from octomate.config.mirrors import MirrorsConfig
 from octomate.database import async_session
 from octomate.managers import ThreadManager, UserManager
 from octomate.managers.files import FileManager
@@ -41,7 +33,6 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import ProjectSummary, TeleportDecision
 from octomate.schemas.user import UserProfile
-from octomate.schemas.volumes.git import run_git
 from octomate.tentacles.inkling.mcp import OctomateTools
 from octomate.types.json import JsonObject
 from tests.support.managers import (
@@ -89,9 +80,7 @@ async def a_registered_profile() -> tuple[UserManager, UserProfile]:
 async def a_harness(
     tmp_path: Path, *, registered: bool = True, key: ThreadKey = CHAT
 ) -> Harness:
-    """The spells over real collaborators: the registry is what makes a name a
-    project, and the mirror is what a ref has to resolve against. The session is
-    one driven turn's, speaking for a registered user unless told otherwise."""
+    """Gateway spells over a persisted project catalog and registered identity."""
     root = tmp_path / "inky"
     root.mkdir()
     (root / "readme.md").write_text("hello")
@@ -104,7 +93,6 @@ async def a_harness(
             a_project(root, owner_id=profile.user_id),
             a_project(off, owner_id=profile.user_id, enabled=False),
         ),
-        mirror_config=MirrorsConfig(),
         root=tmp_path,
     )
     threads = ThreadManager(nerve=Nerve(), users=users)
@@ -142,7 +130,7 @@ async def a_harness(
 async def inky(harness: Harness) -> Path:
     project = await harness.workspaces.projects.get(harness.owner_id, name="inky")
     assert project is not None
-    return harness.workspaces.mirrors.path(project)
+    return project.root
 
 
 async def test_a_visitor_is_refused_before_a_gateway_is_built(tmp_path: Path) -> None:
@@ -226,7 +214,7 @@ async def test_gateway_project_lookup_is_scoped_to_the_owner(tmp_path: Path) -> 
     )
     assert decision.project == "inky"
     assert (await inky(harness)).is_dir()
-    assert not harness.workspaces.mirrors.path(foreign).exists()
+    assert not foreign.root.exists()
 
     with pytest.raises(FileNotFoundError, match=r"^Project not found$"):
         await harness.threads.bind(harness.thread.id, foreign)
@@ -259,8 +247,7 @@ async def test_a_teleport_into_a_project_validates_it_and_records_the_move(
         project="inky",
     )
     assert harness.session.decision is decision
-    # Nothing bound yet: that is the graph's, on the thread it lands in. The mirror
-    # is synced here, which is what a ref has to resolve against.
+    # The graph binds the selected project on the destination thread.
     unbound = await harness.threads.get(harness.thread.id)
     assert unbound is not None
     assert unbound.project_id is None
@@ -290,32 +277,10 @@ async def test_an_unregistered_project_is_refused_with_the_list(
         await harness.session.teleport(hint="h", new_thread=False, project="off")
 
 
-async def test_a_ref_that_does_not_resolve_is_refused_before_any_move(
-    tmp_path: Path,
-) -> None:
-    # The ordering that matters: a thread binds once, so checking the ref after
-    # the move would spend the one bind on a branch that was never there.
-    harness = await a_harness(tmp_path)
-
-    with pytest.raises(GatewayRefusal, match="no 'nope' to start from"):
-        await harness.session.teleport(
-            hint="h", new_thread=False, project="inky", ref="nope"
-        )
-
-    assert harness.session.decision is None
-    # And the branch that was meant can still be named.
-    await run_git("branch", "feat/theirs", cwd=await inky(harness))
-    decision = await harness.session.teleport(
-        hint="h", new_thread=False, project="inky", ref="feat/theirs"
-    )
-    assert decision.ref == "feat/theirs"
-
-
 async def test_only_a_thread_binds_and_a_dm_is_told_to_open_one(
     tmp_path: Path,
 ) -> None:
-    # Refused before the mirror is even synced: a DM or a group outlives every
-    # project in it, and the way out is a sub-thread — `destination` `thread`.
+    # A DM or group may host several projects; each selection needs a thread.
     harness = await a_harness(
         tmp_path, key=ThreadKey(channel_tentacle_id="im", chat_type="dm", chat_id="u1")
     )
@@ -323,7 +288,7 @@ async def test_only_a_thread_binds_and_a_dm_is_told_to_open_one(
     with pytest.raises(GatewayRefusal, match="`new_thread=true`"):
         await harness.session.teleport(hint="h", new_thread=False, project="inky")
 
-    assert not (await inky(harness)).exists()
+    assert not ((await inky(harness)) / ".git").exists()
 
 
 @pytest.mark.parametrize("new_thread", [False, True])
@@ -341,31 +306,6 @@ async def test_a_thread_about_a_project_names_none(
         await harness.session.teleport(hint="h", new_thread=new_thread, project="inky")
 
 
-async def test_a_bound_threads_agent_may_dismiss_its_workspace(
-    tmp_path: Path,
-) -> None:
-    # Recorded, not done: the release is the graph's once the turn is out of the
-    # tree. The requesting user identifies which tree may be released.
-    harness = await a_harness(tmp_path)
-    project = await harness.workspaces.projects.get(harness.owner_id, name="inky")
-    assert project is not None
-    await harness.threads.bind(harness.thread.id, project)
-
-    sentence = await harness.session.dismiss()
-
-    assert harness.session.dismissing
-    assert sentence.startswith("Releasing this thread's workspace when this turn ends")
-
-
-async def test_a_thread_about_no_project_has_nothing_to_dismiss(tmp_path: Path) -> None:
-    harness = await a_harness(tmp_path)
-
-    with pytest.raises(GatewayRefusal, match="about no project"):
-        await harness.session.dismiss()
-
-    assert not harness.session.dismissing
-
-
 async def test_a_native_session_may_list_but_neither_move_nor_dismiss(
     tmp_path: Path,
 ) -> None:
@@ -377,8 +317,6 @@ async def test_a_native_session_may_list_but_neither_move_nor_dismiss(
     )
     with pytest.raises(GatewayRefusal, match="requires a new destination"):
         await harness.session.teleport(hint="h", new_thread=False, project="inky")
-    with pytest.raises(GatewayRefusal, match="lives in your terminal"):
-        await harness.session.dismiss()
 
 
 async def test_a_gateway_without_a_thread_can_list_projects_but_not_move_or_dismiss() -> (
@@ -400,8 +338,6 @@ async def test_a_gateway_without_a_thread_can_list_projects_but_not_move_or_dism
     assert not await session.inspect("projects")
     with pytest.raises(RuntimeError):
         await session.teleport(hint="h", new_thread=False, project="inky")
-    with pytest.raises(RuntimeError):
-        await session.dismiss()
 
 
 async def test_mcp_tools_report_project_refusals(tmp_path: Path) -> None:
@@ -412,8 +348,9 @@ async def test_mcp_tools_report_project_refusals(tmp_path: Path) -> None:
                 "gateway_teleport",
                 {"hint": "into missing", "project": "missing", "new_thread": False},
             )
-        with pytest.raises(ToolError, match="about no project"):
-            await client.call_tool("gateway_dismiss", {})
+        assert "gateway_dismiss" not in {
+            tool.name for tool in await client.list_tools()
+        }
 
 
 async def test_inkling_defers_the_move_for_the_graph_to_perform(tmp_path: Path) -> None:
@@ -441,7 +378,6 @@ async def test_inkling_defers_the_move_for_the_graph_to_perform(tmp_path: Path) 
         "destination": asdict(harness.session.conversation_address),
         "new_thread": False,
         "project": "inky",
-        "ref": "",
         "resume": False,
     }
     # Nothing bound yet: that is the graph's, on the thread it lands in.
@@ -475,13 +411,11 @@ async def test_an_mcp_runtime_reads_the_list_and_hears_a_refusal_as_a_tool_error
                     "project": "kraken",
                 },
             )
-        with pytest.raises(ToolError, match="about no project"):
-            await client.call_tool("gateway_dismiss", {})
+        assert "gateway_dismiss" not in {
+            tool.name for tool in await client.list_tools()
+        }
         project = await harness.workspaces.projects.get(harness.owner_id, name="inky")
         assert project is not None
         await harness.threads.bind(harness.thread.id, project)
-        dismissed = await client.call_tool("gateway_dismiss", {})
 
     assert listed.data == "- inky"
-    assert harness.session.dismissing
-    assert str(dismissed.data).startswith("Releasing this thread's workspace")

@@ -150,11 +150,6 @@ class TeleportDecision(BaseModel):
         description="The project the thread landed in is bound to, and whose "
         "workspace the agent resumes in; None carries the conversation only.",
     )
-    ref: str | None = Field(
-        default=None,
-        description="The branch, tag or commit that workspace starts from; None "
-        "for the project's default branch.",
-    )
     resume: bool = Field(
         default=False,
         description="Whether the agent carries on at once in a new thread; false "
@@ -176,7 +171,6 @@ class TeleportDecision(BaseModel):
             "destination": asdict(self.destination),
             "new_thread": self.new_thread,
             "project": self.project or "",
-            "ref": self.ref or "",
             "resume": self.resume,
         }
 
@@ -192,7 +186,6 @@ class TeleportDecision(BaseModel):
                         "destination": asdict(self.destination),
                         "new_thread": self.new_thread,
                         "project": self.project,
-                        "ref": self.ref,
                         "resume": self.resume,
                     },
                     tool_call_id=tool_call_id,

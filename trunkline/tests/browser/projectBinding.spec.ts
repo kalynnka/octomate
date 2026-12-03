@@ -11,7 +11,7 @@ for (const streaming of [false, true]) {
       active_agent_tentacle_id: 'codex',
     }
     const project: ApiProject = {
-      id: 'project', name: 'octomate', origin: '', root: '/work/octomate', extra_roots: [], description: null, enabled: true,
+      id: 'project', name: 'octomate', root: '/work/octomate', description: null, enabled: true,
     }
     const conversation: ApiConversation = {
       id: 'conversation', external_id: null, thread_id: thread.id, agent_tentacle_id: 'codex', subagent_id: '',

@@ -8,7 +8,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
-from octomate.config.mirrors import GitIdentity
 from octomate.database import async_session
 from octomate.managers.project import ProjectManager
 from octomate.managers.storages import HostStorageManager
@@ -16,9 +15,8 @@ from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.volumes import VolumeManager
 from octomate.nerve import Nerve
-from octomate.schemas.project import GithubProject, Project, ProjectAdapter
+from octomate.schemas.project import Project
 from octomate.schemas.thread import ThreadKey
-from octomate.schemas.volumes.git import initialize, run_git
 from tests.support.managers import a_project
 from tests.support.users import a_user
 
@@ -30,28 +28,18 @@ async def projects(in_memory_engine: AsyncEngine, tmp_path: Path) -> ProjectMana
     )
 
 
-@pytest.fixture(params=[None, "https://github.com/example/repository.git"])
-async def project(
-    projects: ProjectManager, tmp_path: Path, request: pytest.FixtureRequest
-) -> Project:
+@pytest.fixture
+async def project(projects: ProjectManager) -> Project:
     owner = await a_user()
-    remote_url = request.param
-    assert remote_url is None or isinstance(remote_url, str)
-    project = a_project(
-        tmp_path / "repository", owner_id=owner.id, remote_url=remote_url
+    return await projects.create(
+        owner.id, name="repository", description="Original description"
     )
-    project.description = "Original description"
-    await initialize(project.root, identity=GitIdentity())
-    async with async_session() as session:
-        session.add(project)
-        await session.commit()
-    return project
 
 
 async def test_rename_preserves_storage_history_and_variant(
     projects: ProjectManager, project: Project
 ) -> None:
-    head = await run_git("rev-parse", "HEAD", cwd=project.root)
+
     volume = await project.volume
     updated = await projects.update(
         project.owner_id,
@@ -65,12 +53,8 @@ async def test_rename_preserves_storage_history_and_variant(
     assert stored.root == project.root
     assert stored.volume_id == volume.id
     assert (await stored.volume).storage.path == volume.storage.path
-    assert await run_git("rev-parse", "HEAD", cwd=stored.root) == head
+
     assert type(stored) is type(project)
-    if isinstance(project, GithubProject):
-        assert isinstance(stored, GithubProject)
-        assert stored.remote_url == project.remote_url
-        assert stored.mcp_id == project.mcp_id
 
 
 async def test_partial_update_distinguishes_omitted_description_from_null(
@@ -101,7 +85,7 @@ async def test_archive_and_restore_preserve_work_and_control_new_bindings(
 ) -> None:
     work = project.root / "uncommitted.txt"
     work.write_text("keep this work")
-    await run_git("update-ref", "refs/octomate/retained", "HEAD", cwd=project.root)
+
     threads = ThreadManager(users=UserManager(), nerve=Nerve())
     existing = await threads.ensure(
         ThreadKey(channel_tentacle_id="test", chat_type="thread", chat_id="existing"),
@@ -119,7 +103,7 @@ async def test_archive_and_restore_preserve_work_and_control_new_bindings(
     assert retained is not None
     assert retained.project_id == project.id
     assert work.read_text() == "keep this work"
-    assert await run_git("rev-parse", "refs/octomate/retained", cwd=project.root)
+
     key = ThreadKey(channel_tentacle_id="test", chat_type="thread", chat_id="new")
     with pytest.raises(FileNotFoundError, match="Project not found"):
         await threads.ensure(key, project=project, owner_id=project.owner_id)
@@ -219,9 +203,3 @@ async def test_schema_rejects_storage_changes_and_null_required_fields(
     assert stored.name == project.name
     assert stored.enabled
     assert project.root.is_dir()
-
-
-def test_project_discriminator_schema_keeps_each_literal() -> None:
-    schema = ProjectAdapter.json_schema(mode="serialization")
-    assert schema["$defs"]["Project"]["properties"]["kind"]["const"] == "project"
-    assert schema["$defs"]["GithubProject"]["properties"]["kind"]["const"] == "github"

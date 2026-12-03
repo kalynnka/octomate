@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 from pathlib import Path
 
@@ -10,16 +11,13 @@ from arcanus import Cursor, Page, Relation
 from pydantic import UUID7, BaseModel
 from uuid_utils.compat import uuid7
 
-from octomate.config.mirrors import GitIdentity
 from octomate.database import async_session
 from octomate.managers.base import Locks, Manager
 from octomate.managers.volumes import VolumeManager
-from octomate.schemas.project import GithubProject, Project
+from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
 from octomate.schemas.user import User
-from octomate.schemas.volumes import GitVolume
-from octomate.schemas.volumes.git import initialize
-from octomate.tentacles.github.ink import GithubInk
+from octomate.schemas.volumes import Volume
 
 
 class ProjectManager(Manager, Locks[UUID7]):
@@ -29,13 +27,8 @@ class ProjectManager(Manager, Locks[UUID7]):
         self,
         *,
         volumes: VolumeManager,
-        # GitIdentity is frozen, so sharing this default is safe.
-        identity: GitIdentity = GitIdentity(),  # noqa: B008
-        github: GithubInk | None = None,
     ) -> None:
         self.volumes: VolumeManager = volumes
-        self.github: GithubInk | None = github
-        self.identity: GitIdentity = identity
 
     async def create(
         self,
@@ -43,19 +36,12 @@ class ProjectManager(Manager, Locks[UUID7]):
         *,
         name: str,
         description: str | None = None,
-        remote_url: str | None = None,
-        mcp_id: UUID7 | None = None,
     ) -> Project:
-        """Create a blank or GitHub repository, publishing its row only once usable.
+        """Allocate an empty persistent volume and give it an owner-scoped name.
 
-        The canonical volume lives under immutable owner and project IDs. Failed
-        initialization or persistence removes only this attempt's new directory.
+        Failure removes only this attempt's new directory. Git and other contents
+        are managed by the user or agent after creation.
         """
-        if remote_url is None and mcp_id is not None:
-            raise ValueError("A GitHub connection requires a remote repository URL")
-        github = self.github
-        if remote_url is not None and github is None:
-            raise ValueError("GitHub project creation is not configured")
         name = name.strip()
         if not name:
             raise ValueError("Project name must not be empty")
@@ -81,39 +67,19 @@ class ProjectManager(Manager, Locks[UUID7]):
                 / "projects"
                 / str(project_id)
             )
-            volume = GitVolume(
+            volume = Volume(
                 owner_id=owner_id, storage=self.volumes.host_storage.get(path)
             )
-            project: Project
-            if remote_url is not None and github is not None:
-                connection = await github.select_connection(owner_id, mcp_id)
-                project = GithubProject(
-                    id=project_id,
-                    owner_id=owner_id,
-                    volume_id=volume.id,
-                    volume=Relation(volume),
-                    root=path,
-                    name=name,
-                    description=description,
-                    remote_url=remote_url,
-                    mcp_id=connection.id,
-                )
-            else:
-                project = Project(
-                    id=project_id,
-                    owner_id=owner_id,
-                    volume_id=volume.id,
-                    volume=Relation(volume),
-                    root=path,
-                    name=name,
-                    description=description,
-                )
+            project = Project(
+                id=project_id,
+                owner_id=owner_id,
+                volume_id=volume.id,
+                volume=Relation(volume),
+                name=name,
+                description=description,
+            )
             await AsyncPath(path).mkdir(parents=True)
             try:
-                if isinstance(project, GithubProject) and github is not None:
-                    await github.clone(project, path)
-                else:
-                    await initialize(path, identity=self.identity)
                 async with async_session() as session:
                     session.add(project)
                     await session.commit()
@@ -142,6 +108,7 @@ class ProjectManager(Manager, Locks[UUID7]):
                 raise FileNotFoundError("Project not found")
             project.absorb(update)
             await session.commit()
+            await self.volumes.resolve(await project.volume)
             return project
 
     async def get(
@@ -171,11 +138,14 @@ class ProjectManager(Manager, Locks[UUID7]):
             expressions.append(Project["id"] == thread.project_id)
         async with async_session() as session:
             project = await session.one_or_none(Project, expressions=expressions)
-        if thread is None:
-            return project
         if project is None:
-            raise FileNotFoundError("Project not found")
-        return project if project.enabled else None
+            if thread is not None:
+                raise FileNotFoundError("Project not found")
+            return None
+        if thread is not None and not project.enabled:
+            return None
+        await self.volumes.resolve(await project.volume)
+        return project
 
     async def list(
         self,
@@ -213,6 +183,9 @@ class ProjectManager(Manager, Locks[UUID7]):
             )
             total = await session.count(Project, expressions=scope)
         items = tuple(rows[:limit])
+        async with asyncio.TaskGroup() as tasks:
+            for project in items:
+                tasks.create_task(self.volumes.resolve(await project.volume))
         return Page(
             items=items,
             total=total,
@@ -245,7 +218,7 @@ class ProjectManager(Manager, Locks[UUID7]):
         roots = [
             (await AsyncPath(root).resolve(), project)
             for project in projects
-            for root in project.roots
+            for root in [(await self.volumes.resolve(await project.volume)).path]
         ]
         roots.sort(key=lambda pair: len(pair[0].parts), reverse=True)
         for root, project in roots:

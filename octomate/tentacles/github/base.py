@@ -1,14 +1,13 @@
-"""GitHub repository integration using each owner's selected MCP connection."""
+"""GitHub MCP preset using each owner's connection."""
 
 from dataclasses import dataclass, field
 
-from octomate.tentacles.github.ink import GithubInk
 from octomate.tentacles.mcp import OAuthMcpTentacle
 
 
 @dataclass
 class GithubTentacle(OAuthMcpTentacle):
-    """Offer configured GitHub MCP connections and own repository transport."""
+    """Offer configured GitHub MCP connections."""
 
     label: str = field(default="GitHub", init=False)
     upstream: str = field(default="https://api.githubcopilot.com/mcp", init=False)
@@ -16,11 +15,6 @@ class GithubTentacle(OAuthMcpTentacle):
         default="Use the installing user's GitHub account and granted repository access.",
         init=False,
     )
-
-    ink: GithubInk = field(init=False)
-
-    def __post_init__(self) -> None:
-        self.ink = GithubInk(self.octomate.oauth, endpoint=GithubTentacle.upstream)
 
     @property
     def serving(self) -> bool:

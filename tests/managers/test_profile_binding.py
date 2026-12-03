@@ -295,7 +295,6 @@ async def test_browser_confirmation_uses_the_displayed_account(
         refresh_token_salt=SecretStr("refresh-token-test-salt"),
         api_key_salt=SecretStr("api-key-test-salt"),
     )
-    users = UserManager()
     app = Octomate(
         config=OctomateConfig(
             auth=config,
@@ -304,7 +303,6 @@ async def test_browser_confirmation_uses_the_displayed_account(
                 authorization_lifetime=timedelta(minutes=3),
             ),
         ),
-        users=users,
     )
     assert app.auth is not None
     user = User(
@@ -321,7 +319,7 @@ async def test_browser_confirmation_uses_the_displayed_account(
         session.add(other)
         session.add(profile)
         await session.commit()
-    authorization = await users.start_link_profile(profile)
+    authorization = await app.users.start_link_profile(profile)
     assert str(authorization.authorization_uri).startswith("https://testserver/")
     assert (
         timedelta(minutes=2)

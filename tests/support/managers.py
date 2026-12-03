@@ -27,8 +27,6 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.config.habitat import NativeHabitatConfig
-from octomate.config.mirrors import MirrorsConfig
-from octomate.config.workspaces import WorkspacesConfig
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
 from octomate.managers.conversation import ConversationManager
@@ -39,7 +37,7 @@ from octomate.managers.storages import HostStorageManager
 from octomate.managers.thread import ThreadManager, message_text_from_segments
 from octomate.managers.user import UserManager
 from octomate.managers.volumes import VolumeManager
-from octomate.managers.workspaces import MirrorManager, WorkspaceManager
+from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import (
     ChannelAddress,
@@ -52,7 +50,7 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.schemas.messages import ModelRequest, ModelResponse
-from octomate.schemas.project import GithubProject, Project, local_path
+from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.thread import (
@@ -65,7 +63,7 @@ from octomate.schemas.thread import (
 )
 from octomate.schemas.triage import ResponseTargetMode, SummonDecision
 from octomate.schemas.user import User, UserProfile
-from octomate.schemas.volumes import GitVolume, Volume
+from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.signals import DeferredActionBatchResponse
 from octomate.types.deferred import DeferredBatchStatus, DeferredResponseMode
@@ -84,9 +82,7 @@ def a_workspace_manager(
     *,
     projects: ProjectManager | None = None,
     volumes: VolumeManager | None = None,
-    config: WorkspacesConfig | None = None,
     root: Path | None = None,
-    mirror_config: MirrorsConfig | None = None,
 ) -> WorkspaceManager:
     """Compose real test services sharing one volume registry and storage manager.
 
@@ -101,8 +97,6 @@ def a_workspace_manager(
     return WorkspaceManager(
         projects=projects if projects is not None else ProjectManager(volumes=volumes),
         volumes=volumes,
-        mirrors=MirrorManager(volumes=volumes, config=mirror_config),
-        config=config,
     )
 
 
@@ -114,28 +108,19 @@ def a_project(
     *,
     name: str | None = None,
     owner_id: UUID7 = PROJECT_OWNER_ID,
-    extra_roots: list[Path] | None = None,
     enabled: bool = True,
-    remote_url: str | None = None,
 ) -> Project:
-    """An owned project and its canonical Git volume, without creating files."""
-    volume = GitVolume(owner_id=owner_id, storage=HostDirectory(Path(local_path(root))))
-    project = Project(
+    """An owned project volume, without creating files."""
+    volume = Volume(
+        owner_id=owner_id, storage=HostDirectory(root.expanduser().absolute())
+    )
+    return Project(
         owner_id=owner_id,
         volume_id=volume.id,
         volume=Relation(volume),
-        root=root,
         name=root.name if name is None else name,
-        extra_roots=extra_roots or [],
         enabled=enabled,
     )
-    if remote_url is not None:
-        return GithubProject(
-            **project.model_dump(exclude={"kind"}),
-            volume=Relation(volume),
-            remote_url=remote_url,
-        )
-    return project
 
 
 async def a_registry(*projects: Project) -> ProjectManager:
@@ -850,23 +835,8 @@ class FakeVolumeManager(VolumeManager):
             if root is not None
             else HostStorageManager()
         )
-        self.store: dict[tuple[UUID7, UUID7, UUID7 | None], GitVolume] = {}
+        self.store: dict[tuple[UUID7, UUID7], Volume] = {}
         self.slots: dict[tuple[UUID7, VolumeUsage], Volume] = {}
-        self.mirrors: dict[UUID7 | None, GitVolume] = {}
-
-    async def mirror(self, project_id: UUID7 | None, path: Path) -> GitVolume:
-        if project_id not in self.mirrors:
-            self.mirrors[project_id] = GitVolume(
-                usage="mirror",
-                project_id=project_id,
-                storage=self.host_storage.get(path),
-            )
-        return self.mirrors[project_id]
-
-    async def find(
-        self, owner_id: UUID7, thread_id: UUID7, project_id: UUID7 | None
-    ) -> GitVolume | None:
-        return self.store.get((owner_id, thread_id, project_id))
 
     async def slot(self, owner_id: UUID7, usage: VolumeUsage) -> Volume:
         if (owner_id, usage) not in self.slots:
@@ -877,19 +847,11 @@ class FakeVolumeManager(VolumeManager):
             )
         return self.slots[owner_id, usage]
 
-    async def tree(
-        self,
-        owner_id: UUID7,
-        thread_id: UUID7,
-        project_id: UUID7 | None,
-        ref: str | None = None,
-        *,
-        mirror: GitVolume | None = None,
-    ) -> GitVolume:
-        key = (owner_id, thread_id, project_id)
+    async def tree(self, owner_id: UUID7, thread_id: UUID7) -> Volume:
+        key = (owner_id, thread_id)
         if key not in self.store:
             volume_id = uuid7()
-            self.store[key] = GitVolume(
+            self.store[key] = Volume(
                 id=volume_id,
                 storage=self.host_storage.get(
                     self.host_storage.volumes_dir
@@ -900,35 +862,17 @@ class FakeVolumeManager(VolumeManager):
                 usage="tree",
                 owner_id=owner_id,
                 thread_id=thread_id,
-                project_id=project_id,
-                base_ref=ref,
-                mirror_id=mirror.id if mirror is not None else None,
-                mirror=Relation(mirror),
-                ephemeral=project_id is None,
+                ephemeral=True,
             )
         return self.store[key]
 
 
 class RecordingWorkspaceManager(WorkspaceManager):
-    """A workspace manager that records the threads a finished turn asked it to
-    save, instead of saving them.
-
-    Recorded rather than done: a graph test has no mirror to push to, and what the
-    graph has to get right is that the turn asks at all. Whether the save then
-    works is the workspace unit's to prove.
-    """
+    """A workspace manager using in-memory volume records for graph tests."""
 
     def __init__(self) -> None:
         volumes = FakeVolumeManager()
-        super().__init__(
-            projects=ProjectManager(volumes=volumes),
-            volumes=volumes,
-            mirrors=MirrorManager(volumes=volumes),
-        )
-        self.saved_threads: list[UUID7] = []
-
-    async def save(self, thread: Thread, owner_id: UUID7) -> None:
-        self.saved_threads.append(thread.id)
+        super().__init__(projects=ProjectManager(volumes=volumes), volumes=volumes)
 
 
 @dataclass

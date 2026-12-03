@@ -8,7 +8,7 @@ import colorsys
 import logging
 import zlib
 from collections.abc import AsyncGenerator, Iterator
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from itertools import count
@@ -40,7 +40,7 @@ from octomate.managers.storages import HostStorageManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.volumes import VolumeManager
-from octomate.managers.workspaces import MirrorManager, WorkspaceManager
+from octomate.managers.workspaces import WorkspaceManager
 from octomate.mcp.base import KnownBearers
 from octomate.mcp.gateway import served_session
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
@@ -55,7 +55,6 @@ from octomate.signals import AsleepSignal
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.channel import ChannelTentacle
-from octomate.tentacles.github import GithubTentacle
 from octomate.tentacles.mcp import McpTentacle
 
 TentacleT = TypeVar("TentacleT", bound=Tentacle)
@@ -209,19 +208,10 @@ class Octomate(FastAPI):
             idle_timeout=self.config.mcp_pool.idle_timeout,
             oauth=self.oauth,
         )
-        github = self.connect(GithubTentacle(id="github-projects", octomate=self))
         volumes = VolumeManager(host_storage=HostStorageManager())
         self.workspaces = WorkspaceManager(
-            projects=ProjectManager(
-                volumes=volumes,
-                identity=self.config.mirrors.identity,
-                github=github.ink,
-            ),
+            projects=ProjectManager(volumes=volumes),
             volumes=volumes,
-            mirrors=MirrorManager(
-                config=self.config.mirrors, volumes=volumes, github=github.ink
-            ),
-            config=self.config.workspaces,
         )
         self.threads = ThreadManager(users=self.users, nerve=self.nerves.events)
         self.skills = SkillManager(files=self.files)
@@ -277,11 +267,6 @@ class Octomate(FastAPI):
     def volumes(self) -> VolumeManager:
         """The volume registry shared with workspace preparation."""
         return self.workspaces.volumes
-
-    @property
-    def mirrors(self) -> MirrorManager:
-        """The mirror manager shared with workspace preparation."""
-        return self.workspaces.mirrors
 
     @property
     def agents(self) -> dict[str, AgentTentacle[Any, Any]]:
@@ -355,25 +340,16 @@ class Octomate(FastAPI):
                 self.fastmcp.lifespan(self.fastmcp),
                 self.mcp.lifespan(),
             ):
-                # Reclaiming disk is maintenance: it runs for as long as
-                # the host does, and stops when the host stops.
-                sweeping = asyncio.create_task(self.workspaces.sweep())
                 try:
-                    # The server enters tentacles only after opening its listener.
                     yield {"octomate": self}
                 finally:
-                    sweeping.cancel()
-                    try:
-                        with suppress(asyncio.CancelledError):
-                            await sweeping
-                    finally:
-                        results = await asyncio.gather(
-                            *(manager.close() for manager in self.habitats.values()),
-                            return_exceptions=True,
-                        )
-                        for result in results:
-                            if isinstance(result, BaseException):
-                                raise result
+                    results = await asyncio.gather(
+                        *(manager.close() for manager in self.habitats.values()),
+                        return_exceptions=True,
+                    )
+                    for result in results:
+                        if isinstance(result, BaseException):
+                            raise result
 
     @asynccontextmanager
     async def run_tentacles(self) -> AsyncGenerator[None]:

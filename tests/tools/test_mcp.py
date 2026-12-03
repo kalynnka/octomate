@@ -43,7 +43,6 @@ from octomate.config.base import OctomateConfig
 from octomate.database import async_session
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.oauth import OAuthConnector
-from octomate.managers.user import UserManager
 from octomate.mcp.oauth import CONFIRM_TOOL, CONNECT_TOOL, LINK_PROFILE_TOOL
 from octomate.mcp.server import (
     DISABLE_MCP,
@@ -147,10 +146,8 @@ class Provider(OAuthMcpTentacle):
 async def a_linked_host() -> tuple[Octomate, Provider, UserProfile]:
     """A host whose registered `alice` may link `gh`, with her Slack profile."""
     await a_user("alice", profiles={"slack": "U1"})
-    users = UserManager()
     host = Octomate(
         config=OctomateConfig(auth=auth_config()),
-        users=users,
         oauth_encryption_key=ENCRYPTION_KEY,
     )
     tentacle = host.connect(Provider("gh", host))

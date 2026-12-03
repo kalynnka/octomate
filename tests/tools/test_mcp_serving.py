@@ -71,7 +71,6 @@ OCTOMATE_TOOLS = [
     "gateway_teleport",
     "gateway_scheme",
     "gateway_send",
-    "gateway_dismiss",
     "gateway_commission",
     "gateway_whisper",
     *map(history_tool, HISTORY_TOOLS),

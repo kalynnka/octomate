@@ -11,7 +11,6 @@ from octomate.dependencies import (
     conversation_manager,
     deferred_action_manager,
     gateway_manager,
-    mirror_manager,
     oauth_manager,
     project_manager,
     thread_manager,
@@ -25,9 +24,7 @@ from octomate.managers.oauth import OAuthLockKey, OAuthManager
 from octomate.managers.project import ProjectManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
-from octomate.managers.workspaces import MirrorManager, WorkspaceManager
-from octomate.tentacles.github import GithubTentacle
-from octomate.tentacles.mcp import BareMcpTentacle
+from octomate.managers.workspaces import WorkspaceManager
 
 
 def test_manager_construction_is_independent() -> None:
@@ -40,19 +37,7 @@ def test_manager_construction_is_independent() -> None:
 
 def test_github_tentacle_owns_the_shared_project_ink() -> None:
     app = Octomate()
-    github = app.tentacles["github-projects"]
-    assert isinstance(github, GithubTentacle)
-    assert app.projects.github is github.ink
-    assert app.mirrors.github is github.ink
-    assert github.ink.oauth is app.oauth
-    assert not app.agents
-    assert not app.channels
-    assert app.mcp.tentacles["github-projects"] is github
-    assert app.mcp.available() == []
-    connection = app.connect(
-        BareMcpTentacle("github", app, url="https://api.githubcopilot.com/mcp/")
-    )
-    assert app.mcp.tentacles["github"] is connection
+    assert "github-projects" not in app.tentacles
 
 
 async def test_dependency_reuses_the_configured_manager_across_requests() -> None:
@@ -118,7 +103,6 @@ async def test_dependencies_share_the_hosts_manager_graph() -> None:
         oauth: Annotated[OAuthManager, Depends(oauth_manager)],
         workspaces: Annotated[WorkspaceManager, Depends(workspace_manager)],
         projects: Annotated[ProjectManager, Depends(project_manager)],
-        mirrors: Annotated[MirrorManager, Depends(mirror_manager)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
         actions: Annotated[DeferredActionManager, Depends(deferred_action_manager)],
         gateway: Annotated[GatewayManager, Depends(gateway_manager)],
@@ -128,7 +112,6 @@ async def test_dependencies_share_the_hosts_manager_graph() -> None:
         assert oauth is octomate.oauth
         assert workspaces is octomate.workspaces
         assert projects is workspaces.projects is octomate.projects
-        assert mirrors is workspaces.mirrors is octomate.mirrors
         assert conversations is octomate.conversations
         assert actions is octomate.deferred_actions
         assert gateway is octomate.gateway

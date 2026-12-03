@@ -6,7 +6,7 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 })
     const projects: ApiProject[] = Array.from({ length: 21 }, (_, index) => ({
       id: `project-${index}`, name: `project-${index}`, root: `/work/project-${index}`,
-      origin: '', extra_roots: [], description: index === 20 ? 'Needle beyond the first page' : null, enabled: true,
+      description: index === 20 ? 'Needle beyond the first page' : null, enabled: true,
     }))
     const requests: { query: string, cursor: string | null }[] = []
     const errors: string[] = []

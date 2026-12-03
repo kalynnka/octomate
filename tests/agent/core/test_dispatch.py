@@ -1505,7 +1505,7 @@ def test_connect_holds_a_tentacle_of_no_particular_kind() -> None:
 
     assert result is tentacle
     assert tentacle.octomate is octomate
-    assert list(octomate.tentacles) == ["github-projects", "bare"]
+    assert list(octomate.tentacles) == ["bare"]
     assert octomate.tentacles["bare"] is tentacle
     assert octomate.agents == {}
     assert octomate.channels == {}
@@ -1518,7 +1518,7 @@ def test_the_typed_views_follow_each_connect() -> None:
     agent = octomate.connect(FakeAgent())
     channel = octomate.connect(FakeChannelTentacle())
 
-    assert list(octomate.tentacles) == ["github-projects", "inkling", "im"]
+    assert list(octomate.tentacles) == ["inkling", "im"]
     assert octomate.agents == {"inkling": agent}
     assert octomate.channels == {"im": channel}
 

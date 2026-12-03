@@ -235,11 +235,10 @@ async def test_projects_are_read_without_startup_syncing_files(
     project = a_project(tmp_path / "unmounted")
     await a_registry(project)
     app = Octomate()
-    with patch.object(app.mirrors, "sync", new_callable=AsyncMock) as sync:
-        async with app.lifespan(app):
-            loaded = await app.projects.get(PROJECT_OWNER_ID, name=project.name)
-            assert loaded is not None
-            assert loaded.id == project.id
-            assert loaded.enabled
-            await asyncio.sleep(0)
-        sync.assert_not_awaited()
+    async with app.lifespan(app):
+        loaded = await app.projects.get(PROJECT_OWNER_ID, name=project.name)
+        assert loaded is not None
+        assert loaded.id == project.id
+        assert loaded.enabled
+        await asyncio.sleep(0)
+    assert not project.root.exists()

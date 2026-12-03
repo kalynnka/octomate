@@ -25,7 +25,6 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import ChannelConfig, ChannelStreamConfig
-from octomate.config.mirrors import MirrorsConfig
 from octomate.events import (
     GatewayEvent,
     HabitatPreparationEvent,
@@ -76,8 +75,7 @@ from octomate.schemas.triage import (
     SchemeDecision,
 )
 from octomate.schemas.user import UserProfile
-from octomate.schemas.volumes import GitVolume, UnregisteredProjectError, Volume
-from octomate.schemas.volumes.git import run_git
+from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.signals import (
     ContinueSignal,
     DeferredActionBatchResponse,
@@ -821,93 +819,8 @@ async def test_react_mounts_a_commissioning_gate_in_a_thread() -> None:
     assert gate.conversation_id is not None
 
 
-async def test_a_finished_turn_leaves_saving_to_its_volume() -> None:
-    # A run that ends checkpoints its own volume as it is released, so the graph
-    # does not snapshot the same tree a second time.
-    address = _key("t1")
-    agent = FakeAgent(id="other", reception_output="done")
-    host = RecordingWorkspaceManager()
-    im = FakeChannelTentacle(
-        config=ChannelConfig(
-            type="fake",
-            stream=ChannelStreamConfig(enabled=False),
-            agents=["other"],
-        )
-    )
-    target = _source_target(address)
-    thread = _thread(address)
-
-    await _run(
-        React(),
-        state=ReflexState(
-            source_target=target,
-            target=target,
-            decision=_summon(),
-            thread=thread,
-            user_profile=an_owned_profile(),
-        ),
-        deps=_deps(
-            conversations=FakeConversationManager(),
-            channels={"im": im},
-            agent=agent,
-            workspaces=host,
-        ),
-    )
-
-    assert host.saved_threads == []
-
-
-async def test_a_turn_that_failed_still_saves_its_workspace(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A turn that raised still did whatever it did on disk, and a failure outside
-    # the run closes it before its volume saves. Unsaved, it is the one workspace
-    # the sweep can never reclaim, since it keeps anything the mirror has not seen —
-    # so a failed turn on a thread nobody resumes would hold its disk for good.
-    address = _key("t1")
-    agent = FakeAgent(id="other", reception_output="done")
-    host = RecordingWorkspaceManager()
-    im = FakeChannelTentacle(
-        config=ChannelConfig(
-            type="fake",
-            stream=ChannelStreamConfig(enabled=False),
-            agents=["other"],
-        )
-    )
-    target = _source_target(address)
-    thread = _thread(address)
-
-    async def gave_out(
-        *_args: object, **_kwargs: object
-    ) -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
-        raise RuntimeError("the provider gave out")
-        yield
-
-    monkeypatch.setattr(agent, "reception", gave_out)
-
-    with pytest.raises(RuntimeError, match="the provider gave out"):
-        await _run(
-            React(),
-            state=ReflexState(
-                source_target=target,
-                target=target,
-                decision=_summon(),
-                thread=thread,
-                user_profile=an_owned_profile(),
-            ),
-            deps=_deps(
-                conversations=FakeConversationManager(),
-                channels={"im": im},
-                agent=agent,
-                workspaces=host,
-            ),
-        )
-
-    assert host.saved_threads == [thread.id]
-
-
-async def test_a_turn_with_no_thread_saves_nothing() -> None:
-    # A turn without an owning thread must fail before running or saving.
+async def test_a_turn_requires_an_owning_thread() -> None:
+    # A turn without an owning thread must fail before running.
     address = _key()
     agent = FakeAgent(id="other", reception_output="done")
     host = RecordingWorkspaceManager()
@@ -939,8 +852,6 @@ async def test_a_turn_with_no_thread_saves_nothing() -> None:
             ),
             ensure_thread=False,
         )
-
-    assert host.saved_threads == []
 
 
 async def test_react_keys_the_octomate_session_by_the_turns_conversation() -> None:
@@ -1913,10 +1824,7 @@ async def test_a_recorded_teleport_ends_the_turn_as_the_same_deferral(
         (address, GatewayEvent(action="teleport", destination=result.target.address))
     ]
     if not resume:
-        # An anonymous turn has no persistent tree to checkpoint.
         assert len(entry.turns) == 1
-        workspaces = cast(RecordingWorkspaceManager, deps.workspaces)
-        assert workspaces.saved_threads == []
         return
     assert len(entry.turns) == 2
     resumed = entry.turns[-1]
@@ -2762,71 +2670,6 @@ async def test_send_falls_back_to_here_when_the_platform_will_not_open() -> None
     assert all(chat_id == "team" for chat_id, *_ in im.sent)
 
 
-async def test_a_dismiss_releases_the_workspace_once_the_turn_is_saved(
-    in_memory_engine: AsyncEngine, tmp_path: Path
-) -> None:
-    # Cast mid-run and performed after it: the turn's work reaches the mirror,
-    # then the tree goes, and the thread is left where a later turn resumes it.
-    im = _channel(stream=False)
-    root = tmp_path / "inky"
-    root.mkdir()
-    (root / "readme.md").write_text("hello")
-    owner = await a_user("alice", profiles={"im": "alice"})
-    workspaces = a_workspace_manager(
-        projects=await a_registry(a_project(root, owner_id=owner.id)),
-        mirror_config=MirrorsConfig(),
-        root=tmp_path,
-    )
-    project = await workspaces.projects.get(owner.id, name="inky")
-    assert project is not None
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
-    profile = await threads.users.profile("im", "alice")
-    assert profile is not None
-    address = ChannelAddress(
-        channel_tentacle_id="im",
-        chat_type="thread",
-        chat_id="c",
-        channel_thread_id="t1",
-        user_id="alice",
-    )
-    thread = await threads.ensure(address, project=project, owner_id=owner.id)
-    async with workspaces.open(thread.id, project, owner.id) as workspace:
-        (workspace.path / "work.md").write_text("done")
-    agent = FakeAgent(
-        id="other",
-        reception_dismiss=True,
-        reception_output="all done",
-    )
-    deps = _deps(
-        conversations=FakeConversationManager(),
-        channels={"im": im},
-        agent=agent,
-        workspaces=workspaces,
-    )
-    deps.thread_manager = threads
-    target = _source_target(address)
-
-    result = await _run(
-        React(),
-        state=ReflexState(
-            source_target=target,
-            target=target,
-            decision=_summon(),
-            thread=thread,
-            user_profile=profile,
-        ),
-        deps=deps,
-    )
-
-    assert isinstance(result, ReflexResult)
-    assert not workspace.path.exists()
-    mirror = workspaces.mirrors.path(project)
-    assert isinstance(workspace.volume, GitVolume)
-    assert await run_git(
-        "show", f"{workspace.volume.snapshot_ref}:work.md", cwd=mirror
-    ) == ("done")
-
-
 @pytest.mark.parametrize("resume", [True, False])
 async def test_a_teleport_with_a_project_binds_the_thread_it_lands_in(
     in_memory_engine: AsyncEngine, tmp_path: Path, resume: bool
@@ -2840,7 +2683,6 @@ async def test_a_teleport_with_a_project_binds_the_thread_it_lands_in(
     owner = await a_user("alice", profiles={"im": "alice"})
     workspaces = a_workspace_manager(
         projects=await a_registry(a_project(root, owner_id=owner.id)),
-        mirror_config=MirrorsConfig(),
         root=tmp_path,
     )
     threads = ThreadManager(nerve=Nerve(), users=UserManager())
@@ -2918,7 +2760,6 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
     owner = await a_user("alice", profiles={"im": "alice", "far": "ou_alice"})
     workspaces = a_workspace_manager(
         projects=await a_registry(a_project(root, owner_id=owner.id)),
-        mirror_config=MirrorsConfig(),
         root=tmp_path,
     )
     project = await workspaces.projects.get(owner.id, name="inky")
@@ -2983,18 +2824,9 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
     carried = (await volume_for(workspaces, landed.id, owner.id)).path
     assert carried is not None
     assert (carried / "work.md").read_text() == "unfinished"
-    assert "work.md" in await run_git("status", "--porcelain", cwd=carried)
-    # An ignored file travels; an ignored directory is the next build's to make.
     assert (carried / ".env").read_text() == "TOKEN=local"
-    assert not (carried / "build").exists()
-    # The source keeps its branch, and the landed thread works on one of its own.
-    branch = await run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=carried)
-    assert branch.strip() == f"octomate/thread-{landed.id}"
-    # The source is left as it was, in a tree of its own.
-    assert (await volume_for(workspaces, thread.id, owner.id)).path not in (
-        None,
-        carried,
-    )
+    assert (carried / "build").exists()
+    assert (await volume_for(workspaces, thread.id, owner.id)).path == carried
     assert agent.turns[-1].invocation.cwd == carried
 
 
@@ -3126,7 +2958,7 @@ async def test_react_refuses_another_owners_project_before_dispatch(
     assert invocation.owner_id == alice.id
     assert invocation.workspace.path.is_dir()
     assert bool(agent.turns[0].session) is gateway
-    assert await workspaces.volumes.find(bob.id, thread.id, project.id) is None
+    assert not workspaces.root(bob.id).exists()
 
 
 async def test_react_refuses_an_anonymous_project_before_dispatch(

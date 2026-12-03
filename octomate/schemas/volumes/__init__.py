@@ -1,5 +1,5 @@
 """Logical volume exports."""
 
-from octomate.schemas.volumes.base import GitVolume, UnregisteredProjectError, Volume
+from octomate.schemas.volumes.base import UnregisteredProjectError, Volume
 
-__all__ = ["GitVolume", "UnregisteredProjectError", "Volume"]
+__all__ = ["UnregisteredProjectError", "Volume"]

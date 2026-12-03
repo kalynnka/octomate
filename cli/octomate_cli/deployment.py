@@ -33,12 +33,10 @@ from octomate.config import (
     AuthConfig,
     LogfireConfig,
     LoggingConfig,
-    MirrorsConfig,
     OAuthConfig,
     OctomateConfig,
     ProvidersConfig,
     TentacleConfigVariant,
-    WorkspacesConfig,
 )
 from octomate.config.channels import (
     ChannelConfigVariant,
@@ -365,8 +363,6 @@ def prepare(
             encryption_key=SecretStr(encryption_key) if encryption_key else None,
             callback_base_uri=AnyHttpUrl(f"http://localhost:{port}") if mcps else None,
         ),
-        mirrors=MirrorsConfig(),
-        workspaces=WorkspacesConfig(),
     )
     payload = config.model_dump(
         mode="json",
@@ -379,7 +375,7 @@ def prepare(
     for channel in channels:
         payload["tentacles"][channel].update(CHANNEL_PLACEHOLDERS[channel])
     sections = {
-        "octomate": ("host", "port", "mirrors", "workspaces", "habitats"),
+        "octomate": ("host", "port", "habitats"),
         "tentacles": ("tentacles",),
         "auth": ("auth",),
         "providers": ("providers",),

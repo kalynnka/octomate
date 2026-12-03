@@ -58,7 +58,7 @@ from octomate.models.messages import (
     ModelResponse,
 )
 from octomate.models.oauth import OAuthConnection, OAuthOperation
-from octomate.models.project import GithubProject, Project
+from octomate.models.project import Project
 from octomate.models.runs import AgentRun, ExternalAgentRun
 from octomate.models.skills import Skill, SkillFile
 from octomate.models.spills import ToolOutputSpill
@@ -81,7 +81,7 @@ from octomate.models.thread import (
 )
 from octomate.models.todos import Todo
 from octomate.models.user import User, UserProfile
-from octomate.models.volumes import GitVolume, Volume
+from octomate.models.volumes import Volume
 
 __all__ = [
     "AgentRun",
@@ -103,8 +103,6 @@ __all__ = [
     "ExternalCompaction",
     "File",
     "Gif",
-    "GitVolume",
-    "GithubProject",
     "Handoff",
     "Html",
     "HtmlArtifact",
