@@ -1,19 +1,28 @@
 """The public ACP endpoint drives registered agents through the real reflex graph."""
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
 from unittest.mock import Mock, call
 from uuid import UUID
 
 import pytest
+from arcanus import Page
 from claude_agent_sdk import ClaudeAgentOptions, ToolPermissionContext
 from claude_agent_sdk.types import Message as ClaudeMessage
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 from pydantic_ai.capabilities import Toolset
 from pydantic_ai.messages import ModelMessage
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
+from pydantic_ai.models.function import (
+    AgentInfo,
+    DeltaThinkingCalls,
+    DeltaThinkingPart,
+    DeltaToolCall,
+    DeltaToolCalls,
+    FunctionModel,
+)
 from pydantic_ai.toolsets import FunctionToolset
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.testclient import WebSocketTestSession
@@ -30,6 +39,8 @@ from octomate.events import (
 )
 from octomate.nerve import AgentTopic, ThreadTopic
 from octomate.schemas.conversation import Conversation
+from octomate.schemas.messages import ModelRequest as StoredModelRequest
+from octomate.schemas.messages import ModelResponse as StoredModelResponse
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.thread import Thread, ThreadMessage
 from octomate.schemas.user import User
@@ -240,15 +251,183 @@ async def test_failed_prompt_reports_error_after_cleanup_and_can_continue(
         continued = prompt(socket, session_id)
         assert continued[-1]["result"] == {"stopReason": "end_turn"}
         assert "Recovered answer" in str(continued)
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        loaded = rpc(
+            socket,
+            "session/load",
+            {"sessionId": session_id, "cwd": "/unregistered", "mcpServers": []},
+        )
+        assert "error" not in loaded[-1]
+        assert ("Partial answer" in str(loaded)) == partial
+        assert "Recovered answer" in str(loaded)
+        assert "Scripted model failure" not in str(loaded)
 
 
 @pytest.mark.parametrize("method", ["session/load", "session/resume"])
+async def test_reopen_replays_only_delivered_content_in_order(
+    client: TestClient, method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    agent = app.agents["first"]
+    assert isinstance(agent, InklingTentacle)
+    calls = 0
+    effects: list[str] = []
+
+    def echo() -> str:
+        """Return a fixture result."""
+        effects.append("echo")
+        return "Tool result"
+
+    async def reply(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str | DeltaToolCalls | DeltaThinkingCalls]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            yield {0: DeltaThinkingPart(content="Considering the request")}
+            yield "Checking the tool"
+            yield {
+                1: DeltaToolCall(name="echo", json_args="{}", tool_call_id="echo-call")
+            }
+            return
+        yield "Tool finished"
+
+    agent.models["test"] = FunctionModel(stream_function=reply)
+    agent.capabilities.append(Toolset(FunctionToolset[None]([echo])))
+    content: list[JsonValue] = [
+        {"type": "text", "text": "Read this "},
+        {"type": "resource_link", "uri": "file:///example.py", "name": "example.py"},
+    ]
+    expected: list[JsonValue] = [
+        {"sessionUpdate": "user_message_chunk", "content": block} for block in content
+    ]
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        session_id = new_session(socket)
+        first = rpc(
+            socket, "session/prompt", {"sessionId": session_id, "prompt": content}
+        )
+        assert first[-1]["result"] == {"stopReason": "end_turn"}
+        expected.extend(
+            frame["params"]["update"]
+            for frame in first[:-1]
+            if isinstance(frame["params"], dict)
+        )
+        assert all(
+            kind in str(first)
+            for kind in ("agent_thought_chunk", "tool_call", "tool_call_update")
+        )
+        rpc(
+            socket,
+            "session/set_config_option",
+            {"sessionId": session_id, "configId": "model", "value": "second:test"},
+        )
+        second = prompt(socket, session_id)
+        assert second[-1]["result"] == {"stopReason": "end_turn"}
+        expected.append(
+            {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "hello"},
+            }
+        )
+        expected.extend(
+            frame["params"]["update"]
+            for frame in second[:-1]
+            if isinstance(frame["params"], dict)
+        )
+    messages_page = app.conversations.messages_page
+    pages = 0
+
+    async def small_page(
+        thread_id: UUID, cursor: str | None = None, *, limit: int
+    ) -> Page[StoredModelRequest | StoredModelResponse]:
+        nonlocal pages
+        pages += 1
+        return await messages_page(thread_id, cursor, limit=2)
+
+    monkeypatch.setattr(app.conversations, "messages_page", small_page)
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        loaded = rpc(
+            socket,
+            method,
+            {"sessionId": session_id, "cwd": "/unregistered", "mcpServers": []},
+        )
+        assert "error" not in loaded[-1]
+        updates = [
+            frame["params"]["update"]
+            for frame in loaded[:-1]
+            if isinstance(frame["params"], dict)
+        ]
+        assert updates == (expected if method == "session/load" else [])
+    assert effects == ["echo"]
+    assert calls == 2
+    assert pages == (3 if method == "session/load" else 0)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+async def test_load_replays_segment_output_without_internal_tool_calls(
+    client: TestClient, partial: bool
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    agent = app.agents["first"]
+    assert isinstance(agent, InklingTentacle)
+
+    async def reply(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[DeltaToolCalls]:
+        yield {
+            0: DeltaToolCall(
+                name=info.output_tools[0].name,
+                json_args=json.dumps(
+                    {
+                        "response": [
+                            {"type": "reply", "data": {"id": "hidden-reply"}},
+                            {"type": "markdown", "data": {"text": "**Answer**"}},
+                            {"type": "text", "data": {"text": "Segment response"}},
+                        ]
+                    }
+                ),
+                tool_call_id="output-call",
+            )
+        }
+        if partial:
+            yield {0: DeltaToolCall(json_args=" ")}
+            raise RuntimeError("Segment stream failed")
+
+    agent.models["test"] = FunctionModel(stream_function=reply)
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        session_id = new_session(socket)
+        frames = prompt(socket, session_id)
+        assert ("error" in frames[-1]) == partial
+        assert "Segment response" in str(frames)
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        loaded = rpc(
+            socket,
+            "session/load",
+            {"sessionId": session_id, "cwd": "/unregistered", "mcpServers": []},
+        )
+        assert "error" not in loaded[-1]
+        assert str(loaded).count("**Answer**") == 1
+        assert str(loaded).count("Segment response") == 1
+        assert "hidden-reply" not in str(loaded)
+        assert "output-call" not in str(loaded)
+        assert "Final result processed" not in str(loaded)
+
+
+@pytest.mark.parametrize("method", ["session/load", "session/resume"])
+@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize(
     ("choice", "answer"),
     [("second:test", "second answer"), ("first:alternate", "first alternate answer")],
 )
 async def test_reopen_preserves_selected_model_without_duplicate_history(
-    client: TestClient, method: str, choice: str, answer: str
+    client: TestClient, method: str, legacy: bool, choice: str, answer: str
 ) -> None:
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
@@ -259,6 +438,11 @@ async def test_reopen_preserves_selected_model_without_duplicate_history(
             {"sessionId": session_id, "configId": "model", "value": choice},
         )
         assert answer in str(prompt(socket, session_id))
+    if legacy:
+        async with async_session() as session:
+            for message in await session.list(ThreadMessage):
+                message.raw = ""
+            await session.commit()
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         listing = rpc(socket, "session/list", {})
@@ -779,6 +963,16 @@ async def test_cancel_targets_the_running_agent_after_selection_changes(
         assert frame["result"] == {"stopReason": "cancelled"}
         assert closed
         assert not app.active_reflexes
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        loaded = rpc(
+            socket,
+            "session/load",
+            {"sessionId": session_id, "cwd": "/unregistered", "mcpServers": []},
+        )
+        assert "error" not in loaded[-1]
+        assert "Still working" in str(loaded)
+        assert "config_option_update" not in str(loaded)
     assert dispatched.call_args_list == [
         call(AgentTopic("first"), AsleepSignal(thread=thread.key))
     ]

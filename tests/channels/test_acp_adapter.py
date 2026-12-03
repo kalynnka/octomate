@@ -9,17 +9,21 @@ from pydantic import BaseModel, ConfigDict
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    NativeToolCallPart,
+    NativeToolReturnPart,
     OutputToolCallEvent,
     OutputToolResultEvent,
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
+    SystemPromptPart,
     TextPart,
     TextPartDelta,
     ThinkingPart,
     ThinkingPartDelta,
     ToolCallPart,
     ToolReturnPart,
+    UserPromptPart,
 )
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
@@ -39,14 +43,86 @@ from octomate.events import (
     to_wire,
 )
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.segments import (
     MarkdownSegment,
     MessageSegment,
     ReplySegment,
     TextSegment,
 )
+from octomate.schemas.thread import ThreadMessage
 from octomate.tentacles.acp.adapter import AcpTranslator
 from octomate.tentacles.inkling.agent import Agent
+
+
+def test_history_replays_native_tools_and_omits_internal_prompts() -> None:
+    translator = AcpTranslator()
+    assert (
+        translator.replay(
+            ModelRequest(
+                parts=[
+                    SystemPromptPart("Private instructions"),
+                    UserPromptPart("Dressed prompt"),
+                    ToolReturnPart(
+                        "final_result", "Final result processed.", tool_call_id="output"
+                    ),
+                ]
+            )
+        )
+        == []
+    )
+    updates = translator.replay(
+        ModelResponse(
+            parts=[
+                ThinkingPart("Thinking"),
+                NativeToolCallPart(
+                    "read",
+                    {"path": "/file"},
+                    tool_call_id="native",
+                    provider_name="acp",
+                ),
+                NativeToolReturnPart(
+                    "read",
+                    "File missing",
+                    tool_call_id="native",
+                    provider_name="acp",
+                    outcome="failed",
+                ),
+                TextPart("Answer"),
+            ]
+        )
+    )
+    assert [update.session_update for update in updates] == [
+        "agent_thought_chunk",
+        "tool_call",
+        "tool_call_update",
+        "agent_message_chunk",
+    ]
+    assert isinstance(updates[1], schema.ToolCallStart)
+    assert updates[1].raw_input == {"path": "/file"}
+    assert isinstance(updates[2], schema.ToolCallProgress)
+    assert updates[2].status == "failed"
+    assert updates[2].raw_output == "File missing"
+
+
+def test_history_omits_notices_and_resets_tool_ids_for_each_prompt() -> None:
+    translator = AcpTranslator()
+    response = ModelResponse(parts=[ToolCallPart("echo", {}, tool_call_id="same-id")])
+    assert isinstance(translator.replay(response)[0], schema.ToolCallStart)
+    message = ThreadMessage(
+        thread_id=uuid7(),
+        sender_id=uuid7(),
+        actor_kind="human",
+        direction="inbound",
+        message_text="Original prompt",
+    )
+    [update] = translator.replay(message)
+    assert isinstance(update, schema.UserMessageChunk)
+    assert isinstance(update.content, schema.TextContentBlock)
+    assert update.content.text == "Original prompt"
+    assert isinstance(translator.replay(response)[0], schema.ToolCallStart)
+    message.actor_kind = "system"
+    assert translator.replay(message) == []
 
 
 @pytest.mark.parametrize("segments", [False, True])

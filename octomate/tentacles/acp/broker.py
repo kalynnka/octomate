@@ -28,7 +28,7 @@ from uuid_utils.compat import uuid7
 from octomate.events import ActionBatchEvent, ReflexAsleepEvent, RunErrorEvent
 from octomate.nerve import AgentTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.segments import MessageSegment
+from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import AgentRouteKey
 from octomate.schemas.user import UserProfile
@@ -397,20 +397,7 @@ class AcpBroker:
         self.tentacle.clients[thread.id] = self
         self.sessions[str(thread.id)] = session
         if isinstance(request, schema.LoadSessionRequest):
-            for message in thread.messages:
-                text = message.message_text or "\n".join(
-                    str(segment) for segment in message.segments
-                )
-                if text:
-                    update = (
-                        schema.UserMessageChunk(
-                            session_update="user_message_chunk",
-                            content=acp.text_block(text),
-                        )
-                        if message.direction == "inbound"
-                        else acp.update_agent_message_text(text)
-                    )
-                    await self.update(str(thread.id), update)
+            await self.replay(thread)
             return schema.LoadSessionResponse(
                 config_options=await self.config_options(session),
                 modes=await self.modes(session),
@@ -419,6 +406,41 @@ class AcpBroker:
             config_options=await self.config_options(session),
             modes=await self.modes(session),
         )
+
+    async def replay(self, thread: Thread) -> None:
+        """Project the thread's original run archive and chat ledger into ACP history."""
+        messages: list[ModelRequest | ModelResponse] = []
+        cursor: str | None = None
+        while True:
+            page = await self.tentacle.octomate.conversations.messages_page(
+                thread.id, cursor, limit=100
+            )
+            messages.extend(page.items)
+            if not page.has_more:
+                break
+            cursor = page.next_cursor
+        represented = {
+            reply.id
+            for message in messages
+            if isinstance(message, ModelResponse) and message.message_text
+            for reply in message.thread_messages
+            if reply.direction == "outbound"
+            and reply.message_text == message.message_text
+        }
+        history = sorted(
+            [
+                *messages,
+                *(
+                    message
+                    for message in thread.messages
+                    if message.id not in represented
+                ),
+            ]
+        )
+        translator = AcpTranslator()
+        for message in history:
+            for update in translator.replay(message):
+                await self.update(str(thread.id), update)
 
     async def list_sessions(
         self, request: schema.ListSessionsRequest
@@ -483,14 +505,13 @@ class AcpBroker:
             or session.thread.key in app.active_reflexes
         ):
             raise StillAwake()
-        segments = prompt_segments(request)
         if session.selection not in self.routes.values():
             raise ValueError("The selected model is unavailable")
         stop_reason: schema.StopReason = "cancelled"
         with CancelScope() as scope:
             session.prompt_scope = scope
             try:
-                stop_reason = await self.run_prompt(session, segments)
+                stop_reason = await self.run_prompt(session, request)
             finally:
                 session.prompt_scope = None
         return schema.PromptResponse(stop_reason=stop_reason)
@@ -511,7 +532,7 @@ class AcpBroker:
                 session.running = False
 
     async def run_prompt(
-        self, session: AcpSession, segments: list[MessageSegment]
+        self, session: AcpSession, request: schema.PromptRequest
     ) -> schema.StopReason:
         app = self.tentacle.octomate
         event = MessageEvent(
@@ -522,7 +543,8 @@ class AcpBroker:
             user_id=self.sender.channel_user_id,
             sender=self.sender,
             message_id=uuid7().hex,
-            segments=segments,
+            segments=prompt_segments(request),
+            raw=request.model_dump_json(),
         )
         translator = AcpTranslator()
         try:
