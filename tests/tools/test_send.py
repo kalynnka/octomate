@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from typing import ClassVar, cast
+from typing import Any, ClassVar, cast
 
 import pytest
 from fastmcp import Client
@@ -253,7 +253,7 @@ async def test_the_gate_works_out_where_else_the_asker_is(
 
     session = replace(_gate(), users=users, user_profile=here)
     session.channels = {"im": FakeChannelTentacle(), "lark": lark, "mute": mute}
-    session.agents = {"other": cast(AgentTentacle, FakeAgent(id="other"))}
+    session.agents = {"other": cast(AgentTentacle[Any, Any], FakeAgent(id="other"))}
 
     assert await session.destinations() == [
         ChannelAddress("im", "dm", "", "alice"),

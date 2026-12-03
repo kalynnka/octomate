@@ -26,8 +26,8 @@ pytestmark = pytest.mark.timeout(60)
 async def test_claude_memory_reads_and_writes_inside_srt(
     habitat: SrtHabitat, mode: PermissionMode
 ) -> None:
-    work = habitat.root / "work"
-    config = habitat.root / "home" / ".claude"
+    work = habitat.host_path / "work"
+    config = habitat.host_path / "home" / ".claude"
     memory = config / "memory"
     work.mkdir()
     memory.mkdir(parents=True)

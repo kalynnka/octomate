@@ -28,7 +28,7 @@ from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.client import NativeAcpClient
 from tests.agent.acp.test_client import Callbacks
-from tests.integration.sbx import cli_pids, remove_sandbox
+from tests.integration.sbx import a_home_volume, cli_pids, remove_sandbox
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_workspace_manager
 from tests.support.users import a_user, auth_config
@@ -185,7 +185,7 @@ async def test_permission_and_cancellation_cross_guest_stdio(
     sbx_cleanup.push_async_callback(manager.close)
     callbacks = Callbacks()
     async with (
-        manager.enter(scope, uuid7()),
+        manager.enter(scope, uuid7(), a_home_volume(manager, scope)),
         NativeAcpClient.connect(
             provider,
             callbacks,

@@ -13,11 +13,12 @@ import json
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
+    Mapping,
     Sequence,
 )
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, field
-from typing import ClassVar, cast
+from typing import ClassVar, Never, NotRequired, Unpack, cast, overload
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
 from claude_agent_sdk.types import Message as ClaudeMessage
@@ -25,9 +26,18 @@ from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
 from pydantic_ai import (
     AgentCapability,
+    AgentModelSettings,
+    AgentNativeTool,
     AgentRunResult,
     AgentRunResultEvent,
     RunContext,
+    UsageLimits,
+)
+from pydantic_ai.agent.abstract import (
+    AgentInstructions,
+    AgentMetadata,
+    EventStreamHandler,
+    RunOutputDataT,
 )
 from pydantic_ai.messages import (
     ModelMessage,
@@ -45,6 +55,8 @@ from pydantic_ai.models.function import (
 )
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
+from pydantic_ai.toolsets import AbstractToolset
+from typing_extensions import TypedDict
 
 from octomate import Octomate
 from octomate.config.agents import (
@@ -66,7 +78,7 @@ from octomate.schemas.triage import (
     SchemeTarget,
     SummonDecision,
 )
-from octomate.tentacles.agent import AgentInk, AgentTentacle
+from octomate.tentacles.agent import AgentInk, AgentSpecInput, AgentTentacle
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.inkling.agent import Agent
@@ -160,9 +172,34 @@ class RecordedRun:
     effort: str | None = None
     conversation_id: UUID7 | None = None
     interactive: bool = True
-    instructions: str | None = None
+    instructions: AgentInstructions[None] = None
     capabilities: list[AgentCapability[None]] = field(default_factory=list)
     session: OctomateSession | None = None
+
+
+class FakeRunOptions(TypedDict):
+    conversation_address: ChannelAddress
+    invocation: Invocation
+    source_thread_address: NotRequired[ChannelAddress | None]
+    source_thread_message_ids: NotRequired[Sequence[UUID7] | None]
+    run_name: NotRequired[str | None]
+    model: NotRequired[Model | str | None]
+    effort: NotRequired[str | None]
+    interactive: NotRequired[bool]
+    deferred_tool_results: NotRequired[DeferredToolResults | None]
+    deferred_suspender: NotRequired[DeferredSuspender | None]
+    instructions: NotRequired[AgentInstructions[None]]
+    capabilities: NotRequired[Sequence[AgentCapability[None]] | None]
+    deps: NotRequired[None]
+    model_settings: NotRequired[AgentModelSettings[None] | None]
+    usage_limits: NotRequired[UsageLimits | None]
+    metadata: NotRequired[AgentMetadata[None] | None]
+    output_retries: NotRequired[int | None]
+    infer_name: NotRequired[bool]
+    toolsets: NotRequired[Sequence[AbstractToolset[None]] | None]
+    builtin_tools: NotRequired[Sequence[AgentNativeTool[None]] | None]
+    event_stream_handler: NotRequired[EventStreamHandler[None] | None]
+    spec: NotRequired[AgentSpecInput | None]
 
 
 @dataclass
@@ -177,7 +214,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     ink: AgentInk = field(default_factory=AgentInk)
     id: str = "inkling"
     description: str = "fake agent"
-    octomate: Octomate | None = None
+    octomate: Octomate = field(default_factory=Octomate)
     nerves: Nerves = field(default_factory=Nerves)
     conversations: ConversationManager = field(default_factory=ConversationManager)
     projects: ProjectManager = field(
@@ -219,7 +256,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     # config block.
     gateway: bool = True
     # Model metadata supplies effort controls; empty metadata keeps models routable.
-    model_meta: dict[AgentRouteModelName, ModelMeta] = field(
+    model_meta: Mapping[AgentRouteModelName, ModelMeta] = field(
         default_factory=lambda: {
             model: ModelMeta(
                 description="fake agent",
@@ -240,8 +277,7 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
         self.resources = AsyncExitStack()
         self.reflexes = {}
         self.invocations = {}
-        if self.octomate is not None:
-            self.nerves = self.octomate.nerves
+        self.nerves = self.octomate.nerves
         self.habitats = a_habitat_manager(self.workspaces)
 
     def adopt(self, workspaces: WorkspaceManager) -> None:
@@ -258,30 +294,39 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
             raise ValueError(f"agent {self.id!r} has no available model catalog")
         return self.default_model if model is None else super().resolve_model(model)
 
+    @overload
     async def run(
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        output_type: OutputSpec[FakeRunOutput] | None = None,
-        model: Model | str | None = None,
-        effort: str | None = None,
-        interactive: bool = True,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        instructions: str | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
+        output_type: OutputSpec[RunOutputDataT],
+        **options: Unpack[FakeRunOptions],
+    ) -> Never: ...
+
+    @overload
+    async def run(
+        self,
+        user_prompt: str | Sequence[UserContent] | None = None,
+        *,
+        output_type: None = None,
+        **options: Unpack[FakeRunOptions],
+    ) -> AgentRunResult[FakeRunOutput]: ...
+
+    async def run(
+        self,
+        user_prompt: str | Sequence[UserContent] | None = None,
+        *,
+        output_type: OutputSpec[RunOutputDataT] | None = None,
+        **options: Unpack[FakeRunOptions],
     ) -> AgentRunResult[FakeRunOutput]:
+        if output_type is not None:
+            raise NotImplementedError("FakeAgent only supports scripted channel output")
+        invocation = options["invocation"]
+        conversation_address = options["conversation_address"]
+        deferred_tool_results = options.get("deferred_tool_results")
+        deferred_suspender = options.get("deferred_suspender")
         conversation = invocation.conversation
-        session = (
-            self.octomate.gateway.get(conversation.id)
-            if self.octomate is not None
-            else None
-        )
+        session = self.octomate.gateway.get(conversation.id)
         self.turns.append(
             RecordedRun(
                 invocation=invocation,
@@ -290,15 +335,17 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 address=conversation_address,
                 thread_id=conversation.thread_id,
                 conversation_id=conversation.id,
-                source_thread_address=source_thread_address,
-                source_thread_message_ids=list(source_thread_message_ids or []),
-                run_name=run_name,
+                source_thread_address=options.get("source_thread_address"),
+                source_thread_message_ids=list(
+                    options.get("source_thread_message_ids") or []
+                ),
+                run_name=options.get("run_name"),
                 deferred_results=deferred_tool_results,
-                model=model,
-                effort=effort,
-                interactive=interactive,
-                instructions=instructions,
-                capabilities=list(capabilities or []),
+                model=options.get("model"),
+                effort=options.get("effort"),
+                interactive=options.get("interactive", True),
+                instructions=options.get("instructions"),
+                capabilities=list(options.get("capabilities") or []),
                 session=session,
             )
         )
@@ -312,29 +359,42 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
             )
             if isinstance(event, AgentRunResultEvent)
         ]
-        return results[-1]
+        # ty loses the stream's output type when narrowing with isinstance.
+        return results[-1]  # ty: ignore[unsound-return]
+
+    @overload
+    def run_stream_events(
+        self,
+        user_prompt: str | Sequence[UserContent] | None = None,
+        *,
+        output_type: OutputSpec[RunOutputDataT],
+        **options: Unpack[FakeRunOptions],
+    ) -> Never: ...
+
+    @overload
+    def run_stream_events(
+        self,
+        user_prompt: str | Sequence[UserContent] | None = None,
+        *,
+        output_type: None = None,
+        **options: Unpack[FakeRunOptions],
+    ) -> ReactEventStream[FakeRunOutput]: ...
 
     def run_stream_events(
         self,
         user_prompt: str | Sequence[UserContent] | None = None,
         *,
-        conversation_address: ChannelAddress,
-        invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
-        source_thread_message_ids: Sequence[UUID7] | None = None,
-        run_name: str | None = None,
-        model: Model | str | None = None,
-        effort: str | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
-        deferred_suspender: DeferredSuspender | None = None,
-        capabilities: Sequence[AgentCapability[None]] | None = None,
-    ) -> ReactEventStream[ChannelOutput]:
+        output_type: OutputSpec[RunOutputDataT] | None = None,
+        **options: Unpack[FakeRunOptions],
+    ) -> ReactEventStream[FakeRunOutput]:
+        if output_type is not None:
+            raise NotImplementedError("FakeAgent only supports scripted channel output")
+        invocation = options["invocation"]
+        conversation_address = options["conversation_address"]
+        deferred_tool_results = options.get("deferred_tool_results")
+        deferred_suspender = options.get("deferred_suspender")
         conversation = invocation.conversation
-        session = (
-            self.octomate.gateway.get(conversation.id)
-            if self.octomate is not None
-            else None
-        )
+        session = self.octomate.gateway.get(conversation.id)
         self.turns.append(
             RecordedRun(
                 invocation=invocation,
@@ -343,13 +403,15 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 address=conversation_address,
                 thread_id=conversation.thread_id,
                 conversation_id=conversation.id,
-                source_thread_address=source_thread_address,
-                source_thread_message_ids=list(source_thread_message_ids or []),
-                run_name=run_name,
+                source_thread_address=options.get("source_thread_address"),
+                source_thread_message_ids=list(
+                    options.get("source_thread_message_ids") or []
+                ),
+                run_name=options.get("run_name"),
                 deferred_results=deferred_tool_results,
-                model=model,
-                effort=effort,
-                capabilities=list(capabilities or []),
+                model=options.get("model"),
+                effort=options.get("effort"),
+                capabilities=list(options.get("capabilities") or []),
                 session=session,
             )
         )

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class Tentacle[TentaclePrimaryT, TentacleSecondaryT]:
+class Tentacle:
     """Base for external integrations managed by the Octomate host.
 
     A tentacle is a lifecycle component, not a message dispatcher. Channel
@@ -67,7 +67,7 @@ class Tentacle[TentaclePrimaryT, TentacleSecondaryT]:
         self,
         exc_type: type[BaseException] | None,
         exc: BaseException | None,
-        traceback: TracebackType | None,
+        tb: TracebackType | None,
         /,
     ) -> None:
         """Stop any long-lived platform resources owned by the tentacle."""

@@ -94,7 +94,7 @@ class ExecutingAgent(DiscoveringAgent):
         self.capabilities = capabilities
         self.session = (
             self.octomate.gateway.get(context.conversation.id)
-            if self.octomate is not None and context.conversation is not None
+            if context.conversation is not None
             else None
         )
         if self.behavior == "raise":
@@ -267,10 +267,10 @@ async def test_direct_execution_preserves_input_and_invalidates_catalogs(
 
 
 @pytest.mark.parametrize("runtime", [False, True])
-async def test_execution_uses_injected_managers_without_an_agent_host(
+async def test_execution_uses_injected_managers_with_a_separate_agent_host(
     app: Octomate, agent: ExecutingAgent, context: CommandContext, runtime: bool
 ) -> None:
-    agent.octomate = None
+    agent.octomate = Octomate()
     agent.requires_runtime = runtime
     intent = CommandIntent(command_id="skill")
     async with AsyncExitStack() as stack:
@@ -286,6 +286,7 @@ async def test_execution_uses_injected_managers_without_an_agent_host(
         assert isinstance(result, CommandResult)
     assert len(agent.intents) == 1
     assert (agent.prepared_invocation is not None) is runtime
+    assert agent.session is None
     assert not app.gateway.sessions
 
 

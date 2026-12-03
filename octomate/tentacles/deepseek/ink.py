@@ -22,7 +22,8 @@ from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
 )
-from octomate.habitat import Habitat, HostedHabitat, ManagedHabitat, WorkspaceHabitat
+from octomate.habitat import HostedHabitat, ManagedHabitat, WorkspaceHabitat
+from octomate.habitat.base import Habitat
 from octomate.tentacles.agent import AgentInk
 from octomate.tentacles.deepseek.catalog import (
     DeepseekCommandDescriptor,

@@ -19,7 +19,7 @@ import types
 from dataclasses import dataclass
 from io import TextIOBase
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 import anyio
@@ -237,7 +237,7 @@ async def capture(
     )
     # A real channel, constructed but never served: the gate reads `surfaces` off
     # it, which is a ClassVar, so nothing here opens a connection.
-    dm_channel: ChannelTentacle | None = None
+    dm_channel: ChannelTentacle[Any, Any] | None = None
     if any(case.private for case in cases):
         slack = config.tentacles.get("slack")
         if not isinstance(slack, SlackChannelConfig):
@@ -292,7 +292,7 @@ async def capture_case(
     channel_thread_id: str,
     accomplice: InklingTentacle | None,
     subagent_model: AgentRouteModelName,
-    dm_channel: ChannelTentacle | None = None,
+    dm_channel: ChannelTentacle[Any, Any] | None = None,
 ) -> int:
     print(f"capture case: {case.name}")
     effective_chat_id = (
@@ -321,8 +321,8 @@ async def capture_case(
     conversation = await conversations.ensure(thread.id, agent_tentacle_id="inkling")
     message_history = cast("list[ModelMessage]", list(conversation.messages))
     routes: list[AgentRoute] = []
-    channels: dict[str, ChannelTentacle] = {}
-    agents: dict[str, AgentTentacle] = {}
+    channels: dict[str, ChannelTentacle[Any, Any]] = {}
+    agents: dict[str, AgentTentacle[Any, Any]] = {}
     if case.private and dm_channel is not None:
         routes = [
             AgentRoute(

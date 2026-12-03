@@ -1,4 +1,24 @@
-"""Inbound OAuth protocol for public native harnesses and CLI installations."""
+"""Inbound OAuth for public native applications, harnesses and CLI installations.
+
+Discovery is at `/.well-known/oauth-authorization-server`; native applications
+register a loopback redirect through `/oauth/register` with scope `api:read`.
+Use authorization code with PKCE S256 and resource `<issuer>/api` at
+both `/oauth/authorize` and `/oauth/token`. Protected-resource discovery is at
+`/.well-known/oauth-protected-resource/api`.
+
+`api:read` and `api:write` are independent permissions. A client needing both
+requests both during registration and authorization. Enabled API mutations declare
+`api:write`; enabled reads and subscriptions declare `api:read`. Neither scope grants
+account-security management, which remains browser-only. Object ownership and
+operation constraints apply to browser sessions and OAuth clients alike.
+
+The browser approves or denies through Trunkline and returns to the registered
+callback with the original state and issuer. Public clients send no client secret
+or Authorization header to the token endpoint. Refresh rotates the refresh token;
+store the replacement before reconnecting. To sign out, close live connections,
+revoke the refresh token at `/oauth/revoke` with its client ID, and erase local
+credentials. Revocation leaves the browser session and other grants intact.
+"""
 
 import base64
 import hashlib
@@ -34,9 +54,9 @@ from octomate.schemas.authorization import (
     OAuthClient,
 )
 from octomate.schemas.user import User
-from octomate.types.auth import ApiKeyScope
+from octomate.types.auth import OAuthScope
 
-SCOPES = TypeAdapter(list[ApiKeyScope])
+SCOPES = TypeAdapter(list[OAuthScope])
 NO_STORE = {
     "Cache-Control": "no-store",
     "Pragma": "no-cache",
@@ -121,11 +141,11 @@ def issuer(manager: Annotated[AuthManager, Depends(auth_manager)]) -> str:
     return str(manager.config.oauth_issuer_url).rstrip("/")
 
 
-def resource_scopes(origin: str, resource: str) -> list[ApiKeyScope]:
+def resource_scopes(origin: str, resource: str) -> list[OAuthScope]:
     if resource == f"{origin}/octomate/mcp":
         return ["mcp"]
     if resource == f"{origin}/api":
-        return ["hooks", "acp"]
+        return ["hooks", "acp", "api:read", "api:write"]
     return []
 
 
@@ -188,7 +208,7 @@ async def metadata(origin: Annotated[str, Depends(issuer)]) -> OAuthMetadata:
         token_endpoint=AnyHttpUrl(f"{origin}/oauth/token"),
         registration_endpoint=AnyHttpUrl(f"{origin}/oauth/register"),
         revocation_endpoint=AnyHttpUrl(f"{origin}/oauth/revoke"),
-        scopes_supported=["mcp", "hooks", "acp"],
+        scopes_supported=["mcp", "hooks", "acp", "api:read", "api:write"],
         grant_types_supported=["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported=["none"],
         revocation_endpoint_auth_methods_supported=["none"],

@@ -218,7 +218,7 @@ class ManagedHabitat(Habitat):
     """One registered user's storage and managed execution lifetime."""
 
     user_id: UUID7  # The registered user whose private runtime this is.
-    root: Path  # Owner storage and the executor's startup directory.
+    host_path: Path  # Owner storage and the executor's startup directory.
     executor: ExecutorClient | None = field(default=None, init=False, repr=False)
     executor_lock: asyncio.Lock = field(
         default_factory=asyncio.Lock, init=False, repr=False

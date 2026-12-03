@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import AsyncExitStack
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 from unittest.mock import AsyncMock
 
 import anyio
@@ -14,7 +14,8 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config.acp import AcpAgentConfig, AcpProvider
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
-from octomate.habitat import Habitat, HabitatError, NativeHabitat
+from octomate.habitat import HabitatError, NativeHabitat
+from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import Invocation
@@ -56,34 +57,48 @@ async def test_providers_share_home_cache_and_project_mount_contract(
     if provider == "native":
         habitat = NativeHabitat()
     elif provider == "srt":
-        habitat = SrtHabitat(config=SrtHabitatConfig(), user_id=owner_id, root=tmp_path)
+        habitat = SrtHabitat(
+            config=SrtHabitatConfig(), user_id=owner_id, host_path=tmp_path
+        )
     else:
         habitat = SbxHabitat(
             config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
             user_id=owner_id,
-            root=tmp_path,
-            mounts={"home": PurePosixPath(home.path), "cache": None, "working": {}},
+            host_path=tmp_path,
         )
 
+    root = PurePosixPath("/volumes") if provider == "sbx" else tmp_path
+
     async def start() -> None:
-        assert habitat.mounts["home"] == home.path
-        assert habitat.mounts["cache"] == cache.path
+        assert habitat.mounts["home"] == root / "home"
+        assert habitat.mounts["cache"] == root / "cache"
 
     monkeypatch.setattr(habitat, "start", start)
-    monkeypatch.setattr(habitat, "run", NativeHabitat().run)
+    if provider == "sbx":
+        monkeypatch.setattr(
+            habitat,
+            "run",
+            AsyncMock(
+                side_effect=lambda command, **kwargs: CommandResult(
+                    stdout=command[4], stderr="", exit_code=0
+                )
+            ),
+        )
+    else:
+        monkeypatch.setattr(habitat, "run", NativeHabitat().run)
     async with AsyncExitStack() as resources:
         for volume in (home, cache, *projects, chat):
             await resources.enter_async_context(volume())
         await habitat.prepare(home, cache, *projects, chat)
-        assert habitat.mounts["home"] == home.path.resolve()
-        assert habitat.mounts["cache"] == cache.path.resolve()
+        assert habitat.mounts["home"] == root / "home"
+        assert habitat.mounts["cache"] == root / "cache"
         assert set(habitat.mounts["working"]) == {
             volume.id for volume in (*projects, chat)
         }
         for volume in (home, cache, *projects, chat):
-            assert habitat.path(volume) == volume.path.resolve()
+            assert habitat.path(volume) == root / volume.path.name
         await habitat.prepare(home, cache, projects[0])
-        assert habitat.path(projects[1]) == projects[1].path.resolve()
+        assert habitat.path(projects[1]) == root / projects[1].path.name
 
 
 @pytest.mark.parametrize("registered", [False, True])
@@ -113,6 +128,7 @@ async def test_native_invocation_borrows_the_owners_chat_workspace(
         assert isinstance(invocation.cwd, Path)
 
     await habitat.stop()
+    assert invocation is not None
     assert not invocation.workspace.path.exists()
 
 
@@ -201,9 +217,9 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
     habitat = SbxHabitat(
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=owner.id,
-        root=workspaces.root(owner.id),
+        host_path=workspaces.root(owner.id),
         mounts={
-            "home": PurePosixPath(workspaces.host_storage.slot(owner.id, "home")),
+            "home": PurePosixPath("/volumes/home"),
             "cache": None,
             "working": {},
         },
@@ -227,11 +243,10 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
         )
         assert invocation.habitat is habitat
         assert isinstance(workspace.volume, GitVolume)
-        # Local sbx shows the owner's mounted root at its host path.
-        assert invocation.cwd == PurePosixPath(workspace.path)
+        assert invocation.cwd == PurePosixPath("/volumes/tree") / workspace.path.name
         # A sandbox is another machine: its agents keep their configuration in
         # the owner's volume, where the kit puts their credential file.
-        root = workspaces.root(owner.id)
+        root = PurePosixPath("/volumes")
         assert habitat.mounts["home"] == root / "home"
         assert invocation.environment == {
             "HOME": str(invocation.home),
@@ -288,7 +303,7 @@ async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
     habitat = SbxHabitat(
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=uuid7(),
-        root=workspaces.root(uuid7()),
+        host_path=workspaces.root(uuid7()),
         mounts={
             "home": PurePosixPath(workspaces.root(uuid7()) / "home"),
             "cache": None,
@@ -339,6 +354,7 @@ async def test_core_prepares_and_releases_native_chat(
             assert await anyio.Path(invocation.home).is_dir()
         else:
             assert invocation.environment == {}
+    assert invocation is not None
     assert not invocation.workspace.path.exists()
 
 
@@ -455,6 +471,7 @@ async def test_core_and_workspace_contexts_share_the_same_storage(
         assert invocation.volume.storage.uses == 1
         assert invocation.workspace.path.exists()
     assert invocation.volume.storage.uses == 0
+    assert invocation is not None
     assert not invocation.workspace.path.exists()
 
 
@@ -500,6 +517,7 @@ async def test_core_releases_chat_on_failure_and_cancellation(
     thread = await app.threads.ensure(
         ThreadKey(channel_tentacle_id="im", chat_type="thread", chat_id="alice")
     )
+    invocation: Invocation | None = None
     with pytest.raises(error):
         async with app.habitats["native"].invoke(
             thread=thread,
@@ -507,6 +525,7 @@ async def test_core_releases_chat_on_failure_and_cancellation(
             owner_id=None,
         ) as invocation:
             raise error()
+    assert invocation is not None
     assert not invocation.workspace.path.exists()
 
 
@@ -593,7 +612,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             channel_thread_id="turn",
         )
     )
-    agent: AgentTentacle
+    agent: AgentTentacle[Any, Any]
     if kind == "acp":
         agent = AcpAgentTentacle(
             kind,
@@ -622,10 +641,12 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             habitat = invocation.habitat
             assert isinstance(habitat, SbxHabitat)
             assert habitat.user_id == owner.id
-            assert habitat.root == app.workspaces.root(owner.id)
+            assert habitat.host_path == app.workspaces.root(owner.id)
             assert invocation.workspace.path.is_dir()
-            assert invocation.cwd == PurePosixPath(invocation.workspace.path)
-            assert invocation.home == habitat.mounts["home"]
+            assert invocation.cwd == (
+                PurePosixPath("/volumes/tree") / invocation.workspace.path.name
+            )
+            assert invocation.home == PurePosixPath("/volumes/home")
             residence = app.habitats["native"].residences[owner.id]
             assert residence.invocations == {invocation.id}
         assert not residence.invocations

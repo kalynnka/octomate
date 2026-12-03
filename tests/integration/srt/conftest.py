@@ -20,7 +20,9 @@ async def habitat(tmp_path: Path) -> AsyncGenerator[SrtHabitat]:
     if not executable:
         pytest.fail("Set SRT_TEST_EXECUTABLE to the pinned SRT executable")
     habitat = SrtHabitat(
-        config=SrtHabitatConfig(executable=executable), user_id=uuid7(), root=tmp_path
+        config=SrtHabitatConfig(executable=executable),
+        user_id=uuid7(),
+        host_path=tmp_path,
     )
     try:
         await habitat.prepare()

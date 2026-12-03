@@ -711,6 +711,9 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     monkeypatch.setattr(SbxHabitat, "resident", capture_execution)
     # The guest finds `claude` on its own path; the stand-in sbx shares the host's.
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(
+        SbxHabitat, "path", lambda habitat, volume: PurePosixPath(volume.path)
+    )
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     host = Octomate(

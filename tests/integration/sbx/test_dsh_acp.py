@@ -22,7 +22,7 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.acp.base import AcpAgentTentacle
-from tests.integration.sbx import remove_sandbox
+from tests.integration.sbx import a_home_volume, remove_sandbox
 from tests.support.invocations import invocation_for
 from tests.support.users import a_user, auth_config
 
@@ -123,7 +123,9 @@ async def test_dsh_acp_tools_and_fresh_process_resume(
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
     sbx_cleanup.push_async_callback(host.habitats["native"].close)
-    async with host.habitats["native"].enter(scope, uuid7()):
+    async with host.habitats["native"].enter(
+        scope, uuid7(), a_home_volume(host.habitats["native"], scope)
+    ):
         guest_module = await sandbox.control(
             "exec",
             "--workdir=/opt/dsh",

@@ -127,7 +127,9 @@ class OctomateConfig(BaseSettings):
         description="When a thread's workspace is reclaimed.",
     )
     habitats: dict[HabitatName, HabitatConfig] = Field(
-        default_factory=lambda: {"native": NativeHabitatConfig()},
+        default_factory=lambda: dict[HabitatName, HabitatConfig](
+            native=NativeHabitatConfig()
+        ),
         description="Named execution habitats selected by agent tentacles. Each name owns a separate pool of user runtimes; agents selecting the same name share that pool.",
     )
 

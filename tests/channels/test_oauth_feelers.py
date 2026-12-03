@@ -34,6 +34,7 @@ from octomate.tentacles.lark.feelers.oauth import (
 from octomate.tentacles.lark.ink import LarkInk
 from octomate.tentacles.napcat.base import NapcatTentacle
 from octomate.tentacles.napcat.feelers import NapcatOAuthFeeler
+from octomate.tentacles.napcat.ink import NapcatInk
 from octomate.tentacles.slack.feelers.actions import SlackBlockAction
 from octomate.tentacles.slack.feelers.oauth import (
     SlackOAuthFeeler,
@@ -94,6 +95,7 @@ async def test_napcat_authorizations_keep_literal_urls_in_private_messages(
             200, json={"status": "ok", "retcode": 0, "data": {"message_id": "msg-1"}}
         )
 
+    assert isinstance(channel.ink, NapcatInk)
     await channel.ink.httpx.aclose()
     async with httpx2.AsyncClient(
         base_url="http://napcat.test", transport=httpx2.MockTransport(respond)

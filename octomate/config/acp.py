@@ -69,7 +69,7 @@ class AcpAgentConfig(AgentConfig):
     the provider process and any tools it executes directly remain on the host.
     """
 
-    type: Literal["acp_agent"] = "acp_agent"
+    type: Literal["acp_agent"] = "acp_agent"  # ty: ignore[incompatible-mutable-override]
     habitat_types: ClassVar[tuple[HabitatType, ...]] = (
         HabitatType.native,
         HabitatType.workspace,

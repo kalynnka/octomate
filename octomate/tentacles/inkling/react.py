@@ -396,7 +396,12 @@ def build_react_graph[ReactOutputT, ReactDepsT](
     output and deps types live only in annotations, so there is nothing else here
     to infer them from.
     """
-    builder = GraphBuilder(
+    builder = GraphBuilder[
+        ReactState,
+        ReactDeps[ReactOutputT, ReactDepsT],
+        ReactGraphInput[ReactOutputT, ReactDepsT],
+        AgentRunResult[ReactOutputT],
+    ](
         name="react",
         state_type=ReactState,
         deps_type=ReactDeps[ReactOutputT, ReactDepsT],

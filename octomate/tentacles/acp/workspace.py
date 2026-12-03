@@ -14,7 +14,8 @@ from acp import schema
 from pydantic import JsonValue
 from uuid_utils.compat import uuid7
 
-from octomate.habitat import Habitat, ManagedHabitat, WorkspaceHabitat
+from octomate.habitat import WorkspaceHabitat
+from octomate.habitat.base import Habitat, ManagedHabitat
 from octomate.habitat.executor import (
     CommandEvent,
     CommandRequest,
@@ -255,7 +256,9 @@ async def workspace(
     async with habitat.scope(
         Path(cwd), additional_dirs=tuple(Path(path) for path in additional_dirs)
     ) as scoped:
-        client = AcpWorkspace(scoped, str(scoped.root), additional_dirs=additional_dirs)
+        client = AcpWorkspace(
+            scoped, str(scoped.host_path), additional_dirs=additional_dirs
+        )
         try:
             yield client
         finally:

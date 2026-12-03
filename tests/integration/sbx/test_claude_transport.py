@@ -15,7 +15,7 @@ from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from octomate.tentacles.claude.transport import HabitatTransport
-from tests.integration.sbx import cli_pids, remove_sandbox
+from tests.integration.sbx import a_home_volume, cli_pids, remove_sandbox
 from tests.support.managers import a_workspace_manager
 
 
@@ -45,7 +45,7 @@ async def test_guest_cli_controls_and_process_cleanup(
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
     sbx_cleanup.push_async_callback(manager.close)
     async with (
-        manager.enter(scope, uuid7()),
+        manager.enter(scope, uuid7(), a_home_volume(manager, scope)),
         HabitatTransport.client(sandbox, options) as client,
     ):
         assert len(state.invocations) == 1

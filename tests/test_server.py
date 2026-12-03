@@ -79,7 +79,7 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
                 exited.append("agent")
                 await super().__aexit__(exc_type, exc_value, traceback)
 
-        class CallbackIntegration(Tentacle[None, None]):
+        class CallbackIntegration(Tentacle):
             async def __aenter__(self) -> Self:
                 async with httpx2.AsyncClient(base_url=url, trust_env=False) as client:
                     response = await client.post("/test-hook")
@@ -100,11 +100,11 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
             async def __aexit__(
                 self,
                 exc_type: type[BaseException] | None = None,
-                exc_value: BaseException | None = None,
+                exc: BaseException | None = None,
                 traceback: TracebackType | None = None,
             ) -> None:
                 exited.append("channel")
-                await super().__aexit__(exc_type, exc_value, traceback)
+                await super().__aexit__(exc_type, exc, traceback)
 
         app.connect(ReadyChannel(octomate=app))
         app.connect(CallbackAgent(octomate=app, models={}))

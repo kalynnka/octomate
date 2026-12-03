@@ -1,4 +1,5 @@
 from types import TracebackType
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -451,7 +452,7 @@ def harness(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     codex_catalog: AsyncMock,
-) -> AgentTentacle[str, None]:
+) -> AgentTentacle[Any, Any]:
     octomate = Octomate(conversations=FakeConversationManager())
     if request.param == "claude":
         client = AsyncMock()
@@ -536,7 +537,7 @@ def harness(
 
 
 async def test_harness_catalogs_expose_all_models_and_native_defaults(
-    harness: AgentTentacle[str, None],
+    harness: AgentTentacle[Any, Any],
 ) -> None:
     tentacle = harness
     assert tentacle.routes == []

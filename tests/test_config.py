@@ -878,7 +878,7 @@ def test_a_mirrors_block_validates() -> None:
 def test_system_git_identity_cannot_be_mutated() -> None:
     identity = OctomateConfig().mirrors.identity
     with pytest.raises(ValidationError, match="frozen"):
-        identity.name = "another owner"
+        identity.__setattr__("name", "another owner")
 
 
 def test_a_workspaces_block_validates() -> None:

@@ -3,7 +3,8 @@ and API-key management, and channel profile linking."""
 
 from typing import Annotated, NotRequired
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
+from fastapi.security import SecurityScopes
 from pydantic import UUID7, AwareDatetime, Field, SecretStr
 from starlette.requests import HTTPConnection
 from typing_extensions import TypedDict
@@ -25,6 +26,7 @@ from octomate.schemas.auth import (
     UserApiKey,
     UserSession,
 )
+from octomate.schemas.authorization import OAuthPrincipal
 from octomate.schemas.oauth import AuthorizationLink
 from octomate.schemas.user import User, UserProfile
 from octomate.types.auth import ApiKeyScope, NewPassword
@@ -33,7 +35,37 @@ from octomate.types.auth import ApiKeyScope, NewPassword
 async def current_session(
     connection: HTTPConnection,
     manager: Annotated[AuthManager, Depends(auth_manager)],
-) -> UserSession:
+) -> UserSession | OAuthPrincipal:
+    """Authenticate a browser session or an API-bound OAuth credential.
+
+    Bearer credentials take precedence over cookies, including invalid bearers.
+    Scope and first-party session permissions are checked by `current_user`.
+    WebSockets authenticate during the handshake; clients close subscriptions on
+    sign-out and refresh before reconnecting.
+    """
+    authorization = connection.headers.get("Authorization")
+    if authorization is not None:
+        scheme, _, bearer = authorization.partition(" ")
+        origin = manager.config.oauth_issuer_url
+        principal = None
+        if scheme.lower() == "bearer" and bearer and origin is not None:
+            principal = await manager.authenticate_oauth_token(
+                SecretStr(bearer),
+                resource=f"{str(origin).rstrip('/')}/api",
+            )
+        if principal is None:
+            challenge = "Bearer"
+            if origin is not None:
+                challenge += (
+                    f' resource_metadata="{str(origin).rstrip("/")}'
+                    '/.well-known/oauth-protected-resource/api"'
+                )
+            raise HTTPException(
+                401,
+                "Invalid or expired OAuth authorization",
+                headers={"WWW-Authenticate": challenge},
+            )
+        return principal
     token = connection.cookies.get("octomate_access")
     if token is not None:
         session = await manager.authenticate_session(SecretStr(token))
@@ -43,8 +75,33 @@ async def current_session(
 
 
 async def current_user(
-    current: Annotated[UserSession, Depends(current_session)],
+    connection: HTTPConnection,
+    response: Response,
+    security_scopes: SecurityScopes,
+    current: Annotated[UserSession | OAuthPrincipal, Depends(current_session)],
 ) -> User:
+    """Apply endpoint permissions before the shared user and ownership checks.
+
+    Browser sessions have first-party API read/write permission. OAuth grants
+    must explicitly include every required scope; an endpoint with no declared
+    scopes remains browser-only. Neither permission implies object ownership.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    if isinstance(current, UserSession):
+        browser_request(connection, response)
+        allowed = {"api:read", "api:write"}
+    else:
+        if not security_scopes.scopes:
+            raise HTTPException(403, "Browser session required")
+        allowed = set(current.scopes)
+    if not set(security_scopes.scopes) <= allowed:
+        raise HTTPException(
+            403,
+            "Insufficient API permissions",
+            headers={
+                "WWW-Authenticate": f'Bearer error="insufficient_scope", scope="{security_scopes.scope_str}"'
+            },
+        )
     async with async_session() as session:
         user = await session.get(User, current.user_id)
     if user is None:
@@ -52,11 +109,12 @@ async def current_user(
     return user
 
 
-def browser_request(request: Request, response: Response) -> None:
+def browser_request(request: HTTPConnection, response: Response) -> None:
     """A custom header makes cookie-authenticated writes require same-origin JS."""
     response.headers["Cache-Control"] = "no-store"
     if (
-        request.method not in {"GET", "HEAD", "OPTIONS"}
+        request.scope["type"] == "http"
+        and request.scope["method"] not in {"GET", "HEAD", "OPTIONS"}
         and request.headers.get("X-Octomate-Request") != "1"
     ):
         raise HTTPException(status_code=403, detail="Missing X-Octomate-Request header")
@@ -226,7 +284,10 @@ async def change_password(
 
 
 @auth_router.get("/me", response_model=User)
-async def me(response: Response, user: Annotated[User, Depends(current_user)]) -> User:
+async def me(
+    response: Response,
+    user: Annotated[User, Security(current_user, scopes=["api:read"])],
+) -> User:
     response.headers["Cache-Control"] = "no-store"
     return user
 

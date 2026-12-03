@@ -22,8 +22,9 @@ from octomate.config.habitat import (
     SrtHabitatConfig,
 )
 from octomate.events import HabitatEvent, HabitatFailedEvent, HabitatProgressEvent
-from octomate.habitat import Habitat, ManagedHabitat, NativeHabitat
 from octomate.habitat import HabitatError as HabitatError
+from octomate.habitat import ManagedHabitat, NativeHabitat
+from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.workspaces import WorkspaceManager
@@ -284,22 +285,15 @@ class HabitatManager:
                     habitat = SrtHabitat(
                         config=config,
                         user_id=scope.user_id,
-                        root=self.workspaces.root(scope.user_id),
+                        host_path=self.workspaces.root(scope.user_id),
                         name=self.name,
                     )
                 case SbxHabitatConfig() as config:
                     habitat = SbxHabitat(
                         config=config,
                         user_id=scope.user_id,
-                        root=self.workspaces.root(scope.user_id),
+                        host_path=self.workspaces.root(scope.user_id),
                         name=self.name,
-                        mounts={
-                            "home": PurePosixPath(
-                                self.workspaces.host_storage.slot(scope.user_id, "home")
-                            ),
-                            "cache": None,
-                            "working": {},
-                        },
                     )
                 case NativeHabitatConfig():
                     raise HabitatError("Habitat provider is 'native'; no habitat runs")

@@ -37,7 +37,7 @@ async def inkling_habitat(
     assert len(scopes) == 2
     assert scopes[0] is not scopes[1]
     for scoped in scopes:
-        assert scoped.root == (tmp_path / "guest").resolve()
+        assert scoped.host_path == (tmp_path / "guest").resolve()
         assert not scoped.processes
         assert scoped.executor is not None
         assert scoped.executor.closed

@@ -6,7 +6,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import replace
-from typing import ClassVar, NamedTuple
+from typing import Any, ClassVar, NamedTuple
 
 from cachetools import LRUCache
 from pydantic_ai import AgentCapability
@@ -98,7 +98,7 @@ class CommandManager(Manager):
 
     async def discover(
         self,
-        agent: AgentTentacle,
+        agent: AgentTentacle[Any, Any],
         context: CommandContext,
         *,
         refresh: bool = False,
@@ -148,7 +148,7 @@ class CommandManager(Manager):
         return (await asyncio.shield(task)).snapshot()
 
     async def probe(
-        self, agent: AgentTentacle, catalog: CommandCatalog
+        self, agent: AgentTentacle[Any, Any], catalog: CommandCatalog
     ) -> CommandCatalog:
         """Replace a loading catalog only while it still represents this discovery."""
         context = catalog.context
@@ -194,7 +194,7 @@ class CommandManager(Manager):
     @asynccontextmanager
     async def validate(
         self,
-        agent: AgentTentacle,
+        agent: AgentTentacle[Any, Any],
         context: CommandContext,
         intent: CommandIntent,
         *,

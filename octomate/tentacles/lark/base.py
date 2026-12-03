@@ -86,7 +86,8 @@ def log_card_action_result[T](channel_id: str, task: asyncio.Task[T]) -> None:
 
 
 class LarkTentacle(
-    ChannelTentacle[P2ImMessageReceiveV1, LarkOutboundMessage], OAuthMcpTentacle
+    ChannelTentacle[P2ImMessageReceiveV1, LarkOutboundMessage],
+    OAuthMcpTentacle,
 ):
     """Lark channel: a long-lived WebSocket event connection translated into core
     events, with optional Feishu MCP tools authorized by each user."""
@@ -103,9 +104,7 @@ class LarkTentacle(
         "channel. Access is limited to that person's permissions and the tools "
         "enabled by the deployment. Use gateway_send to speak in a conversation."
     )
-    # Channel construction fixes these concrete types for its lifetime.
-    # Use checker-independent ignores instead of duplicate attributes.
-    config: LarkChannelConfig  # type: ignore  # noqa: PGH003
+    config: LarkChannelConfig  # ty: ignore[incompatible-mutable-override]
     feelers: Feelers
     ink: LarkInk  # type: ignore  # noqa: PGH003
     chromo: LarkChromo  # type: ignore  # noqa: PGH003
