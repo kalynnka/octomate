@@ -133,7 +133,7 @@ class InklingConfig(AgentConfig):
         HabitatType.workspace,
         HabitatType.hosted,
     )
-    type: Literal["inkling"] = "inkling"
+    type: Literal["inkling"] = "inkling"  # ty: ignore[incompatible-mutable-override]
 
     models: list[ModelConfig] = Field(min_length=1)
 

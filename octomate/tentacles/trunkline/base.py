@@ -278,8 +278,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
 
     thread_strategy: ClassVar[ThreadStrategy] = "flat_thread"
 
-    config: TrunklineChannelConfig
-    siphon: TrunklineSiphon
+    config: TrunklineChannelConfig  # ty: ignore[incompatible-mutable-override]
 
     def __init__(
         self, id: str, octomate: Octomate, *, config: TrunklineChannelConfig

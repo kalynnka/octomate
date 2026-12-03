@@ -14,7 +14,8 @@ from acp import schema
 from pydantic import JsonValue
 from uuid_utils.compat import uuid7
 
-from octomate.habitat import Habitat, ManagedHabitat, WorkspaceHabitat
+from octomate.habitat import WorkspaceHabitat
+from octomate.habitat.base import Habitat, ManagedHabitat
 from octomate.habitat.executor import (
     CommandEvent,
     CommandRequest,

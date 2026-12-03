@@ -59,6 +59,8 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
     """Discord channel: a long-lived Gateway connection translated into core
     events, its approval and question components resolved by the router."""
 
+    config: DiscordChannelConfig  # ty: ignore[incompatible-mutable-override]
+
     brand_color: ClassVar[Style | None] = Style(color="#5865F2", bold=True)
     thread_strategy: ClassVar[ThreadStrategy] = "flat_thread"
     surfaces: ClassVar[ChannelSurfaces] = ChannelSurfaces(

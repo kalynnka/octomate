@@ -135,7 +135,11 @@ class AgentInk:
         return None
 
     async def relocate_session(
-        self, session_id: str | None, *, cwd: Path | PurePosixPath, habitat: Habitat
+        self,
+        session_id: str | None,
+        *,
+        cwd: Path | PurePosixPath,
+        habitat: Habitat,
     ) -> None:
         """Move workspace-indexed history; runtimes with global IDs need no move."""
 

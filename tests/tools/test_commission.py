@@ -6,10 +6,10 @@ failure instead of a parked deferral)."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import Any, TypedDict, cast
 
 import pytest
 from arcanus import Relation
@@ -21,7 +21,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
-from pydantic_ai.tools import DeferredToolRequests
+from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -44,7 +44,10 @@ from octomate.schemas.triage import (
     AgentRoute,
 )
 from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.channel import ChannelOutput
+from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.inkling.mcp import Accomplices
+from octomate.tentacles.stream import ReactStreamEvent
 from tests.support.agents import FakeAgent
 from tests.support.managers import (
     FakeConversationManager,
@@ -81,19 +84,19 @@ class ParentCall(TypedDict):
 
 async def _gate(
     *,
-    agents: dict[str, AgentTentacle] | None = None,
+    agents: dict[str, AgentTentacle[Any, Any]] | None = None,
     conversations: FakeConversationManager | None = None,
     commission_timeout: float = 5.0,
     workspaces: WorkspaceManager | None = None,
 ) -> tuple[
     OctomateSession,
-    dict[str, AgentTentacle],
+    dict[str, AgentTentacle[Any, Any]],
     FakeConversationManager,
     ParentCall,
 ]:
     agents = agents or {
-        "inkling": cast(AgentTentacle, FakeAgent(id="inkling")),
-        "claude": cast(AgentTentacle, FakeAgent(id="claude")),
+        "inkling": cast(AgentTentacle[Any, Any], FakeAgent(id="inkling")),
+        "claude": cast(AgentTentacle[Any, Any], FakeAgent(id="claude")),
     }
     conversations = conversations or FakeConversationManager()
     threads = FakeThreadManager()
@@ -212,8 +215,13 @@ async def test_whisper_continues_the_same_accomplice_in_a_later_parent_turn() ->
         **ctx, name="repo-audit", agent_id="claude", model="opus", brief="Audit."
     )
 
+    next_turn: ParentCall = {
+        **ctx,
+        "parent_run_id": "run-parent-2",
+        "parent_tool_call_id": "call-2",
+    }
     report = await gate.whisper(
-        **{**ctx, "parent_run_id": "run-parent-2", "parent_tool_call_id": "call-2"},
+        **next_turn,
         name="repo-audit",
         message="Now fix finding two.",
     )
@@ -289,18 +297,31 @@ class SlowAgent(FakeAgent):
     delay: float = 0.1
     barrier: asyncio.Barrier | None = None
 
-    async def run(self, *args: object, **kwargs: object):  # pyright: ignore[reportIncompatibleMethodOverride]
+    async def reception(
+        self,
+        conversation_address: ChannelAddress,
+        *,
+        deferred_tool_results: DeferredToolResults | None,
+        deferred_suspender: DeferredSuspender | None,
+        session: OctomateSession | None,
+    ) -> AsyncGenerator[ReactStreamEvent[ChannelOutput]]:
         if self.barrier is not None:
             await self.barrier.wait()
         await asyncio.sleep(self.delay)
-        return await super().run(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+        async for event in super().reception(
+            conversation_address,
+            deferred_tool_results=deferred_tool_results,
+            deferred_suspender=deferred_suspender,
+            session=session,
+        ):
+            yield event
 
 
 async def test_an_overrunning_accomplice_fails_the_tool_not_the_turn() -> None:
     agents = {
-        "inkling": cast(AgentTentacle, FakeAgent(id="inkling")),
+        "inkling": cast(AgentTentacle[Any, Any], FakeAgent(id="inkling")),
         "claude": cast(
-            AgentTentacle,
+            AgentTentacle[Any, Any],
             SlowAgent(id="claude", delay=0.5),
         ),
     }
@@ -314,26 +335,29 @@ async def test_an_overrunning_accomplice_fails_the_tool_not_the_turn() -> None:
 
 async def test_three_commissions_in_one_reply_run_concurrently() -> None:
     agents = {
-        "inkling": cast(AgentTentacle, FakeAgent(id="inkling")),
+        "inkling": cast(AgentTentacle[Any, Any], FakeAgent(id="inkling")),
         "claude": cast(
-            AgentTentacle,
+            AgentTentacle[Any, Any],
             SlowAgent(id="claude", delay=0, barrier=asyncio.Barrier(3)),
         ),
     }
     gate, _, conversations, ctx = await _gate(agents=agents)
     commission = gate.commission
 
+    parent_calls: list[ParentCall] = [
+        {**ctx, "parent_tool_call_id": f"call-{i}"} for i in range(3)
+    ]
     async with asyncio.timeout(5):
         reports = await asyncio.gather(
             *(
                 commission(
-                    **{**ctx, "parent_tool_call_id": f"call-{i}"},
+                    **parent_call,
                     name=f"hand-{i}",
                     agent_id="claude",
                     model="opus",
                     brief=f"Task {i}.",
                 )
-                for i in range(3)
+                for i, parent_call in enumerate(parent_calls)
             )
         )
 
@@ -469,9 +493,10 @@ async def test_commission_inherits_the_parent_owner_in_a_project(
     gate, agents, conversations, ctx = await _gate(
         workspaces=app.workspaces,
         agents={
-            "inkling": cast(AgentTentacle, FakeAgent(id="inkling")),
+            "inkling": cast(AgentTentacle[Any, Any], FakeAgent(id="inkling")),
             "claude": cast(
-                AgentTentacle, FakeAgent(id="claude", workspaces=app.workspaces)
+                AgentTentacle[Any, Any],
+                FakeAgent(id="claude", workspaces=app.workspaces),
             ),
         },
     )

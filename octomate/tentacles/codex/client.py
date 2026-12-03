@@ -31,7 +31,8 @@ from openai_codex.generated.v2_all import (
 )
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from octomate.habitat import HostedHabitat, ManagedHabitat
+from octomate.habitat import HostedHabitat
+from octomate.habitat.base import ManagedHabitat
 from octomate.telemetry import codex_logfire
 from octomate.tentacles.codex.adapter import json_object_adapter
 from octomate.tentacles.codex.telemetry import TracedCodexClient
@@ -387,11 +388,11 @@ class SharedCodex(AsyncCodex):
 
     async def __aexit__(
         self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: TracebackType | None,
+        _exc_type: type[BaseException] | None,
+        _exc: BaseException | None,
+        _tb: TracebackType | None,
     ) -> None:
         with anyio.CancelScope(shield=True):
             async with self.lifecycle_lock:
                 if not self.transport.closing:
-                    await self.shutdown(exc_type, exc_value, traceback)
+                    await self.shutdown(_exc_type, _exc, _tb)

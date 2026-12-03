@@ -236,9 +236,11 @@ class CommandWorkspace(LocalWorkspaceBackend):
             async with anyio.create_task_group() as tasks:
                 tasks.start_soon(collect, process.stdout, "stdout")
                 tasks.start_soon(collect, process.stderr, "stderr")
-                exit_code = await self._wait_for_exit(process)
+                await self._wait_for_exit(process)
                 tasks.cancel_scope.deadline = anyio.current_time() + _OUTPUT_DRAIN_GRACE
-        return exit_code
+        if process.returncode is None:
+            raise RuntimeError("Command exited without a return code")
+        return process.returncode
 
     async def _wait_for_exit(self, process: Process) -> int:
         # Upstream leaves background children alive on successful completion.

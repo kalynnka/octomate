@@ -1,6 +1,7 @@
 """Claude's native control protocol over a process inside a habitat."""
 
 import logging
+import os
 import shutil
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,7 +20,8 @@ from opentelemetry import propagate
 from pydantic import TypeAdapter, ValidationError
 
 from octomate.fibers import MAX_FRAME_BYTES, FiberError
-from octomate.habitat import HabitatError, ManagedHabitat, WorkspaceHabitat
+from octomate.habitat import HabitatError
+from octomate.habitat.base import ManagedHabitat, WorkspaceHabitat
 from octomate.types.json import JsonObject
 
 message_adapter = TypeAdapter(JsonObject)
@@ -49,9 +51,9 @@ async def workspace(
         binary = await to_thread.run_sync(shutil.which, str(options.cli_path))
         if binary is None:
             raise HabitatError("Configured Claude executable was not found")
-    executable = Path(await anyio.Path(binary).resolve())
+    executable = Path(await anyio.Path(os.fsdecode(binary)).resolve())
     async with owner.scope(
-        Path(options.cwd),
+        Path(os.fsdecode(options.cwd)),
         additional_dirs=tuple(Path(path) for path in options.add_dirs),
         read_paths=(executable.parent,),
         state_paths=(state,),

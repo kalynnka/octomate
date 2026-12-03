@@ -252,10 +252,10 @@ class CodexTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "codex"
-    id: ClassVar[str] = type
-    config: CodexConfig = field(init=False)
+    id: str = field(default=type, init=False)
+    config: CodexConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     provider: str = field(init=False)
-    ink: CodexInk = field(init=False, repr=False)
+    ink: CodexInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
     conversations: ConversationManager = field(init=False, repr=False)
     deferred_actions: DeferredActionManager = field(init=False, repr=False)
     workspaces: WorkspaceManager = field(init=False, repr=False)
@@ -866,10 +866,9 @@ class CodexTentacle(AgentTentacle[str, None]):
             raise ValueError("an agent command run requires a conversation")
         review: ReviewTarget | None = None
         approval: ItemGuardianApprovalReviewCompletedNotification | None = None
+        inputs: list[InputItem]
         if isinstance(descriptor, CodexCommandDescriptor):
-            inputs: list[InputItem] = [
-                SkillInput(name=descriptor.name, path=str(descriptor.path))
-            ]
+            inputs = [SkillInput(name=descriptor.name, path=str(descriptor.path))]
             prompt = f"/{descriptor.name}"
             if intent.arguments:
                 inputs.append(TextInput(intent.arguments))
@@ -1352,8 +1351,8 @@ class CodexTentacle(AgentTentacle[str, None]):
                 for future in list(self.pendings.values()):
                     future.cancel()
                 self.pendings.clear()
-            if cancelled:
-                raise asyncio.CancelledError
+                if cancelled:
+                    raise asyncio.CancelledError
 
     async def _await_human(
         self,
@@ -2402,7 +2401,8 @@ class CodexTentacle(AgentTentacle[str, None]):
             raise RuntimeError("Codex run completed without a result")
         if output_type is not None:
             return cast("AgentRunResult[RunOutputDataT]", result)
-        return result
+        # ty loses the stream's output type when narrowing with isinstance.
+        return result  # ty: ignore[unsound-return]
 
     @overload
     def run_stream_events(

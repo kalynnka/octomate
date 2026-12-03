@@ -121,6 +121,7 @@ from octomate.tentacles.trunkline.base import (
     ROUTE_SEP,
     RouteLockedError,
     TrunklineDirective,
+    TrunklineSiphon,
     TrunklineTentacle,
 )
 from octomate.types.permissions import AgentPermissionMode, PermissionMode
@@ -842,6 +843,9 @@ def build_trunkline_router(
 
 def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
     """Build live subscriptions with the same read permission as HTTP reads."""
+    siphon = channel.siphon
+    if not isinstance(siphon, TrunklineSiphon):
+        raise TypeError("Trunkline live routes require a TrunklineSiphon")
     router = APIRouter(prefix="/api/trunkline", tags=[channel.type])
 
     @router.websocket("/live/activity")
@@ -864,7 +868,7 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
         The subscription precedes acceptance. Read the thread list after the
         handshake, then apply the events received while that read was pending.
         """
-        await channel.siphon.watch(websocket, UserTopic(user.id))
+        await siphon.watch(websocket, UserTopic(user.id))
 
     @router.websocket("/live")
     async def watch_thread(
@@ -930,6 +934,6 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
                 code=1008, reason="Only the thread owner may read execution details"
             )
             return
-        await channel.siphon.watch(websocket, ThreadTopic(key), replay=replay)
+        await siphon.watch(websocket, ThreadTopic(key), replay=replay)
 
     return router

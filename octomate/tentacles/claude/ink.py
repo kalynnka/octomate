@@ -23,12 +23,12 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import Message
 
 from octomate.habitat import (
-    Habitat,
     HabitatError,
     ManagedHabitat,
     NativeHabitat,
     WorkspaceHabitat,
 )
+from octomate.habitat.base import Habitat
 from octomate.managers.habitat import Interruption, Invocation
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.tentacles.agent import AgentInk
@@ -128,7 +128,11 @@ class ClaudeInk(AgentInk):
         return await asyncio.to_thread(fork)
 
     async def relocate_session(
-        self, session_id: str | None, *, cwd: Path | PurePosixPath, habitat: Habitat
+        self,
+        session_id: str | None,
+        *,
+        cwd: Path | PurePosixPath,
+        habitat: Habitat,
     ) -> None:
         """Place a session in its next workspace; managed forks already land there."""
         if session_id is not None and not isinstance(habitat, ManagedHabitat):

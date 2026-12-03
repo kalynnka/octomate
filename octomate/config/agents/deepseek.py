@@ -88,7 +88,7 @@ class DeepseekConfig(AgentConfig):
         HabitatType.hosted,
     )
 
-    type: Literal["deepseek"] = "deepseek"
+    type: Literal["deepseek"] = "deepseek"  # ty: ignore[incompatible-mutable-override]
 
     instrument: bool = Field(
         default=False,

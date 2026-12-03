@@ -21,7 +21,7 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.signals import UserMessageSignal
 from octomate.tentacles.trunkline import base as trunkline_base
-from octomate.tentacles.trunkline.base import TrunklineTentacle
+from octomate.tentacles.trunkline.base import TrunklineSiphon, TrunklineTentacle
 from tests.agent.core.test_inbound_run import WaitingAgent
 from tests.support.nerve import kick_and_wait
 from tests.support.users import a_user, an_owned_profile
@@ -76,6 +76,7 @@ async def streaming(
     channel = TrunklineTentacle(
         "web", octomate, config=TrunklineChannelConfig(agents=["first"])
     )
+    assert isinstance(channel.siphon, TrunklineSiphon)
     task = asyncio.create_task(channel.siphon.watch(socket.websocket, topic))
     # The fake socket never suspends, so one turn of the loop subscribes it.
     await asyncio.sleep(0)
@@ -109,6 +110,7 @@ async def test_socket_disconnect_does_not_cancel_a_running_reflex(
     channel = host.connect(
         TrunklineTentacle("web", host, config=TrunklineChannelConfig(agents=[agent.id]))
     )
+    assert isinstance(channel.siphon, TrunklineSiphon)
     signal = UserMessageSignal(
         [
             MessageEvent(
@@ -172,6 +174,7 @@ async def test_console_siphon_context_does_not_subscribe_without_a_socket() -> N
     channel = TrunklineTentacle(
         "web", octomate, config=TrunklineChannelConfig(agents=["first"])
     )
+    assert isinstance(channel.siphon, TrunklineSiphon)
     async with channel.siphon as siphon:
         assert siphon is channel.siphon
         assert not octomate.nerves.events.subscribers
@@ -199,6 +202,7 @@ async def test_a_replaying_console_that_opens_during_a_kick_starts_after_its_las
     channel = TrunklineTentacle(
         "web", octomate, config=TrunklineChannelConfig(agents=["first"])
     )
+    assert isinstance(channel.siphon, TrunklineSiphon)
     socket = ConsoleSocket()
     saved = PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="saved"))
     following = PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="again"))
@@ -238,6 +242,7 @@ async def test_a_console_that_opens_during_a_kick_without_replay_reads_from_then
         channel = TrunklineTentacle(
             "web", octomate, config=TrunklineChannelConfig(agents=["first"])
         )
+        assert isinstance(channel.siphon, TrunklineSiphon)
         task = asyncio.create_task(
             channel.siphon.watch(socket.websocket, ThreadTopic(KEY))
         )

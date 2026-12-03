@@ -67,7 +67,7 @@ class SbxOptions(TypedDict, total=False):
 
 @dataclass
 class SbxHabitat(HostedHabitat):
-    config: SbxHabitatConfig
+    config: SbxHabitatConfig  # ty: ignore[incompatible-mutable-override]
     user_id: UUID7
     root: Path  # The owner's storage on the host, mounted when the sandbox is made.
     name: str = "default"  # Configured habitat name, independent of the owner.
@@ -335,21 +335,21 @@ class SbxHabitat(HostedHabitat):
                                 process.kill()
                         await process.wait()
                         errors = await reader
-                    if process.returncode and (errors or not failed):
-                        logger.error(
-                            "Sandbox command failed (exit %s): %s",
-                            process.returncode,
-                            errors.decode("utf-8", "replace"),
-                        )
-                    if not failed and deadline.cancel_called:
-                        raise HabitatError(
-                            "Sandbox command did not exit after closing stdio"
-                        )
-                    if not failed and process.returncode:
-                        raise HabitatError(
-                            f"Sandbox command failed (exit {process.returncode}); "
-                            "check the process stderr"
-                        )
+                        if process.returncode and (errors or not failed):
+                            logger.error(
+                                "Sandbox command failed (exit %s): %s",
+                                process.returncode,
+                                errors.decode("utf-8", "replace"),
+                            )
+                        if not failed and deadline.cancel_called:
+                            raise HabitatError(
+                                "Sandbox command did not exit after closing stdio"
+                            )
+                        if not failed and process.returncode:
+                            raise HabitatError(
+                                f"Sandbox command failed (exit {process.returncode}); "
+                                "check the process stderr"
+                            )
 
     async def read_stderr(
         self, source: asyncio.StreamReader, callback: Callable[[str], None] | None

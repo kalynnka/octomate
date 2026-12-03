@@ -26,7 +26,7 @@ class ClaudeCodeConfig(AgentConfig):
         HabitatType.hosted,
     )
 
-    type: Literal["claude"] = "claude"
+    type: Literal["claude"] = "claude"  # ty: ignore[incompatible-mutable-override]
 
     enabled: bool = Field(
         default=True,

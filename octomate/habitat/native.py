@@ -30,7 +30,7 @@ class NativeHabitat(Habitat):
     """No separate runtime to acquire; adapters own harness policy and clients."""
 
     type: ClassVar[HabitatType] = HabitatType.native
-    config: NativeHabitatConfig = field(default_factory=NativeHabitatConfig)
+    config: NativeHabitatConfig = field(default_factory=NativeHabitatConfig)  # ty: ignore[incompatible-mutable-override]
 
     @cached_property
     def id(self) -> str:

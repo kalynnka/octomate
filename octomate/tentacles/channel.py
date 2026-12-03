@@ -26,8 +26,8 @@ from opentelemetry import trace
 from pydantic_ai.tools import DeferredToolRequests
 from uuid_utils.compat import uuid7
 
-from octomate.config import ChannelConfig
 from octomate.config.channels import (
+    ChannelConfig,
     ChannelConfigVariant,
     DiscordChannelConfig,
     LarkChannelConfig,

@@ -17,7 +17,8 @@ from fastapi import WebSocket
 from pydantic import ValidationError
 from pydantic_core import to_json
 
-from octomate.habitat import Habitat, HostedHabitat
+from octomate.habitat import HostedHabitat
+from octomate.habitat.base import Habitat
 from octomate.tentacles.acp.adapter import json_value_adapter
 
 if TYPE_CHECKING:
