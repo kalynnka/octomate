@@ -3,7 +3,7 @@
 import json
 import os
 from contextlib import AsyncExitStack, suppress
-from pathlib import Path
+from pathlib import PurePosixPath
 
 import anyio
 import pytest
@@ -26,7 +26,11 @@ from tests.support.invocations import invocation_for
 
 
 async def upload_subagent(
-    sandbox: SbxHabitat, conversation: Conversation, path: Path, child: Path, token: str
+    sandbox: SbxHabitat,
+    conversation: Conversation,
+    path: PurePosixPath,
+    child: PurePosixPath,
+    token: str,
 ) -> None:
     """Deliver SubagentStop through the actual CLI inside the VM."""
     async with sandbox.resident(
@@ -127,7 +131,11 @@ async def test_guest_claude_hook_uploads_before_the_invocation_is_released(
                 assert key is not None
                 assert key.bearer is not None
                 await upload_subagent(
-                    sandbox, stored, path, child_path, key.bearer.get_secret_value()
+                    sandbox,
+                    stored,
+                    sandbox.path(home) / path.relative_to(home.path),
+                    sandbox.path(home) / child_path.relative_to(home.path),
+                    key.bearer.get_secret_value(),
                 )
                 [child] = await octomate.conversations.subagents(conversation.id)
                 assert child.subagent_id == "proof"

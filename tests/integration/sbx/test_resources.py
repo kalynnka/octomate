@@ -22,7 +22,7 @@ from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from tests.habitat.test_contracts import IMAGE
-from tests.integration.sbx import remove_sandbox
+from tests.integration.sbx import a_home_volume, remove_sandbox
 from tests.support.managers import a_workspace_manager
 
 
@@ -46,7 +46,7 @@ async def host_usage() -> dict[int, HostUsage]:
     result: dict[int, HostUsage] = {}
     for line in process.stdout.decode().splitlines():
         pid, rss, cpu, executable = line.split(None, 3)
-        if Path(executable).name not in {"sbx", "containerd-shim-nerdbox-v1"}:
+        if Path(executable).name not in {"sbx", "docker-docklet"}:
             continue
         days, _, clock = cpu.rpartition("-")
         seconds = float(days or 0) * 86400
@@ -87,7 +87,7 @@ async def test_load_sampling_allows_a_process_to_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = SbxHabitat(
-        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), root=tmp_path
+        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), host_path=tmp_path
     )
     sampled = asyncio.Event()
 
@@ -133,7 +133,7 @@ async def test_single_user_resource_cost(
     before = await host_usage()
     started = monotonic()
     try:
-        async with manager.enter(scope, uuid7()):
+        async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
             startup_seconds = monotonic() - started
             invoked = monotonic()
             async with sandbox.resident(
@@ -151,9 +151,8 @@ async def test_single_user_resource_cost(
             idle_start = await host_usage()
             pids = idle_start.keys() - before.keys()
             assert any(
-                idle_start[pid].executable == "containerd-shim-nerdbox-v1"
-                for pid in pids
-            ), "No new sbx VM shim found; host accounting needs updating"
+                idle_start[pid].executable == "docker-docklet" for pid in pids
+            ), "No new sbx VM docklet found; host accounting needs updating"
             sampled = monotonic()
             await asyncio.sleep(5)
             idle_end = await host_usage()
@@ -186,7 +185,7 @@ async def test_single_user_resource_cost(
         await manager.stop(manager.residence(scope))
         stop_seconds = monotonic() - stopped
         resumed = monotonic()
-        async with manager.enter(scope, uuid7()):
+        async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
             resume_seconds = monotonic() - resumed
         report = {
             "host": f"{platform.system()} {platform.machine()}",
@@ -204,7 +203,7 @@ async def test_single_user_resource_cost(
             "guest": guest.model_dump(),
             "synthetic_load_mib": 256,
             "loaded_host_peak_rss_mib": peak_rss_mib,
-            "scope": "surviving new sbx attachment and VM shim RSS; requires no concurrent sbx workloads; excludes shared daemon, disk and real agent workloads",
+            "scope": "surviving new sbx attachment and VM docklet RSS; requires no concurrent sbx workloads; excludes shared daemon, disk and real agent workloads",
         }
         output = tmp_path / "sandbox-resources.json"
         output.write_text(json.dumps(report, indent=2) + "\n")

@@ -38,7 +38,7 @@ class SrtHabitat(WorkspaceHabitat):
     os_sandbox: ClassVar[bool] = False
     config: SrtHabitatConfig  # ty: ignore[incompatible-mutable-override]
     user_id: UUID7
-    root: Path  # Owner storage; the shared trust scope for this habitat's processes.
+    host_path: Path  # Owner storage and the shared trust scope for its processes.
     additional_dirs: tuple[Path, ...] = field(
         default=(), kw_only=True
     )  # Other selected project checkouts.
@@ -79,7 +79,8 @@ class SrtHabitat(WorkspaceHabitat):
             [Path(await anyio.Path(path).resolve()) for path in additional_dirs]
         )
         if any(
-            not path.is_relative_to(self.root) for path in (root, *states, *additional)
+            not path.is_relative_to(self.host_path)
+            for path in (root, *states, *additional)
         ):
             raise HabitatError(
                 "Workspace and session storage must belong to the habitat owner"
@@ -90,7 +91,7 @@ class SrtHabitat(WorkspaceHabitat):
                     update={"read_paths": [*self.config.read_paths, *read_paths]}
                 ),
                 user_id=self.user_id,
-                root=root,
+                host_path=root,
                 additional_dirs=additional,
                 name=self.name,
                 read_only=read_only,
@@ -117,7 +118,7 @@ class SrtHabitat(WorkspaceHabitat):
                 {
                     "runtime": str(Path(self.executable).with_name("index.js")),
                     "settings": str(Path(self.settings.name) / "settings.json"),
-                    "root": str(self.root),
+                    "root": str(self.host_path),
                     "additional_dirs": [str(path) for path in self.additional_dirs],
                     "read_only": self.read_only,
                 }
@@ -136,13 +137,13 @@ class SrtHabitat(WorkspaceHabitat):
         path = volume.path.resolve()
         if volume.owner_id != self.user_id or not any(
             path.is_relative_to(root.resolve())
-            for root in (self.root, *self.additional_dirs, *self.state_paths)
+            for root in (self.host_path, *self.additional_dirs, *self.state_paths)
         ):
             raise HabitatError("Only the owner's volumes are visible in their habitat")
         return PurePosixPath(super().path(volume))
 
     def environment(self) -> dict[str, str]:
-        state = self.scratch or self.root
+        state = self.scratch or self.host_path
         return {
             "PATH": os.pathsep.join(
                 (
@@ -173,7 +174,7 @@ class SrtHabitat(WorkspaceHabitat):
     ) -> T:
         cwd = Path(await anyio.Path(workdir).resolve())
         if not any(
-            cwd.is_relative_to(root) for root in (self.root, *self.additional_dirs)
+            cwd.is_relative_to(root) for root in (self.host_path, *self.additional_dirs)
         ):
             raise HabitatError(
                 "SRT working directory must be inside the owner's storage"
@@ -195,13 +196,13 @@ class SrtHabitat(WorkspaceHabitat):
 
     def configure(self, executable: str) -> None:
         """Build a core-owned policy while keeping trusted runtimes outside its write scope."""
-        self.root = self.root.resolve()
+        self.host_path = self.host_path.resolve()
         node = shutil.which("node")
         if node is None:
             raise HabitatError("Install Node.js for the SRT SDK")
         runtimes = [Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()]
         if any(
-            path.is_relative_to(self.root)
+            path.is_relative_to(self.host_path)
             for path in [Path(executable).resolve(), Path(node).resolve(), *runtimes]
         ):
             raise HabitatError(
@@ -217,7 +218,7 @@ class SrtHabitat(WorkspaceHabitat):
         for key in ("HOME", "TMPDIR"):
             Path(self.environment()[key]).mkdir(parents=True, exist_ok=True)
         self.settings = TemporaryDirectory(prefix="octomate-srt-")
-        if Path(self.settings.name).resolve().is_relative_to(self.root):
+        if Path(self.settings.name).resolve().is_relative_to(self.host_path):
             self.settings.cleanup()
             self.settings = None
             raise HabitatError(
@@ -239,7 +240,7 @@ class SrtHabitat(WorkspaceHabitat):
                 "/private/etc/hosts",
             )
         ]
-        readable.extend([self.root, *self.additional_dirs, *runtimes])
+        readable.extend([self.host_path, *self.additional_dirs, *runtimes])
         for path in self.config.read_paths:
             readable.extend((path.absolute(), path.resolve()))
         if self.scratch is not None:
@@ -248,7 +249,7 @@ class SrtHabitat(WorkspaceHabitat):
         writable = (
             []
             if self.read_only
-            else [str(path) for path in (self.root, *self.additional_dirs)]
+            else [str(path) for path in (self.host_path, *self.additional_dirs)]
         )
         writable.extend(str(path.resolve()) for path in self.state_paths)
         if self.scratch is not None or self.read_only:
@@ -287,7 +288,7 @@ class SrtHabitat(WorkspaceHabitat):
             raise ValueError("Command must not be empty")
         cwd = Path(await anyio.Path(workdir).resolve())
         if not any(
-            cwd.is_relative_to(root) for root in (self.root, *self.additional_dirs)
+            cwd.is_relative_to(root) for root in (self.host_path, *self.additional_dirs)
         ):
             raise HabitatError(
                 "SRT working directory must be inside the owner's storage"

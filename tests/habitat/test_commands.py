@@ -33,7 +33,7 @@ async def habitat(
     sandbox = SbxHabitat(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
-        root=tmp_path,
+        host_path=tmp_path,
         mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
 
@@ -235,7 +235,7 @@ async def test_repeated_cancellation_waits_for_guest_acknowledgement(
     sandbox = SbxHabitat(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
-        root=tmp_path,
+        host_path=tmp_path,
         mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
     cancelling, release = asyncio.Event(), asyncio.Event()

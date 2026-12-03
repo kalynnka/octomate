@@ -256,7 +256,9 @@ async def workspace(
     async with habitat.scope(
         Path(cwd), additional_dirs=tuple(Path(path) for path in additional_dirs)
     ) as scoped:
-        client = AcpWorkspace(scoped, str(scoped.root), additional_dirs=additional_dirs)
+        client = AcpWorkspace(
+            scoped, str(scoped.host_path), additional_dirs=additional_dirs
+        )
         try:
             yield client
         finally:

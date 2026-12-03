@@ -14,7 +14,7 @@ from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from octomate.types.json import JsonObject
-from tests.integration.sbx import remove_sandbox
+from tests.integration.sbx import a_home_volume, remove_sandbox
 from tests.support.managers import a_workspace_manager
 
 
@@ -48,7 +48,7 @@ async def test_internet_access_is_applied_at_creation(
         not in (await sandbox.control("ls", quiet=True)).decode().splitlines()
     )
     try:
-        async with manager.enter(scope, uuid7()):
+        async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
             await sandbox.control(
                 "exec",
                 sandbox.id,

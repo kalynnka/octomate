@@ -19,7 +19,7 @@ from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from octomate.tentacles.codex.client import SharedCodex
-from tests.integration.sbx import cli_pids, remove_sandbox
+from tests.integration.sbx import a_home_volume, cli_pids, remove_sandbox
 from tests.support.managers import a_workspace_manager
 
 
@@ -49,7 +49,7 @@ async def test_guest_codex_rpc_notifications_stderr_and_cleanup(
     )
     handler = AsyncMock(return_value={"decision": "decline"})
     client = SharedCodex(config, handler, instrument=True, habitat=sandbox)
-    async with manager.enter(scope, uuid7()):
+    async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
         await sandbox.control("exec", sandbox.id, "mkdir", "-p", "/home/agent/.codex")
         await client.start()
         assert client.metadata.userAgent is not None
@@ -68,7 +68,7 @@ async def test_guest_codex_rpc_notifications_stderr_and_cleanup(
     assert client.transport.reader_thread is not None
     assert client.transport.reader_thread.is_alive()
     peer = scope.model_copy(update={"conversation_id": uuid7()})
-    async with manager.enter(peer, uuid7()):
+    async with manager.enter(peer, uuid7(), a_home_volume(manager, peer)):
         await asyncio.gather(*(client.start() for _ in range(4)))
         path = "/home/agent/workspace/large-transcript.txt"
         await sandbox.control(

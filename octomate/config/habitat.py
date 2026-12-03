@@ -103,7 +103,7 @@ class SbxHabitatConfig(BaseHabitatConfig):
     type: ClassVar[HabitatType] = HabitatType.hosted
     provider: Literal["sbx"] = "sbx"
     executable: str = Field(default="sbx", min_length=1)
-    version: Literal["0.48.0"] = "0.48.0"
+    version: Literal["0.51.0"] = "0.51.0"
     image: str = Field(
         pattern=r"^[^\s]+@sha256:[0-9a-f]{64}$",
         description="Immutable sandbox agent image reference, matching the host architecture.",

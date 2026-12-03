@@ -33,7 +33,7 @@ def habitat(tmp_path: Path, executable: str = "sbx") -> SbxHabitat:
     return SbxHabitat(
         config=SbxHabitatConfig(image=IMAGE, executable=executable),
         user_id=uuid7(),
-        root=tmp_path,
+        host_path=tmp_path,
         mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
 
@@ -131,8 +131,8 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
     monkeypatch.setattr(ink_module, "DeepseekApiClient", client)
     first, second = (
         (
-            SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), root=tmp_path),
-            SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), root=tmp_path),
+            SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path),
+            SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path),
         )
         if srt
         else (habitat(tmp_path), habitat(tmp_path))

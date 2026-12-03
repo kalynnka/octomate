@@ -55,6 +55,9 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(SbxHabitat, "start", AsyncMock())
+    monkeypatch.setattr(
+        SbxHabitat, "path", lambda habitat, volume: PurePosixPath(volume.path)
+    )
     app = Octomate()
     alice, bob = (await a_user("alice")).id, (await a_user("bob")).id
     captures: list[str] = []
@@ -100,7 +103,7 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
             else SbxHabitat(
                 config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
                 user_id=owner,
-                root=root,
+                host_path=root,
                 mounts={"home": PurePosixPath(home), "cache": None, "working": {}},
                 name=f"habitat-{index}",
             )

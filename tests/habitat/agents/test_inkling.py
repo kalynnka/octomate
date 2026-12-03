@@ -57,7 +57,7 @@ async def inkling_habitat(
     habitat = SbxHabitat(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
-        root=tmp_path,
+        host_path=tmp_path,
         mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
     try:
@@ -200,7 +200,7 @@ async def test_workspace_scope_closes_when_the_graph_fails(
 ) -> None:
     work = tmp_path / "work"
     work.mkdir()
-    owner = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), root=tmp_path)
+    owner = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path)
     scopes: list[SrtHabitat] = []
 
     async def prepare(self: SrtHabitat) -> None:
@@ -221,7 +221,7 @@ async def test_workspace_scope_closes_when_the_graph_fails(
             cap for cap in deps.capabilities if isinstance(cap, HabitatWorkspace)
         )
         assert capability.invocation.habitat is scopes[0]
-        assert scopes[0].root == work.resolve()
+        assert scopes[0].host_path == work.resolve()
         yield PartStartEvent(index=0, part=TextPart("started"))
         raise error("graph failed")
 

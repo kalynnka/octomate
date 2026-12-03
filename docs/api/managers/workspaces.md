@@ -7,3 +7,5 @@
 ::: octomate.managers.workspaces.mirrors
 
 ::: octomate.managers.habitat
+
+::: octomate.habitat.sbx
