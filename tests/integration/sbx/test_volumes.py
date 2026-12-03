@@ -4,16 +4,29 @@ import json
 import os
 from contextlib import AsyncExitStack
 from shlex import quote
+from unittest.mock import AsyncMock
 
 import pytest
+from openai_codex import CodexConfig
+from openai_codex.generated.v2_all import (
+    CommandExecResponse,
+    SkillsListResponse,
+    ThreadStartParams,
+)
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatManager, Invocation
 from octomate.nerve import Nerve
+from octomate.schemas.conversation import Conversation
 from octomate.schemas.habitat import InvocationScope
+from octomate.tentacles.codex.client import SharedCodex
+from octomate.tentacles.codex.ink import (
+    DRIVEN_CONFIG_OVERRIDES,
+    WORKSPACE_PROFILE_NAME,
+)
 from tests.integration.sbx import remove_sandbox
 from tests.support.managers import a_thread, a_workspace_manager
 from tests.support.users import a_user
@@ -52,7 +65,7 @@ async def test_memory_is_shared_across_named_habitats_and_survives_restart(
             manager = managers[name]
             async with (
                 workspaces.open(await a_thread(str(turn)), None, alice.id) as workspace,
-                manager.enter(scope, uuid7()) as residence,
+                manager.enter(scope, uuid7(), *workspace.volumes) as residence,
             ):
                 habitat = residence.habitat
                 volume = workspace.home
@@ -104,7 +117,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
         async with (
             workspaces.open(await a_thread("theirs"), None, other.id) as theirs,
             workspaces.open(await a_thread(), None, owner.id) as workspace,
-            manager.enter(scope, uuid7()),
+            manager.enter(scope, uuid7(), *workspace.volumes),
         ):
             cache = workspace.cache
             home = workspace.home
@@ -133,6 +146,90 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
             )
             assert (workspace.path / "written.txt").read_text() == "tree"
             assert (cache.path / "written.txt").read_text() == "cache"
+            cwd = str(sandbox.path(workspace.volume))
+            paths = await sandbox.run(
+                [
+                    "python",
+                    "-c",
+                    "import os, sys; from pathlib import Path; "
+                    "assert os.getcwd() == sys.argv[1]; "
+                    "assert os.readlink('/proc/self/cwd') == sys.argv[1]; "
+                    "assert not Path(sys.argv[2]).exists(); "
+                    "assert not os.access('/mnt/host' + sys.argv[3], os.R_OK); "
+                    "print('\\n'.join(line for line in Path('/proc/self/mountinfo').read_text().splitlines() if ' /volumes ' in line))",
+                    cwd,
+                    str(workspace.path),
+                    str(theirs.path),
+                ],
+                workdir=cwd,
+            )
+            assert paths.exit_code == 0, paths.stderr
+            assert " /volumes " in paths.stdout
+            # VirtioFS retains its host source root even with a guest-local target.
+            assert str(sandbox.host_path) in paths.stdout
+            invocation = Invocation(
+                id=uuid7(),
+                conversation=Conversation(
+                    thread_id=workspace.thread_id, agent_tentacle_id="codex"
+                ),
+                habitat=sandbox,
+                workspace=workspace,
+            )
+            config = CodexConfig(
+                codex_bin="/usr/local/bin/codex",
+                cwd=cwd,
+                config_overrides=DRIVEN_CONFIG_OVERRIDES,
+                env={
+                    **invocation.environment,
+                    "CODEX_HOME": str(sandbox.path(home) / ".codex"),
+                },
+            )
+            async with SharedCodex(
+                config, AsyncMock(), instrument=False, habitat=sandbox
+            ) as client:
+                started = await client._client.thread_start(
+                    ThreadStartParams(cwd=cwd, ephemeral=True)
+                )
+                assert started.thread.cwd.root == cwd
+                for directory in (".codex", ".agents"):
+                    (workspace.path / directory).mkdir()
+                protected = await client._client.request(
+                    "command/exec",
+                    {
+                        "command": [
+                            "sh",
+                            "-c",
+                            "touch allowed.txt && "
+                            "for path in .git .codex/probe .agents/probe; do "
+                            'if touch "$path"; then exit 1; fi; done',
+                        ],
+                        "cwd": cwd,
+                        "permissionProfile": WORKSPACE_PROFILE_NAME,
+                    },
+                    response_model=CommandExecResponse,
+                )
+                assert protected.exit_code == 0, protected.stderr
+                assert (workspace.path / "allowed.txt").exists()
+                skills = await client._client.request(
+                    "skills/list",
+                    {"cwds": [cwd], "forceReload": True},
+                    response_model=SkillsListResponse,
+                )
+                [entry] = skills.data
+                assert not entry.errors
+                assert entry.skills
+                skill_paths = [skill.path.root for skill in entry.skills]
+                readable = await sandbox.run(
+                    [
+                        "python",
+                        "-c",
+                        "import sys; from pathlib import Path; [Path(path).read_bytes() for path in sys.argv[1:]]",
+                        *skill_paths,
+                    ],
+                    workdir=cwd,
+                )
+                assert readable.exit_code == 0, readable.stderr
+                assert str(sandbox.host_path) not in "\n".join(skill_paths)
             # A volume made after the sandbox exists is seen through the same mount.
             async with workspaces.open(
                 await a_thread("later"), None, owner.id

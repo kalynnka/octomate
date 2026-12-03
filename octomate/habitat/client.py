@@ -61,7 +61,10 @@ class ExecutorClient:
                 Path(__file__).with_name("executor.py")
             ).read_text()
             async with self.habitat.resident(
-                "python", "-c", source, workdir=str(self.habitat.root)
+                "python",
+                "-c",
+                source,
+                workdir=str(self.habitat.mounts["home"] or self.habitat.host_path),
             ) as stream:
                 self.stream = stream
                 output = BufferedByteReceiveStream(stream)

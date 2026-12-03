@@ -55,8 +55,8 @@ async def test_codex_acp_tools_and_fresh_process_resume(
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
     sbx_cleanup.push_async_callback(host.habitats["native"].close)
-    sandbox.root.mkdir(parents=True, exist_ok=True)
-    adapter = sandbox.root / "codex-acp.mjs"
+    sandbox.host_path.mkdir(parents=True, exist_ok=True)
+    adapter = sandbox.host_path / "codex-acp.mjs"
     await asyncio.to_thread(
         adapter.write_bytes, await asyncio.to_thread(Path(executable).read_bytes)
     )

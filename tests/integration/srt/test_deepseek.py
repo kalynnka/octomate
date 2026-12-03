@@ -53,13 +53,13 @@ async def test_native_workspace_services(dsh_habitat: SrtHabitat) -> None:
     executable = os.environ.get("DSH_TEST_EXECUTABLE")
     if executable is None:
         pytest.fail("Set DSH_TEST_EXECUTABLE to the supported DSH executable")
-    workspace = dsh_habitat.root / "workspace"
+    workspace = dsh_habitat.host_path / "workspace"
     workspace.mkdir()
     process = DeepseekProcess(
         executable=executable,
         port=0,
         extra_args=[],
-        dsh_home=dsh_habitat.root / "home" / ".dsh",
+        dsh_home=dsh_habitat.host_path / "home" / ".dsh",
         ready_timeout=30,
         habitat=dsh_habitat,
     )

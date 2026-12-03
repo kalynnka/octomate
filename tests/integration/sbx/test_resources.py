@@ -87,7 +87,7 @@ async def test_load_sampling_allows_a_process_to_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = SbxHabitat(
-        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), root=tmp_path
+        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), host_path=tmp_path
     )
     sampled = asyncio.Event()
 

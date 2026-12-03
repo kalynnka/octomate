@@ -44,7 +44,10 @@ async def test_retained_and_guest_session_forks_land_in_the_destination(
     home = sandbox.mounts["home"]
     assert home is not None
     config = Path(home) / ".claude"
-    source, destination = sandbox.root / "source", sandbox.root / "destination"
+    source, destination = (
+        sandbox.host_path / "source",
+        sandbox.host_path / "destination",
+    )
     source.mkdir(parents=True)
     destination.mkdir()
     core_config = tmp_path / "unused-core-claude"

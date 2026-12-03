@@ -87,8 +87,10 @@ async def test_named_habitats_share_isolate_and_expire(
             )
             assert all(state.idle is None for state in (first, separate, srt))
             linux, macos = await asyncio.gather(
-                first.habitat.run(["uname", "-s"], workdir=str(first.habitat.root)),
-                srt.habitat.run(["uname", "-s"], workdir=str(srt.habitat.root)),
+                first.habitat.run(
+                    ["uname", "-s"], workdir=str(first.habitat.host_path)
+                ),
+                srt.habitat.run(["uname", "-s"], workdir=str(srt.habitat.host_path)),
             )
             assert linux.exit_code == macos.exit_code == 0, (linux.stderr, macos.stderr)
             assert linux.stdout.strip() == "Linux"

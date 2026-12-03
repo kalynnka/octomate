@@ -60,7 +60,7 @@ async def client(
                     await process.wait()
 
     monkeypatch.setattr(SrtHabitat, "resident", resident)
-    habitat = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), root=tmp_path)
+    habitat = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path)
     instance = AcpWorkspace(
         habitat,
         str(tmp_path),

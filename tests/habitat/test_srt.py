@@ -170,7 +170,7 @@ def habitat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SrtHabitat:
     return SrtHabitat(
         config=SrtHabitatConfig(executable=str(executable)),
         user_id=uuid7(),
-        root=tmp_path / "owner",
+        host_path=tmp_path / "owner",
     )
 
 
@@ -195,7 +195,7 @@ async def test_policy_denies_other_storage_and_host_environment(
         writable = (
             [habitat.environment()[key] for key in ("HOME", "TMPDIR")]
             if read_only
-            else [str(habitat.root)]
+            else [str(habitat.host_path)]
         )
         assert policy["filesystem"]["allowWrite"] == [
             {"path": path, "literal": True} for path in writable
@@ -205,10 +205,10 @@ async def test_policy_denies_other_storage_and_host_environment(
         assert policy["network"]["deniedDomains"] == denied_domains
         assert policy["network"]["strictAllowlist"] is False
         assert "OPERATOR_SECRET" not in habitat.environment()
-        assert Path(habitat.environment()["HOME"]).is_relative_to(habitat.root)
-        assert Path(habitat.environment()["TMPDIR"]).is_relative_to(habitat.root)
+        assert Path(habitat.environment()["HOME"]).is_relative_to(habitat.host_path)
+        assert Path(habitat.environment()["TMPDIR"]).is_relative_to(habitat.host_path)
         settings = Path(habitat.settings.name)
-        assert not settings.is_relative_to(habitat.root)
+        assert not settings.is_relative_to(habitat.host_path)
     finally:
         await habitat.stop()
     assert not await anyio.Path(settings).exists()
@@ -217,12 +217,12 @@ async def test_policy_denies_other_storage_and_host_environment(
 def test_volume_owner_and_resolved_path_are_checked(
     habitat: SrtHabitat, tmp_path: Path
 ) -> None:
-    habitat.root.mkdir()
-    volume = Volume(owner_id=habitat.user_id, storage=HostDirectory(habitat.root))
-    assert str(habitat.path(volume)) == str(habitat.root)
+    habitat.host_path.mkdir()
+    volume = Volume(owner_id=habitat.user_id, storage=HostDirectory(habitat.host_path))
+    assert str(habitat.path(volume)) == str(habitat.host_path)
     with pytest.raises(HabitatError, match="owner"):
         habitat.path(volume.model_copy(update={"owner_id": uuid7()}))
-    link = habitat.root / "escape"
+    link = habitat.host_path / "escape"
     link.symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(HabitatError, match="owner"):
         habitat.path(Volume(owner_id=habitat.user_id, storage=HostDirectory(link)))
@@ -248,7 +248,7 @@ async def test_prepare_checks_platform_and_executable(
         assert habitat.settings is not None
         settings = habitat.settings
         volume = Volume(
-            owner_id=habitat.user_id, storage=HostDirectory(habitat.root / "new")
+            owner_id=habitat.user_id, storage=HostDirectory(habitat.host_path / "new")
         )
         run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
         monkeypatch.setattr(habitat, "run", run)
@@ -279,10 +279,10 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
     habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch, read_only: bool
 ) -> None:
     monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
-    workspace = habitat.root / "work"
-    additional = habitat.root / "second"
+    workspace = habitat.host_path / "work"
+    additional = habitat.host_path / "second"
     additional.mkdir(parents=True)
-    state = habitat.root / "home" / "harness"
+    state = habitat.host_path / "home" / "harness"
     workspace.mkdir(parents=True)
     state.mkdir(parents=True)
     (state / "history").write_text("retained")
@@ -308,7 +308,7 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
             assert json.loads(scoped.command_prefix()[-1])["additional_dirs"] == [
                 str(additional)
             ]
-            assert str(habitat.root) not in writable
+            assert str(habitat.host_path) not in writable
             assert Path("/trusted-runtime") in scoped.config.read_paths
             assert habitat.config.read_paths == []
             assert habitat.settings is None
@@ -323,9 +323,9 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
-    workspace = habitat.root / "work"
+    workspace = habitat.host_path / "work"
     workspace.mkdir(parents=True)
-    home, cache = habitat.root / "home", habitat.root / "cache"
+    home, cache = habitat.host_path / "home", habitat.host_path / "cache"
     habitat.mounts.update(home=PurePosixPath(home), cache=PurePosixPath(cache))
     home.mkdir()
     cache.mkdir()
@@ -337,7 +337,7 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
         writable = [entry["path"] for entry in policy["filesystem"]["allowWrite"]]
         assert str(habitat.mounts["home"]) in writable
         assert str(habitat.mounts["cache"]) in writable
-        assert str(habitat.root) not in writable
+        assert str(habitat.host_path) not in writable
     assert home.is_dir()
     assert cache.is_dir()
 
@@ -346,8 +346,8 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
 async def test_workspace_scope_rejects_another_owner(
     habitat: SrtHabitat, tmp_path: Path, escape: str
 ) -> None:
-    workspace = habitat.root / "work"
-    state = habitat.root / "home"
+    workspace = habitat.host_path / "work"
+    state = habitat.host_path / "home"
     with pytest.raises(HabitatError, match="habitat owner"):
         async with habitat.scope(
             tmp_path / "outside" if escape == "workspace" else workspace,

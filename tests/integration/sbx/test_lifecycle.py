@@ -69,7 +69,7 @@ async def test_cancelled_command_preserves_concurrent_invocation(
                     ],
                 ),
                 CommandResponse,
-                workdir=str(sandbox.root),
+                workdir=str(sandbox.host_path),
                 on_event=receive,
             )
 
@@ -100,7 +100,7 @@ async def test_cancelled_command_preserves_concurrent_invocation(
                 str(first_pid),
                 str(peer_pid),
             ],
-            workdir=str(sandbox.root),
+            workdir=str(sandbox.host_path),
         )
         assert proof.exit_code == 0, proof.stderr
         assert (await peer).result.exit_code == 0
@@ -109,7 +109,7 @@ async def test_cancelled_command_preserves_concurrent_invocation(
         async with manager.enter(owner, uuid7()) as resumed:
             assert resumed is state
             result = await sandbox.run(
-                ["cat", "release-peer"], workdir=str(sandbox.root)
+                ["cat", "release-peer"], workdir=str(sandbox.host_path)
             )
             assert result.stdout == "retained"
     finally:
