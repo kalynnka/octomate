@@ -142,7 +142,16 @@ class HistoryCapability(AbstractCapability[Any]):
         you are answering has spoken in — this one, their direct messages, other
         chats, on any of their linked accounts. Optionally restrict to an actor kind
         such as "human", "agent", "bot", or "system". Best lexical match first,
-        newest first when scores tie. Use a hit's id to page its local context."""
+        newest first when scores tie. Use a hit's id to page its local context.
+
+        When served over MCP, returns text previews, at most 50 messages per call.
+        Each formatted line, including identifiers and header, is clipped after
+        400 characters and marked with an ellipsis when clipped. Use the leading
+        row id or #msg:<id> handle as message_id for paging. Before/after tools
+        exclude the anchor and read adjacent messages; they do not retrieve the
+        clipped remainder of a message. These tools do not expose a full-message
+        read operation over MCP.
+        """
         try:
             return await self.thread_manager.search_chat_messages(
                 self.reader, query, actor_kind=actor_kind, limit=limit
@@ -156,7 +165,15 @@ class HistoryCapability(AbstractCapability[Any]):
         """The visible thread messages immediately preceding `message_id` in its
         thread, oldest first. `message_id` is a row id or a `#msg:<id>` handle, as
         a search hit or a brief shows it; a message outside this person's history
-        is refused."""
+        is refused. The anchor itself is excluded.
+
+        When served over MCP, returns text previews, at most 50 messages per call.
+        Each formatted line, including identifiers and header, is clipped after
+        400 characters and marked with an ellipsis when clipped. Use the leading
+        row id or #msg:<id> handle as message_id for paging. Paging reads adjacent
+        messages, not the clipped remainder of a message. These tools do not
+        expose a full-message read operation over MCP.
+        """
         anchor = await self.anchor(message_id)
         return await self.thread_manager.chat_messages_before(
             anchor.thread_id, anchor.id, limit=limit
@@ -168,7 +185,15 @@ class HistoryCapability(AbstractCapability[Any]):
         """The visible thread messages immediately following `message_id` in its
         thread, oldest first. `message_id` is a row id or a `#msg:<id>` handle, as
         a search hit or a brief shows it; a message outside this person's history
-        is refused."""
+        is refused. The anchor itself is excluded.
+
+        When served over MCP, returns text previews, at most 50 messages per call.
+        Each formatted line, including identifiers and header, is clipped after
+        400 characters and marked with an ellipsis when clipped. Use the leading
+        row id or #msg:<id> handle as message_id for paging. Paging reads adjacent
+        messages, not the clipped remainder of a message. These tools do not
+        expose a full-message read operation over MCP.
+        """
         anchor = await self.anchor(message_id)
         return await self.thread_manager.chat_messages_after(
             anchor.thread_id, anchor.id, limit=limit

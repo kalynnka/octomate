@@ -177,11 +177,13 @@ waiting on someone keeps its tree, and idle ones are swept on their own. Wrap up
 the same turn; your working directory goes with it.
 """
 
+
 HANDOFF_INSTRUCTION = """
 
 ### Writing a brief
-A `summon` or `scheme` brief is the receiver's whole opening prompt, and it is
-budgeted. Say, in this order and only where it changes what they do next: the goal
+A handoff brief is the receiver's whole opening prompt, and it is budgeted.
+Follow any applicable handoff skill or runtime instructions; this is the common
+baseline. Say, in this order and only where it changes what they do next: the goal
 in the user's own words; the constraints they set; the decisions made and why; what
 is done; what was tried and failed, so it is not tried again; what is left, first
 item first; and what a finished result looks like. Leave the rest to the ledger:
@@ -189,6 +191,11 @@ the receiver reads every thread this person has spoken in, so cite a message by
 its `#msg:<id>` handle and name what to search for instead of repeating it. Do
 not restate the project — the workspace's own instructions carry that.
 """
+
+
+def handoff_instructions() -> str:
+    return HANDOFF_INSTRUCTION
+
 
 SEND_INSTRUCTION_TEMPLATE = """\
 
@@ -208,6 +215,7 @@ A DM target can name a connected `channel` ID to reach their linked account ther
 If no current conversation is attached, that channel must be explicit. Use the
 selected address's `channel_tentacle_id` as `channel`; the recipient is resolved
 from the user's linked profile.
+If the requested DM cannot be opened, the call fails without delivering the message.
 
 To thread onto a specific message in a busy chat, lead with a reply segment whose id
 is that message's `#msg:<id>` handle — it must be the first segment. To ping someone,
@@ -653,6 +661,8 @@ def mount_gateway(
                 explicitly. When choosing from an inspected address, use its
                 `channel_tentacle_id` as `channel`; the linked profile supplies the
                 recipient. Say in your reply when you sent it elsewhere.
+                If the requested DM cannot be opened, nothing is delivered;
+                the message is never redirected to the current conversation.
         """
         address = await session.resolve_send(destination)
         target = address if address is not None else session.conversation_address
@@ -661,27 +671,17 @@ def mount_gateway(
                 "This session has no conversation of its own to land a send on — "
                 'use a destination with kind="dm" and an explicit connected channel ID.'
             )
-        notice = "sent"
         private = False
         if address is not None:
             channel = session.channels[target.channel_tentacle_id]
             dm = await channel.open_dm(target.user_id)
-            if dm is not None:
-                target = dm
-                private = True
-            else:
-                fallback = session.conversation_address
-                if fallback is None:
-                    raise GatewayRefusal(
-                        f"{channel.name} could not open a direct message with "
-                        f"{target.user_id!r}; nothing was delivered."
-                    )
-                # Mirror React's own fallback: land it where the run lives, and say so.
-                target = fallback
-                notice = (
-                    f"could not open their direct messages on {channel.name}; "
-                    "delivered to this conversation instead"
+            if dm is None:
+                raise GatewayRefusal(
+                    f"{channel.name} could not open a direct message with "
+                    f"{target.user_id!r}; nothing was delivered."
                 )
+            target = dm
+            private = True
         channel = session.channels[target.channel_tentacle_id]
         message = await thread_manager.record_outbound(
             target,
@@ -694,7 +694,7 @@ def mount_gateway(
             segments=segments, destination=target, thread_message_id=message.id
         )
         await session.publish(target, sent, private=private)
-        return notice
+        return "sent"
 
     @mcp.tool(name=GatewayTool.DISMISS)
     @spoken
