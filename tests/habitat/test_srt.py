@@ -325,8 +325,10 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
 @pytest.mark.parametrize("read_only", [False, True])
 async def test_workspace_scope_includes_only_selected_project_volumes(
     habitat: SrtHabitat,
+    monkeypatch: pytest.MonkeyPatch,
     read_only: bool,
 ) -> None:
+    monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
     source = habitat.host_path / "source"
     workspace = source / ".worktrees" / str(uuid7())
     unrelated = habitat.host_path / "unrelated"
