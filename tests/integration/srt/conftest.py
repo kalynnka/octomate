@@ -17,10 +17,11 @@ async def habitat(tmp_path: Path) -> AsyncGenerator[SrtHabitat]:
     if platform.system() != "Darwin":
         pytest.skip("SRT habitat is currently qualified for macOS only")
     executable = os.environ.get("SRT_TEST_EXECUTABLE")
-    if not executable:
-        pytest.fail("Set SRT_TEST_EXECUTABLE to the pinned SRT executable")
+    directory = os.environ.get("SRT_TEST_REH")
+    if not executable or not directory:
+        pytest.fail("Set SRT_TEST_EXECUTABLE and SRT_TEST_REH for SRT acceptance")
     habitat = SrtHabitat(
-        config=SrtHabitatConfig(executable=executable),
+        config=SrtHabitatConfig(executable=executable, reh_dir=Path(directory)),
         user_id=uuid7(),
         host_path=tmp_path,
     )

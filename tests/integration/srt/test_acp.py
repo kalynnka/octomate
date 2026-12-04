@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from acp import schema
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -28,13 +28,22 @@ from tests.habitat.agents.test_acp_workspace import (
     test_running_output_cancelled_wait_kill_and_cleanup as test_running_output_cancelled_wait_kill_and_cleanup,
 )
 from tests.habitat.agents.test_acp_workspace import (
+    test_streaming_output_limit_retains_tail_without_stopping_command as test_streaming_output_limit_retains_tail_without_stopping_command,
+)
+from tests.habitat.agents.test_acp_workspace import (
+    test_terminal_decodes_split_utf8_on_both_streams as test_terminal_decodes_split_utf8_on_both_streams,
+)
+from tests.habitat.agents.test_acp_workspace import (
     test_terminal_exit_environment_stderr_and_release as test_terminal_exit_environment_stderr_and_release,
+)
+from tests.habitat.agents.test_acp_workspace import (
+    test_terminal_reports_signal_exit as test_terminal_reports_signal_exit,
 )
 from tests.habitat.agents.test_acp_workspace import (
     test_terminal_start_failure_preserves_diagnostic as test_terminal_start_failure_preserves_diagnostic,
 )
 from tests.habitat.agents.test_acp_workspace import (
-    test_terminals_share_executor_and_cancel_independently as test_terminals_share_executor_and_cancel_independently,
+    test_terminals_share_rpc_and_cancel_independently as test_terminals_share_rpc_and_cancel_independently,
 )
 from tests.support.invocations import invocation_for
 from tests.support.users import a_user, auth_config
@@ -67,7 +76,10 @@ async def test_terminal_cannot_read_sibling_storage(client: AcpWorkspace) -> Non
             },
         )
     )
-    params = {"sessionId": client.session_id, "terminalId": created.terminal_id}
+    params: dict[str, JsonValue] = {
+        "sessionId": client.session_id,
+        "terminalId": created.terminal_id,
+    }
     status = schema.WaitForTerminalExitResponse.model_validate(
         await client.handle("terminal/wait_for_exit", params)
     )

@@ -23,7 +23,7 @@ from pydantic import UUID7, BaseModel, Field, TypeAdapter
 from yarl import URL
 
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.habitat.base import HabitatError, HostedHabitat
+from octomate.habitat.base import HabitatError, HostedHabitat, RehPaths
 from octomate.schemas.volumes import Volume
 from octomate.telemetry import habitat_logfire
 
@@ -245,7 +245,7 @@ class SbxHabitat(HostedHabitat):
                 "ssh.agentForwardingEnabled false, then sbx daemon restart"
             )
 
-    async def start(self) -> None:
+    async def start_runtime(self) -> None:
         home = self.mounts["home"]
         if home is None:
             raise HabitatError("SBX requires an owner home volume before startup")
@@ -299,8 +299,39 @@ class SbxHabitat(HostedHabitat):
                     "Existing sandbox owner, storage, image, resource or network settings differ; no automatic replacement is allowed"
                 )
 
+    @property
+    def reh_directory(self) -> PurePosixPath:
+        return PurePosixPath("/opt/octomate/reh")
+
+    @property
+    def reh_workdir(self) -> PurePosixPath:
+        home = self.mounts["home"]
+        if home is None:
+            raise HabitatError("Prepare the sbx home volume before opening RPC")
+        return home
+
+    async def prepare_reh(self) -> RehPaths:
+        if not self.managed:
+            raise HabitatError("Prepare the sbx habitat before opening RPC")
+        runtime = PurePosixPath("/run/octomate/reh")
+        data = PurePosixPath("/var/lib/octomate/reh")
+        await self.control(
+            "exec",
+            "--user=root",
+            self.id,
+            "install",
+            "-d",
+            "-m",
+            "0700",
+            "-o",
+            "agent",
+            str(runtime),
+            str(data),
+        )
+        return RehPaths(runtime=runtime, data=data)
+
     @asynccontextmanager
-    async def resident(
+    async def bootstrap(
         self,
         *command: str,
         workdir: str,
@@ -380,8 +411,7 @@ class SbxHabitat(HostedHabitat):
         return b"".join(errors)
 
     async def stop(self) -> None:
-        if self.executor is not None:
-            await self.executor.close()
+        await self.stop_reh()
         if self.managed:
             names = (await self.control("ls", quiet=True)).decode().splitlines()
             if self.id in names:

@@ -35,11 +35,15 @@ async def test_worktree_continues_across_habitats(
     native = app.habitats["native"]
     if provider == "srt":
         executable = os.environ.get("SRT_TEST_EXECUTABLE")
-        if not executable:
-            pytest.fail("Set SRT_TEST_EXECUTABLE for habitat switching")
+        directory = os.environ.get("SRT_TEST_REH")
+        if not executable or not directory:
+            pytest.fail(
+                "Set SRT_TEST_EXECUTABLE and SRT_TEST_REH for habitat switching"
+            )
         git_directory = os.environ.get("WORKTREE_TEST_GIT_DIR")
         config = SrtHabitatConfig(
             executable=executable,
+            reh_dir=Path(directory),
             read_paths=[Path(git_directory)] if git_directory else [],
         )
         if git_directory:

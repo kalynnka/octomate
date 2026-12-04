@@ -2,7 +2,6 @@
 
 import asyncio
 import codecs
-import signal
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -16,17 +15,8 @@ from uuid_utils.compat import uuid7
 
 from octomate.habitat import WorkspaceHabitat
 from octomate.habitat.base import Habitat, ManagedHabitat
-from octomate.habitat.executor import (
-    CommandEvent,
-    CommandRequest,
-    CommandResponse,
-    CommandStarted,
-    DirectoryResponse,
-    DoneResponse,
-    FileRequest,
-    FileResponse,
-    WriteRequest,
-)
+from octomate.habitat.reh.commands import RemoteCommands
+from octomate.habitat.reh.workspace import WorkspaceFileSystem
 from octomate.tentacles.acp.adapter import json_value_adapter
 
 
@@ -58,34 +48,34 @@ class Terminal:
             for name in ("stdout", "stderr")
         }
 
-        def receive(event: CommandEvent) -> None:
-            if isinstance(event, CommandStarted):
-                self.started.set()
-            else:
-                self.append(decoders[event.stream].decode(event.data))
-
         try:
-            response = await self.habitat.request(
-                CommandRequest(
-                    command=[self.request.command, *(self.request.args or [])],
-                    env={entry.name: entry.value for entry in self.request.env or []},
-                ),
-                CommandResponse,
+            client = await self.habitat.rpc()
+            env = (
+                self.habitat.environment()
+                if isinstance(self.habitat, WorkspaceHabitat)
+                else {}
+            ) | {entry.name: entry.value for entry in self.request.env or []}
+            async with client.connect(
+                str(self.habitat.reh_directory / "node"),
+                (self.request.command, *(self.request.args or [])),
                 workdir=self.cwd,
-                on_event=receive,
-            )
-            if not self.started.is_set():
-                raise RuntimeError(response.result.stderr)
+                env=env,
+                stderr=None,
+                stderr_bytes=lambda data: self.append(decoders["stderr"].decode(data)),
+                check=False,
+                env_allowlist=RemoteCommands.env_allowlist,
+            ) as process:
+                await process.send_eof()
+                self.started.set()
+                async for chunk in process:
+                    self.append(decoders["stdout"].decode(chunk))
+                result = await asyncio.shield(process.exited)
             self.status = schema.TerminalExitStatus(
-                signal=signal.Signals(response.termination_signal).name
-                if response.termination_signal is not None
-                else None,
-                exit_code=response.result.exit_code
-                if response.termination_signal is None
-                else None,
+                signal=result.signal,
+                exit_code=result.code,
             )
         except asyncio.CancelledError:
-            # Cancellation waits for the executor to reap the command.
+            # The RPC process context finishes child cleanup before cancellation returns.
             self.status = schema.TerminalExitStatus()
         except Exception as error:
             self.failure = error
@@ -110,26 +100,28 @@ class AcpWorkspace:
     habitat: ManagedHabitat
     cwd: str
     additional_dirs: tuple[str, ...] = field(default=(), kw_only=True)
+    filesystem: WorkspaceFileSystem = field(init=False)
 
     session_id: str | None = None
     terminals: dict[str, Terminal] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.filesystem = WorkspaceFileSystem(self.habitat, self.cwd)
 
     async def path(self, path: str) -> str:
         if not PurePosixPath(path).is_absolute():
             raise acp.RequestError.invalid_params(
                 {"reason": "Workspace paths must be absolute"}
             )
-        resolved = await self.habitat.request(
-            FileRequest(kind="realpath", path=path), DirectoryResponse, workdir=self.cwd
-        )
+        resolved = await self.habitat.realpath(path)
         if not any(
-            PurePosixPath(resolved.path).is_relative_to(root)
+            PurePosixPath(resolved).is_relative_to(root)
             for root in (self.cwd, *self.additional_dirs)
         ):
             raise acp.RequestError.invalid_params(
                 {"reason": "Path is outside the session workspace"}
             )
-        return resolved.path
+        return resolved
 
     async def handle(self, method: str, params: JsonValue | None) -> JsonValue:
         request: (
@@ -166,12 +158,8 @@ class AcpWorkspace:
                     raise acp.RequestError.invalid_params(
                         {"reason": "Line numbers start at one"}
                     )
-                result = await self.habitat.request(
-                    FileRequest(kind="read", path=await self.path(request.path)),
-                    FileResponse,
-                    workdir=self.cwd,
-                )
-                text = result.data.decode("utf-8")
+                data = await self.filesystem.read_bytes(await self.path(request.path))
+                text = data.decode("utf-8")
                 start = (request.line or 1) - 1
                 lines = text.splitlines(keepends=True)
                 return {
@@ -184,13 +172,8 @@ class AcpWorkspace:
                     )
                 }
             case schema.WriteTextFileRequest():
-                await self.habitat.request(
-                    WriteRequest(
-                        path=await self.path(request.path),
-                        data=request.content.encode(),
-                    ),
-                    DoneResponse,
-                    workdir=self.cwd,
+                await self.filesystem.write_bytes(
+                    await self.path(request.path), request.content.encode()
                 )
                 return {}
             case schema.CreateTerminalRequest():

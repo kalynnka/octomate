@@ -111,7 +111,7 @@ Files written to the exported volumes remain on the host when the sandbox stops
 or is recreated. Agent permission settings still control which files a command
 can change. Linux mount metadata can disclose the host storage pathname; changing
 the guest path does not conceal that metadata or grant access outside the export.
-See the [SBX path mapping reference](../api/managers/workspaces.md#octomate.habitat.sbx.SbxHabitat.path).
+See the [SBX path mapping reference](../api/managers/workspaces.md#octomate.habitat.sbx.base.SbxHabitat.path).
 
 An existing sandbox whose mount settings differ is refused. Recreate it to adopt
 the new kit, preserving the owner's volumes. Files stored only in the VM, outside

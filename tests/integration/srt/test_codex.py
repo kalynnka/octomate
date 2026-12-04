@@ -326,8 +326,8 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             )
     assert len(set(executor_pids)) == 4
     assert isinstance(invocation.habitat, SrtHabitat)
-    assert invocation.habitat.executor is not None
-    assert not invocation.habitat.executor.closed
+    assert invocation.habitat.reh.client is not None
+    assert invocation.habitat.reh.client.connected
     assert not (Path(invocation.cwd) / "home").exists()
     assert not (Path(invocation.cwd) / "cache").exists()
 

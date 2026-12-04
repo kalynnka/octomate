@@ -62,6 +62,12 @@ class BaseHabitatConfig(BaseModel):
         default=HttpUrl("http://127.0.0.1:8000"),
         description="Core API origin (scheme, host and port), translated by the habitat for its network. Independent of core's listening host and port.",
     )
+    rpc_max_message_bytes: int = Field(
+        default=16 * 1024 * 1024,
+        gt=0,
+        strict=True,
+        description="Maximum bytes per inbound WebSocket message and per IPC payload on core's habitat RPC connections.",
+    )
 
 
 class NativeHabitatConfig(BaseHabitatConfig):
@@ -80,6 +86,10 @@ class SrtHabitatConfig(BaseHabitatConfig):
         default="srt",
         min_length=1,
         description="The srt entry point from the @anthropic-ai/sandbox-runtime npm installation; its adjacent SDK is loaded with Node.js.",
+    )
+    reh_dir: Path | None = Field(
+        default=None,
+        description="Shared, service-installed VSCodium REH directory (version 1.143.17232 or newer) containing node and product.json, outside owner-writable storage. Required only when core opens an RPC connection; existing executor paths do not use it.",
     )
     idle_timeout: float = Field(
         default=60,
