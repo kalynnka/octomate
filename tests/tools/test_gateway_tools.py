@@ -41,7 +41,8 @@ from octomate.mcp.gateway import (
     TELEPORT_RECORDED,
     gateway_instructions,
 )
-from octomate.mcp.server import octomate_mcp
+from octomate.mcp.history import HISTORY_RESULT_CONTRACT
+from octomate.mcp.server import octomate_instructions, octomate_mcp
 from octomate.nerve import Nerve, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
@@ -285,10 +286,11 @@ async def test_accomplices_are_listed_but_require_an_active_conversation(
             await client.call_tool(name, arguments)
 
 
-async def test_descriptions_are_shared_with_inkling_verbatim() -> None:
+async def test_history_contracts_include_mcp_preview_limits() -> None:
     server, _session, _channel, _threads = a_turn()
     contracts = {
         "history_search": HistoryCapability.search_thread_history,
+        "history_read_before": HistoryCapability.read_thread_history_before,
         "history_read_after": HistoryCapability.read_thread_history_after,
     }
 
@@ -297,7 +299,7 @@ async def test_descriptions_are_shared_with_inkling_verbatim() -> None:
     for name, spell in contracts.items():
         doc = spell.__doc__
         assert doc is not None
-        assert tools[name].description == cleandoc(doc)
+        assert tools[name].description == cleandoc(doc) + HISTORY_RESULT_CONTRACT
     client = MCPToolset(Client(server))
     ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
     async with client:
@@ -335,8 +337,10 @@ def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
         assert f"`{name}`" in inkling
         assert f"`{name}`" not in mcp
     assert "{" not in mcp
-    # The other runtimes bring their own handoff skills.
+    # The complete MCP instructions add the baseline alongside runtime skills.
     assert "Writing a brief" not in mcp
+    assert HANDOFF_INSTRUCTION in octomate_instructions()
+    assert "Follow any applicable handoff skill" in octomate_instructions()
 
     for instructions in (inkling, mcp):
         for argument in (
@@ -372,6 +376,34 @@ async def test_schemas_carry_no_runtime_state() -> None:
         assert "session" not in tool.parameters.get("properties", {})
         for runtime_state in ("im", "alice", "room", "claude"):
             assert f'"{runtime_state}"' not in rendered
+
+
+async def test_address_field_guidance_reaches_served_tool_schemas() -> None:
+    server, _session, _channel, _threads = a_turn()
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    for name in ("gateway_summon", "gateway_teleport"):
+        fields = tools[name].parameters["properties"]["destination"]["anyOf"][0][
+            "properties"
+        ]
+        assert "not an Octomate thread" in fields["chat_id"]["description"]
+        assert "linked identity" in fields["user_id"]["description"]
+        assert (
+            "never an Octomate Thread.id" in fields["channel_thread_id"]["description"]
+        )
+        assert "do not infer it from chat_type" in fields["shared"]["description"]
+        assert fields["shared"]["default"] is False
+        assert fields["channel_thread_id"]["default"] is None
+
+
+async def test_installation_field_sources_reach_served_tool_schema() -> None:
+    server, _session, _channel, _threads = a_turn()
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    fields = tools["mcp_install"].parameters["properties"]
+    assert "display name" in fields["name"]["description"]
+    assert "returned namespace" in fields["namespace"]["description"]
+    assert "copy url from mcp_list_tentacles" in fields["url"]["description"]
+    assert "copy its id from mcp_list_tentacles" in fields["tentacle_id"]["description"]
+    assert "Omit for a configured offering" in fields["auth"]["description"]
 
 
 async def test_summon_records_the_decision_it_validated() -> None:
@@ -534,6 +566,28 @@ async def test_send_to_dm_opens_it_and_lands_there() -> None:
     assert channel.opened_dms == ["alice"]
     [outbound] = threads.outbounds
     assert outbound.direction == "outbound"
+
+
+async def test_send_to_unavailable_dm_does_not_deliver_here(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server, session, channel, threads = a_turn()
+    monkeypatch.setattr(channel, "open_dm", AsyncMock(return_value=None))
+    publish = AsyncMock()
+    monkeypatch.setattr(session, "publish", publish)
+
+    async with Client(server) as client:
+        with pytest.raises(ToolError, match="nothing was delivered"):
+            await client.call_tool(
+                "gateway_send",
+                {
+                    "segments": [{"type": "text", "data": {"text": "private details"}}],
+                    "destination": {"kind": "dm"},
+                },
+            )
+
+    assert threads.outbounds == []
+    publish.assert_not_awaited()
 
 
 async def test_a_native_session_inspects_only_crossings(
