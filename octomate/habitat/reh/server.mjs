@@ -16,9 +16,10 @@ if (typeof product.version !== 'string'
 const input = createInterface({ input: process.stdin });
 const [line] = await once(input, 'line');
 input.close();
-const { state, token, socketPath } = JSON.parse(line);
-await mkdir(state, { recursive: true, mode: 0o700 });
-const data = await mkdtemp(join(state, 'reh-'));
+const { runtime, data, token, socketPath } = JSON.parse(line);
+await mkdir(runtime, { recursive: true, mode: 0o700 });
+const session = await mkdtemp(join(runtime, 'reh-'));
+const storage = data ?? session;
 let child;
 let stopping = false;
 let timer;
@@ -35,19 +36,19 @@ process.once('SIGINT', stop);
 process.stdin.resume();
 
 try {
-  const tokenFile = join(data, 'token');
+  const tokenFile = join(session, 'token');
   await writeFile(tokenFile, token, { mode: 0o600 });
-  await mkdir(join(data, 'tmp'));
+  await mkdir(join(session, 'tmp'), { mode: 0o700 });
   child = spawn(process.execPath, [
     join(directory, 'out/server-main.js'),
     ...(socketPath ? ['--socket-path', socketPath] : ['--host', '0.0.0.0', '--port', '0']),
     '--connection-token-file', tokenFile,
-    '--server-data-dir', join(data, 'data'),
-    '--extensions-dir', join(data, 'extensions'),
+    '--server-data-dir', join(storage, 'data'),
+    '--extensions-dir', join(storage, 'extensions'),
     '--disable-telemetry', '--disable-workspace-trust',
   ], {
     stdio: ['ignore', 'inherit', 'inherit'],
-    env: { ...process.env, TMPDIR: join(data, 'tmp'), XDG_RUNTIME_DIR: join(data, 'tmp') },
+    env: { ...process.env, TMPDIR: join(session, 'tmp'), XDG_RUNTIME_DIR: join(session, 'tmp') },
   });
   if (stopping) stop();
   const [code] = await once(child, 'exit');
@@ -55,5 +56,5 @@ try {
 } finally {
   clearTimeout(timer);
   process.stdin.destroy();
-  await rm(data, { recursive: true, force: true });
+  await rm(session, { recursive: true, force: true });
 }

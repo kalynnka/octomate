@@ -220,6 +220,13 @@ class Habitat(ABC):
                 raise RuntimeError("Guest returned an unexpected workspace response")
 
 
+@dataclass(frozen=True)
+class RehPaths:
+    runtime: PurePosixPath  # Parent of disposable launch files inside the habitat.
+    data: PurePosixPath | None = None  # None keeps data disposable.
+    socket: Path | None = None  # Core Unix endpoint; None uses a published port.
+
+
 @dataclass
 class RehState:
     """Habitat-owned client and JS process state; lifecycle stays on the habitat."""
@@ -295,15 +302,15 @@ class ManagedHabitat(Habitat):
         return PurePosixPath(self.host_path)
 
     @abstractmethod
-    async def prepare_reh(self) -> tuple[PurePosixPath, Path | None]:
-        """Prepare REH storage and return its state directory and optional Unix socket."""
+    async def prepare_reh(self) -> RehPaths:
+        """Prepare REH runtime storage, optional persistent data and a Unix socket."""
         ...
 
     async def run_reh(self, ready: asyncio.Future[str | Path]) -> None:
         """Keep the JS server and its published endpoint within the habitat lifetime."""
         try:
             directory = self.reh_directory
-            state, socket_path = await self.prepare_reh()
+            paths = await self.prepare_reh()
             source = await anyio.Path(
                 Path(__file__).with_name("reh") / "server.mjs"
             ).read_text()
@@ -323,17 +330,18 @@ class ManagedHabitat(Habitat):
                 await stream.send(
                     to_json(
                         {
-                            "state": str(state),
+                            "runtime": str(paths.runtime),
+                            "data": str(paths.data) if paths.data is not None else None,
                             "token": self.reh.token.get_secret_value(),
-                            "socketPath": str(socket_path) if socket_path else None,
+                            "socketPath": str(paths.socket) if paths.socket else None,
                         }
                     )
                     + b"\n"
                 )
                 reader = BufferedByteReceiveStream(stream)
                 listener = await self.read_reh_listener(reader)
-                if socket_path is not None:
-                    endpoint = socket_path
+                if paths.socket is not None:
+                    endpoint = paths.socket
                 elif isinstance(self, HostedHabitat):
                     address = await stack.enter_async_context(
                         self.publish(int(listener))

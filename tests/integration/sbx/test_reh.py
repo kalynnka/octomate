@@ -2,7 +2,7 @@
 
 import os
 from contextlib import AsyncExitStack
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import anyio
 import pytest
@@ -11,6 +11,8 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.reh.client import RehClient, RehError
+from octomate.habitat.reh.filesystem import RemoteFileSystem
+from octomate.habitat.reh.workspace import WorkspaceFileSystem
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
@@ -43,6 +45,41 @@ async def test_reh_connections_preserve_service_and_executor(
     client = await habitat.rpc()
     environment = await client.environment()
     assert environment.os == 3
+    files = RemoteFileSystem(client)
+    runtime = PurePosixPath("/run/octomate/reh")
+    data = PurePosixPath("/var/lib/octomate/reh")
+    ((session, _),) = await files.readdir(str(runtime))
+    command = (await files.read_file(f"/proc/{environment.pid}/cmdline")).split(b"\0")
+    assert (
+        command[command.index(b"--server-data-dir") + 1] == str(data / "data").encode()
+    )
+    assert (
+        command[command.index(b"--extensions-dir") + 1]
+        == str(data / "extensions").encode()
+    )
+    assert (
+        command[command.index(b"--connection-token-file") + 1]
+        == str(runtime / session / "token").encode()
+    )
+    assert (
+        await habitat.control(
+            "exec",
+            habitat.id,
+            "stat",
+            "-c",
+            "%u:%a",
+            str(runtime),
+            str(data),
+            str(runtime / session / "token"),
+        )
+        == b"1000:700\n1000:700\n1000:600\n"
+    )
+    storage = WorkspaceFileSystem(habitat, str(data))
+    settings = str(data / "data" / "Machine" / "settings.json")
+    extension = str(data / "extensions" / ".storage-probe")
+    await storage.write_bytes(settings, b'{"editor.tabSize": 7}')
+    await storage.write_bytes(extension, b"retained extension data")
+    boot = await files.read_file("/proc/sys/kernel/random/boot_id")
     assert habitat.reh.client is client
     task, ready = habitat.reh.task, habitat.reh.ready
     assert task is not None
@@ -84,6 +121,14 @@ async def test_reh_connections_preserve_service_and_executor(
     assert habitat.executor is executor
     assert habitat.reh.client is client
     fresh = await check_shared_rpc(habitat, habitat.mount_path / "shared")
+    files = RemoteFileSystem(fresh)
+    assert await files.read_file(settings) == b'{"editor.tabSize": 7}'
+    assert await files.read_file(extension) == b"retained extension data"
+    assert await files.read_file("/proc/sys/kernel/random/boot_id") != boot
+    ((restarted_session, _),) = await files.readdir(str(runtime))
+    assert restarted_session != session
+    await habitat.stop_reh()
+    assert await habitat.control("exec", habitat.id, "ls", "-A", str(runtime)) == b""
     await habitat.stop()
     assert task.done()
     assert not fresh.connected

@@ -23,7 +23,7 @@ from pydantic import UUID7, BaseModel, Field, TypeAdapter
 from yarl import URL
 
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.habitat.base import HabitatError, HostedHabitat
+from octomate.habitat.base import HabitatError, HostedHabitat, RehPaths
 from octomate.schemas.volumes import Volume
 from octomate.telemetry import habitat_logfire
 
@@ -310,10 +310,25 @@ class SbxHabitat(HostedHabitat):
             raise HabitatError("Prepare the sbx home volume before opening RPC")
         return home
 
-    async def prepare_reh(self) -> tuple[PurePosixPath, Path | None]:
+    async def prepare_reh(self) -> RehPaths:
         if not self.managed:
             raise HabitatError("Prepare the sbx habitat before opening RPC")
-        return PurePosixPath("/tmp"), None
+        runtime = PurePosixPath("/run/octomate/reh")
+        data = PurePosixPath("/var/lib/octomate/reh")
+        await self.control(
+            "exec",
+            "--user=root",
+            self.id,
+            "install",
+            "-d",
+            "-m",
+            "0700",
+            "-o",
+            "agent",
+            str(runtime),
+            str(data),
+        )
+        return RehPaths(runtime=runtime, data=data)
 
     @asynccontextmanager
     async def bootstrap(

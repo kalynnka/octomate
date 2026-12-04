@@ -20,6 +20,7 @@ import octomate.habitat.sbx.base as sbx_module
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.events import HabitatFailedEvent, HabitatProgressEvent
 from octomate.habitat import ManagedHabitat
+from octomate.habitat.base import RehPaths
 from octomate.habitat.sbx import SbxHabitat, SbxOptions
 from octomate.managers.habitat import HabitatError, HabitatManager
 from octomate.nerve import HabitatTopic, Nerve, UserTopic
@@ -291,7 +292,7 @@ async def test_manager_uses_the_habitat_base_class(
         def reh_directory(self) -> PurePosixPath:
             return PurePosixPath("/runtime")
 
-        async def prepare_reh(self) -> tuple[PurePosixPath, Path | None]:
+        async def prepare_reh(self) -> RehPaths:
             pytest.fail("acquisition must not start REH")
 
         @asynccontextmanager

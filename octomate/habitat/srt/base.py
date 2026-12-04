@@ -26,7 +26,7 @@ from anyio.abc import ByteStream, SocketStream
 from pydantic import UUID7, BaseModel
 
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.habitat.base import HabitatError, WorkspaceHabitat
+from octomate.habitat.base import HabitatError, RehPaths, WorkspaceHabitat
 from octomate.habitat.executor import CommandEvent, CommandRequest
 from octomate.schemas.volumes import Volume
 
@@ -201,12 +201,12 @@ class SrtHabitat(WorkspaceHabitat):
             raise HabitatError("Install VSCodium REH and set reh_dir for SRT RPC")
         return PurePosixPath(directory.resolve())
 
-    async def prepare_reh(self) -> tuple[PurePosixPath, Path | None]:
+    async def prepare_reh(self) -> RehPaths:
         await self.start_runtime()
         if self.settings is None:
             raise HabitatError("SRT policy is not prepared")
         state = Path(await anyio.Path(self.settings.name).resolve()) / "reh"
-        return PurePosixPath(state), state / "rpc.sock"
+        return RehPaths(runtime=PurePosixPath(state), socket=state / "rpc.sock")
 
     def configure(self, executable: str) -> None:
         """Build a core-owned policy while keeping trusted runtimes outside its write scope."""

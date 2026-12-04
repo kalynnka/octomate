@@ -17,7 +17,7 @@ from websockets.asyncio.client import ClientConnection
 
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat import HabitatError
-from octomate.habitat.base import ManagedHabitat
+from octomate.habitat.base import ManagedHabitat, RehPaths
 from octomate.habitat.reh.client import (
     RehClient,
     RehError,
@@ -159,13 +159,72 @@ async def test_bootstrap_requires_minimum_version_without_commit_pin(
                 assert b"or newer" in await process.stderr.receive()
                 return
             await process.stdin.send(
-                json.dumps({"state": str(tmp_path / "state"), "token": "test"}).encode()
+                json.dumps(
+                    {"runtime": str(tmp_path / "state"), "token": "test"}
+                ).encode()
                 + b"\n"
             )
             reader = BufferedByteReceiveStream(process.stdout)
             assert await reader.receive_until(b"\n", 1024) == b"REH started"
             await process.stdin.aclose()
             assert await process.wait() == 0
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+async def test_bootstrap_retains_only_configured_data(
+    tmp_path: Path, persistent: bool
+) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to test the REH bootstrap")
+    distribution = tmp_path / "distribution"
+    (distribution / "out").mkdir(parents=True)
+    (distribution / "product.json").write_text('{"version":"1.143.17232"}')
+    (distribution / "out" / "server-main.js").write_text(
+        "const fs = require('node:fs');"
+        "for (const flag of ['--server-data-dir', '--extensions-dir']) {"
+        "  const path = process.argv[process.argv.indexOf(flag) + 1];"
+        "  fs.mkdirSync(path, {recursive: true});"
+        "  fs.appendFileSync(path + '/retained', 'launch\\n');"
+        "}"
+        "console.log('REH started'); setInterval(() => {}, 1000);"
+    )
+    runtime = tmp_path / "runtime"
+    data = tmp_path / "data"
+    source = (Path(__file__).parents[2] / "octomate/habitat/reh/server.mjs").read_text()
+    for launch in range(2):
+        async with (
+            asyncio.timeout(5),
+            await anyio.open_process(
+                [node, "--input-type=module", "-e", source, str(distribution)]
+            ) as process,
+        ):
+            assert process.stdin is not None
+            assert process.stdout is not None
+            await process.stdin.send(
+                json.dumps(
+                    {
+                        "runtime": str(runtime),
+                        "data": str(data) if persistent else None,
+                        "token": "test",
+                    }
+                ).encode()
+                + b"\n"
+            )
+            reader = BufferedByteReceiveStream(process.stdout)
+            assert await reader.receive_until(b"\n", 1024) == b"REH started"
+            (session,) = runtime.iterdir()
+            assert (session / "token").stat().st_mode & 0o777 == 0o600
+            assert (session / "tmp").stat().st_mode & 0o777 == 0o700
+            storage = data if persistent else session
+            for directory in ("data", "extensions"):
+                assert (storage / directory / "retained").read_text() == (
+                    "launch\n" * (launch + 1 if persistent else 1)
+                )
+            await process.stdin.aclose()
+            assert await process.wait() == 0
+        assert not list(runtime.iterdir())
+        assert data.exists() is persistent
 
 
 async def test_cancelled_call_preserves_connection_for_cleanup() -> None:
@@ -212,7 +271,9 @@ async def test_reh_startup_failure_is_reported_and_close_releases_attachment() -
         SrtHabitatConfig(reh_dir=Path("/runtime")), uuid7(), Path("/work")
     )
     owner.prepare_reh = AsyncMock(
-        return_value=(PurePosixPath("/state"), Path("/state/rpc.sock"))
+        return_value=RehPaths(
+            runtime=PurePosixPath("/state"), socket=Path("/state/rpc.sock")
+        )
     )
     owner.bootstrap = Mock(return_value=attachment)
     with pytest.raises(RehError, match="before listener readiness"):
