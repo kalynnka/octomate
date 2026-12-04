@@ -13,7 +13,15 @@ from fastmcp.server.providers import Provider
 from fastmcp.tools import Tool as FastMcpTool
 from fastmcp.tools import ToolResult
 from fastmcp.tools.base import RawStructuredToolResult
-from mcp.types import ServerNotification, TextContent, Tool, ToolListChangedNotification
+from mcp.types import (
+    CallToolRequest,
+    CallToolRequestParams,
+    CallToolResult,
+    ServerNotification,
+    TextContent,
+    Tool,
+    ToolListChangedNotification,
+)
 from pydantic import JsonValue, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -27,7 +35,7 @@ from octomate.mcp.server import (
     UNINSTALL_MCP,
     tentacles_mcp,
 )
-from octomate.schemas.mcp import McpServerSummary, OAuthMcp
+from octomate.schemas.mcp import McpServerSummary, NoAuthMcp, OAuthMcp
 from octomate.schemas.user import UserProfile
 from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
@@ -36,6 +44,7 @@ from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream
 from tests.tools.test_mcp_manager import connected, install_request
 
 TOOL_LIST = TypeAdapter(list[Tool])
+TOOL_RESULT = TypeAdapter(CallToolResult)
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +58,122 @@ async def test_discovery_preserves_other_session_errors(error: Exception) -> Non
 
     with pytest.raises(type(error), match=str(error)):
         await provider.list_tools()
+
+
+async def test_discovery_reuses_connections_and_calls_reuse_the_catalog() -> None:
+    host = Octomate()
+    user = await a_user()
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    instance = await host.mcp.install(user.id, install_request())
+    server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
+    upstream, _ = an_upstream("answer")
+
+    async with (
+        connected(host.mcp, upstream) as requests,
+        Client(server, mode="legacy", cache=False) as client,
+    ):
+        await client.list_tools()
+        await client.list_tools()
+        assert requests.methods.count("initialize") == 1
+        assert requests.methods.count("tools/list") == 2
+        for _ in range(2):
+            await client.call_tool("personal-research_answer", {})
+        assert requests.methods.count("tools/list") == 2
+        assert len(host.mcp.clients) == 1
+        await host.mcp.disable(user.id, instance.id)
+        assert not host.mcp.clients
+
+
+async def test_independent_installations_are_discovered_concurrently() -> None:
+    host = Octomate(oauth_encryption_key=ENCRYPTION_KEY)
+    user = await a_user()
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    for name in ("first", "second"):
+        await host.mcp.install(
+            user.id, install_request(name).model_copy(update={"namespace": name})
+        )
+    started: list[str] = []
+    both_started = asyncio.Event()
+
+    def answer() -> str:
+        return "found"
+
+    class ConcurrentTools(Provider):
+        async def get_tasks(self) -> list[FastMcpTool]:
+            return []
+
+        async def _list_tools(self) -> list[FastMcpTool]:
+            started.append(get_http_headers(include={"authorization"})["authorization"])
+            if len(started) == 2:
+                both_started.set()
+            await asyncio.wait_for(both_started.wait(), timeout=1)
+            return [FastMcpTool.from_function(answer)]
+
+    upstream = FastMCP("concurrent-discovery", providers=[ConcurrentTools()])
+    server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
+    async with connected(host.mcp, upstream), Client(server, mode="legacy") as client:
+        names = {tool.name for tool in await client.list_tools()}
+    assert {"personal-first_answer", "personal-second_answer"} <= names
+    assert sorted(started) == ["Bearer first", "Bearer second"]
+
+
+async def test_local_tools_do_not_discover_unrelated_upstreams() -> None:
+    host = Octomate()
+    user = await a_user()
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    await host.mcp.install(user.id, install_request())
+    root = FastMCP("root")
+    root.mount(tentacles_mcp(fixed_session(scope), manager=host.mcp))
+    projects = FastMCP("projects")
+
+    @projects.tool
+    def get() -> str:
+        return "local project"
+
+    root.mount(projects, namespace="projects")
+    upstream, _ = an_upstream("answer")
+    async with (
+        connected(host.mcp, upstream) as requests,
+        Client(root, mode="legacy", cache=False) as client,
+    ):
+        # Send directly so client-side output validation does not list tools first.
+        result = await client.session.send_request(
+            CallToolRequest(params=CallToolRequestParams(name="projects_get")),
+            TOOL_RESULT,
+        )
+        assert not result.is_error
+        assert not requests.methods
+        await client.list_tools()
+        assert requests.methods.count("tools/list") == 1
+        await client.call_tool("projects_get", {})
+        assert requests.methods.count("tools/list") == 1
+        await client.list_tools()
+        assert requests.methods.count("tools/list") == 2
+
+
+async def test_tool_lookup_uses_the_installation_namespace() -> None:
+    host = Octomate()
+    user = await a_user()
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    async with async_session() as session:
+        session.add(
+            NoAuthMcp(
+                user_id=user.id,
+                name="Research",
+                namespace="team/research_tools",
+                url="https://mcp.example/mcp",
+            )
+        )
+        await session.commit()
+    server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
+    upstream, _ = an_upstream("answer")
+
+    async with connected(host.mcp, upstream), Client(server, mode="legacy") as client:
+        assert "team-research.tools_answer" in {
+            tool.name for tool in await client.list_tools()
+        }
+        result = await client.call_tool("team-research.tools_answer", {})
+        assert not result.is_error
 
 
 async def test_modern_client_can_discover_and_call_a_legacy_only_installation() -> None:

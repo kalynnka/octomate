@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
+from typing import Literal
 
 import httpx2
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
@@ -12,13 +14,13 @@ from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.providers import Provider
-from fastmcp.server.providers.proxy import FastMCPProxy, ProxyClient
+from fastmcp.server.providers.proxy import ProxyClient, ProxyTool
 from fastmcp.server.transforms import GetToolNext, Namespace
 from fastmcp.server.transforms.search import RegexSearchTransform
 from fastmcp.tools import Tool, ToolResult
 from fastmcp.tools.base import InputRequiredToolResult
 from fastmcp.tools.tool_transform import forward_raw
-from fastmcp.utilities.versions import VersionSpec
+from fastmcp.utilities.versions import VersionSpec, version_sort_key
 from mcp.client.extension import advertise
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ToolAnnotations
@@ -58,6 +60,21 @@ class InstalledMcpProvider(Provider):
     async def installations(self, scope: OctomateSession) -> list[Mcp]:
         return await self.manager.list(scope.owner_id, enabled=True)
 
+    @property
+    def client_mode(self) -> Literal["auto", "legacy"]:
+        try:
+            request = get_context().request_context
+        except RuntimeError:
+            request = None
+        # Keep handshake callbacks for older callers; newer callers can also
+        # reach installations that only support the handshake protocol.
+        return (
+            "legacy"
+            if request is None
+            or request.protocol_version in HANDSHAKE_PROTOCOL_VERSIONS
+            else "auto"
+        )
+
     async def client(
         self, installation_id: UUID7
     ) -> ProxyClient[StreamableHttpTransport]:
@@ -65,21 +82,9 @@ class InstalledMcpProvider(Provider):
         transport = await self.manager.transport(
             await self.resolve_session(), mcp_id=installation_id
         )
-        try:
-            request = get_context().request_context
-        except RuntimeError:
-            request = None
-        # Keep handshake callbacks for older callers; newer callers can also
-        # reach installations that only support the handshake protocol.
-        mode = (
-            "legacy"
-            if request is None
-            or request.protocol_version in HANDSHAKE_PROTOCOL_VERSIONS
-            else "auto"
-        )
         return ProxyClient(
             transport,
-            mode=mode,
+            mode=self.client_mode,
             forward_incoming_headers=False,
             extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
         )
@@ -124,20 +129,38 @@ class InstalledMcpProvider(Provider):
         return []
 
     async def _list_tools(self) -> list[Tool]:
-        tools: list[Tool] = []
         try:
             scope = await self.resolve_session()
         except InactiveTurn:
             return []
-        for instance in await self.installations(scope):
-            proxy = FastMCPProxy(
-                client_factory=partial(self.client, instance.id),
-                provider_error_strategy="raise",
-            )
+
+        instances = await self.installations(scope)
+        try:
+            request = get_context().request_context
+        except RuntimeError:
+            request = None
+        # FastMCP enumerates an unnamespaced mount after a foreign tool lookup misses.
+        # That internal lookup must not refresh unrelated upstream catalogs.
+        refresh = request is None or request._srctx.method == "tools/list"
+        if request is not None and request._srctx.method == "tools/call":
+            params = request._srctx.params
+            name = params.get("name") if params is not None else None
+            if name == SEARCH_MCP_TOOLS:
+                refresh = True
+            elif isinstance(name, str):
+                instances = [
+                    instance
+                    for instance in instances
+                    if name.startswith(f"{installation_prefix(instance.namespace)}_")
+                ]
+
+        async def discover(instance: Mcp) -> list[Tool]:
             try:
-                upstream_tools = await proxy.list_tools()
+                catalog = await self.manager.catalog(
+                    scope, mcp_id=instance.id, refresh=refresh, mode=self.client_mode
+                )
             except McpUnavailable:
-                continue
+                return []
             except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
                 logger.warning(
                     "Could not discover MCP installation %s (%s): %s",
@@ -145,33 +168,49 @@ class InstalledMcpProvider(Provider):
                     instance.id,
                     error,
                 )
-                continue
+                return []
             namespace = Namespace(installation_prefix(instance.namespace))
-            tools.extend(
+            return list(
                 await namespace.list_tools(
-                    [self.proxy_tool(instance, tool) for tool in upstream_tools]
+                    [
+                        self.proxy_tool(
+                            instance,
+                            ProxyTool.from_mcp_tool(
+                                partial(self.client, instance.id), tool
+                            ),
+                        )
+                        for tool in catalog.tools
+                    ]
                 )
             )
-        return tools
+
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(discover(instance)) for instance in instances]
+        return [tool for task in tasks for tool in task.result()]
 
     async def _get_tool(
         self, name: str, version: VersionSpec | None = None
     ) -> Tool | None:
         prefix, separator, upstream_name = name.partition("_")
-        if not separator or not prefix.startswith("personal-"):
+        if not separator:
             return None
         scope = await self.resolve_session()
         for instance in await self.installations(scope):
             if installation_prefix(instance.namespace) != prefix:
                 continue
-            proxy = FastMCPProxy(
-                client_factory=partial(self.client, instance.id),
-                provider_error_strategy="raise",
+            catalog = await self.manager.catalog(
+                scope, mcp_id=instance.id, mode=self.client_mode
             )
-            upstream = await proxy.get_tool(upstream_name, version=version)
-            if upstream is None:
+            matches = [
+                ProxyTool.from_mcp_tool(partial(self.client, instance.id), tool)
+                for tool in catalog.tools
+                if tool.name == upstream_name
+            ]
+            if version is not None:
+                matches = [tool for tool in matches if version.matches(tool.version)]
+            if not matches:
                 return None
-            tool = self.proxy_tool(instance, upstream)
+            tool = self.proxy_tool(instance, max(matches, key=version_sort_key))
             return tool.model_copy(update={"name": name})
         return None
 

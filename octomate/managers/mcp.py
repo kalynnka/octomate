@@ -10,7 +10,7 @@ from base64 import b64decode
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, NamedTuple, overload
+from typing import TYPE_CHECKING, Literal, NamedTuple, overload
 
 from cachetools import LRUCache
 from fastmcp import Client
@@ -86,6 +86,7 @@ class McpClientKey(NamedTuple):
 
     user_id: UUID7
     mcp_id: UUID7
+    mode: Literal["auto", "legacy"] = "auto"
 
 
 class McpManager(Manager, Locks[UUID7]):
@@ -316,7 +317,14 @@ class McpManager(Manager, Locks[UUID7]):
                     instance.enabled = False
                     instance.updated_at = datetime.now(UTC)
                     await session.commit()
-            await self.evict(McpClientKey(user_id=user_id, mcp_id=mcp_id))
+            keys = [
+                key
+                for key in self.clients
+                if key.user_id == user_id and key.mcp_id == mcp_id
+            ]
+            async with asyncio.TaskGroup() as group:
+                for key in keys:
+                    group.create_task(self.evict(key))
             return instance
 
     async def uninstall(self, user_id: UUID7, mcp_id: UUID7) -> None:
@@ -344,7 +352,14 @@ class McpManager(Manager, Locks[UUID7]):
                 ):
                     await session.delete(instance)
                     await session.commit()
-            await self.evict(McpClientKey(user_id=user_id, mcp_id=mcp_id))
+            keys = [
+                key
+                for key in self.clients
+                if key.user_id == user_id and key.mcp_id == mcp_id
+            ]
+            async with asyncio.TaskGroup() as group:
+                for key in keys:
+                    group.create_task(self.evict(key))
 
     async def authorizable(
         self,
@@ -527,6 +542,7 @@ class McpManager(Manager, Locks[UUID7]):
         *,
         mcp_id: UUID7 | None = None,
         refresh: bool = False,
+        mode: Literal["auto", "legacy"] = "auto",
     ) -> McpToolCatalog:
         """Read cached discovery, loading it when absent or explicitly refreshed.
 
@@ -535,10 +551,10 @@ class McpManager(Manager, Locks[UUID7]):
         """
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
         async with (
-            self.acquire(user, mcp_id=instance.id) as client,
+            self.acquire(user, mcp_id=instance.id, mode=mode) as client,
             self.lock(instance.id),
         ):
-            key = McpClientKey(user.id, instance.id)
+            key = McpClientKey(user.id, instance.id, mode)
             catalog = self.tool_catalogs.get(key)
             if catalog is not None and not refresh:
                 return catalog
@@ -698,6 +714,7 @@ class McpManager(Manager, Locks[UUID7]):
         namespace: str | None = None,
         *,
         mcp_id: UUID7 | None = None,
+        mode: Literal["auto", "legacy"] = "auto",
     ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
         user_id = user.id
@@ -705,7 +722,7 @@ class McpManager(Manager, Locks[UUID7]):
             # The first lookup finds the lock; reload under it so disabling or
             # deleting an instance wins before another call is dispatched.
             transport = await self.transport(user, mcp_id=instance.id)
-            key = McpClientKey(user_id=user_id, mcp_id=instance.id)
+            key = McpClientKey(user_id=user_id, mcp_id=instance.id, mode=mode)
             client = self.clients.get(key)
             if client is not None and not client.is_connected():
                 await self.evict(key)
@@ -713,7 +730,7 @@ class McpManager(Manager, Locks[UUID7]):
             if client is None:
                 client = Client(
                     transport=transport,
-                    mode="auto",
+                    mode=mode,
                     cache=False,
                     extensions=[
                         advertise(

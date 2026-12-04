@@ -465,7 +465,8 @@ async def test_private_discovery_and_cached_calls_recheck_access(
         assert manager.clients[key] is retained
         assert requests.closed == closed
         await manager.disable(user_id=alice.id, mcp_id=installed.id)
-        assert requests.closed == closed + 1
+        assert requests.closed == closed + 2
+        assert not manager.clients
         assert (await cached.handler(args))["is_error"] is True
         await manager.enable(user_id=alice.id, mcp_id=installed.id)
         await cached.handler(args)
@@ -498,9 +499,10 @@ async def test_concurrent_users_never_share_credentials(manager: McpManager) -> 
                 for _ in range(2)
             )
         )
-        assert manager.clients == {}
-        assert requests.closed == 8
-    assert requests.closed == 8
+        assert {key.user_id for key in manager.clients} == {alice.id, bob.id}
+        assert len({id(client) for client in manager.clients.values()}) == 2
+        assert requests.closed == 4
+    assert requests.closed == 6
     assert sorted(calls) == ["Bearer alice", "Bearer alice", "Bearer bob", "Bearer bob"]
 
 
