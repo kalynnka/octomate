@@ -33,7 +33,7 @@ process.stdout.on('drain', () => {
   child?.stderr.resume();
 });
 const fail = error => {
-  send({ type: 'error', message: error.message });
+  send({ type: 'error', message: error.message, code: error.code ?? null });
   stop();
   process.stdin.pause();
   process.exitCode = 1;

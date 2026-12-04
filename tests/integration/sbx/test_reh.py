@@ -14,6 +14,7 @@ from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
+from tests.habitat.test_reh_filesystem import check_workspace_realpaths
 from tests.integration.sbx import remove_sandbox
 
 
@@ -68,6 +69,8 @@ async def test_reh_connections_preserve_service_and_executor(
                 break
     assert received == payload
     assert errors == ["diagnostic"]
+    await check_workspace_realpaths(habitat, habitat.mount_path / "resolver")
+    assert habitat.executor is executor
     result = await habitat.run(
         ["/bin/echo", "executor-retained"], workdir=str(habitat.mount_path)
     )

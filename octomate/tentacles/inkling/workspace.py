@@ -17,7 +17,7 @@ from pydantic_ai.workspaces import (
 )
 
 from octomate.habitat import WorkspaceHabitat
-from octomate.habitat.base import Habitat
+from octomate.habitat.base import Habitat, ManagedHabitat
 from octomate.habitat.executor import (
     DirectoryRequest,
     DirectoryResponse,
@@ -126,6 +126,8 @@ class HabitatWorkspaceBackend(
         return response.exists
 
     async def realpath(self, path: str) -> str:
+        if isinstance(self.habitat, ManagedHabitat):
+            return await self.habitat.realpath(path)
         response = await self.habitat.request(
             FileRequest(kind="realpath", path=path), DirectoryResponse, workdir=self.cwd
         )

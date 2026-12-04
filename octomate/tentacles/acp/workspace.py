@@ -21,7 +21,6 @@ from octomate.habitat.executor import (
     CommandRequest,
     CommandResponse,
     CommandStarted,
-    DirectoryResponse,
     DoneResponse,
     FileRequest,
     FileResponse,
@@ -119,17 +118,15 @@ class AcpWorkspace:
             raise acp.RequestError.invalid_params(
                 {"reason": "Workspace paths must be absolute"}
             )
-        resolved = await self.habitat.request(
-            FileRequest(kind="realpath", path=path), DirectoryResponse, workdir=self.cwd
-        )
+        resolved = await self.habitat.realpath(path)
         if not any(
-            PurePosixPath(resolved.path).is_relative_to(root)
+            PurePosixPath(resolved).is_relative_to(root)
             for root in (self.cwd, *self.additional_dirs)
         ):
             raise acp.RequestError.invalid_params(
                 {"reason": "Path is outside the session workspace"}
             )
-        return resolved.path
+        return resolved
 
     async def handle(self, method: str, params: JsonValue | None) -> JsonValue:
         request: (

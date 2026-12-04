@@ -15,6 +15,7 @@ from octomate_protocol.config import HabitatType
 from pydantic import UUID7, BaseModel
 from pydantic_ai.workspaces import (
     CommandResult,
+    Workspace,
     WorkspaceCommand,
     WorkspaceOutputLimitError,
     WorkspaceTimeoutError,
@@ -36,7 +37,9 @@ from octomate.habitat.executor import (
     file_errors,
 )
 from octomate.habitat.reh import RehServer
-from octomate.habitat.reh.client import RehClient, RehError
+from octomate.habitat.reh.client import RehCallError, RehClient, RehError
+from octomate.habitat.reh.commands import RemoteCommands
+from octomate.habitat.reh.filesystem import RemoteFileSystem
 from octomate.habitat.reh.process import RehProcess
 from octomate.schemas.volumes import Volume
 
@@ -302,6 +305,32 @@ class ManagedHabitat(Habitat):
             workdir=workdir,
         )
         return response.result
+
+    async def realpath(self, path: str) -> str:
+        """Resolve in the habitat, retaining missing components for workspace guards."""
+        target = PurePosixPath(path)
+        if not target.is_absolute():
+            raise ValueError("Habitat filesystem paths must be absolute")
+        async with await self.rpc() as client:
+            try:
+                # REH normalizes '..' before following symlinks.
+                if ".." not in target.parts:
+                    return await RemoteFileSystem(client).realpath(path)
+            except RehCallError as error:
+                if error.name != "EntryNotFound (FileSystemError)":
+                    exception = (
+                        PermissionError
+                        if error.name == "NoPermissions (FileSystemError)"
+                        else OSError
+                    )
+                    raise exception(str(error)) from error
+            if self.reh is None:
+                raise HabitatError("Remote host service is not initialized")
+            return await Workspace(
+                RemoteCommands(
+                    client, str(self.reh.directory / "node"), str(self.reh.workdir)
+                )
+            ).realpath(path)
 
 
 @dataclass(kw_only=True)

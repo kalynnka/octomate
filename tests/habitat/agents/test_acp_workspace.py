@@ -16,7 +16,7 @@ from acp import schema
 from anyio.abc import ByteStream
 from anyio.streams.stapled import StapledByteStream
 from pydantic import JsonValue
-from pydantic_ai.workspaces import WorkspaceTimeoutError
+from pydantic_ai.workspaces import LocalWorkspaceBackend, WorkspaceTimeoutError
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SrtHabitatConfig
@@ -62,6 +62,11 @@ async def client(
                     await process.wait()
 
     monkeypatch.setattr(SrtHabitat, "resident", resident)
+
+    async def realpath(self: SrtHabitat, path: str) -> str:
+        return await LocalWorkspaceBackend(self.host_path).realpath(path)
+
+    monkeypatch.setattr(SrtHabitat, "realpath", realpath)
     habitat = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path)
     instance = AcpWorkspace(
         habitat,

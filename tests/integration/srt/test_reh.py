@@ -1,7 +1,7 @@
 """Authenticated core RPC, confinement and cleanup against a real SRT remote host."""
 
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import anyio
 import pytest
@@ -11,6 +11,7 @@ from uuid_utils.compat import uuid7
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.srt import SrtHabitat
+from tests.habitat.test_reh_filesystem import check_workspace_realpaths
 
 
 async def test_reh_connections_preserve_service_and_executor(tmp_path: Path) -> None:
@@ -73,6 +74,10 @@ async def test_reh_connections_preserve_service_and_executor(tmp_path: Path) -> 
                     break
         assert received == payload
         assert errors == ["diagnostic"]
+        await check_workspace_realpaths(
+            habitat, PurePosixPath(habitat.host_path / "resolver")
+        )
+        assert habitat.executor is None
         result = await habitat.run(
             ["/bin/echo", "executor-retained"], workdir=str(habitat.host_path)
         )

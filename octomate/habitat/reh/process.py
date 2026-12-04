@@ -63,6 +63,15 @@ class ProcessExit(BaseModel):
 class ProcessError(BaseModel):
     type: Literal["error"]
     message: str
+    code: str | None = None
+
+
+class RehProcessError(RehError):
+    code: str | None  # Node's process error code, including ENOENT on spawn failure.
+
+    def __init__(self, error: ProcessError) -> None:
+        self.code = error.code
+        super().__init__(f"Remote process failed: {error.message}")
 
 
 process_message = TypeAdapter(
@@ -80,6 +89,8 @@ class RehProcess(ByteStream):
     client: RehClient
     id: int
     stderr: Callable[[str], None] | None
+    stderr_bytes: Callable[[bytes], None] | None = None
+    check: bool = True  # Raise on nonzero exit for resident callers.
     ready: asyncio.Future[None] = field(init=False)
     started: asyncio.Future[None] = field(init=False)
     exited: asyncio.Future[ProcessExit] = field(init=False)
@@ -114,6 +125,8 @@ class RehProcess(ByteStream):
         workdir: str,
         env: dict[str, str] | None,
         stderr: Callable[[str], None] | None,
+        stderr_bytes: Callable[[bytes], None] | None = None,
+        check: bool = True,
     ) -> AsyncGenerator[Self]:
         if not command:
             raise ValueError("Command must not be empty")
@@ -152,7 +165,9 @@ class RehProcess(ByteStream):
             client.listen("remoteterminal", "$onProcessDataEvent") as data,
             client.listen("remoteterminal", "$onProcessExitEvent") as exits,
         ):
-            process = cls(client, await cls.create(client, arguments), stderr)
+            process = cls(
+                client, await cls.create(client, arguments), stderr, stderr_bytes, check
+            )
             reader = asyncio.create_task(process.read_terminal(data, exits))
             failed = False
             try:
@@ -303,11 +318,13 @@ class RehProcess(ByteStream):
                     else:
                         self.accepted.set_exception(anyio.BrokenResourceError())
             case ProcessError():
-                raise RehError(f"Remote process failed: {message.message}")
+                raise RehProcessError(message)
 
     def deliver_stderr(self, data: bytes, *, final: bool = False) -> None:
         if data:
             self.errors.append(data)
+            if self.stderr_bytes is not None:
+                self.stderr_bytes(data)
         if self.stderr is None:
             return
         lines = (self.pending_stderr + data).split(b"\n")
@@ -383,7 +400,7 @@ class RehProcess(ByteStream):
             async with asyncio.timeout(3):
                 await asyncio.shield(self.exited)
             raise RehError("Remote process did not exit after closing stdin") from None
-        if result.code != 0:
+        if self.check and result.code != 0:
             logger.error(
                 "Remote process failed (exit %s, signal %s): %s",
                 result.code,

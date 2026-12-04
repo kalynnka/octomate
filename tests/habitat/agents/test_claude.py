@@ -26,6 +26,7 @@ from opentelemetry import trace
 from pydantic import BaseModel
 from pydantic_ai import AgentRunResultEvent
 from pydantic_ai.messages import PartDeltaEvent
+from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_graph import GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -95,6 +96,11 @@ def options(tmp_path: Path) -> ClaudeAgentOptions:
 def executable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Isolate harness protocol tests from the separately tested REH launcher."""
     monkeypatch.setattr(SbxHabitat, "resident", SbxHabitat.bootstrap)
+
+    async def realpath(self: SbxHabitat, path: str) -> str:
+        return await LocalWorkspaceBackend(self.host_path).realpath(path)
+
+    monkeypatch.setattr(SbxHabitat, "realpath", realpath)
     executable = tmp_path / "sbx"
     executable.write_text(
         f"#!{sys.executable}\n"
