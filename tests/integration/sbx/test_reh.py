@@ -11,11 +11,13 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.reh.client import RehClient, RehError
+from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.filesystem import RemoteFileSystem
 from octomate.habitat.reh.workspace import WorkspaceFileSystem
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
+from tests.habitat.test_reh_commands import check_remote_commands
 from tests.habitat.test_reh_connections import check_shared_rpc
 from tests.habitat.test_reh_filesystem import (
     check_workspace_filesystem,
@@ -111,6 +113,11 @@ async def test_reh_connections_preserve_service_and_executor(
                 break
     assert received == payload
     assert errors == ["diagnostic"]
+    await check_remote_commands(
+        RemoteCommands(
+            client, str(habitat.reh_directory / "node"), str(habitat.mount_path)
+        )
+    )
     await check_workspace_realpaths(habitat, habitat.mount_path / "resolver")
     await check_workspace_filesystem(habitat, habitat.mount_path / "files")
     assert habitat.executor is executor

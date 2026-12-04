@@ -10,7 +10,9 @@ from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.reh.client import RehClient, RehError
+from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.srt import SrtHabitat
+from tests.habitat.test_reh_commands import check_remote_commands
 from tests.habitat.test_reh_connections import check_shared_rpc
 from tests.habitat.test_reh_filesystem import (
     check_workspace_filesystem,
@@ -79,6 +81,11 @@ async def test_reh_connections_preserve_service_and_executor(tmp_path: Path) -> 
                     break
         assert received == payload
         assert errors == ["diagnostic"]
+        await check_remote_commands(
+            RemoteCommands(
+                client, str(habitat.reh_directory / "node"), str(habitat.host_path)
+            )
+        )
         await check_workspace_realpaths(
             habitat, PurePosixPath(habitat.host_path / "resolver")
         )

@@ -369,6 +369,7 @@ class RehClient:
         stderr: Callable[[str], None] | None,
         stderr_bytes: Callable[[bytes], None] | None = None,
         check: bool = True,
+        env_allowlist: tuple[str, ...] | None = None,
     ) -> AsyncGenerator[RehProcess]:
         """Launch a child over terminal RPC and own its process context."""
         # Local import avoids a cycle with the process stream's RPC error/value types.
@@ -431,6 +432,9 @@ class RehClient:
                             "command": list(command),
                             "cwd": workdir,
                             "env": {key: value for key, value in (env or {}).items()},  # noqa: C416
+                            "envAllowlist": list(env_allowlist)
+                            if env_allowlist is not None
+                            else None,
                         }
                     )
                     await asyncio.shield(process.started)
@@ -448,11 +452,22 @@ class RehClient:
         try:
             result = await asyncio.shield(creating)
         except asyncio.CancelledError:
-            with anyio.CancelScope(shield=True):
-                created = TerminalCreated.model_validate(await creating)
-                await self.call(
-                    "remoteterminal", "$shutdown", [created.persistentTerminalId, True]
-                )
+
+            async def release() -> None:
+                # Keep ownership of the allocation through repeated Task.cancel().
+                with anyio.CancelScope(shield=True):
+                    created = TerminalCreated.model_validate(await creating)
+                    await self.call(
+                        "remoteterminal",
+                        "$shutdown",
+                        [created.persistentTerminalId, True],
+                    )
+
+            try:
+                async with anyio.create_task_group() as tasks:
+                    tasks.start_soon(release)
+            except ExceptionGroup as group:
+                raise group.exceptions[0] from None
             raise
         return TerminalCreated.model_validate(result).persistentTerminalId
 

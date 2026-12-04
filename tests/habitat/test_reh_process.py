@@ -52,6 +52,7 @@ class TerminalPeer:
     process: asyncio.subprocess.Process | None = None
     reader: asyncio.Task[None] | None = None
     master: int = -1
+    env: dict[str, str] = field(default_factory=dict)
 
     @asynccontextmanager
     async def listen(
@@ -68,6 +69,19 @@ class TerminalPeer:
         yield values()
 
     async def call(self, channel: str, command: str, args: RpcValue) -> RpcValue:
+        if channel == "remoteFilesystem":
+            assert command == "stat"
+            assert isinstance(args, list)
+            assert isinstance(args[0], dict)
+            path = args[0]["path"]
+            assert isinstance(path, str)
+            info = await anyio.Path(path).stat()
+            return {
+                "type": 2 if await anyio.Path(path).is_dir() else 1,
+                "ctime": info.st_ctime * 1000,
+                "mtime": info.st_mtime * 1000,
+                "size": info.st_size,
+            }
         assert channel == "remoteterminal"
         match command:
             case "$createProcess":
@@ -86,7 +100,8 @@ class TerminalPeer:
                                 (str(Path(sys.executable).parent), "/usr/bin", "/bin")
                             ),
                             "HOME": str(self.directory),
-                        },
+                        }
+                        | self.env,
                         stdin=slave,
                         stdout=slave,
                         stderr=slave,
@@ -162,7 +177,8 @@ async def collect(stream: RehProcess) -> bytes:
 
 @pytest.mark.parametrize("size", [256, 256 * 1024])
 async def test_binary_stdio_stderr_and_eof(peer: TerminalPeer, size: int) -> None:
-    source = 'import os,sys; assert not any(os.isatty(i) for i in range(3)); data=sys.stdin.buffer.read(); sys.stdout.buffer.write(data); sys.stderr.write("diagnostic\\nlast line")'
+    peer.env["AGENT_SETTING"] = "inherited"
+    source = 'import os,sys; assert os.environ["AGENT_SETTING"] == "inherited"; assert not any(os.isatty(i) for i in range(3)); data=sys.stdin.buffer.read(); sys.stdout.buffer.write(data); sys.stderr.write("diagnostic\\nlast line")'
     errors: list[str] = []
     async with peer.client.connect(
         peer.node,
@@ -275,7 +291,10 @@ async def test_context_exit_reaps_descendants(peer: TerminalPeer, cancel: bool) 
             os.kill(pid, 0)
 
 
-async def test_cancelled_creation_releases_the_allocated_terminal() -> None:
+@pytest.mark.parametrize("repeated", [False, True])
+async def test_cancelled_creation_releases_the_allocated_terminal(
+    repeated: bool,
+) -> None:
     client = RehClient(AsyncMock(spec=ClientConnection), max_message_bytes=1024)
     creating = asyncio.Event()
     release = asyncio.Event()
@@ -292,6 +311,9 @@ async def test_cancelled_creation_releases_the_allocated_terminal() -> None:
     task = asyncio.create_task(client.create_process({}))
     await creating.wait()
     task.cancel()
+    if repeated:
+        await asyncio.sleep(0)
+        task.cancel()
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task

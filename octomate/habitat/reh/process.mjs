@@ -44,7 +44,14 @@ const receive = message => {
       if (child) throw new Error('Process already started');
       child = spawn(message.command[0], message.command.slice(1), {
         cwd: message.cwd,
-        env: { ...process.env, ...message.env },
+        env: {
+          ...(message.envAllowlist === null
+            ? process.env
+            : Object.fromEntries(message.envAllowlist
+              .filter(name => process.env[name] !== undefined)
+              .map(name => [name, process.env[name]]))),
+          ...message.env,
+        },
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: true,
       });

@@ -110,14 +110,22 @@ class RehProcess(ByteStream):
         self.exited = loop.create_future()
 
     async def finish(self, reader: asyncio.Task[None], *, failed: bool) -> None:
-        with anyio.CancelScope(shield=True):
-            async with AsyncExitStack() as cleanup:
-                cleanup.push_async_callback(self.stop_reader, reader)
-                cleanup.push_async_callback(self.terminate)
-                if failed:
-                    self.close_output()
-                    return
-                await self.aclose()
+        async def release() -> None:
+            # A child task also shields cleanup from repeated asyncio Task.cancel().
+            with anyio.CancelScope(shield=True):
+                async with AsyncExitStack() as cleanup:
+                    cleanup.push_async_callback(self.stop_reader, reader)
+                    cleanup.push_async_callback(self.terminate)
+                    if failed:
+                        self.close_output()
+                        return
+                    await self.aclose()
+
+        try:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(release)
+        except ExceptionGroup as group:
+            raise group.exceptions[0] from None
 
     async def stop_reader(self, reader: asyncio.Task[None]) -> None:
         reader.cancel()
