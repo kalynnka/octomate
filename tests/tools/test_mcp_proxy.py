@@ -18,6 +18,7 @@ from pydantic import JsonValue, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
+from octomate.database import async_session
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider
 from octomate.mcp.server import (
     DISABLE_MCP,
@@ -26,8 +27,9 @@ from octomate.mcp.server import (
     UNINSTALL_MCP,
     tentacles_mcp,
 )
-from octomate.schemas.mcp import McpServerSummary
+from octomate.schemas.mcp import McpServerSummary, OAuthMcp
 from octomate.schemas.user import UserProfile
+from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
 from tests.support.users import a_user
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream
@@ -47,6 +49,70 @@ async def test_discovery_preserves_other_session_errors(error: Exception) -> Non
 
     with pytest.raises(type(error), match=str(error)):
         await provider.list_tools()
+
+
+async def test_modern_client_can_discover_and_call_a_legacy_only_installation() -> None:
+    host = Octomate(oauth_encryption_key=ENCRYPTION_KEY)
+    user = await a_user()
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    await host.mcp.install(user.id, install_request("owner-token"))
+    server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
+    upstream, credentials = an_upstream("answer")
+
+    async with connected(host.mcp, upstream) as requests:
+
+        async def legacy_only(request: httpx2.Request) -> httpx2.Response:
+            if request.headers.get("MCP-Protocol-Version") == "2026-07-28":
+                return httpx2.Response(
+                    400,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {
+                            "code": -32600,
+                            "message": "Unsupported protocol version",
+                        },
+                    },
+                )
+            return await requests.handle_async_request(request)
+
+        host.mcp.httpx_client_factory = into(httpx2.MockTransport(legacy_only))
+        async with Client(server, mode="2026-07-28", cache=False) as client:
+            assert "personal-research_answer" in {
+                tool.name for tool in await client.list_tools()
+            }
+            result = await client.call_tool("personal-research_answer", {})
+            assert not result.is_error
+    assert credentials == ["Bearer owner-token"]
+
+
+async def test_unauthorized_installation_is_omitted_without_discovery_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    host = Octomate(oauth_encryption_key=ENCRYPTION_KEY)
+    user = await a_user()
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    await host.mcp.install(user.id, install_request())
+    async with async_session() as session:
+        session.add(
+            OAuthMcp(
+                user_id=user.id,
+                name="Not connected",
+                namespace="personal/not-connected",
+                url="https://mcp.example/mcp",
+            )
+        )
+        await session.commit()
+    server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
+    upstream, _ = an_upstream("answer")
+
+    async with connected(host.mcp, upstream), Client(server) as client:
+        names = {tool.name for tool in await client.list_tools()}
+        assert "personal-research_answer" in names
+        assert not any(name.startswith("personal-not-connected_") for name in names)
+    assert not [
+        record for record in caplog.records if record.name == "octomate.mcp.proxy"
+    ]
 
 
 async def test_same_host_installations_keep_distinct_names_and_credentials() -> None:

@@ -221,9 +221,10 @@ class ProjectManager(Manager, Locks[UUID7]):
         if enabled is not None:
             scope.append(Project["enabled"].is_(enabled))
         if query := query.strip():
+            # Arcanus's expression wrapper does not yet accept autoescape.
             scope.append(
-                Project["name"].icontains(query)
-                | Project["description"].icontains(query)
+                Project["name"]().icontains(query, autoescape=True)
+                | Project["description"]().icontains(query, autoescape=True)
             )
         bookmark = None if cursor is None else Cursor[Project](cursor).bookmark
         after = (

@@ -3,30 +3,26 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
-from dataclasses import replace
-from typing import Unpack
+from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
 
 import httpx2
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
-from fastmcp.client.transports.base import (
-    ClientTransport,
-    SessionKwargs,
-    TransportOptions,
-)
+from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
-from fastmcp.server import create_proxy
+from fastmcp.server.dependencies import get_context
 from fastmcp.server.providers import Provider
+from fastmcp.server.providers.proxy import FastMCPProxy, ProxyClient
 from fastmcp.server.transforms import GetToolNext, Namespace
 from fastmcp.server.transforms.search import RegexSearchTransform
 from fastmcp.tools import Tool, ToolResult
 from fastmcp.tools.base import InputRequiredToolResult
 from fastmcp.tools.tool_transform import forward_raw
 from fastmcp.utilities.versions import VersionSpec
-from mcp import ClientSession
+from mcp.client.extension import advertise
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ToolAnnotations
+from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from pydantic import UUID7, JsonValue, ValidationError
 
 from octomate.managers.gateway import OctomateSession
@@ -47,44 +43,6 @@ def installation_prefix(namespace: str) -> str:
     return namespace.replace("/", "-").replace("_", ".")
 
 
-class InstalledMcpTransport(ClientTransport):
-    """Supply installation credentials while FastMCP owns the proxy connection."""
-
-    def __init__(
-        self,
-        manager: McpManager,
-        resolve_session: Callable[[], Awaitable[OctomateSession]],
-        installation_id: UUID7,
-    ) -> None:
-        self.manager: McpManager = manager
-        self.resolve_session: Callable[[], Awaitable[OctomateSession]] = resolve_session
-        self.installation_id: UUID7 = installation_id
-
-    @asynccontextmanager
-    async def connect_session(
-        self,
-        *,
-        transport_options: TransportOptions | None = None,
-        **session_kwargs: Unpack[SessionKwargs],
-    ) -> AsyncGenerator[ClientSession]:
-        transport = await self.manager.transport(
-            await self.resolve_session(), mcp_id=self.installation_id
-        )
-        # Each installation owns its credentials; never forward the caller's
-        # Octomate bearer or other frontend headers to an upstream server.
-        options = replace(
-            transport_options or TransportOptions(), forward_incoming_headers=False
-        )
-        session_kwargs["extensions"] = {
-            **(session_kwargs.get("extensions") or {}),
-            UI_EXTENSION_ID: {"mimeTypes": [UI_MIME_TYPE]},
-        }
-        async with transport.connect_session(
-            transport_options=options, **session_kwargs
-        ) as session:
-            yield session
-
-
 class InstalledMcpProvider(Provider):
     """Resolve installations per request; retained tools remain bound to UUIDs."""
 
@@ -99,6 +57,32 @@ class InstalledMcpProvider(Provider):
 
     async def installations(self, scope: OctomateSession) -> list[Mcp]:
         return await self.manager.list(scope.owner_id, enabled=True)
+
+    async def client(
+        self, installation_id: UUID7
+    ) -> ProxyClient[StreamableHttpTransport]:
+        # Resolve authorization before FastMCP wraps connection failures.
+        transport = await self.manager.transport(
+            await self.resolve_session(), mcp_id=installation_id
+        )
+        try:
+            request = get_context().request_context
+        except RuntimeError:
+            request = None
+        # Keep handshake callbacks for older callers; newer callers can also
+        # reach installations that only support the handshake protocol.
+        mode = (
+            "legacy"
+            if request is None
+            or request.protocol_version in HANDSHAKE_PROTOCOL_VERSIONS
+            else "auto"
+        )
+        return ProxyClient(
+            transport,
+            mode=mode,
+            forward_incoming_headers=False,
+            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
+        )
 
     def proxy_tool(self, instance: Mcp, proxy: Tool) -> Tool:
         tool = proxy.to_mcp_tool()
@@ -146,16 +130,21 @@ class InstalledMcpProvider(Provider):
         except InactiveTurn:
             return []
         for instance in await self.installations(scope):
-            proxy = create_proxy(
-                InstalledMcpTransport(self.manager, self.resolve_session, instance.id),
+            proxy = FastMCPProxy(
+                client_factory=partial(self.client, instance.id),
                 provider_error_strategy="raise",
             )
             try:
                 upstream_tools = await proxy.list_tools()
             except McpUnavailable:
                 continue
-            except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError):
-                logger.warning("Could not discover MCP installation %s", instance.id)
+            except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
+                logger.warning(
+                    "Could not discover MCP installation %s (%s): %s",
+                    instance.namespace,
+                    instance.id,
+                    error,
+                )
                 continue
             namespace = Namespace(installation_prefix(instance.namespace))
             tools.extend(
@@ -175,8 +164,8 @@ class InstalledMcpProvider(Provider):
         for instance in await self.installations(scope):
             if installation_prefix(instance.namespace) != prefix:
                 continue
-            proxy = create_proxy(
-                InstalledMcpTransport(self.manager, self.resolve_session, instance.id),
+            proxy = FastMCPProxy(
+                client_factory=partial(self.client, instance.id),
                 provider_error_strategy="raise",
             )
             upstream = await proxy.get_tool(upstream_name, version=version)

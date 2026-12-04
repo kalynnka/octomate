@@ -208,6 +208,33 @@ async def test_search_and_pagination_exclude_unavailable_projects(
     assert not last.json()["has_more"]
 
 
+@pytest.mark.parametrize("query", ["%", "_", "/"])
+async def test_search_treats_wildcards_and_escape_characters_literally(
+    clients: Clients, query: str
+) -> None:
+    await clients.app.projects.create(clients.user.id, name="unrelated")
+    named = await clients.app.projects.create(
+        clients.user.id, name=f"Contains {query} in its name"
+    )
+    described = await clients.app.projects.create(
+        clients.user.id, name="described", description=f"Contains {query} here"
+    )
+    params: dict[str, str | int] = {"query": query, "limit": 1}
+    for project in (named, described):
+        response = await clients.http.get(
+            "/api/projects", params={**params, "enabled": "true"}
+        )
+        assert response.status_code == 200
+        page = Page[ProjectSummary].model_validate(response.json())
+        assert [item.id for item in page] == [project.id]
+        assert page.total == 2
+        result = await clients.mcp.call_tool("projects_list", params)
+        assert result.structured_content == page.model_dump(mode="json")
+        if page.next_cursor is not None:
+            params["cursor"] = page.next_cursor
+    assert not page.has_more
+
+
 @pytest.mark.parametrize(
     "params", [{"limit": 0}, {"limit": 101}, {"cursor": "invalid"}]
 )
