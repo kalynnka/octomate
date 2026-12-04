@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 
+import anyio
 import pytest
 from pydantic import SecretStr
 from uuid_utils.compat import uuid7
@@ -53,6 +54,25 @@ async def test_reh_connections_preserve_service_and_executor(tmp_path: Path) -> 
                 )
         async with await habitat.rpc() as fresh:
             assert (await fresh.environment()).pid == environment.pid
+        errors: list[str] = []
+        payload = bytes(range(256)) * 128
+        async with habitat.resident(
+            "python",
+            "-c",
+            'import os,sys; assert not any(os.isatty(i) for i in range(3)); sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.write("diagnostic\\n")',
+            workdir=str(habitat.host_path),
+            stderr=errors.append,
+        ) as stream:
+            await stream.send(payload)
+            await stream.send_eof()
+            received = bytearray()
+            while True:
+                try:
+                    received.extend(await stream.receive())
+                except anyio.EndOfStream:
+                    break
+        assert received == payload
+        assert errors == ["diagnostic"]
         result = await habitat.run(
             ["/bin/echo", "executor-retained"], workdir=str(habitat.host_path)
         )

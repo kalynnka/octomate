@@ -293,7 +293,7 @@ async def test_sh_attachment_preserves_duplex_bytes_and_eof(
     sandbox: SbxHabitat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-secret")
-    async with sandbox.resident(
+    async with sandbox.bootstrap(
         "python",
         "-c",
         "literal spaces; $(false)",
@@ -350,7 +350,7 @@ async def test_attachment_delivers_stderr_and_reports_nonzero_exit(
 ) -> None:
     lines: list[str] = []
     with pytest.raises(HabitatError, match=r"failed \(exit 7\)") as failure:
-        async with sandbox.resident("fail", workdir="/workspace", stderr=lines.append):
+        async with sandbox.bootstrap("fail", workdir="/workspace", stderr=lines.append):
             pass
     assert lines == ["x" * 70000, "synthetic-secret"]
     assert "synthetic-secret" not in str(failure.value)
@@ -363,7 +363,7 @@ async def test_attachment_logs_stderr_without_replacing_the_callers_error(
     error = RuntimeError("SDK initialization failed")
     # The caller must fail inside the live transport to exercise its cleanup.
     with pytest.raises(RuntimeError, match="SDK initialization failed") as failure:  # noqa: PT012
-        async with sandbox.resident("fail", workdir="/workspace") as stream:
+        async with sandbox.bootstrap("fail", workdir="/workspace") as stream:
             with pytest.raises(anyio.EndOfStream):
                 await stream.receive()
             raise error
@@ -378,7 +378,7 @@ async def test_command_context_reaps_its_child_without_stopping_the_vm(
     started: asyncio.Future[ProcessInfo] = asyncio.Future()
 
     async def run() -> None:
-        async with sandbox.resident("cat", workdir="/workspace") as stream:
+        async with sandbox.bootstrap("cat", workdir="/workspace") as stream:
             receive = BufferedByteReceiveStream(stream)
             started.set_result(
                 ProcessInfo.model_validate_json(
@@ -403,7 +403,7 @@ async def test_command_context_reaps_its_child_without_stopping_the_vm(
 async def test_stream_close_with_cancelled_receive_reaps_child(
     sandbox: SbxHabitat,
 ) -> None:
-    async with sandbox.resident("cat", workdir="/workspace") as stream:
+    async with sandbox.bootstrap("cat", workdir="/workspace") as stream:
         receive = BufferedByteReceiveStream(stream)
         info = ProcessInfo.model_validate_json(
             await receive.receive_until(b"\n", 65536)
@@ -425,12 +425,12 @@ async def test_stream_close_with_cancelled_receive_reaps_child(
 async def test_concurrent_commands_have_independent_lifetimes(
     sandbox: SbxHabitat,
 ) -> None:
-    async with sandbox.resident("cat", workdir="/workspace") as first:
+    async with sandbox.bootstrap("cat", workdir="/workspace") as first:
         receive = BufferedByteReceiveStream(first)
         first_info = ProcessInfo.model_validate_json(
             await receive.receive_until(b"\n", 65536)
         )
-        async with sandbox.resident("cat", workdir="/workspace") as second:
+        async with sandbox.bootstrap("cat", workdir="/workspace") as second:
             second_info = ProcessInfo.model_validate_json(
                 await BufferedByteReceiveStream(second).receive_until(b"\n", 65536)
             )
@@ -493,7 +493,7 @@ async def test_missing_sbx_has_an_actionable_error(
     )
     if attach:
         with pytest.raises(HabitatError, match="configured executable"):
-            async with sandbox.resident("cat", workdir="/workspace"):
+            async with sandbox.bootstrap("cat", workdir="/workspace"):
                 pytest.fail("missing executable launched")
     else:
         with pytest.raises(HabitatError, match="configured executable"):

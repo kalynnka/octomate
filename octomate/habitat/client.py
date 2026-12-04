@@ -56,6 +56,9 @@ class ExecutorClient:
         self.task = asyncio.create_task(self.run())
 
     async def run(self) -> None:
+        # Runtime import avoids the habitat base's dependency on this client.
+        from octomate.habitat.base import WorkspaceHabitat
+
         try:
             source = await anyio.Path(
                 Path(__file__).with_name("executor.py")
@@ -64,7 +67,11 @@ class ExecutorClient:
                 "python",
                 "-c",
                 source,
-                workdir=str(self.habitat.mounts["home"] or self.habitat.host_path),
+                workdir=str(
+                    self.habitat.host_path
+                    if isinstance(self.habitat, WorkspaceHabitat)
+                    else self.habitat.mounts["home"] or self.habitat.host_path
+                ),
             ) as stream:
                 self.stream = stream
                 output = BufferedByteReceiveStream(stream)

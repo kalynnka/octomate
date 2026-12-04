@@ -82,4 +82,5 @@ async def test_claude_controls_approval_and_turn_cleanup(
     )
     with pytest.raises(ProcessLookupError):
         os.kill(info["pid"], 0)
-    assert not habitat.processes
+    assert habitat.reh is not None
+    assert not habitat.reh.task.done()

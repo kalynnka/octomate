@@ -4,8 +4,8 @@ import asyncio
 import builtins
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from collections.abc import AsyncGenerator, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, TypedDict
@@ -36,7 +36,8 @@ from octomate.habitat.executor import (
     file_errors,
 )
 from octomate.habitat.reh import RehServer
-from octomate.habitat.reh.client import RehClient
+from octomate.habitat.reh.client import RehClient, RehError
+from octomate.habitat.reh.process import RehProcess
 from octomate.schemas.volumes import Volume
 
 
@@ -237,21 +238,42 @@ class ManagedHabitat(Habitat):
     def idle_timeout(self) -> float:
         """Seconds to keep the runtime after its last invocation ends."""
 
+    @asynccontextmanager
+    async def resident(
+        self,
+        *command: str,
+        workdir: str,
+        env: dict[str, str] | None = None,
+        stderr: Callable[[str], None] | None = None,
+    ) -> AsyncGenerator[ByteStream]:
+        """Launch through REH while retaining the caller's ordinary pipe transport."""
+        if not command:
+            raise ValueError("Command must not be empty")
+        try:
+            async with await self.rpc() as client:
+                if self.reh is None:
+                    raise HabitatError("Remote host service is not initialized")
+                async with RehProcess.open(
+                    client,
+                    str(self.reh.directory / "node"),
+                    command,
+                    workdir=workdir,
+                    env=env,
+                    stderr=stderr,
+                ) as process:
+                    yield process
+        except RehError as error:
+            raise HabitatError(str(error)) from error
+
     @abstractmethod
-    def resident(
+    def bootstrap(
         self,
         *command: str,
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
     ) -> AbstractAsyncContextManager[ByteStream]:
-        """Keep a process attached through duplex stdio for the owning context.
-
-        SDK clients and service runners keep this context open for their lifetime.
-        The same primitive carries the retained executor's requests and responses.
-        Deliver stderr lines on the caller's event loop; close and reap the process
-        on context exit, reporting an unsuccessful exit.
-        """
+        """Start REH through the provider before its RPC service is available."""
 
     async def run(
         self,

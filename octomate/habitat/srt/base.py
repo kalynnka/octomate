@@ -22,7 +22,7 @@ from typing import ClassVar
 
 import anyio
 from anyio import to_thread
-from anyio.abc import SocketStream
+from anyio.abc import ByteStream, SocketStream
 from pydantic import UUID7, BaseModel
 
 from octomate.config.habitat import SrtHabitatConfig
@@ -321,6 +321,31 @@ class SrtHabitat(WorkspaceHabitat):
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
+    ) -> AsyncGenerator[ByteStream]:
+        if self.settings is None:
+            raise HabitatError("Prepare the SRT habitat before starting a process")
+        cwd = Path(await anyio.Path(workdir).resolve())
+        if not any(
+            cwd.is_relative_to(root) for root in (self.host_path, *self.additional_dirs)
+        ):
+            raise HabitatError(
+                "SRT working directory must be inside the owner's storage"
+            )
+        async with super().resident(
+            *command,
+            workdir=str(cwd),
+            env=self.environment() | (env or {}),
+            stderr=stderr,
+        ) as stream:
+            yield stream
+
+    @asynccontextmanager
+    async def bootstrap(
+        self,
+        *command: str,
+        workdir: str,
+        env: dict[str, str] | None = None,
+        stderr: Callable[[str], None] | None = None,
     ) -> AsyncGenerator[SocketStream]:
         if self.settings is None or self.executable is None or self.node is None:
             raise HabitatError("Prepare the SRT habitat before starting a process")
@@ -449,11 +474,11 @@ class SrtHabitat(WorkspaceHabitat):
         return b"".join(errors)
 
     async def stop(self) -> None:
+        if self.executor is not None:
+            await self.executor.close()
         if self.reh is not None:
             await self.reh.close()
             self.reh = None
-        if self.executor is not None:
-            await self.executor.close()
         for process in tuple(self.processes):
             await self.reap(process)
         if self.settings is not None:

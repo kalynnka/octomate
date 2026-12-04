@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import struct
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
@@ -17,9 +19,26 @@ from websockets.asyncio.client import ClientConnection, connect, unix_connect
 json_adapter: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 header_adapter = TypeAdapter(list[int | str])
 
+type RpcValue = JsonValue | bytes | list[RpcValue]
+
 
 class RehError(RuntimeError):
     """A failed remote-host connection or RPC operation."""
+
+
+class RehFailure(BaseModel):
+    """Error fields carried by Code-OSS PromiseError responses."""
+
+    name: str
+    message: str
+
+
+class RehCallError(RehError):
+    name: str  # Upstream error name, including filesystem error codes.
+
+    def __init__(self, failure: RehFailure) -> None:
+        self.name = failure.name
+        super().__init__(f"Remote host rejected RPC: {failure.name}: {failure.message}")
 
 
 class RehEnvironment(BaseModel):
@@ -39,8 +58,8 @@ class ConnectionOptions(TypedDict):
     close_timeout: float
 
 
-def encode(value: JsonValue) -> bytes:
-    """Encode the JSON subset of Code-OSS IPC values."""
+def encode(value: RpcValue) -> bytes:
+    """Encode Code-OSS IPC values; Python bytes use the VSBuffer wire type."""
     if value is None:
         return b"\x00"
     if isinstance(value, list):
@@ -48,6 +67,9 @@ def encode(value: JsonValue) -> bytes:
         payload = b"".join(encode(item) for item in value)
     elif isinstance(value, str):
         kind, payload = 1, value.encode()
+        size = len(payload)
+    elif isinstance(value, bytes):
+        kind, payload = 3, value
         size = len(payload)
     else:
         kind, payload = 5, to_json(value)
@@ -60,8 +82,8 @@ def encode(value: JsonValue) -> bytes:
     return bytes([kind]) + length + payload
 
 
-def decode(data: bytes, offset: int = 0) -> tuple[JsonValue, int]:
-    """Decode one bounded IPC value; binary channels are not exposed yet."""
+def decode(data: bytes, offset: int = 0) -> tuple[RpcValue, int]:
+    """Decode one bounded IPC value, including Buffer and VSBuffer payloads."""
     if offset >= len(data):
         raise RehError("Truncated RPC value")
     kind = data[offset]
@@ -82,7 +104,7 @@ def decode(data: bytes, offset: int = 0) -> tuple[JsonValue, int]:
     if kind == 6:
         return size - (1 << 32) if size & (1 << 31) else size, offset
     if kind == 4:
-        items: list[JsonValue] = []
+        items: list[RpcValue] = []
         for _ in range(size):
             value, offset = decode(data, offset)
             items.append(value)
@@ -92,6 +114,8 @@ def decode(data: bytes, offset: int = 0) -> tuple[JsonValue, int]:
         raise RehError("Truncated RPC payload")
     if kind == 1:
         return data[offset:end].decode(), end
+    if kind in (2, 3):
+        return data[offset:end], end
     if kind == 5:
         return json_adapter.validate_json(data[offset:end]), end
     raise RehError(f"Unsupported RPC value type: {kind}")
@@ -99,7 +123,7 @@ def decode(data: bytes, offset: int = 0) -> tuple[JsonValue, int]:
 
 @dataclass
 class RehClient:
-    """One authenticated connection, with serialized management calls."""
+    """One authenticated connection carrying channel calls and event subscriptions."""
 
     socket: ClientConnection = field(repr=False)
     max_message_bytes: int  # Inbound WebSocket message and IPC payload limit.
@@ -107,7 +131,14 @@ class RehClient:
     acknowledged: int = 0
     request_id: int = 0
     buffer: bytes = field(default=b"", repr=False)
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    pending: dict[int, asyncio.Future[RpcValue]] = field(
+        default_factory=dict, repr=False
+    )
+    listeners: dict[int, asyncio.Queue[RpcValue | Exception]] = field(
+        default_factory=dict, repr=False
+    )
+    reader: asyncio.Task[None] | None = field(default=None, repr=False)
+    failure: Exception | None = field(default=None, repr=False)
 
     @classmethod
     async def open(
@@ -160,6 +191,7 @@ class RehClient:
                 header, _ = await client.message()
                 if header != [200]:
                     raise RehError("Remote host did not initialize its RPC channels")
+            client.reader = asyncio.create_task(client.read_messages())
             return client
         except BaseException:
             await client.close()
@@ -203,7 +235,7 @@ class RehClient:
         if kind != 2 or not isinstance(value, dict) or value.get("type") != expected:
             raise RehError("Remote host rejected authentication or connection setup")
 
-    async def message(self) -> tuple[list[int | str], JsonValue]:
+    async def message(self) -> tuple[list[int | str], RpcValue]:
         kind, payload = await self.receive()
         while kind != 1:
             kind, payload = await self.receive()
@@ -213,26 +245,93 @@ class RehClient:
             raise RehError("Unexpected trailing RPC data")
         return header_adapter.validate_python(header), body
 
-    async def call(
-        self, channel: str, command: str, args: JsonValue = None
-    ) -> JsonValue:
-        """Call a JSON-valued channel method; subscriptions are not exposed yet."""
+    def dispatch(self, header: list[int | str], body: RpcValue) -> None:
+        match header:
+            case [204, int(request_id)]:
+                if queue := self.listeners.get(request_id):
+                    queue.put_nowait(body)
+            case [201 | 202 | 203 as kind, int(request_id)]:
+                future = self.pending.get(request_id)
+                if future is None or future.done():
+                    return
+                if kind == 201:
+                    future.set_result(body)
+                elif kind == 202:
+                    future.set_exception(RehCallError(RehFailure.model_validate(body)))
+                else:
+                    future.set_exception(
+                        RehError(f"Remote host rejected RPC: {body!r}")
+                    )
+            case _:
+                raise RehError("Unexpected RPC response")
+
+    async def read_messages(self) -> None:
         try:
-            async with self.lock, asyncio.timeout(10):
-                self.request_id += 1
+            while True:
+                self.dispatch(*await self.message())
+        except Exception as error:
+            self.failure = error
+        finally:
+            failure = self.failure or RehError("RPC connection closed")
+            self.failure = failure
+            for future in self.pending.values():
+                if not future.done():
+                    future.set_exception(failure)
+            for queue in self.listeners.values():
+                queue.put_nowait(failure)
+            await self.socket.close()
+
+    async def call(self, channel: str, command: str, args: RpcValue = None) -> RpcValue:
+        """Call an upstream channel method, preserving binary results and errors."""
+        if self.failure is not None:
+            raise self.failure
+        if self.reader is None:
+            raise RehError("RPC connection is not initialized")
+        self.request_id += 1
+        request_id = self.request_id
+        future: asyncio.Future[RpcValue] = asyncio.get_running_loop().create_future()
+        self.pending[request_id] = future
+        try:
+            async with asyncio.timeout(10):
                 await self.send(
                     1,
-                    encode([100, self.request_id, channel, command]) + encode(args),
+                    encode([100, request_id, channel, command]) + encode(args),
                 )
-                header, body = await self.message()
-                if header == [201, self.request_id]:
-                    return body
-                if header in ([202, self.request_id], [203, self.request_id]):
-                    raise RehError(f"Remote host rejected {channel}.{command}")
-                raise RehError("Unexpected RPC response")
+                return await future
         except (TimeoutError, asyncio.CancelledError):
-            await self.close()
+            await self.send(1, encode([101, request_id]) + encode(None))
             raise
+        finally:
+            self.pending.pop(request_id, None)
+
+    @asynccontextmanager
+    async def listen(
+        self, channel: str, event: str, args: RpcValue = None
+    ) -> AsyncGenerator[AsyncIterator[RpcValue]]:
+        """Subscribe until context exit; events share the connection with calls."""
+        if self.failure is not None:
+            raise self.failure
+        if self.reader is None:
+            raise RehError("RPC connection is not initialized")
+        self.request_id += 1
+        request_id = self.request_id
+        queue: asyncio.Queue[RpcValue | Exception] = asyncio.Queue()
+        self.listeners[request_id] = queue
+
+        async def events() -> AsyncIterator[RpcValue]:
+            while True:
+                value = await queue.get()
+                if isinstance(value, Exception):
+                    raise value
+                yield value
+
+        try:
+            await self.send(1, encode([102, request_id, channel, event]) + encode(args))
+            yield events()
+        finally:
+            self.listeners.pop(request_id, None)
+            if self.failure is None:
+                await self.send(1, encode([103, request_id]) + encode(None))
 
     async def environment(self) -> RehEnvironment:
         response = await self.call(
@@ -244,6 +343,8 @@ class RehClient:
 
     async def close(self) -> None:
         await self.socket.close()
+        if self.reader is not None:
+            await self.reader
 
     async def __aenter__(self) -> Self:
         return self

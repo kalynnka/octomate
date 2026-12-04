@@ -174,12 +174,31 @@ async def test_bootstrap_requires_minimum_version_without_commit_pin(
             assert await process.wait() == 0
 
 
-async def test_cancelled_call_closes_connection() -> None:
+async def test_cancelled_call_preserves_connection_for_cleanup() -> None:
     socket = AsyncMock(spec=ClientConnection)
-    socket.recv.side_effect = asyncio.CancelledError
+    closed = asyncio.Event()
+    sent = asyncio.Event()
+    socket.recv.side_effect = closed.wait
+    socket.close.side_effect = closed.set
+
+    async def send(_payload: bytes) -> None:
+        sent.set()
+
+    socket.send.side_effect = send
+    client = RehClient(socket, max_message_bytes=1024)
+    client.reader = asyncio.create_task(client.read_messages())
+    pending = asyncio.create_task(client.environment())
+    await sent.wait()
+    pending.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await RehClient(socket, max_message_bytes=1024).environment()
-    socket.close.assert_awaited_once()
+        await pending
+    socket.close.assert_not_awaited()
+    header, offset = decode(socket.send.await_args_list[-1].args[0][13:])
+    assert header == [101, 1]
+    assert offset > 0
+    assert not client.pending
+    await client.close()
+    assert client.reader.done()
 
 
 def test_client_payload_uses_upstream_json_serialization() -> None:
@@ -197,7 +216,7 @@ async def test_reh_startup_failure_is_reported_and_close_releases_attachment() -
     attachment.__aexit__.return_value = False
     owner = Mock(spec=ManagedHabitat)
     owner.mounts = {"home": PurePosixPath("/home/agent")}
-    owner.resident.return_value = attachment
+    owner.bootstrap.return_value = attachment
     server = RehServer(
         owner,
         PurePosixPath("/runtime"),
@@ -222,7 +241,7 @@ async def test_reh_close_before_start_does_not_launch_a_process() -> None:
         PurePosixPath("/work"),
     )
     await server.close()
-    owner.resident.assert_not_called()
+    owner.bootstrap.assert_not_called()
     assert server.ready.cancelled()
     assert server.task.done()
 

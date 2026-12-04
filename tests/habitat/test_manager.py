@@ -288,7 +288,7 @@ async def test_manager_uses_the_habitat_base_class(
             calls.append("start")
 
         @asynccontextmanager
-        async def resident(
+        async def bootstrap(
             self, *command: str, workdir: str, env: dict[str, str] | None = None
         ) -> AsyncGenerator[ByteStream]:
             pytest.fail("acquisition must not launch an agent")

@@ -66,7 +66,7 @@ class RehServer:
                 return
             async with AsyncExitStack() as stack:
                 stream = await stack.enter_async_context(
-                    self.habitat.resident(
+                    self.habitat.bootstrap(
                         str(self.directory / "node"),
                         "--input-type=module",
                         "-e",

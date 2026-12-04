@@ -92,8 +92,9 @@ def options(tmp_path: Path) -> ClaudeAgentOptions:
 
 
 @pytest.fixture
-def executable(tmp_path: Path) -> Path:
-    """A stand-in sbx that runs the guest command as a host process."""
+def executable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Isolate harness protocol tests from the separately tested REH launcher."""
+    monkeypatch.setattr(SbxHabitat, "resident", SbxHabitat.bootstrap)
     executable = tmp_path / "sbx"
     executable.write_text(
         f"#!{sys.executable}\n"

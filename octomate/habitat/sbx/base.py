@@ -316,7 +316,7 @@ class SbxHabitat(HostedHabitat):
         return await self.reh.connect()
 
     @asynccontextmanager
-    async def resident(
+    async def bootstrap(
         self,
         *command: str,
         workdir: str,
@@ -396,11 +396,11 @@ class SbxHabitat(HostedHabitat):
         return b"".join(errors)
 
     async def stop(self) -> None:
+        if self.executor is not None:
+            await self.executor.close()
         if self.reh is not None:
             await self.reh.close()
             self.reh = None
-        if self.executor is not None:
-            await self.executor.close()
         if self.managed:
             names = (await self.control("ls", quiet=True)).decode().splitlines()
             if self.id in names:
