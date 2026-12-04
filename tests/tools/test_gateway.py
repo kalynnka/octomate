@@ -642,7 +642,6 @@ async def test_teleport_defers_a_crossing_with_the_far_account_named(
         "destination": asdict(capability.decision.destination),
         "new_thread": True,
         "project": "",
-        "ref": "",
         "resume": False,
     }
 
@@ -1243,8 +1242,6 @@ async def test_inspect_browses_a_channel_one_level_at_a_time(
     # `inside` names a place a channel listed, so it needs the channel.
     with pytest.raises(GatewayRefusal, match="`inside` opens a place"):
         await capability.inspect("destinations", inside="200")
-    with pytest.raises(GatewayRefusal, match="Only routes and destinations"):
-        await capability.inspect("projects", channel="far")
     with pytest.raises(GatewayRefusal, match="cannot be browsed"):
         await capability.inspect("destinations", channel="im")
 

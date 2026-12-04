@@ -22,7 +22,7 @@ const thread: ApiThread = {
   project_id: null, status: 'active', created_at: '2026-10-16T01:00:00Z',
   updated_at: '2026-10-16T01:00:00Z', handoffs: [],
 }
-const project: ApiProject = { id: 'project', name: 'octomate', origin: '', root: '/work/octomate', extra_roots: [], description: null, enabled: true }
+const project: ApiProject = { id: 'project', name: 'octomate', root: '/work/octomate', description: null, enabled: true }
 const errors: string[] = []
 const rows = () => queryClient.getQueryData<ApiThread[]>(['threads'])!
 

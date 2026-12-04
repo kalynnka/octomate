@@ -175,6 +175,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         *,
         project: Project | None = None,
         additional_projects: list[Project] | None = None,
+        worktree: bool | None = None,
         title: str | None = None,
         new: bool = False,
         native: bool = False,
@@ -198,6 +199,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         Only a thread and a native thread can take projects. Additional projects
         require a primary, and every selected project must be enabled and belong
         to `owner_id`. The complete selection is stored in one transaction.
+        `worktree` chooses separate retained checkouts at creation; omit it on
+        continuation to retain the stored choice. An explicit change is refused.
 
         `new=True` refuses an existing surface under the creation lock. A native
         provider claiming a fresh session cannot thereby attach an existing one.
@@ -248,11 +251,19 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if native and thread is not None and thread.kind != "native_thread":
                 raise ValueError("Native ingest cannot claim an ordinary thread")
             if (
+                thread is not None
+                and worktree is not None
+                and thread.worktree != worktree
+            ):
+                raise ValueError("A thread's worktree mode cannot be changed")
+            if (
                 key.chat_type == "dm"
                 and (thread.owner_id if thread is not None else owner_id) is None
             ):
                 raise ValueError("DM threads require a registered owner")
             if thread is None:
+                if worktree and (project is None or native):
+                    raise ValueError("Worktree mode requires a driven project thread")
                 thread = Thread(
                     channel_tentacle_id=key.channel_tentacle_id,
                     chat_type=key.chat_type,
@@ -261,6 +272,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     kind="native_thread" if native else key.chat_type,
                     owner_id=owner_id,
                     entry_message_id=entry_message_id,
+                    worktree=worktree or False,
                 )
                 if project is not None:
                     await self.attribute(

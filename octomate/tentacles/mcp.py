@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import SecretStr
 
+from octomate.config.github import GithubConfig
 from octomate.config.mcp import (
     BareMcpConfig,
     DiscoveredOAuthMcpConfig,
@@ -83,8 +84,13 @@ class BareMcpTentacle(McpTentacle):
         self.auth_kind = "bearer" if token is not None else "none"
 
 
-def build_mcp(id: str, config: McpConfigVariant, octomate: Octomate) -> McpTentacle:
+def build_mcp(
+    id: str, config: McpConfigVariant | GithubConfig, octomate: Octomate
+) -> McpTentacle:
     """Build a tentacle and register any configured OAuth application."""
+    # GitHub inherits the MCP bases defined here, so load it after module initialization.
+    from octomate.tentacles.github import GithubTentacle
+
     match config:
         case BareMcpConfig():
             return BareMcpTentacle(id, octomate, url=config.url, token=config.token)
@@ -157,8 +163,12 @@ def build_mcp(id: str, config: McpConfigVariant, octomate: Octomate) -> McpTenta
                     id=id, mcp_url=config.url, flows=flows, callback_transport=callback
                 )
             )
-    tentacle = OAuthMcpTentacle(id=id, octomate=octomate)
-    tentacle.label = id
+    tentacle: OAuthMcpTentacle
+    if isinstance(config, GithubConfig):
+        tentacle = GithubTentacle(id=id, octomate=octomate)
+    else:
+        tentacle = OAuthMcpTentacle(id=id, octomate=octomate)
+        tentacle.label = id
+        tentacle.instructions = ""
     tentacle.upstream = str(config.url)
-    tentacle.instructions = ""
     return tentacle

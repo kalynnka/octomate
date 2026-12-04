@@ -1,25 +1,8 @@
-"""A thread's project decides where both agents run.
-
-The thread is the only place a project is declared: every conversation belongs to
-one, so a run asks its thread rather than carrying a copy. With nothing declared, a
-run still gets a workspace — a fork of the empty repository, thrown away when the
-run ends — so the directory is never Octomate's own.
-
-Where a declared thread lands is not the project's root — the
-person's own checkout, shared by everyone — but this thread's fork of it, at
-`.octomate/workspaces/<thread_id>`. The project still decides which fork.
-
-And what the turn did there does not stay there: the turn-end save leaves it on the
-thread's ref in the mirror, so the fork is a cache rather than the only copy.
-"""
+"""Agents use persistent project volumes or temporary projectless directories."""
 
 from __future__ import annotations
 
 import asyncio
-import logging
-import os
-import shutil
-import time
 from pathlib import Path
 
 import pytest
@@ -29,14 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import OctomateConfig
 from octomate.config.agents import ClaudeCodeConfig, CodexConfig
-from octomate.config.workspaces import WorkspacesConfig
 from octomate.database import async_session
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User
-from octomate.schemas.volumes.git import run_git
 from octomate.tentacles.claude import ClaudeTentacle
 from octomate.tentacles.claude import ink as claude_ink
 from octomate.tentacles.codex import CodexTentacle
@@ -171,27 +151,14 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     reset_fake_codex(text_script("done"))
 
 
-def test_a_host_shares_its_registry_and_mirrors_with_its_workspaces() -> None:
+def test_a_host_shares_its_registry_and_volumes_with_its_workspaces() -> None:
     # The default is for a host nobody composed one for. It has to be built around
     # this host's own managers: a second registry would resolve no thread to a
-    # project, and a second mirror manager would keep its own sync locks.
+    # project.
     octomate = Octomate(conversations=FakeConversationManager())
 
     assert octomate.workspaces.projects is octomate.projects
-    assert octomate.workspaces.mirrors is octomate.mirrors
-    assert octomate.mirrors.volumes is octomate.volumes
     assert octomate.workspaces.host_storage is octomate.volumes.host_storage
-
-
-def test_the_host_initializes_workspaces_from_its_config() -> None:
-    config = OctomateConfig(
-        workspaces=WorkspacesConfig(idle_window=60.0, sweep_interval=30.0)
-    )
-    octomate = Octomate(conversations=FakeConversationManager(), config=config)
-    assert octomate.workspaces.config is config.workspaces
-    assert octomate.workspaces.config.idle_window == 60.0
-    assert octomate.mirrors.config is config.mirrors
-    assert octomate.mirrors.volumes is octomate.volumes
 
 
 async def test_with_nothing_declared_claude_runs_in_a_workspace_of_its_own() -> None:
@@ -314,11 +281,9 @@ async def test_a_thread_in_a_project_runs_codex_in_its_workspace(
     )
 
 
-async def test_two_threads_on_one_project_never_share_a_directory(
+async def test_two_threads_on_one_project_share_its_volume(
     tmp_path: Path,
 ) -> None:
-    # The failure this change exists to stop: two colleagues asking at once were two
-    # agents in one checkout, where one run's uncommitted work is the other's to lose.
     inky = repo(tmp_path / "inky")
     octomate = Octomate(conversations=FakeConversationManager())
     octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
@@ -330,32 +295,10 @@ async def test_two_threads_on_one_project_never_share_a_directory(
 
     assert first is not None
     assert second is not None
-    assert first != second
+    assert first == second
     (Path(first) / "wip.py").write_text("mine")
-    assert not (Path(second) / "wip.py").exists()
-    # And neither of them is the checkout a person works in.
-    assert not (inky / "wip.py").exists()
-
-
-async def test_a_project_extra_root_is_reachable(tmp_path: Path) -> None:
-    inky, settings = repo(tmp_path / "inky"), repo(tmp_path / "settings")
-    octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(
-        a_project(inky, extra_roots=[settings], owner_id=OWNER_ID)
-    )
-
-    thread = await a_thread(octomate, "chat", "inky")
-    options = await claude_run(octomate, thread)
-    workspace = await octomate.workspaces.resolve(
-        thread.id, await octomate.projects.get(OWNER_ID, thread=thread), OWNER_ID
-    )
-    home = workspace.home
-    assert home is not None
-
-    assert options.add_dirs == [
-        str(settings),
-        str(home.path / ".claude/memory"),
-    ]
+    assert (Path(second) / "wip.py").read_text() == "mine"
+    assert (inky / "wip.py").read_text() == "mine"
 
 
 async def test_a_second_run_in_the_same_conversation_stays_in_the_workspace(
@@ -376,27 +319,6 @@ async def test_a_second_run_in_the_same_conversation_stays_in_the_workspace(
 
     assert options.cwd == first.cwd
     assert (Path(first.cwd) / "wip.py").read_text() == "half done"
-
-
-async def test_resuming_a_thread_syncs_nothing_and_forks_nothing(
-    tmp_path: Path,
-) -> None:
-    # A workspace is not re-made from its mirror once it exists, so a later turn
-    # pays for neither the fork nor the sync in front of it — which is also what
-    # keeps a thread going while its upstream is unreachable.
-    inky = repo(tmp_path / "inky")
-    (inky / "readme.md").write_text("hello")
-    octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
-    thread = await a_thread(octomate, "chat", "inky")
-    await claude_run(octomate, thread)
-
-    (inky / "late.md").write_text("after the first turn")
-    await claude_run(octomate, thread)
-
-    project = await octomate.projects.get(OWNER_ID, name="inky")
-    assert project is not None
-    assert not (octomate.mirrors.path(project) / "late.md").exists()
 
 
 async def test_a_thread_naming_an_undeclared_project_falls_back(
@@ -427,111 +349,6 @@ async def a_project_thread(tmp_path: Path) -> tuple[Octomate, Thread, Path]:
     return octomate, await a_thread(octomate, "chat", "inky"), inky
 
 
-async def mirror_of(octomate: Octomate, name: str) -> Path:
-    project = await octomate.projects.get(OWNER_ID, name=name)
-    assert project is not None
-    return octomate.mirrors.path(project)
-
-
-async def test_a_turn_stamps_its_workspace_as_in_use(tmp_path: Path) -> None:
-    # Idleness is measured from the turn that last asked for the workspace, and a
-    # turn asks for it here. Nothing else stamps it: a run that edits a file two
-    # directories down never touches the directory the sweep looks at, and a fork
-    # inherits its date from the mirror.
-    octomate, thread, _inky = await a_project_thread(tmp_path)
-    await claude_run(octomate, thread)
-    await octomate.workspaces.save(thread, OWNER_ID)
-    workspace = (await volume_for(octomate.workspaces, thread.id, OWNER_ID)).path
-    long_ago = time.time() - 30 * 24 * 60 * 60
-    os.utime(workspace, (long_ago, long_ago))
-
-    await claude_run(octomate, thread)
-
-    assert await octomate.workspaces.prune(idle=3600.0) == []
-    assert workspace.is_dir()
-
-
-async def test_a_finished_turn_leaves_its_work_on_the_threads_ref(
-    tmp_path: Path,
-) -> None:
-    octomate, thread, _inky = await a_project_thread(tmp_path)
-    options = await claude_run(octomate, thread)
-    assert options.cwd is not None
-    (Path(options.cwd) / "work.md").write_text("done")
-
-    await octomate.workspaces.save(thread, OWNER_ID)
-
-    mirror = await mirror_of(octomate, "inky")
-    ref = (await volume_for(octomate.workspaces, thread.id, OWNER_ID)).snapshot_ref
-    assert await run_git("show", f"{ref}:work.md", cwd=mirror) == "done"
-
-
-async def test_a_thread_pruned_between_turns_picks_up_where_it_left_off(
-    tmp_path: Path,
-) -> None:
-    # The lifecycle end to end, through the path a real turn takes: the first turn forks
-    # and leaves work, the sweep reclaims the disk, and the next turn finds the
-    # same directory with the same tree in it. What a person sees is a thread that
-    # carried on; what the disk saw in between is nothing at all.
-    octomate, thread, _inky = await a_project_thread(tmp_path)
-    first = await claude_run(octomate, thread)
-    assert first.cwd is not None
-    (Path(first.cwd) / "wip.py").write_text("half done")
-    await run_git("checkout", "-b", "feat/theirs", cwd=Path(first.cwd))
-    await octomate.workspaces.save(thread, OWNER_ID)
-
-    assert await octomate.workspaces.prune(idle=0.0) == [
-        (await volume_for(octomate.workspaces, thread.id, OWNER_ID)).id
-    ]
-    assert not await asyncio.to_thread(Path(first.cwd).exists)
-
-    second = await claude_run(octomate, thread)
-
-    assert second.cwd == first.cwd
-    assert (Path(first.cwd) / "wip.py").read_text() == "half done"
-    branch = await run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=Path(first.cwd))
-    assert branch.strip() == "feat/theirs"
-    # And the conversation carried on rather than starting over: it is the
-    # thread's, kept in the ledger, and losing the directory never touched it.
-    conversations = octomate.conversations
-    assert isinstance(conversations, FakeConversationManager)
-    assert len(conversations.store) == 1
-
-
-async def test_a_thread_in_no_project_has_no_work_to_leave(tmp_path: Path) -> None:
-    # No project is no workspace, and nowhere to push it to either.
-    octomate = Octomate(conversations=FakeConversationManager())
-    octomate.workspaces.projects = await a_registry(
-        a_project(repo(tmp_path / "inky"), owner_id=OWNER_ID)
-    )
-    thread = await a_thread(octomate, "chat")
-
-    await octomate.workspaces.save(thread, OWNER_ID)
-
-    assert not (tmp_path / ".octomate" / "mirrors").exists()
-
-
-async def test_a_turn_whose_work_cannot_be_saved_says_so_and_carries_on(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    # The turn already happened and already answered. Failing it now would report a
-    # delivered answer as an error, so the loss of the backup is reported instead.
-    octomate, thread, _inky = await a_project_thread(tmp_path)
-    await claude_run(octomate, thread)
-    shutil.rmtree(await mirror_of(octomate, "inky"))
-    volume = await volume_for(octomate.workspaces, thread.id, OWNER_ID)
-    (volume.path / "new-work.txt").write_text("unsaved")
-
-    with caplog.at_level(logging.ERROR):
-        await octomate.workspaces.save(thread, OWNER_ID)
-
-    assert "could not be saved" in caplog.text
-    assert (
-        str((await volume_for(octomate.workspaces, thread.id, OWNER_ID)).path)
-        in caplog.text
-    )
-
-
 async def test_claude_and_codex_receive_every_selected_checkout(tmp_path: Path) -> None:
     projects = [
         a_project(repo(tmp_path / name), owner_id=OWNER_ID)
@@ -554,7 +371,7 @@ async def test_claude_and_codex_receive_every_selected_checkout(tmp_path: Path) 
     workspace = await octomate.workspaces.resolve(
         thread.id, projects[0], OWNER_ID, additional_projects=projects[1:]
     )
-    additional = str(workspace.additional_checkouts[0].path)
+    additional = str(workspace.additional_volumes[0].path)
     assert options.cwd == str(workspace.path)
     assert workspace.home is not None
     assert options.add_dirs == [

@@ -32,6 +32,7 @@ from octomate.mcp.gateway import (
 )
 from octomate.mcp.history import HISTORY_TOOL_NAMES, mount_history
 from octomate.mcp.oauth import OAUTH_NAMESPACE, mount_oauth
+from octomate.mcp.projects import project_instructions, projects_mcp
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider, ToolSearch
 from octomate.mcp.skills import skills_mcp
 from octomate.mcp.todos import mount_todos, todo_instructions
@@ -106,6 +107,7 @@ def octomate_instructions() -> str:
         [
             todo_instructions(),
             gateway_instructions(gateway_tool),
+            project_instructions(),
             handoff_instructions(),
             history_instructions(history_tool),
             tentacle_instructions(),
@@ -333,6 +335,7 @@ def octomate_mcp(
         gateway, resolve_session, thread_manager, nerves, conversations=conversations
     )
     mcp.mount(gateway, namespace=GATEWAY_NAMESPACE)
+    mcp.mount(projects_mcp(resolve_session), namespace="projects")
     history = FastMCP(HISTORY_NAMESPACE)
     mount_history(history, resolve_session, thread_manager)
     mcp.mount(history, namespace=HISTORY_NAMESPACE)

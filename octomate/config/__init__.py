@@ -38,6 +38,7 @@ from octomate.config.channels import (
     SlackStreamConfig,
 )
 from octomate.config.database import DatabaseSettings, database_settings
+from octomate.config.github import GithubConfig
 from octomate.config.habitat import (
     NativeHabitatConfig,
     SbxHabitatConfig,
@@ -51,7 +52,6 @@ from octomate.config.mcp import (
     OAuthMcpConfig,
 )
 from octomate.config.mcp.pool import McpPoolConfig
-from octomate.config.mirrors import GitIdentity, MirrorsConfig
 from octomate.config.models import (
     AnthropicModelSettings,
     BedrockModelSettings,
@@ -72,7 +72,6 @@ from octomate.config.providers import (
     VertexProviderConfig,
 )
 from octomate.config.tentacles import TentacleConfigVariant
-from octomate.config.workspaces import WorkspacesConfig
 
 # Grouped by subsystem behind the section comments below, which say more than
 # alphabetical order would; sorting this would strand each comment on the wrong name.
@@ -82,6 +81,7 @@ __all__ = [  # noqa: RUF022
     "AcpAgentConfig",
     "AcpChannelConfig",
     "ArtifactConfig",
+    "GithubConfig",
     "NativeHabitatConfig",
     "SbxHabitatConfig",
     "SrtHabitatConfig",
@@ -125,10 +125,6 @@ __all__ = [  # noqa: RUF022
     "OAuthMcpConfig",
     # users
     "AuthConfig",
-    # mirrors
-    "GitIdentity",
-    "MirrorsConfig",
-    "WorkspacesConfig",
     # channels
     "AgentModelConfig",
     "ChannelConfig",

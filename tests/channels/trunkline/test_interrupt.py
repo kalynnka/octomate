@@ -110,7 +110,9 @@ async def test_interrupt_settles_the_receiving_agent_after_handoff(
         if multiple:
             assert len(workspace.projects) == 2
             for project, tree in zip(
-                workspace.projects, workspace.project_trees, strict=True
+                workspace.projects,
+                [workspace.volume, *workspace.additional_volumes],
+                strict=True,
             ):
                 (tree.path / "pending.txt").write_text(project.name)
         dispatched = Mock(wraps=app.nerves.signals.dispatch)
@@ -131,11 +133,12 @@ async def test_interrupt_settles_the_receiving_agent_after_handoff(
     assert thread.key not in app.active_reflexes
     if multiple:
         for project, tree in zip(
-            workspace.projects, workspace.project_trees, strict=True
+            workspace.projects,
+            [workspace.volume, *workspace.additional_volumes],
+            strict=True,
         ):
             assert (tree.path / "pending.txt").read_text() == project.name
             assert tree.storage.uses == 0
-            assert await app.workspaces.saved(tree)
 
 
 @pytest.mark.parametrize(

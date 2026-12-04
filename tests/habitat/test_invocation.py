@@ -21,7 +21,7 @@ from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import ThreadKey
-from octomate.schemas.volumes import GitVolume, UnregisteredProjectError, Volume
+from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
 from octomate.tentacles.acp.base import AcpAgentTentacle
@@ -36,7 +36,7 @@ from tests.support.users import a_user
 async def test_providers_share_home_cache_and_project_mount_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
-    owner_id, thread_id = uuid7(), uuid7()
+    owner_id = uuid7()
     home = Volume(
         owner_id=owner_id, usage="home", storage=HostDirectory(tmp_path / "home")
     )
@@ -46,8 +46,6 @@ async def test_providers_share_home_cache_and_project_mount_contract(
     projects = [
         Volume(
             owner_id=owner_id,
-            thread_id=thread_id,
-            usage="tree",
             storage=HostDirectory(tmp_path / name),
         )
         for name in ("primary", "additional")
@@ -203,9 +201,10 @@ async def test_native_invocation_keeps_the_project_workspace_owner(
             workspace=workspace,
             habitat=NativeHabitat(),
         )
-        assert isinstance(workspace.volume, GitVolume)
+        assert isinstance(workspace.volume, Volume)
         assert invocation.owner_id == workspace.volume.owner_id == owner.id
-        assert invocation.thread_id == workspace.volume.thread_id
+        assert invocation.thread_id == workspace.thread_id
+        assert workspace.volume.thread_id is None
         assert invocation.cwd == workspace.path
 
 
@@ -232,7 +231,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
     monkeypatch.setattr(habitat, "run", run)
     async with workspaces.open(await a_thread(), None, owner.id) as workspace:
         await habitat.prepare(*workspace.volumes)
-        assert isinstance(workspace.volume, GitVolume)
+        assert isinstance(workspace.volume, Volume)
         invocation = Invocation(
             id=uuid7(),
             conversation=Conversation(
@@ -242,7 +241,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
             habitat=habitat,
         )
         assert invocation.habitat is habitat
-        assert isinstance(workspace.volume, GitVolume)
+        assert isinstance(workspace.volume, Volume)
         assert invocation.cwd == PurePosixPath("/volumes/tree") / workspace.path.name
         # A sandbox is another machine: its agents keep their configuration in
         # the owner's volume, where the kit puts their credential file.
@@ -254,10 +253,9 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
             "npm_config_cache": str(root / "cache" / "npm"),
             "npm_config_store_dir": str(root / "cache" / "pnpm"),
         }
-        mirror = await workspace.volume.mirror
-        assert mirror is not None
+        foreign = Volume(owner_id=uuid7(), storage=HostDirectory(workspace.path))
         with pytest.raises(HabitatError, match="owner's own volumes"):
-            habitat.path(mirror)
+            habitat.path(foreign)
 
     prepare.assert_awaited_once_with(*workspace.volumes)
     stop.assert_not_called()
@@ -268,12 +266,11 @@ async def test_project_native_cwd_is_known_before_materialization(
 ) -> None:
     owner = await a_user()
     project = a_project(tmp_path / "project", owner_id=owner.id)
-    volume = GitVolume(
+    volume = Volume(
         storage=HostDirectory(Path("storage") / str(uuid7())),
         owner_id=owner.id,
         usage="tree",
         thread_id=await a_thread(),
-        project_id=project.id,
     )
     storage = volume.storage
     assert volume.thread_id is not None
@@ -405,9 +402,8 @@ async def test_core_uses_the_workspace_volume_lifecycle(
 
     assert invocation.volume.storage.uses == 0
     if project_thread:
-        assert isinstance(invocation.volume, GitVolume)
+        assert isinstance(invocation.volume, Volume)
         assert (invocation.workspace.path / "work.txt").read_text() == "turn contents"
-        assert await app.workspaces.saved(invocation.volume)
     else:
         assert not invocation.workspace.path.exists()
 
@@ -424,10 +420,10 @@ async def test_core_stops_native_habitat_when_volume_preparation_fails(
     stop = AsyncMock()
     monkeypatch.setattr(NativeHabitat, "stop", stop)
     monkeypatch.setattr(
-        app.mirrors, "create", AsyncMock(side_effect=RuntimeError("mirror failed"))
+        app.workspaces, "resolve", AsyncMock(side_effect=RuntimeError("storage failed"))
     )
 
-    with pytest.raises(RuntimeError, match="mirror failed"):
+    with pytest.raises(RuntimeError, match="storage failed"):
         async with app.habitats["native"].invoke(
             thread=thread,
             conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
@@ -436,10 +432,7 @@ async def test_core_stops_native_habitat_when_volume_preparation_fails(
             pytest.fail("An invocation with failed preparation must not start")
 
     stop.assert_awaited_once()
-    volume = await app.volumes.find(owner.id, thread.id, None)
-    assert volume is not None
-    assert volume.storage.uses == 0
-    assert not volume.storage.path.exists()
+    assert not app.workspaces.root(owner.id).exists()
 
 
 async def test_core_and_workspace_contexts_share_the_same_storage(
@@ -585,7 +578,7 @@ async def test_sandbox_dispatch_refuses_before_preparing_anything(
     prepare.assert_not_awaited()
     assert not app.habitats["native"].residences
     assert not app.workspaces.volumes_dir.exists()
-    assert not app.workspaces.host_storage.mirrors_dir.exists()
+    assert not app.workspaces.volumes_dir.exists()
 
 
 @pytest.mark.parametrize("kind", ["fake", "acp", "inkling"])
@@ -655,41 +648,6 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
         await app.habitats["native"].close()
 
 
-async def test_core_checkpoints_an_empty_project_without_a_git_index(
-    in_memory_engine: AsyncEngine,
-    tmp_path: Path,
-) -> None:
-    root = tmp_path / "empty"
-    root.mkdir()
-    owner = await a_user()
-    project = a_project(root, owner_id=owner.id)
-    app = Octomate()
-    app.workspaces.projects = await a_registry(project)
-    thread = await app.threads.ensure(
-        ThreadKey(
-            channel_tentacle_id="im",
-            chat_type="thread",
-            chat_id="room",
-            channel_thread_id="turn",
-        ),
-        project=project,
-        owner_id=owner.id,
-    )
-    async with app.habitats["native"].invoke(
-        thread=thread,
-        conversation=Conversation(thread_id=thread.id, agent_tentacle_id="inkling"),
-        owner_id=owner.id,
-    ) as invocation:
-        (invocation.workspace.path / ".git" / "index").unlink(missing_ok=True)
-        assert await app.workspaces.prune(0) == []
-        assert invocation.owner_id is not None
-        assert not await app.workspaces.dismiss(thread, invocation.owner_id)
-    assert isinstance(invocation.volume, GitVolume)
-    assert invocation.project is not None
-    assert invocation.project.id == project.id
-    assert await app.workspaces.saved(invocation.volume)
-
-
 async def test_failed_mounted_directory_preparation_prevents_dispatch(
     in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -734,10 +692,14 @@ async def test_native_mounts_persist_owner_files_and_reject_a_conflicting_link(
         first = NativeHabitat()
         await first.prepare(volume)
         assert alias.is_symlink()
+        assert alias.readlink() == Path("../home")
         assert alias.resolve() == first.path(volume) == volume.path.resolve()
         (first.path(volume) / "session").write_text("retained")
+        alias.unlink()
+        alias.symlink_to(volume.path, target_is_directory=True)
         second = NativeHabitat()
         await second.prepare(volume)
+        assert alias.readlink() == Path("../home")
         assert (second.path(volume) / "session").read_text() == "retained"
         alias.unlink()
         other = tmp_path / "other-owner"

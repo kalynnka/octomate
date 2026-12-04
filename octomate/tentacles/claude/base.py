@@ -1241,7 +1241,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 interjections.interject(activity)
             return {}
 
-        project = invocation.project
         managed = isinstance(invocation.habitat, ManagedHabitat)
         home_volume = invocation.workspace.home
         memory_dir = (
@@ -1329,14 +1328,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         options = ClaudeAgentOptions(
             cwd=run_cwd,
             settings=settings,
-            add_dirs=[
-                *map(str, invocation.additional_dirs),
-                *(
-                    [str(root) for root in project.extra_roots]
-                    if project and not managed
-                    else []
-                ),
-            ],
+            add_dirs=list(map(str, invocation.additional_dirs)),
             model=cli_model,
             effort=claude_effort_adapter.validate_python(effort)
             if effort is not None

@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7
 from sqlalchemy import (
-    JSON,
     Boolean,
     ForeignKey,
     String,
@@ -19,10 +17,10 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from uuid_utils.compat import uuid7
 
-from octomate.models.base import Base, MapperArgs, PathString
+from octomate.models.base import Base
 
 if TYPE_CHECKING:
-    from octomate.models.volumes import GitVolume
+    from octomate.models.volumes import Volume
 
 
 class Project(Base, TransmuterProxiedMixin):
@@ -31,15 +29,9 @@ class Project(Base, TransmuterProxiedMixin):
     __tablename__ = "projects"
     # Named, so the constraint alembic generates carries the name it can drop again.
     __table_args__ = (
-        UniqueConstraint("root", name="uq_projects_root"),
         UniqueConstraint("owner_id", "name", name="uq_projects_owner_name"),
         UniqueConstraint("volume_id", name="uq_projects_volume_id"),
     )
-    __mapper_args__: ClassVar[MapperArgs] = {
-        "polymorphic_on": "kind",
-        "polymorphic_identity": "project",
-        "with_polymorphic": "*",
-    }
 
     id: Mapped[UUID7] = mapped_column(Uuid, primary_key=True, default=uuid7)
     owner_id: Mapped[UUID7] = mapped_column(
@@ -58,37 +50,15 @@ class Project(Base, TransmuterProxiedMixin):
             use_alter=True,
         ),
         nullable=False,
-        comment="The project's canonical Git storage, independent of thread working volumes.",
+        comment="The project's persistent storage, independent of thread working volumes.",
     )
-    volume: Mapped[GitVolume] = relationship(
-        "GitVolume", foreign_keys=[volume_id], lazy="joined"
+    volume: Mapped[Volume] = relationship(
+        "Volume", foreign_keys=[volume_id], lazy="joined"
     )
     name: Mapped[str] = mapped_column(
         String,
         nullable=False,
-        comment="Project name, unique within its owner; defaults to its root's directory name.",
-    )
-    root: Mapped[Path] = mapped_column(
-        PathString,
-        nullable=False,
-        comment=(
-            "The directory this project is, as an absolute local path. The identity: "
-            "one project per root, and a root that has since been deleted keeps its "
-            "row, because the runs recorded under it still name it."
-        ),
-    )
-    # No `PathString` here: pydantic serializes a `Path` to its string natively, so the
-    # engine's JSON serializer stores text, and the transmuter validates it back.
-    extra_roots: Mapped[list[Path]] = mapped_column(
-        JSON,
-        nullable=False,
-        default=list,
-        comment="Further directories that are also this project, as absolute paths.",
-    )
-    kind: Mapped[str] = mapped_column(
-        String,
-        nullable=False,
-        comment="Project source: a local directory or a GitHub repository. Both use local Git volumes.",
+        comment="Project name, unique within its owner.",
     )
     description: Mapped[str | None] = mapped_column(
         String,
@@ -104,16 +74,4 @@ class Project(Base, TransmuterProxiedMixin):
             "Whether this project is available for new work. Disabled projects retain "
             "their identities and existing thread bindings."
         ),
-    )
-
-
-class GithubProject(Project):
-    """A locally Git-tracked project connected to a GitHub repository."""
-
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "github"}
-
-    remote_url: Mapped[str] = mapped_column(
-        String,
-        nullable=True,
-        comment="The GitHub repository URL; present only for GitHub projects.",
     )

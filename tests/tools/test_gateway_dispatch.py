@@ -44,7 +44,6 @@ class SummonArguments(TypedDict):
     brief: str
     effort: NotRequired[str]
     project: NotRequired[str]
-    ref: NotRequired[str]
 
 
 ARGUMENTS: SummonArguments = {
@@ -205,7 +204,6 @@ async def test_independent_summon_initializes_without_entering_the_handoff_node(
         ({"agent_id": "inkling"}, "Invalid summon route"),
         ({"model": "missing"}, "Invalid summon route"),
         ({"effort": "impossible"}, "does not accept effort"),
-        ({"ref": "main"}, "requires a project"),
         ({"project": "missing"}, "No project called"),
     ],
 )
@@ -261,7 +259,7 @@ async def test_summon_reports_creation_failure_without_kicking_here(
     assert channel.octomate.active_reflexes == {}
 
 
-async def test_summon_validates_project_access_and_ref_before_binding(
+async def test_summon_validates_project_access_before_binding(
     summon_session: tuple[OctomateSession, FakeChannelTentacle, FakeAgent, FakeAgent],
     tmp_path: Path,
 ) -> None:
@@ -284,12 +282,6 @@ async def test_summon_validates_project_access_and_ref_before_binding(
                 channel_tentacle_id="im", channel_user_id="visitor"
             ),
         )
-    arguments["ref"] = "missing"
-    with pytest.raises(GatewayRefusal, match="no 'missing' to start from"):
-        await session.summon(**arguments, destination=session.conversation_address)
-    assert channel.sub_threads == []
-    del arguments["ref"]
-
     async with drawing(channel):
         opened = await session.summon(
             **arguments, destination=session.conversation_address
@@ -366,7 +358,6 @@ async def test_summon_is_exposed_with_the_same_schema_and_result(
         **ARGUMENTS,
         "destination": None,
         "project": None,
-        "ref": None,
     }
     # FastMCP can rediscover mounted tools while resolving a call.
     resolve_session.assert_awaited()

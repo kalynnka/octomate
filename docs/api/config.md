@@ -12,6 +12,5 @@ found and layered.
 - [Channels](config/channels.md)
 - [MCP connectors](config/mcp.md)
 - [Accounts and OAuth](config/auth.md)
-- [Projects and workspaces](config/projects.md)
 - [Providers and models](config/providers.md)
 - [Observability](config/observability.md)

@@ -147,6 +147,15 @@ async def test_generic_ledger_serialization_exposes_only_the_artifact_id(
     assert stored.model_messages == []
 
 
+async def test_artifact_kind_is_frozen_through_the_ledger_base(
+    app_entry: ThreadArtifact,
+) -> None:
+    message: ThreadMessage = app_entry
+    with pytest.raises(ValidationError, match="Field is frozen"):
+        message.kind = "artifact"
+    assert app_entry.kind == "artifact"
+
+
 async def test_uninstall_and_namespace_reuse_do_not_rebind_artifacts(
     app_entry: ThreadArtifact,
     app_artifact: McpAppArtifact,

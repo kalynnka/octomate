@@ -1,90 +1,33 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated
 
 from arcanus import BaseTransmuter, Identity, Relation
 from pydantic import (
     UUID7,
-    BeforeValidator,
+    BaseModel,
     ConfigDict,
     Field,
-    TypeAdapter,
-    model_validator,
+    StringConstraints,
+    computed_field,
 )
 from uuid_utils.compat import uuid7
 
 from octomate.models import project as project_models
 from octomate.schemas.base import sqlalchemy_materia
-from octomate.schemas.volumes import GitVolume
+from octomate.schemas.volumes import Volume
 
 
-def local_path(value: str | Path) -> str:
-    """A project root, normalized: an absolute local path with a name to go by.
+class ProjectMetadata(BaseTransmuter):
+    """Project metadata available to both owners and agents."""
 
-    `~` is expanded here for the reason `ConfigPath` exists: pydantic keeps `~/...`
-    literal, and `Path("~/x").resolve()` yields ``<cwd>/~/x`` — a root like that
-    matches nothing, silently. A relative root is made absolute for the same reason,
-    since it would otherwise hang off whatever directory Octomate was started in.
-
-    A url is refused rather than mangled: `Path("file:///srv/x")` is a perfectly real
-    relative path, and it matches nothing. That check runs before the `Path` is built
-    because `PurePath` collapses `://` to `:/`, and the scheme stops being visible.
-
-    Having a name is the one thing a root needs that a directory does not, so that
-    everything downstream gets a directory it can call the project by.
-
-    The directory need not be mounted or present when its stored project is loaded.
-    """
-    if "://" in str(value):
-        raise ValueError(f"{value!r} is a url; a root is a plain local path")
-    path = Path(value).expanduser().absolute()
-    if not path.name:
-        raise ValueError(f"{path} is the filesystem root, not a project")
-    return str(path)
-
-
-# Symlinks are left alone — the manager resolves both sides when it compares.
-LocalPath = Annotated[Path, BeforeValidator(local_path)]
-
-
-@sqlalchemy_materia.bless(project_models.Project)
-class Project(BaseTransmuter):
-    """A user-owned local directory whose files are tracked in Git volumes."""
-
-    model_config = ConfigDict(from_attributes=True, extra="forbid")
-
-    id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
-    kind: Literal["project"] = Field(default="project", frozen=True)
-    owner_id: UUID7 = Field(
-        frozen=True,
-        description="The registered user who owns this project.",
+    model_config = ConfigDict(
+        from_attributes=True, extra="forbid", validate_assignment=True
     )
-    volume_id: UUID7 = Field(
-        frozen=True,
-        description="The project's canonical Git storage, independent of thread working volumes.",
-    )
-    volume: Relation[GitVolume] = Field(
-        default_factory=Relation,
-        frozen=True,
-        exclude=True,
-        description="The required canonical Git volume, loaded with the project.",
-    )
-    name: str = Field(
-        default="",
-        description=(
-            "Project name, unique within its owner. Defaults to the root's directory name."
-        ),
-    )
-    root: LocalPath = Field(
-        description="The directory this project is, as an absolute local path."
-    )
-    extra_roots: list[LocalPath] = Field(
-        default_factory=list,
-        description=(
-            "Further directories that are also this project — a settings tree, a "
-            "sibling checkout — each an absolute local path."
-        ),
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] = (
+        Field(description="Project name, unique within its owner.")
     )
     description: str | None = Field(
         default=None,
@@ -94,6 +37,50 @@ class Project(BaseTransmuter):
             "in the project's own `AGENTS.md`/`CLAUDE.md`."
         ),
     )
+
+
+class ProjectPromotion(ProjectMetadata):
+    """Retain an owned active temporary volume in place."""
+
+    volume_id: UUID7
+
+
+class ProjectSummary(BaseModel):
+    """Public project metadata, independent of host and habitat filesystem paths."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID7
+    volume_id: UUID7
+    name: str
+    description: str | None
+
+
+class ProjectInfo(ProjectSummary):
+    """Project metadata with availability controls for owner-facing management."""
+
+    enabled: bool
+
+
+@sqlalchemy_materia.bless(project_models.Project)
+class Project(ProjectMetadata):
+    """A named, user-owned volume; Git is optional content inside it."""
+
+    id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
+    owner_id: UUID7 = Field(
+        frozen=True,
+        description="The registered user who owns this project.",
+    )
+    volume_id: UUID7 = Field(
+        frozen=True,
+        description="The project's persistent storage, independent of thread working volumes.",
+    )
+    volume: Relation[Volume] = Field(
+        default_factory=Relation,
+        frozen=True,
+        exclude=True,
+        description="The required persistent volume, loaded with the project.",
+    )
     enabled: bool = Field(
         default=True,
         description=(
@@ -102,42 +89,8 @@ class Project(BaseTransmuter):
         ),
     )
 
-    @model_validator(mode="after")
-    def name_from_root(self) -> Self:
-        """A project with no name of its own is called after its root's directory.
-
-        The database enforces name uniqueness within the owning user.
-        """
-        self.name = self.name or self.root.name
-        return self
-
+    @computed_field
     @property
-    def roots(self) -> tuple[Path, ...]:
-        """Every directory that is this project: `root`, then any `extra_roots`."""
-        return (self.root, *self.extra_roots)
-
-    def contains(self, path: Path) -> bool:
-        """Whether `path` is one of this project's roots, or inside one.
-
-        Both sides are resolved, because `is_relative_to` is lexical: a `..` and a
-        symlink are the whole attack surface of a check that compares the string it
-        was handed. A path that does not exist resolves fine, which is what a write
-        creating a file needs.
-        """
-        resolved = path.resolve()
-        return any(resolved.is_relative_to(root.resolve()) for root in self.roots)
-
-
-@sqlalchemy_materia.bless(project_models.GithubProject)
-class GithubProject(Project):
-    """A locally Git-tracked project connected to a GitHub repository."""
-
-    kind: Literal["github"] = Field(default="github", frozen=True)
-    remote_url: str = Field(
-        pattern=r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[^/\s?#]+/[^/\s?#]+/?$",
-        description="The GitHub repository URL, using HTTPS or Git over SSH.",
-    )
-
-
-type ProjectVariant = Annotated[Project | GithubProject, Field(discriminator="kind")]
-ProjectAdapter = TypeAdapter(ProjectVariant)
+    def root(self) -> Path:
+        """Current host storage path, derived from the loaded volume."""
+        return self.volume.value.path
