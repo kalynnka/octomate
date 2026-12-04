@@ -21,11 +21,8 @@ from octomate.habitat.executor import (
     CommandRequest,
     CommandResponse,
     CommandStarted,
-    DoneResponse,
-    FileRequest,
-    FileResponse,
-    WriteRequest,
 )
+from octomate.habitat.reh.workspace import WorkspaceFileSystem
 from octomate.tentacles.acp.adapter import json_value_adapter
 
 
@@ -109,9 +106,13 @@ class AcpWorkspace:
     habitat: ManagedHabitat
     cwd: str
     additional_dirs: tuple[str, ...] = field(default=(), kw_only=True)
+    filesystem: WorkspaceFileSystem = field(init=False)
 
     session_id: str | None = None
     terminals: dict[str, Terminal] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.filesystem = WorkspaceFileSystem(self.habitat, self.cwd)
 
     async def path(self, path: str) -> str:
         if not PurePosixPath(path).is_absolute():
@@ -163,12 +164,8 @@ class AcpWorkspace:
                     raise acp.RequestError.invalid_params(
                         {"reason": "Line numbers start at one"}
                     )
-                result = await self.habitat.request(
-                    FileRequest(kind="read", path=await self.path(request.path)),
-                    FileResponse,
-                    workdir=self.cwd,
-                )
-                text = result.data.decode("utf-8")
+                data = await self.filesystem.read_bytes(await self.path(request.path))
+                text = data.decode("utf-8")
                 start = (request.line or 1) - 1
                 lines = text.splitlines(keepends=True)
                 return {
@@ -181,13 +178,8 @@ class AcpWorkspace:
                     )
                 }
             case schema.WriteTextFileRequest():
-                await self.habitat.request(
-                    WriteRequest(
-                        path=await self.path(request.path),
-                        data=request.content.encode(),
-                    ),
-                    DoneResponse,
-                    workdir=self.cwd,
+                await self.filesystem.write_bytes(
+                    await self.path(request.path), request.content.encode()
                 )
                 return {}
             case schema.CreateTerminalRequest():

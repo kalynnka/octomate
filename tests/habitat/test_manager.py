@@ -284,8 +284,15 @@ async def test_manager_uses_the_habitat_base_class(
         def idle_timeout(self) -> float:
             return 0.01
 
-        async def start(self) -> None:
+        async def start_runtime(self) -> None:
             calls.append("start")
+
+        @property
+        def reh_directory(self) -> PurePosixPath:
+            return PurePosixPath("/runtime")
+
+        async def prepare_reh(self) -> tuple[PurePosixPath, Path | None]:
+            pytest.fail("acquisition must not start REH")
 
         @asynccontextmanager
         async def bootstrap(

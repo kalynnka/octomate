@@ -67,6 +67,13 @@ async def client(
         return await LocalWorkspaceBackend(self.host_path).realpath(path)
 
     monkeypatch.setattr(SrtHabitat, "realpath", realpath)
+
+    def filesystem(_habitat: SrtHabitat, cwd: str) -> LocalWorkspaceBackend:
+        return LocalWorkspaceBackend(cwd)
+
+    monkeypatch.setattr(
+        "octomate.tentacles.acp.workspace.WorkspaceFileSystem", filesystem
+    )
     habitat = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path)
     instance = AcpWorkspace(
         habitat,

@@ -24,8 +24,6 @@ from yarl import URL
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.base import HabitatError, HostedHabitat
-from octomate.habitat.reh import RehServer
-from octomate.habitat.reh.client import RehClient
 from octomate.schemas.volumes import Volume
 from octomate.telemetry import habitat_logfire
 
@@ -247,7 +245,7 @@ class SbxHabitat(HostedHabitat):
                 "ssh.agentForwardingEnabled false, then sbx daemon restart"
             )
 
-    async def start(self) -> None:
+    async def start_runtime(self) -> None:
         home = self.mounts["home"]
         if home is None:
             raise HabitatError("SBX requires an owner home volume before startup")
@@ -301,19 +299,21 @@ class SbxHabitat(HostedHabitat):
                     "Existing sandbox owner, storage, image, resource or network settings differ; no automatic replacement is allowed"
                 )
 
-    async def rpc(self) -> RehClient:
-        async with self.reh_lock:
-            if self.reh is None:
-                home = self.mounts["home"]
-                if not self.managed or home is None:
-                    raise HabitatError("Prepare the sbx habitat before opening RPC")
-                self.reh = RehServer(
-                    self,
-                    PurePosixPath("/opt/octomate/reh"),
-                    PurePosixPath("/tmp"),
-                    home,
-                )
-        return await self.reh.connect()
+    @property
+    def reh_directory(self) -> PurePosixPath:
+        return PurePosixPath("/opt/octomate/reh")
+
+    @property
+    def reh_workdir(self) -> PurePosixPath:
+        home = self.mounts["home"]
+        if home is None:
+            raise HabitatError("Prepare the sbx home volume before opening RPC")
+        return home
+
+    async def prepare_reh(self) -> tuple[PurePosixPath, Path | None]:
+        if not self.managed:
+            raise HabitatError("Prepare the sbx habitat before opening RPC")
+        return PurePosixPath("/tmp"), None
 
     @asynccontextmanager
     async def bootstrap(
@@ -398,9 +398,7 @@ class SbxHabitat(HostedHabitat):
     async def stop(self) -> None:
         if self.executor is not None:
             await self.executor.close()
-        if self.reh is not None:
-            await self.reh.close()
-            self.reh = None
+        await self.stop_reh()
         if self.managed:
             names = (await self.control("ls", quiet=True)).decode().splitlines()
             if self.id in names:

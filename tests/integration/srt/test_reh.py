@@ -11,7 +11,11 @@ from uuid_utils.compat import uuid7
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.srt import SrtHabitat
-from tests.habitat.test_reh_filesystem import check_workspace_realpaths
+from tests.habitat.test_reh_connections import check_shared_rpc
+from tests.habitat.test_reh_filesystem import (
+    check_workspace_filesystem,
+    check_workspace_realpaths,
+)
 
 
 async def test_reh_connections_preserve_service_and_executor(tmp_path: Path) -> None:
@@ -27,34 +31,35 @@ async def test_reh_connections_preserve_service_and_executor(tmp_path: Path) -> 
         tmp_path / "owner",
     )
     try:
-        async with await habitat.rpc() as client:
-            environment = await client.environment()
-            assert environment.os == 2
-            assert habitat.executor is None
-            assert habitat.reh is not None
-            service = habitat.reh
-            endpoint = await service.ready
-            with pytest.raises(RehError, match="authentication"):
-                await RehClient.open(
-                    endpoint,
-                    SecretStr("incorrect"),
-                    max_message_bytes=habitat.config.rpc_max_message_bytes,
-                )
-            with pytest.raises(RehError, match="rejected"):
-                await client.call(
-                    "remoteFilesystem",
-                    "stat",
-                    [
-                        {
-                            "$mid": 1,
-                            "scheme": "vscode-remote",
-                            "authority": "octomate",
-                            "path": str(peer.resolve()),
-                        }
-                    ],
-                )
-        async with await habitat.rpc() as fresh:
-            assert (await fresh.environment()).pid == environment.pid
+        client = await habitat.rpc()
+        environment = await client.environment()
+        assert environment.os == 2
+        assert habitat.executor is None
+        assert habitat.reh.client is client
+        task, ready = habitat.reh.task, habitat.reh.ready
+        assert task is not None
+        assert ready is not None
+        endpoint = await ready
+        with pytest.raises(RehError, match="authentication"):
+            await RehClient.open(
+                endpoint,
+                SecretStr("incorrect"),
+                max_message_bytes=habitat.config.rpc_max_message_bytes,
+            )
+        with pytest.raises(RehError, match="rejected"):
+            await client.call(
+                "remoteFilesystem",
+                "stat",
+                [
+                    {
+                        "$mid": 1,
+                        "scheme": "vscode-remote",
+                        "authority": "octomate",
+                        "path": str(peer.resolve()),
+                    }
+                ],
+            )
+        assert await habitat.rpc() is client
         errors: list[str] = []
         payload = bytes(range(256)) * 128
         async with habitat.resident(
@@ -77,16 +82,22 @@ async def test_reh_connections_preserve_service_and_executor(tmp_path: Path) -> 
         await check_workspace_realpaths(
             habitat, PurePosixPath(habitat.host_path / "resolver")
         )
+        await check_workspace_filesystem(
+            habitat, PurePosixPath(habitat.host_path / "files")
+        )
         assert habitat.executor is None
         result = await habitat.run(
             ["/bin/echo", "executor-retained"], workdir=str(habitat.host_path)
         )
         assert result.stdout.strip() == "executor-retained"
-        assert habitat.executor is not None
-        assert habitat.reh is service
+        assert habitat.reh.client is client
+        fresh = await check_shared_rpc(
+            habitat, PurePosixPath(habitat.host_path / "shared")
+        )
     finally:
         await habitat.stop()
-    assert service.task.done()
+    assert task.done()
+    assert not fresh.connected
     assert not habitat.processes
     assert isinstance(endpoint, Path)
     assert not endpoint.exists()

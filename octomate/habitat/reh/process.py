@@ -6,11 +6,10 @@ import asyncio
 import base64
 import logging
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal
 
 import anyio
 from anyio.abc import ByteStream
@@ -34,10 +33,6 @@ class TerminalData(BaseModel):
 class TerminalExit(BaseModel):
     id: int
     event: int | None
-
-
-class TerminalCreated(BaseModel):
-    persistentTerminalId: int
 
 
 class ProcessReady(BaseModel):
@@ -113,103 +108,6 @@ class RehProcess(ByteStream):
         self.ready = loop.create_future()
         self.started = loop.create_future()
         self.exited = loop.create_future()
-
-    @classmethod
-    @asynccontextmanager
-    async def open(
-        cls,
-        client: RehClient,
-        node: str,
-        command: tuple[str, ...],
-        *,
-        workdir: str,
-        env: dict[str, str] | None,
-        stderr: Callable[[str], None] | None,
-        stderr_bytes: Callable[[bytes], None] | None = None,
-        check: bool = True,
-    ) -> AsyncGenerator[Self]:
-        if not command:
-            raise ValueError("Command must not be empty")
-        source = await anyio.Path(Path(__file__).with_suffix(".mjs")).read_text()
-        arguments: dict[str, JsonValue] = {
-            "configuration": {"terminal.integrated.detectLocale": "off"},
-            "resolvedVariables": {},
-            "envVariableCollections": [],
-            "shellLaunchConfig": {
-                "executable": node,
-                "args": ["--input-type=module", "-e", source],
-                "cwd": workdir,
-                "useShellEnvironment": False,
-                "isFeatureTerminal": True,
-            },
-            "workspaceId": "octomate",
-            "workspaceName": "octomate",
-            "workspaceFolders": [],
-            "activeWorkspaceFolder": None,
-            "shouldPersistTerminal": False,
-            "options": {
-                "shellIntegration": {
-                    "enabled": False,
-                    "suggestEnabled": False,
-                    "nonce": "",
-                },
-                "windowsUseConptyDll": False,
-                "isScreenReaderOptimized": False,
-            },
-            "cols": 80,
-            "rows": 24,
-            "unicodeVersion": "11",
-            "resolverEnv": {},
-        }
-        async with (
-            client.listen("remoteterminal", "$onProcessDataEvent") as data,
-            client.listen("remoteterminal", "$onProcessExitEvent") as exits,
-        ):
-            process = cls(
-                client, await cls.create(client, arguments), stderr, stderr_bytes, check
-            )
-            reader = asyncio.create_task(process.read_terminal(data, exits))
-            failed = False
-            try:
-                start = await client.call("remoteterminal", "$start", [process.id])
-                if isinstance(start, dict) and "message" in start:
-                    raise RehError(
-                        "Remote terminal could not start the process adapter"
-                    )
-                async with asyncio.timeout(10):
-                    await asyncio.shield(process.ready)
-                    # The comprehension widens the value type to JsonValue for the wire payload.
-                    await process.write_frame(
-                        {
-                            "type": "start",
-                            "command": list(command),
-                            "cwd": workdir,
-                            "env": {key: value for key, value in (env or {}).items()},  # noqa: C416
-                        }
-                    )
-                    await asyncio.shield(process.started)
-                yield process
-            except BaseException:
-                failed = True
-                raise
-            finally:
-                await process.finish(reader, failed=failed)
-
-    @staticmethod
-    async def create(client: RehClient, arguments: dict[str, JsonValue]) -> int:
-        creating = asyncio.create_task(
-            client.call("remoteterminal", "$createProcess", arguments)
-        )
-        try:
-            result = await asyncio.shield(creating)
-        except asyncio.CancelledError:
-            with anyio.CancelScope(shield=True):
-                created = TerminalCreated.model_validate(await creating)
-                await client.call(
-                    "remoteterminal", "$shutdown", [created.persistentTerminalId, True]
-                )
-            raise
-        return TerminalCreated.model_validate(result).persistentTerminalId
 
     async def finish(self, reader: asyncio.Task[None], *, failed: bool) -> None:
         with anyio.CancelScope(shield=True):

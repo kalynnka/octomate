@@ -18,7 +18,6 @@ from websockets.asyncio.client import ClientConnection
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat import HabitatError
 from octomate.habitat.base import ManagedHabitat
-from octomate.habitat.reh import RehServer
 from octomate.habitat.reh.client import (
     RehClient,
     RehError,
@@ -87,11 +86,11 @@ async def test_connection_uses_habitat_rpc_limit(
 ) -> None:
     stopped = asyncio.Event()
 
-    async def run(server: RehServer) -> None:
-        server.ready.set_result(endpoint)
+    async def run(owner: ManagedHabitat, ready: asyncio.Future[str | Path]) -> None:
+        ready.set_result(endpoint)
         await stopped.wait()
 
-    monkeypatch.setattr(RehServer, "run", run)
+    monkeypatch.setattr(ManagedHabitat, "run_reh", run)
     socket = AsyncMock(spec=ClientConnection)
     payloads = [
         (2, b'{"type":"sign"}'),
@@ -105,27 +104,22 @@ async def test_connection_uses_habitat_rpc_limit(
     connection = AsyncMock(return_value=socket)
     monkeypatch.setattr("octomate.habitat.reh.client.connect", connection)
     monkeypatch.setattr("octomate.habitat.reh.client.unix_connect", connection)
-    owner = Mock(spec=ManagedHabitat)
-    owner.config = SrtHabitatConfig(rpc_max_message_bytes=4096)
-    server = RehServer(
-        owner,
-        PurePosixPath("/runtime"),
-        PurePosixPath("/state"),
-        PurePosixPath("/work"),
+    owner = SrtHabitat(
+        SrtHabitatConfig(rpc_max_message_bytes=4096), uuid7(), Path("/work")
     )
     try:
-        async with await server.connect() as client:
-            assert client.max_message_bytes == 4096
-            assert connection.call_args.kwargs["max_size"] == 4096
-            setup = json.loads(socket.send.await_args_list[1].args[0][13:])
-            assert "commit" not in setup
-            socket.recv.side_effect = None
-            socket.recv.return_value = struct.pack(">BIII", 1, 2, 0, 4097)
-            with pytest.raises(RehError, match="message limit"):
-                await client.receive()
+        client = await owner.rpc()
+        assert client.max_message_bytes == 4096
+        assert connection.call_args.kwargs["max_size"] == 4096
+        setup = json.loads(socket.send.await_args_list[1].args[0][13:])
+        assert "commit" not in setup
+        socket.recv.side_effect = None
+        socket.recv.return_value = struct.pack(">BIII", 1, 2, 0, 4097)
+        with pytest.raises(RehError, match="message limit"):
+            await client.receive()
     finally:
         stopped.set()
-        await server.close()
+        await owner.stop_reh()
 
 
 @pytest.mark.parametrize(
@@ -214,36 +208,28 @@ async def test_reh_startup_failure_is_reported_and_close_releases_attachment() -
     attachment = AsyncMock()
     attachment.__aenter__.return_value = stream
     attachment.__aexit__.return_value = False
-    owner = Mock(spec=ManagedHabitat)
-    owner.mounts = {"home": PurePosixPath("/home/agent")}
-    owner.bootstrap.return_value = attachment
-    server = RehServer(
-        owner,
-        PurePosixPath("/runtime"),
-        PurePosixPath("/state"),
-        PurePosixPath("/work"),
-        socket_path=Path("/state/rpc.sock"),
+    owner = SrtHabitat(
+        SrtHabitatConfig(reh_dir=Path("/runtime")), uuid7(), Path("/work")
     )
+    owner.prepare_reh = AsyncMock(
+        return_value=(PurePosixPath("/state"), Path("/state/rpc.sock"))
+    )
+    owner.bootstrap = Mock(return_value=attachment)
     with pytest.raises(RehError, match="before listener readiness"):
-        await server.connect()
-    await server.close()
+        await owner.rpc()
+    await owner.stop_reh()
     attachment.__aexit__.assert_awaited_once()
-    assert server.task.done()
-    assert server.stream is None
+    assert owner.reh.task is None
+    assert owner.reh.stream is None
 
 
 async def test_reh_close_before_start_does_not_launch_a_process() -> None:
-    owner = Mock(spec=ManagedHabitat)
-    server = RehServer(
-        owner,
-        PurePosixPath("/runtime"),
-        PurePosixPath("/state"),
-        PurePosixPath("/work"),
-    )
-    await server.close()
+    owner = SrtHabitat(SrtHabitatConfig(), uuid7(), Path("/work"))
+    owner.bootstrap = Mock()
+    await owner.stop_reh()
     owner.bootstrap.assert_not_called()
-    assert server.ready.cancelled()
-    assert server.task.done()
+    assert owner.reh.ready is None
+    assert owner.reh.task is None
 
 
 async def test_srt_rpc_requires_explicit_runtime_without_starting_executor(
@@ -278,7 +264,7 @@ async def test_srt_reh_only_adds_its_private_socket_and_state(
         assert {"path": str(settings / "reh"), "literal": True} in policy["filesystem"][
             "allowWrite"
         ]
-        assert habitat.reh is None
+        assert habitat.reh.client is None
         assert habitat.executor is None
     finally:
         await habitat.stop()

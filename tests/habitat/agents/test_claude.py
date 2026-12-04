@@ -36,7 +36,7 @@ from octomate.config import OctomateConfig
 from octomate.config.agents import ClaudeCodeConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.fibers import FiberError
-from octomate.habitat import HabitatError
+from octomate.habitat import HabitatError, ManagedHabitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
@@ -101,6 +101,13 @@ def executable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         return await LocalWorkspaceBackend(self.host_path).realpath(path)
 
     monkeypatch.setattr(SbxHabitat, "realpath", realpath)
+
+    def filesystem(_habitat: ManagedHabitat, cwd: str) -> LocalWorkspaceBackend:
+        return LocalWorkspaceBackend(cwd)
+
+    monkeypatch.setattr(
+        "octomate.tentacles.inkling.workspace.WorkspaceFileSystem", filesystem
+    )
     executable = tmp_path / "sbx"
     executable.write_text(
         f"#!{sys.executable}\n"

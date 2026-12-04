@@ -11,13 +11,14 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, PropertyMock
 
 import anyio
 import pytest
 from anyio import to_thread
 from pydantic import BaseModel
 from uuid_utils.compat import uuid7
+from websockets.asyncio.client import ClientConnection
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat import HabitatError
@@ -41,7 +42,11 @@ class TerminalLaunch(BaseModel):
 class TerminalPeer:
     node: str
     directory: Path
-    client: RehClient = field(default_factory=lambda: Mock(spec=RehClient))
+    client: RehClient = field(
+        default_factory=lambda: RehClient(
+            AsyncMock(spec=ClientConnection), max_message_bytes=1024
+        )
+    )
     queues: dict[str, asyncio.Queue[RpcValue]] = field(default_factory=dict)
     launch: ShellLaunch | None = None
     process: asyncio.subprocess.Process | None = None
@@ -159,8 +164,7 @@ async def collect(stream: RehProcess) -> bytes:
 async def test_binary_stdio_stderr_and_eof(peer: TerminalPeer, size: int) -> None:
     source = 'import os,sys; assert not any(os.isatty(i) for i in range(3)); data=sys.stdin.buffer.read(); sys.stdout.buffer.write(data); sys.stderr.write("diagnostic\\nlast line")'
     errors: list[str] = []
-    async with RehProcess.open(
-        peer.client,
+    async with peer.client.connect(
         peer.node,
         (sys.executable, "-c", source),
         workdir=str(peer.directory),
@@ -175,12 +179,16 @@ async def test_binary_stdio_stderr_and_eof(peer: TerminalPeer, size: int) -> Non
     assert process.exited.result().code == 0
 
 
-async def test_resident_launches_through_rpc(peer: TerminalPeer) -> None:
+async def test_resident_launches_through_rpc(
+    peer: TerminalPeer, monkeypatch: pytest.MonkeyPatch
+) -> None:
     habitat = SbxHabitat(SbxHabitatConfig(image=IMAGE), uuid7(), peer.directory)
-    habitat.reh = Mock(directory=PurePosixPath(peer.node).parent)
     habitat.rpc = AsyncMock(return_value=peer.client)
-    peer.client.__aenter__ = AsyncMock(return_value=peer.client)
-    peer.client.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(
+        SbxHabitat,
+        "reh_directory",
+        PropertyMock(return_value=PurePosixPath(peer.node).parent),
+    )
     habitat.bootstrap = Mock(side_effect=AssertionError("Harness launch must use RPC"))
     source = 'import os; print(os.getcwd()); print(os.environ["PROBE"])'
     async with habitat.resident(
@@ -206,8 +214,7 @@ async def test_resident_launches_through_rpc(peer: TerminalPeer) -> None:
 async def test_unsuccessful_exit_preserves_stderr(peer: TerminalPeer) -> None:
     errors: list[str] = []
     with pytest.raises(RehError, match="exit 7"):
-        async with RehProcess.open(
-            peer.client,
+        async with peer.client.connect(
             peer.node,
             (
                 sys.executable,
@@ -224,8 +231,7 @@ async def test_unsuccessful_exit_preserves_stderr(peer: TerminalPeer) -> None:
 
 async def test_missing_executable_fails_startup(peer: TerminalPeer) -> None:
     with pytest.raises(RehError, match="ENOENT"):
-        async with RehProcess.open(
-            peer.client,
+        async with peer.client.connect(
             peer.node,
             ("/missing/octomate-program",),
             workdir=str(peer.directory),
@@ -242,8 +248,7 @@ async def test_context_exit_reaps_descendants(peer: TerminalPeer, cancel: bool) 
     ready = asyncio.Event()
 
     async def run() -> None:
-        async with RehProcess.open(
-            peer.client,
+        async with peer.client.connect(
             peer.node,
             (sys.executable, "-c", source),
             workdir=str(peer.directory),
@@ -271,7 +276,7 @@ async def test_context_exit_reaps_descendants(peer: TerminalPeer, cancel: bool) 
 
 
 async def test_cancelled_creation_releases_the_allocated_terminal() -> None:
-    client = Mock(spec=RehClient)
+    client = RehClient(AsyncMock(spec=ClientConnection), max_message_bytes=1024)
     creating = asyncio.Event()
     release = asyncio.Event()
 
@@ -284,7 +289,7 @@ async def test_cancelled_creation_releases_the_allocated_terminal() -> None:
         return None
 
     client.call = AsyncMock(side_effect=call)
-    task = asyncio.create_task(RehProcess.create(client, {}))
+    task = asyncio.create_task(client.create_process({}))
     await creating.wait()
     task.cancel()
     release.set()
@@ -302,8 +307,7 @@ async def test_cancellation_drains_backpressure_before_reaping(
 
     async def run() -> None:
         nonlocal pid
-        async with RehProcess.open(
-            peer.client,
+        async with peer.client.connect(
             peer.node,
             (sys.executable, "-c", source),
             workdir=str(peer.directory),

@@ -13,7 +13,7 @@ from pydantic_ai.workspaces import (
 )
 
 from octomate.habitat.reh.client import RehClient, RehError
-from octomate.habitat.reh.process import RehProcess, RehProcessError
+from octomate.habitat.reh.process import RehProcessError
 
 
 @dataclass
@@ -48,8 +48,7 @@ class RemoteCommands:
         try:
             async with (
                 asyncio.timeout(timeout),
-                RehProcess.open(
-                    self.client,
+                self.client.connect(
                     self.node,
                     argv,
                     workdir=self.cwd,

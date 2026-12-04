@@ -157,7 +157,7 @@ async def test_transport_failure_keeps_diagnostics(
         "#!/bin/sh\nprintf 'guest startup failed\\n' >&2\nexit 7\n"
     )
     with pytest.raises(WorkspaceUnavailableError):
-        await backend.working_dir()
+        await backend.run(["pwd"])
     assert "guest startup failed" in caplog.text
 
 

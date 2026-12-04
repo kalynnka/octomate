@@ -13,7 +13,6 @@ from anyio.abc import ByteReceiveStream, Process
 from pydantic import UUID7, BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic_ai.workspaces import (
     CommandResult,
-    FileEntry,
     LocalWorkspaceBackend,
     WorkspaceOutputLimitError,
     WorkspaceTimeoutError,
@@ -45,22 +44,6 @@ class CommandRequest(BaseModel):
     timeout: float | None = None
 
 
-class DirectoryRequest(BaseModel):
-    kind: Literal["directory"] = "directory"
-
-
-class FileRequest(BaseModel):
-    kind: Literal["read", "stat", "list", "mkdir", "remove", "exists", "realpath"]
-    path: str
-
-
-class WriteRequest(BaseModel):
-    model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64")
-    kind: Literal["write"] = "write"
-    path: str
-    data: bytes
-
-
 class CommandResponse(BaseModel):
     kind: Literal["command"] = "command"
     result: CommandResult
@@ -79,36 +62,6 @@ class CommandOutput(BaseModel):
 
 
 type CommandEvent = CommandStarted | CommandOutput
-
-
-class DirectoryResponse(BaseModel):
-    kind: Literal["directory"] = "directory"
-    path: str
-
-
-class FileResponse(BaseModel):
-    model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64")
-    kind: Literal["file"] = "file"
-    data: bytes
-
-
-class StatResponse(BaseModel):
-    kind: Literal["stat"] = "stat"
-    entry: FileEntry
-
-
-class ListResponse(BaseModel):
-    kind: Literal["list"] = "list"
-    entries: list[FileEntry]
-
-
-class ExistsResponse(BaseModel):
-    kind: Literal["exists"] = "exists"
-    exists: bool
-
-
-class DoneResponse(BaseModel):
-    kind: Literal["done"] = "done"
 
 
 class FileError(BaseModel):
@@ -139,21 +92,8 @@ class OperationError(BaseModel):
     limit: int = 0
 
 
-type Request = Annotated[
-    CommandRequest | DirectoryRequest | FileRequest | WriteRequest,
-    Field(discriminator="kind"),
-]
 type Response = Annotated[
-    CommandResponse
-    | DirectoryResponse
-    | OperationError
-    | FileResponse
-    | StatResponse
-    | ListResponse
-    | ExistsResponse
-    | DoneResponse
-    | FileError
-    | ValueErrorResponse,
+    CommandResponse | OperationError | FileError | ValueErrorResponse,
     Field(discriminator="kind"),
 ]
 
@@ -162,7 +102,7 @@ class ExecuteRequest(BaseModel):
     kind: Literal["execute"] = "execute"
     id: UUID7
     workdir: str
-    request: Request
+    request: CommandRequest
     stream_output: bool = False
 
 
@@ -254,7 +194,7 @@ class CommandWorkspace(LocalWorkspaceBackend):
 
 
 async def execute(
-    request: Request,
+    request: CommandRequest,
     workdir: str = ".",
     on_event: Callable[[CommandEvent], Awaitable[None]] | None = None,
 ) -> Response:
@@ -266,39 +206,15 @@ async def execute(
     )
     backend.on_event = on_event
     try:
-        match request:
-            case DirectoryRequest():
-                return DirectoryResponse(path=await backend.working_dir())
-            case CommandRequest():
-                return CommandResponse(
-                    result=await backend.run(
-                        request.command,
-                        shell=request.shell,
-                        env=request.env,
-                        timeout=request.timeout,
-                    ),
-                    termination_signal=backend.termination_signal,
-                )
-            case WriteRequest():
-                await backend.write_bytes(request.path, request.data)
-                return DoneResponse()
-            case FileRequest(kind="read"):
-                return FileResponse(data=await backend.read_bytes(request.path))
-            case FileRequest(kind="stat"):
-                return StatResponse(entry=await backend.stat(request.path))
-            case FileRequest(kind="list"):
-                return ListResponse(entries=list(await backend.list_dir(request.path)))
-            case FileRequest(kind="exists"):
-                return ExistsResponse(exists=await backend.exists(request.path))
-            case FileRequest(kind="realpath"):
-                return DirectoryResponse(path=await backend.realpath(request.path))
-            case FileRequest(kind="mkdir"):
-                await backend.make_dir(request.path)
-                return DoneResponse()
-            case FileRequest(kind="remove"):
-                await backend.remove(request.path)
-                return DoneResponse()
-        raise ValueError("Unknown workspace operation")
+        return CommandResponse(
+            result=await backend.run(
+                request.command,
+                shell=request.shell,
+                env=request.env,
+                timeout=request.timeout,
+            ),
+            termination_signal=backend.termination_signal,
+        )
     except WorkspaceTimeoutError as error:
         return OperationError(
             kind="timeout", message=str(error), stdout=error.stdout, stderr=error.stderr

@@ -20,11 +20,11 @@ from octomate.habitat.executor import (
     CancelRequest,
     CommandEvent,
     CommandOutput,
+    CommandRequest,
     CommandStarted,
     ExecuteRequest,
     ExecutionRequest,
     ExecutionResponse,
-    Request,
     Response,
     execution_request_adapter,
 )
@@ -116,7 +116,7 @@ class ExecutorClient:
 
     async def request(
         self,
-        request: Request,
+        request: CommandRequest,
         workdir: str,
         on_event: Callable[[CommandEvent], None] | None = None,
     ) -> Response:

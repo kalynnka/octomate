@@ -3,7 +3,7 @@
 import asyncio
 import sys
 from pathlib import PurePosixPath
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, PropertyMock
 
 import acp
 import anyio
@@ -16,6 +16,7 @@ from octomate.habitat.base import ManagedHabitat
 from octomate.habitat.reh.client import RehCallError, RehFailure
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.filesystem import RemoteFileSystem
+from octomate.habitat.reh.workspace import WorkspaceFileSystem
 from octomate.habitat.sbx import SbxHabitat
 from octomate.tentacles.acp.workspace import AcpWorkspace
 from tests.habitat.test_contracts import IMAGE
@@ -26,22 +27,17 @@ from tests.habitat.test_reh_process import peer as peer
 @pytest.fixture
 def habitat(peer: TerminalPeer, monkeypatch: pytest.MonkeyPatch) -> SbxHabitat:
     owner = SbxHabitat(SbxHabitatConfig(image=IMAGE), uuid7(), peer.directory)
-    owner.reh = Mock(
-        directory=PurePosixPath(peer.node).parent,
-        workdir=PurePosixPath(peer.directory),
-    )
+    owner.mounts["home"] = PurePosixPath(peer.directory)
     owner.rpc = AsyncMock(return_value=peer.client)
-    peer.client.__aenter__ = AsyncMock(return_value=peer.client)
-    peer.client.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(
+        SbxHabitat,
+        "reh_directory",
+        PropertyMock(return_value=PurePosixPath(peer.node).parent),
+    )
 
     async def strict_realpath(self: RemoteFileSystem, path: str) -> str:
         self.resource(path)
-        try:
-            return str(await anyio.Path(path).resolve(strict=True))
-        except FileNotFoundError as error:
-            raise RehCallError(
-                RehFailure(name="EntryNotFound (FileSystemError)", message=str(error))
-            ) from error
+        return str(await anyio.Path(path).resolve(strict=True))
 
     monkeypatch.setattr(RemoteFileSystem, "realpath", strict_realpath)
     return owner
@@ -50,8 +46,7 @@ def habitat(peer: TerminalPeer, monkeypatch: pytest.MonkeyPatch) -> SbxHabitat:
 async def check_workspace_realpaths(
     habitat: ManagedHabitat, root: PurePosixPath
 ) -> None:
-    assert habitat.reh is not None
-    node = str(habitat.reh.directory / "node")
+    node = str(habitat.reh_directory / "node")
     async with habitat.resident(
         node,
         "-e",
@@ -62,7 +57,7 @@ async def check_workspace_realpaths(
         "['outside-link','../outside/missing'],['alias','a/b']]) "
         "fs.symlinkSync(target,p.join(r,name));",
         str(root),
-        workdir=str(habitat.reh.workdir),
+        workdir=str(habitat.reh_workdir),
     ) as process:
         await process.send_eof()
     for path, expected in (
@@ -83,6 +78,54 @@ async def check_workspace_realpaths(
     )
     with pytest.raises(acp.RequestError):
         await guard.path(str(root / "outside-link/new.txt"))
+
+
+async def check_workspace_filesystem(
+    habitat: ManagedHabitat, root: PurePosixPath
+) -> None:
+    client = await habitat.rpc()
+    await RemoteFileSystem(client).mkdir(str(root))
+    files = WorkspaceFileSystem(habitat, str(root))
+    assert await files.working_dir() == str(root)
+    data = bytes(range(256)) * 1024
+    path = str(root / "nested/file")
+    await files.write_bytes(path, data)
+    assert await files.read_bytes(path) == data
+    assert (await files.stat(path)).size == len(data)
+    await files.make_dir(str(root / "nested/deep"))
+    await files.make_dir(str(root / "nested/deep"))
+    async with habitat.resident(
+        str(habitat.reh_directory / "node"),
+        "-e",
+        "const f=require('node:fs');const p=require('node:path');const r=process.argv[1];"
+        "for(const [n,t] of [['alias','nested/file'],['loop','loop'],['root-link','.'],"
+        "['dangling','absent/target']])f.symlinkSync(t,p.join(r,n));",
+        str(root),
+        workdir=str(root),
+    ) as stream:
+        await stream.send_eof()
+    await files.write_bytes(str(root / "alias"), b"through-link")
+    assert await files.read_bytes(path) == b"through-link"
+    assert not await files.exists(str(root / "dangling"))
+    await files.write_bytes(str(root / "dangling"), b"created-target")
+    assert await files.read_bytes(str(root / "absent/target")) == b"created-target"
+    entries = {entry.name: entry for entry in await files.list_dir(str(root))}
+    assert "loop" in entries
+    assert not entries["loop"].is_dir
+    assert entries["nested"].is_dir
+    for target in (str(root), str(root.parent), "/"):
+        with pytest.raises(ValueError, match="workspace root"):
+            await files.remove(target)
+    await files.remove(str(root / "root-link"))
+    assert await files.exists(str(root))
+    await files.remove(str(root / "nested"))
+    assert not await files.exists(path)
+    with pytest.raises(FileNotFoundError):
+        await files.read_bytes(path)
+    with pytest.raises(IsADirectoryError):
+        await files.read_bytes(str(root))
+    with pytest.raises(NotADirectoryError):
+        await files.list_dir(str(root / "absent/target"))
 
 
 async def test_existing_path_does_not_launch_a_process(
@@ -122,14 +165,38 @@ async def test_other_errors_do_not_run_the_resolver(
         RemoteFileSystem,
         "realpath",
         AsyncMock(
-            side_effect=RehCallError(
-                RehFailure(name=f"{name} (FileSystemError)", message="denied")
-            )
+            side_effect=PermissionError("denied")
+            if name == "NoPermissions"
+            else OSError("denied")
         ),
     )
     with pytest.raises(PermissionError if name == "NoPermissions" else OSError):
         await habitat.realpath(str(peer.directory))
     assert peer.launch is None
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("EntryNotFound", FileNotFoundError),
+        ("EntryExists", FileExistsError),
+        ("EntryNotADirectory", NotADirectoryError),
+        ("EntryIsADirectory", IsADirectoryError),
+        ("NoPermissions", PermissionError),
+        ("EntryWriteLocked", PermissionError),
+        ("Unknown", OSError),
+    ],
+)
+async def test_filesystem_errors_preserve_builtin_types(
+    peer: TerminalPeer, name: str, expected: type[OSError]
+) -> None:
+    peer.client.call = AsyncMock(
+        side_effect=RehCallError(
+            RehFailure(name=f"{name} (FileSystemError)", message="filesystem failure")
+        )
+    )
+    with pytest.raises(expected):
+        await RemoteFileSystem(peer.client).stat(str(peer.directory))
 
 
 async def test_relative_path_is_rejected(

@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import struct
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import TracebackType
-from typing import Self, TypedDict
+from typing import TYPE_CHECKING, Self, TypedDict
 
+import anyio
 from pydantic import BaseModel, JsonValue, SecretStr, TypeAdapter
 from pydantic_core import to_json
 from uuid_utils.compat import uuid7
 from websockets.asyncio.client import ClientConnection, connect, unix_connect
+from websockets.protocol import State
+
+if TYPE_CHECKING:
+    from octomate.habitat.reh.process import RehProcess
 
 json_adapter: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 header_adapter = TypeAdapter(list[int | str])
@@ -47,6 +51,10 @@ class RehEnvironment(BaseModel):
     pid: int
     os: int
     arch: str
+
+
+class TerminalCreated(BaseModel):
+    persistentTerminalId: int
 
 
 class ConnectionOptions(TypedDict):
@@ -139,6 +147,15 @@ class RehClient:
     )
     reader: asyncio.Task[None] | None = field(default=None, repr=False)
     failure: Exception | None = field(default=None, repr=False)
+
+    @property
+    def connected(self) -> bool:
+        return (
+            self.failure is None
+            and self.reader is not None
+            and not self.reader.done()
+            and self.socket.state is State.OPEN
+        )
 
     @classmethod
     async def open(
@@ -341,18 +358,105 @@ class RehClient:
         )
         return RehEnvironment.model_validate(response)
 
+    @asynccontextmanager
+    async def connect(
+        self,
+        node: str,
+        command: tuple[str, ...],
+        *,
+        workdir: str,
+        env: dict[str, str] | None,
+        stderr: Callable[[str], None] | None,
+        stderr_bytes: Callable[[bytes], None] | None = None,
+        check: bool = True,
+    ) -> AsyncGenerator[RehProcess]:
+        """Launch a child over terminal RPC and own its process context."""
+        # Local import avoids a cycle with the process stream's RPC error/value types.
+        from octomate.habitat.reh.process import RehProcess
+
+        if not command:
+            raise ValueError("Command must not be empty")
+        source = await anyio.Path(Path(__file__).with_name("process.mjs")).read_text()
+        arguments: dict[str, JsonValue] = {
+            "configuration": {"terminal.integrated.detectLocale": "off"},
+            "resolvedVariables": {},
+            "envVariableCollections": [],
+            "shellLaunchConfig": {
+                "executable": node,
+                "args": ["--input-type=module", "-e", source],
+                "cwd": workdir,
+                "useShellEnvironment": False,
+                "isFeatureTerminal": True,
+            },
+            "workspaceId": "octomate",
+            "workspaceName": "octomate",
+            "workspaceFolders": [],
+            "activeWorkspaceFolder": None,
+            "shouldPersistTerminal": False,
+            "options": {
+                "shellIntegration": {
+                    "enabled": False,
+                    "suggestEnabled": False,
+                    "nonce": "",
+                },
+                "windowsUseConptyDll": False,
+                "isScreenReaderOptimized": False,
+            },
+            "cols": 80,
+            "rows": 24,
+            "unicodeVersion": "11",
+            "resolverEnv": {},
+        }
+        async with (
+            self.listen("remoteterminal", "$onProcessDataEvent") as data,
+            self.listen("remoteterminal", "$onProcessExitEvent") as exits,
+        ):
+            process = RehProcess(
+                self, await self.create_process(arguments), stderr, stderr_bytes, check
+            )
+            reader = asyncio.create_task(process.read_terminal(data, exits))
+            failed = False
+            try:
+                start = await self.call("remoteterminal", "$start", [process.id])
+                if isinstance(start, dict) and "message" in start:
+                    raise RehError(
+                        "Remote terminal could not start the process adapter"
+                    )
+                async with asyncio.timeout(10):
+                    await asyncio.shield(process.ready)
+                    # The comprehension widens the value type to JsonValue for the wire payload.
+                    await process.write_frame(
+                        {
+                            "type": "start",
+                            "command": list(command),
+                            "cwd": workdir,
+                            "env": {key: value for key, value in (env or {}).items()},  # noqa: C416
+                        }
+                    )
+                    await asyncio.shield(process.started)
+                yield process
+            except BaseException:
+                failed = True
+                raise
+            finally:
+                await process.finish(reader, failed=failed)
+
+    async def create_process(self, arguments: dict[str, JsonValue]) -> int:
+        creating = asyncio.create_task(
+            self.call("remoteterminal", "$createProcess", arguments)
+        )
+        try:
+            result = await asyncio.shield(creating)
+        except asyncio.CancelledError:
+            with anyio.CancelScope(shield=True):
+                created = TerminalCreated.model_validate(await creating)
+                await self.call(
+                    "remoteterminal", "$shutdown", [created.persistentTerminalId, True]
+                )
+            raise
+        return TerminalCreated.model_validate(result).persistentTerminalId
+
     async def close(self) -> None:
         await self.socket.close()
         if self.reader is not None:
             await self.reader
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        await self.close()

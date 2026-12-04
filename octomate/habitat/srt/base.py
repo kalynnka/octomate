@@ -27,9 +27,7 @@ from pydantic import UUID7, BaseModel
 
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.base import HabitatError, WorkspaceHabitat
-from octomate.habitat.executor import CommandEvent, Request
-from octomate.habitat.reh import RehServer
-from octomate.habitat.reh.client import RehClient
+from octomate.habitat.executor import CommandEvent, CommandRequest
 from octomate.schemas.volumes import Volume
 
 logger = logging.getLogger(__name__)
@@ -168,7 +166,7 @@ class SrtHabitat(WorkspaceHabitat):
 
     async def request[T: BaseModel](
         self,
-        request: Request,
+        request: CommandRequest,
         expected: type[T],
         *,
         workdir: str,
@@ -185,7 +183,7 @@ class SrtHabitat(WorkspaceHabitat):
             request, expected, workdir=str(cwd), on_event=on_event
         )
 
-    async def start(self) -> None:
+    async def start_runtime(self) -> None:
         if self.settings is None:
             if platform.system() != "Darwin":
                 raise HabitatError(
@@ -196,26 +194,19 @@ class SrtHabitat(WorkspaceHabitat):
                 raise HabitatError("Install SRT and configure its executable")
             await to_thread.run_sync(self.configure, executable)
 
-    async def rpc(self) -> RehClient:
-        async with self.reh_lock:
-            if self.reh is None:
-                directory = self.config.reh_dir
-                if directory is None:
-                    raise HabitatError(
-                        "Install VSCodium REH and set reh_dir for SRT RPC"
-                    )
-                await self.start()
-                if self.settings is None:
-                    raise HabitatError("SRT policy is not prepared")
-                state = Path(await anyio.Path(self.settings.name).resolve()) / "reh"
-                self.reh = RehServer(
-                    self,
-                    PurePosixPath(await anyio.Path(directory).resolve()),
-                    PurePosixPath(state),
-                    PurePosixPath(self.host_path),
-                    socket_path=state / "rpc.sock",
-                )
-        return await self.reh.connect()
+    @property
+    def reh_directory(self) -> PurePosixPath:
+        directory = self.config.reh_dir
+        if directory is None:
+            raise HabitatError("Install VSCodium REH and set reh_dir for SRT RPC")
+        return PurePosixPath(directory.resolve())
+
+    async def prepare_reh(self) -> tuple[PurePosixPath, Path | None]:
+        await self.start_runtime()
+        if self.settings is None:
+            raise HabitatError("SRT policy is not prepared")
+        state = Path(await anyio.Path(self.settings.name).resolve()) / "reh"
+        return PurePosixPath(state), state / "rpc.sock"
 
     def configure(self, executable: str) -> None:
         """Build a core-owned policy while keeping trusted runtimes outside its write scope."""
@@ -476,9 +467,7 @@ class SrtHabitat(WorkspaceHabitat):
     async def stop(self) -> None:
         if self.executor is not None:
             await self.executor.close()
-        if self.reh is not None:
-            await self.reh.close()
-            self.reh = None
+        await self.stop_reh()
         for process in tuple(self.processes):
             await self.reap(process)
         if self.settings is not None:
