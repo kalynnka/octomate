@@ -293,13 +293,12 @@ async def test_reh_close_before_start_does_not_launch_a_process() -> None:
     assert owner.reh.task is None
 
 
-async def test_srt_rpc_requires_explicit_runtime_without_starting_executor(
+async def test_srt_rpc_requires_explicit_runtime_before_startup(
     tmp_path: Path,
 ) -> None:
     habitat = SrtHabitat(SrtHabitatConfig(), uuid7(), tmp_path)
     with pytest.raises(HabitatError, match="reh_dir"):
         await habitat.rpc()
-    assert habitat.executor is None
     assert habitat.settings is None
 
 
@@ -326,7 +325,6 @@ async def test_srt_reh_only_adds_its_private_socket_and_state(
             "allowWrite"
         ]
         assert habitat.reh.client is None
-        assert habitat.executor is None
     finally:
         await habitat.stop()
 

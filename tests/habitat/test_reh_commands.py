@@ -229,10 +229,11 @@ async def test_signal_denial_is_retried_after_reaping(
     commands: RemoteCommands, peer: TerminalPeer, transient: bool
 ) -> None:
     prefix = (
+        "import { writeFileSync } from 'node:fs'; "
         "const originalKill = process.kill.bind(process); let denied = false; "
         "process.kill = (pid, name) => { "
         f"if (name === 'SIGTERM' && ({'!denied' if transient else 'true'})) {{ "
-        "denied = true; "
+        "denied = true; writeFileSync('terminate-requested', ''); "
         + ("originalKill(pid, name); " if transient else "")
         + "throw Object.assign(new Error('signal refused'), { code: 'EPERM' }); } "
         "return originalKill(pid, name); };\n"
@@ -246,13 +247,26 @@ async def test_signal_denial_is_retried_after_reaping(
         return result
 
     peer.client.call = AsyncMock(side_effect=call)
-    expected = WorkspaceTimeoutError if transient else WorkspaceUnavailableError
-    with pytest.raises(expected):
-        await commands.run(
+    running = asyncio.create_task(
+        commands.run(
             [
                 sys.executable,
                 "-c",
-                "import time; print('before', flush=True); time.sleep(0.8)",
-            ],
-            timeout=0.2,
+                "import time; from pathlib import Path; Path('ready').touch()\n"
+                "while not Path('terminate-requested').exists(): time.sleep(0.01)",
+            ]
         )
+    )
+    try:
+        with anyio.fail_after(10):
+            # Exercise signal denial only after the child has started.
+            while not (peer.directory / "ready").exists():  # noqa: ASYNC110
+                await asyncio.sleep(0.02)
+        running.cancel()
+        expected = asyncio.CancelledError if transient else WorkspaceUnavailableError
+        with pytest.raises(expected):
+            await running
+    finally:
+        (peer.directory / "terminate-requested").touch()
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)

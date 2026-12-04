@@ -1,7 +1,6 @@
 """Shared habitat lifecycle and managed runtime capabilities."""
 
 import asyncio
-import builtins
 import secrets
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable, Mapping
@@ -14,29 +13,17 @@ import anyio
 from anyio.abc import ByteStream
 from anyio.streams.buffered import BufferedByteReceiveStream
 from octomate_protocol.config import HabitatType
-from pydantic import UUID7, BaseModel, SecretStr
+from pydantic import UUID7, SecretStr
 from pydantic_ai.workspaces import (
     CommandResult,
     Workspace,
     WorkspaceCommand,
-    WorkspaceOutputLimitError,
-    WorkspaceTimeoutError,
     WorkspaceUnavailableError,
 )
 from pydantic_core import to_json
 from yarl import URL
 
 from octomate.config.habitat import BaseHabitatConfig
-from octomate.habitat.client import ExecutorClient
-from octomate.habitat.executor import (
-    CommandEvent,
-    CommandRequest,
-    FileError,
-    OperationError,
-    ValueErrorResponse,
-    execute,
-    file_errors,
-)
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.filesystem import RemoteFileSystem
@@ -168,55 +155,6 @@ class Habitat(ABC):
         environment plus explicit env values. workdir is a path inside this habitat.
         """
 
-    async def request[T: BaseModel](
-        self,
-        request: CommandRequest,
-        expected: builtins.type[T],
-        *,
-        workdir: str,
-        on_event: Callable[[CommandEvent], None] | None = None,
-    ) -> T:
-        """Execute an operation; streamed commands deliver output only to on_event."""
-        if isinstance(self, ManagedHabitat):
-            async with self.executor_lock:
-                if self.executor is None or self.executor.closed:
-                    self.executor = ExecutorClient(self)
-                    self.resources.push_async_callback(self.executor.close)
-                client = self.executor
-            response = await client.request(request, workdir, on_event)
-        else:
-
-            async def emit(event: CommandEvent) -> None:
-                if on_event is not None:
-                    on_event(event)
-
-            response = await execute(request, workdir, emit if on_event else None)
-        if isinstance(response, expected):
-            return response
-        match response:
-            case OperationError(kind="timeout") as error:
-                raise WorkspaceTimeoutError(
-                    error.message, stdout=error.stdout, stderr=error.stderr
-                )
-            case OperationError(kind="output_limit") as error:
-                raise WorkspaceOutputLimitError(
-                    error.message,
-                    limit=error.limit,
-                    stdout=error.stdout,
-                    stderr=error.stderr,
-                )
-            case OperationError() as error:
-                raise WorkspaceUnavailableError(error.message)
-            case FileError() as error:
-                exception = file_errors[error.error_type]
-                if error.errno is None:
-                    raise exception(error.message)
-                raise exception(error.errno, error.message, error.filename)
-            case ValueErrorResponse() as error:
-                raise ValueError(error.message)
-            case _:
-                raise RuntimeError("Guest returned an unexpected workspace response")
-
 
 @dataclass(frozen=True)
 class RehPaths:
@@ -247,11 +185,7 @@ class ManagedHabitat(Habitat):
     """One registered user's storage and managed execution lifetime."""
 
     user_id: UUID7  # The registered user whose private runtime this is.
-    host_path: Path  # Owner storage and the executor's startup directory.
-    executor: ExecutorClient | None = field(default=None, init=False, repr=False)
-    executor_lock: asyncio.Lock = field(
-        default_factory=asyncio.Lock, init=False, repr=False
-    )
+    host_path: Path  # Owner storage and the remote host startup directory.
     reh: RehState = field(default_factory=RehState, init=False, repr=False)
 
     async def start(self) -> None:

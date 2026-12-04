@@ -43,7 +43,6 @@ async def test_commands_and_files_share_reh(
     await habitat.prepare(
         Volume(owner_id=owner, usage="home", storage=HostDirectory(home))
     )
-    assert habitat.executor is None
     client = await habitat.rpc()
     environment = await client.environment()
     assert environment.os == 3
@@ -120,12 +119,10 @@ async def test_commands_and_files_share_reh(
     )
     await check_workspace_realpaths(habitat, habitat.mount_path / "resolver")
     await check_workspace_filesystem(habitat, habitat.mount_path / "files")
-    assert habitat.executor is None
     result = await habitat.run(
         ["/bin/echo", "rpc-command"], workdir=str(habitat.mount_path)
     )
     assert result.stdout.strip() == "rpc-command"
-    assert habitat.executor is None
     assert habitat.reh.client is client
     fresh = await check_shared_rpc(habitat, habitat.mount_path / "shared")
     files = RemoteFileSystem(fresh)

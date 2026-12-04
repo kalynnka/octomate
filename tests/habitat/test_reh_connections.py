@@ -294,7 +294,6 @@ async def check_shared_rpc(habitat: ManagedHabitat, root: PurePosixPath) -> RehC
         )
     )
     assert [result.stdout.strip() for result in results] == ["0", "1", "2"]
-    assert habitat.executor is None
     await client.socket.close()
     fresh = await habitat.rpc()
     assert fresh is not client

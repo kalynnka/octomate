@@ -2,7 +2,6 @@
 
 import asyncio
 import codecs
-import signal
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -16,12 +15,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.habitat import WorkspaceHabitat
 from octomate.habitat.base import Habitat, ManagedHabitat
-from octomate.habitat.executor import (
-    CommandEvent,
-    CommandRequest,
-    CommandResponse,
-    CommandStarted,
-)
+from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.workspace import WorkspaceFileSystem
 from octomate.tentacles.acp.adapter import json_value_adapter
 
@@ -54,34 +48,34 @@ class Terminal:
             for name in ("stdout", "stderr")
         }
 
-        def receive(event: CommandEvent) -> None:
-            if isinstance(event, CommandStarted):
-                self.started.set()
-            else:
-                self.append(decoders[event.stream].decode(event.data))
-
         try:
-            response = await self.habitat.request(
-                CommandRequest(
-                    command=[self.request.command, *(self.request.args or [])],
-                    env={entry.name: entry.value for entry in self.request.env or []},
-                ),
-                CommandResponse,
+            client = await self.habitat.rpc()
+            env = (
+                self.habitat.environment()
+                if isinstance(self.habitat, WorkspaceHabitat)
+                else {}
+            ) | {entry.name: entry.value for entry in self.request.env or []}
+            async with client.connect(
+                str(self.habitat.reh_directory / "node"),
+                (self.request.command, *(self.request.args or [])),
                 workdir=self.cwd,
-                on_event=receive,
-            )
-            if not self.started.is_set():
-                raise RuntimeError(response.result.stderr)
+                env=env,
+                stderr=None,
+                stderr_bytes=lambda data: self.append(decoders["stderr"].decode(data)),
+                check=False,
+                env_allowlist=RemoteCommands.env_allowlist,
+            ) as process:
+                await process.send_eof()
+                self.started.set()
+                async for chunk in process:
+                    self.append(decoders["stdout"].decode(chunk))
+                result = await asyncio.shield(process.exited)
             self.status = schema.TerminalExitStatus(
-                signal=signal.Signals(response.termination_signal).name
-                if response.termination_signal is not None
-                else None,
-                exit_code=response.result.exit_code
-                if response.termination_signal is None
-                else None,
+                signal=result.signal,
+                exit_code=result.code,
             )
         except asyncio.CancelledError:
-            # Cancellation waits for the executor to reap the command.
+            # The RPC process context finishes child cleanup before cancellation returns.
             self.status = schema.TerminalExitStatus()
         except Exception as error:
             self.failure = error

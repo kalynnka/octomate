@@ -133,12 +133,10 @@ async def test_existing_path_does_not_launch_a_process(
 ) -> None:
     assert await habitat.realpath(str(peer.directory)) == str(peer.directory.resolve())
     assert peer.launch is None
-    assert habitat.executor is None
 
 
 async def test_upstream_resolver_and_existing_guard(habitat: SbxHabitat) -> None:
     await check_workspace_realpaths(habitat, PurePosixPath(habitat.host_path))
-    assert habitat.executor is None
 
 
 async def test_dotdot_is_resolved_after_following_the_link(

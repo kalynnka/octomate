@@ -10,12 +10,8 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.habitat.executor import (
-    CommandEvent,
-    CommandOutput,
-    CommandRequest,
-    CommandResponse,
-)
+from octomate.habitat.reh.commands import RemoteCommands
+from octomate.habitat.reh.process import ProcessExit
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
@@ -45,22 +41,19 @@ async def test_cancelled_command_preserves_concurrent_invocation(
     ready = {first_id: asyncio.Event(), peer_id: asyncio.Event()}
     output = {first_id: bytearray(), peer_id: bytearray()}
 
-    async def run(scope: InvocationScope, *, peer: bool) -> CommandResponse:
+    async def run(scope: InvocationScope, *, peer: bool) -> ProcessExit:
         key = peer_id if peer else first_id
 
-        def receive(event: CommandEvent) -> None:
-            if isinstance(event, CommandOutput):
-                output[key].extend(event.data)
-                if b"\n" in output[key]:
-                    ready[key].set()
-
-        async with manager.enter(
-            scope, key, a_home_volume(manager, scope)
-        ) as residence:
+        async with (
+            manager.enter(scope, key, a_home_volume(manager, scope)) as residence,
+            AsyncExitStack() as resources,
+        ):
             assert residence is state
-            return await sandbox.request(
-                CommandRequest(
-                    command=[
+            client = await sandbox.rpc()
+            process = await resources.enter_async_context(
+                client.connect(
+                    str(sandbox.reh_directory / "node"),
+                    (
                         "python",
                         "-u",
                         "-c",
@@ -68,12 +61,20 @@ async def test_cancelled_command_preserves_concurrent_invocation(
                         "print(os.getpid(), flush=True)\n"
                         "while not Path('release-peer').exists(): time.sleep(0.02)\n"
                         "print('peer-completed')",
-                    ],
-                ),
-                CommandResponse,
-                workdir=str(sandbox.mount_path),
-                on_event=receive,
+                    ),
+                    workdir=str(sandbox.mount_path),
+                    env=None,
+                    stderr=None,
+                    check=False,
+                    env_allowlist=RemoteCommands.env_allowlist,
+                )
             )
+            await process.send_eof()
+            async for chunk in process:
+                output[key].extend(chunk)
+                if b"\n" in output[key]:
+                    ready[key].set()
+            return await asyncio.shield(process.exited)
 
     first = asyncio.create_task(run(owner, peer=False))
     peer = asyncio.create_task(run(sibling, peer=True))
@@ -105,7 +106,7 @@ async def test_cancelled_command_preserves_concurrent_invocation(
             workdir=str(sandbox.mount_path),
         )
         assert proof.exit_code == 0, proof.stderr
-        assert (await peer).result.exit_code == 0
+        assert (await peer).code == 0
         assert output[peer_id].endswith(b"peer-completed\n")
         assert not state.invocations
         async with manager.enter(

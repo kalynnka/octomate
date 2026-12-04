@@ -5,6 +5,7 @@ process.stdin.setRawMode(true);
 let child;
 let input = '';
 let stopping;
+let termination;
 let reaping;
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 const signal = async name => {
@@ -36,7 +37,8 @@ const stop = async () => {
     return;
   }
   stopping ??= setTimeout(() => signal('SIGKILL').catch(fail), 2000);
-  await signal('SIGTERM');
+  termination ??= signal('SIGTERM').catch(fail);
+  await termination;
 };
 const output = (stream, data) => {
   if (!send({ type: stream, data: data.toString('base64') })) {
@@ -83,6 +85,7 @@ const receive = message => {
       child.on('close', async (code, signal) => {
         clearTimeout(stopping);
         await reaping;
+        await termination;
         send({ type: 'exit', code, signal });
         // Core releases the terminal after draining the child's output.
       });

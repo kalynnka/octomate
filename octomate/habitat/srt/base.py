@@ -23,12 +23,11 @@ from typing import ClassVar
 import anyio
 from anyio import to_thread
 from anyio.abc import ByteStream, SocketStream
-from pydantic import UUID7, BaseModel
+from pydantic import UUID7
 from pydantic_ai.workspaces import CommandResult, WorkspaceCommand
 
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.base import HabitatError, RehPaths, WorkspaceHabitat
-from octomate.habitat.executor import CommandEvent, CommandRequest
 from octomate.schemas.volumes import Volume
 
 logger = logging.getLogger(__name__)
@@ -174,25 +173,6 @@ class SrtHabitat(WorkspaceHabitat):
             "NO_PROXY": "",
             "no_proxy": "",
         }
-
-    async def request[T: BaseModel](
-        self,
-        request: CommandRequest,
-        expected: type[T],
-        *,
-        workdir: str,
-        on_event: Callable[[CommandEvent], None] | None = None,
-    ) -> T:
-        cwd = Path(await anyio.Path(workdir).resolve())
-        if not any(
-            cwd.is_relative_to(root) for root in (self.host_path, *self.additional_dirs)
-        ):
-            raise HabitatError(
-                "SRT working directory must be inside the owner's storage"
-            )
-        return await super().request(
-            request, expected, workdir=str(cwd), on_event=on_event
-        )
 
     async def resolve_workdir(self, workdir: str) -> str:
         cwd = Path(await anyio.Path(workdir).resolve())
@@ -492,8 +472,6 @@ class SrtHabitat(WorkspaceHabitat):
         return b"".join(errors)
 
     async def stop(self) -> None:
-        if self.executor is not None:
-            await self.executor.close()
         await self.stop_reh()
         for process in tuple(self.processes):
             await self.reap(process)

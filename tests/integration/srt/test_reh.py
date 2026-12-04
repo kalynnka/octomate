@@ -36,7 +36,6 @@ async def test_commands_and_files_share_reh(tmp_path: Path) -> None:
         client = await habitat.rpc()
         environment = await client.environment()
         assert environment.os == 2
-        assert habitat.executor is None
         assert habitat.reh.client is client
         task, ready = habitat.reh.task, habitat.reh.ready
         assert task is not None
@@ -92,12 +91,10 @@ async def test_commands_and_files_share_reh(tmp_path: Path) -> None:
         await check_workspace_filesystem(
             habitat, PurePosixPath(habitat.host_path / "files")
         )
-        assert habitat.executor is None
         result = await habitat.run(
             ["/bin/echo", "rpc-command"], workdir=str(habitat.host_path)
         )
         assert result.stdout.strip() == "rpc-command"
-        assert habitat.executor is None
         assert habitat.reh.client is client
         fresh = await check_shared_rpc(
             habitat, PurePosixPath(habitat.host_path / "shared")
