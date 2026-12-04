@@ -21,7 +21,7 @@ from octomate.schemas.workspaces import Workspace
 
 
 class WorkspaceManager(Manager):
-    """Mount persistent project volumes directly; only projectless chats are temporary."""
+    """Compose direct project volumes or retained worktrees; projectless chats are temporary."""
 
     def __init__(self, *, projects: ProjectManager, volumes: VolumeManager) -> None:
         self.projects: ProjectManager = projects
@@ -45,11 +45,14 @@ class WorkspaceManager(Manager):
         owner_id: UUID7 | None,
         *,
         additional_projects: list[Project] | None = None,
+        worktree: bool = False,
     ) -> Workspace:
         """Resolve storage without cloning, checking out, or changing project files."""
         additional_projects = additional_projects or []
         if additional_projects and project is None:
             raise ValueError("Additional projects require a primary project")
+        if worktree and project is None:
+            raise ValueError("Worktree mode requires an available project")
         if owner_id is None:
             if project is not None:
                 raise UnregisteredProjectError("Projects require a registered user")
@@ -85,6 +88,7 @@ class WorkspaceManager(Manager):
             additional_projects=additional_projects,
             volume=work,
             additional_volumes=project_volumes[1:],
+            worktree=worktree,
             cache=cache.result(),
             home=home.result(),
         )
@@ -97,9 +101,14 @@ class WorkspaceManager(Manager):
         owner_id: UUID7 | None,
         *,
         additional_projects: list[Project] | None = None,
+        worktree: bool = False,
     ) -> AsyncGenerator[Workspace]:
         workspace = await self.resolve(
-            thread_id, project, owner_id, additional_projects=additional_projects
+            thread_id,
+            project,
+            owner_id,
+            additional_projects=additional_projects,
+            worktree=worktree,
         )
         async with workspace():
             yield workspace
@@ -114,38 +123,28 @@ class WorkspaceManager(Manager):
     async def worktree(
         self,
         habitat: Habitat,
-        source: Volume,
-        destination: Volume,
+        volume: Volume,
+        thread_id: UUID7,
         *,
         ref: str = "HEAD",
     ) -> None:
         """Create or reuse a detached Git worktree in a mounted persistent volume.
 
-        Both volumes must belong to the same registered owner and stay mounted
-        during use. Git 2.48+ is required for links that survive habitat mount
-        roots changing. A reused checkout keeps its current branch and files;
+        The checkout lives under `.worktrees/<thread_id>` in the project volume.
+        Git 2.48+ is required for links that survive habitat mount roots changing.
+        A reused checkout keeps its current branch and files;
         `ref` chooses the starting commit only when creating it.
         """
-        if source.owner_id is None or destination.owner_id != source.owner_id:
-            raise ValueError("Worktree volumes require the same registered owner")
-        if source.ephemeral or destination.ephemeral:
-            raise ValueError(
-                "Worktrees require persistent source and destination volumes"
-            )
-        mounted = habitat.mounts["working"]
-        if source.id not in mounted or destination.id not in mounted:
-            raise ValueError(
-                "Mount both worktree volumes before preparing the checkout"
-            )
-        source_path = habitat.path(source)
-        destination_path = habitat.path(destination)
-        if source_path == destination_path:
-            raise ValueError("A worktree requires a separate destination volume")
+        if volume.owner_id is None or volume.ephemeral:
+            raise ValueError("Worktrees require a persistent owned project volume")
+        if volume.id not in habitat.mounts["working"]:
+            raise ValueError("Mount the project volume before preparing its worktree")
+        source_path = habitat.path(volume)
         home = habitat.mounts["home"]
         if home is None:
             raise ValueError("Worktree preparation requires the owner's mounted home")
         script = Path(__file__).with_name("worktree.sh").read_text()
-        async with self.volumes.lock(destination.id):
+        async with self.volumes.lock(volume.id):
             result = await habitat.run(
                 [
                     "/bin/sh",
@@ -153,7 +152,7 @@ class WorkspaceManager(Manager):
                     script,
                     "worktree",
                     str(source_path),
-                    str(destination_path),
+                    str(thread_id),
                     ref,
                 ],
                 workdir=str(source_path),

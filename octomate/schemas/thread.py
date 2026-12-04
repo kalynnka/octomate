@@ -340,6 +340,11 @@ class Thread(BaseTransmuter):
             "the manager can state and a field cannot."
         ),
     )
+    worktree: bool = Field(
+        default=False,
+        frozen=True,
+        description="Prepare a persistent Git worktree for each selected project; fixed when the thread is created.",
+    )
     source_cursor_message_id: UUID7 | None = None
     status: ThreadStatus = "active"
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))

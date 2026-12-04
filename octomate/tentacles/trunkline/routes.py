@@ -165,6 +165,12 @@ class DirectiveBody(BaseModel):
         description="Owned project IDs, primary first. Bound on the first directive; "
         "an empty selection creates a chat. The selection stays fixed for that thread.",
     )
+    worktree: bool | None = Field(
+        default=None,
+        description="On creation, prepare a separate persistent Git worktree for each selected project. "
+        "Requires Git 2.48+ in the selected habitat. Omit to use project directories directly; "
+        "on continuation, omit to keep the thread's fixed choice.",
+    )
     permission_mode: AgentPermissionMode | None = Field(
         default=None,
         description="A posture from GET /permissions, in the vocabulary of the "
@@ -682,6 +688,7 @@ def build_trunkline_router(
             reply=body.reply,
             model=body.model,
             projects=body.projects,
+            worktree=body.worktree,
             permission_mode=body.permission_mode,
             effort=body.effort,
         )

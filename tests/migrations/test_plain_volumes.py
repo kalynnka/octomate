@@ -97,8 +97,8 @@ def test_cutover_retains_legacy_storage_without_running_git(
             "SELECT id, owner_id, volume_id, name FROM projects"
         ).fetchall() == [(project, owner, canonical, "repo")]
         assert db.execute(
-            "SELECT project_id FROM threads WHERE id = ?", (thread,)
-        ).fetchone() == (project,)
+            "SELECT project_id, worktree FROM threads WHERE id = ?", (thread,)
+        ).fetchone() == (project, 0)
         assert db.execute(
             "SELECT usage, thread_id, ephemeral FROM volumes WHERE id IN (?, ?)",
             (mirror, tree),

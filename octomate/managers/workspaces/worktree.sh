@@ -2,7 +2,7 @@
 set -eu
 
 source_path=$(cd "$1" && pwd -P)
-destination=$(cd "$2" && pwd -P)
+destination="$source_path/.worktrees/$2"
 ref=$3
 
 version=$(git version)
@@ -20,6 +20,7 @@ if [ "$(git -C "$source_path" rev-parse --show-toplevel)" != "$source_path" ]; t
     exit 1
 fi
 common=$(git -C "$source_path" rev-parse --path-format=absolute --git-common-dir)
+common=$(cd "$common" && pwd -P)
 case "$common" in
     "$source_path"/*) ;;
     *)
@@ -27,12 +28,10 @@ case "$common" in
         exit 1
         ;;
 esac
-case "$destination/" in
-    "$source_path/"*)
-        echo 'The destination volume must be outside the source repository' >&2
-        exit 1
-        ;;
-esac
+if [ -L "$source_path/.worktrees" ] || [ -L "$destination" ]; then
+    echo 'Worktree directories must stay inside the project volume, without symlinks' >&2
+    exit 1
+fi
 
 if [ -e "$destination/.git" ]; then
     if [ ! -f "$destination/.git" ] ||
@@ -45,4 +44,8 @@ if [ -e "$destination/.git" ]; then
 fi
 
 commit=$(git -C "$source_path" rev-parse --verify --end-of-options "$ref^{commit}")
-git -C "$source_path" worktree add --detach --relative-paths -- "$destination" "$commit"
+mkdir -p "$common/info"
+if [ ! -f "$common/info/exclude" ] || ! grep -Fqx '/.worktrees/' "$common/info/exclude"; then
+    printf '\n/.worktrees/\n' >> "$common/info/exclude"
+fi
+git -C "$source_path" worktree add --detach --relative-paths -- "$destination" "$commit" >&2

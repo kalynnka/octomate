@@ -98,15 +98,19 @@ async def test_project_metadata_is_shared_but_archival_is_owner_only(
     assert project is not None
     assert not (project.root / ".git").exists()
     (project.root / "uncommitted").write_text("keep")
-    for update in (
-        {"name": "renamed"},
-        {"description": None},
+    for update, expected_name, expected_description in (
+        ({"name": "renamed"}, "renamed", "keep"),
+        ({"description": "changed"}, "renamed", "changed"),
+        ({}, "renamed", "changed"),
+        ({"description": None}, "renamed", None),
     ):
         changed = await clients.mcp.call_tool(
             "projects_update", {"project_id": str(info.id), "body": update}
         )
         current = await clients.http.get(f"/api/projects/{info.id}")
         assert current.status_code == 200
+        assert current.json()["name"] == expected_name
+        assert current.json()["description"] == expected_description
         assert (
             ProjectSummary.model_validate(current.json()).model_dump(mode="json")
             == changed.structured_content

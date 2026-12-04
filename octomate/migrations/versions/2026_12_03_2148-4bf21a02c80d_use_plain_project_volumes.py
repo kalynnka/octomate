@@ -80,6 +80,17 @@ def upgrade() -> None:
             sqlite_where=sa.text("usage = 'tree'"),
         )
 
+    with op.batch_alter_table("threads", schema=None) as batch_op:
+        batch_op.add_column(
+            sa.Column(
+                "worktree",
+                sa.Boolean(),
+                server_default=sa.text("0"),
+                nullable=False,
+                comment="Prepare a persistent Git worktree for each selected project; fixed when the thread is created.",
+            )
+        )
+
 
 def downgrade() -> None:
     raise RuntimeError(

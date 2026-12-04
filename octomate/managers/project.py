@@ -158,7 +158,10 @@ class ProjectManager(Manager, Locks[UUID7]):
             )
             if project is None:
                 raise FileNotFoundError("Project not found")
-            project.absorb(update)
+            # TODO: Restore absorb() once Arcanus preserves omitted fields across
+            # update-model types.
+            for name in update.model_fields_set:
+                setattr(project, name, getattr(update, name))
             await session.commit()
             await self.volumes.resolve(await project.volume)
             return project

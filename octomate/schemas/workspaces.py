@@ -26,8 +26,9 @@ class Workspace:
     project: Project | None = None
     additional_projects: list[Project] = field(default_factory=list)
 
-    volume: Volume  # The harness's working directory.
+    volume: Volume  # Storage containing the primary working directory.
     additional_volumes: list[Volume] = field(default_factory=list)
+    worktree: bool = False  # Use a thread checkout within each project volume.
 
     cache: Volume | None = None  # The registered owner's package cache.
     home: Volume | None = None  # The registered owner's persistent agent home.
@@ -58,9 +59,14 @@ class Workspace:
         return self.volume.owner_id
 
     @property
+    def directory(self) -> Path:
+        """The working directory relative to each selected project volume."""
+        return Path(".worktrees") / str(self.thread_id) if self.worktree else Path(".")
+
+    @property
     def path(self) -> Path:
         """The working directory on the host."""
-        return self.volume.path
+        return self.volume.path / self.directory
 
     @asynccontextmanager
     async def __call__(self) -> AsyncGenerator[Workspace]:
