@@ -24,8 +24,8 @@ from octomate.events import (
     SubagentStartedEvent,
 )
 from octomate.mcp.gateway import (
-    HANDOFF_INSTRUCTION,
     gateway_instructions,
+    handoff_instructions,
 )
 from octomate.mcp.projects import project_instructions
 from octomate.mcp.server import history_tool, tentacle_instructions
@@ -115,7 +115,7 @@ class OctomateTools(Toolset[None]):
             (
                 gateway_instructions(lambda name: name),
                 project_instructions(),
-                HANDOFF_INSTRUCTION,
+                handoff_instructions(),
                 history_instructions(lambda name: name),
                 todo_instructions(),
                 tentacle_instructions(),

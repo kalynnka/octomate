@@ -26,7 +26,7 @@ from octomate.managers.mcp import McpManager
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
-from octomate.mcp.gateway import HANDOFF_INSTRUCTION, gateway_instructions
+from octomate.mcp.gateway import gateway_instructions, handoff_instructions
 from octomate.mcp.server import octomate_mcp
 from octomate.nerve import Nerve, Nerves
 from octomate.schemas.conversation import ChannelAddress, ChatType
@@ -168,7 +168,7 @@ def test_summon_decision_rejects_empty_model() -> None:
 
 
 def test_gate_instruction_explains_each_spell_in_plain_words() -> None:
-    instructions = gateway_instructions(lambda name: name) + HANDOFF_INSTRUCTION
+    instructions = gateway_instructions(lambda name: name) + handoff_instructions()
 
     assert "`inspect`" in instructions
     assert "`summon`" in instructions
