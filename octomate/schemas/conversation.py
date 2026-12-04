@@ -15,9 +15,10 @@ from arcanus import (
     Transmuter,
 )
 from arcanus.dataclass import dataclass as arcanus_dataclass
-from pydantic import UUID7, ConfigDict, Field, with_config
+from pydantic import UUID7, ConfigDict, Field, ValidateAs, with_config
 from pydantic.dataclasses import dataclass
 from pydantic_ai import Conversation as PydanticConversation
+from pydantic_ai.messages import ModelMessage as PydanticModelMessage
 from typing_extensions import TypedDict
 from uuid_utils.compat import uuid7
 
@@ -250,7 +251,11 @@ class Conversation(Transmuter, PydanticConversation):
     )
 
     runs: RelationCollection[AgentRun | ExternalAgentRun] = Relationships()
-    messages: Annotated[list[ModelRequest | ModelResponse], Transient] = Field(
+    messages: Annotated[
+        list[PydanticModelMessage],
+        ValidateAs(list[ModelRequest | ModelResponse], lambda messages: messages),
+        Transient,
+    ] = Field(
         default_factory=list,
         description="Effective context populated by ConversationManager.get with with_messages=True; an ordinary list, not a persistence relationship.",
     )
@@ -260,6 +265,16 @@ class Conversation(Transmuter, PydanticConversation):
 
     def __post_init__(self) -> None:
         self.conversation_id = str(self.id)
+
+    @property
+    def ledger_messages(self) -> list[ModelRequest | ModelResponse]:
+        """Context messages with ledger identities, for persistence operations."""
+        messages: list[ModelRequest | ModelResponse] = []
+        for message in self.messages:
+            if not isinstance(message, ModelRequest | ModelResponse):
+                raise TypeError("context contains a message without a ledger identity")
+            messages.append(message)
+        return messages
 
     @property
     def native_run_ids(self) -> set[str]:

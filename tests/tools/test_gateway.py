@@ -144,14 +144,14 @@ def _decision(
 
 def test_summon_decision_requires_model_field() -> None:
     with pytest.raises(ValidationError, match="model"):
-        # The omission is the input under test: pyright is right that the call is
-        # invalid, and that it is invalid is exactly what this asserts.
-        SummonDecision(  # pyright: ignore[reportCallIssue]
-            action="summon",
-            agent_id="claude",
-            reason="needs coding",
-            hint="Working on it",
-            brief="Please investigate the failing test.",
+        SummonDecision.model_validate(
+            {
+                "action": "summon",
+                "agent_id": "claude",
+                "reason": "needs coding",
+                "hint": "Working on it",
+                "brief": "Please investigate the failing test.",
+            }
         )
 
 
