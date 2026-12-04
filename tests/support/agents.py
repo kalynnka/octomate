@@ -238,9 +238,6 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     # its turn as the same deferral, the way that runtime's tentacle does once
     # interrupted on it; the resumed run gets `reception_output`.
     reception_recorded_teleport: str | None = None
-    # When set, the reception run casts `dismiss` through the mounted gateway, the
-    # way a model does mid-run, and carries on to `reception_output`.
-    reception_dismiss: bool = False
     # What a streamed run yields in place of its bare result.
     reception_script: list[ReactStreamEvent[ChannelOutput]] | None = None
     models: dict[AgentRouteModelName, Model | str] = field(
@@ -448,9 +445,6 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 await deferred_suspender.suspend(deferral)
             yield AgentRunResultEvent(AgentRunResult(deferral))
             return
-        if self.reception_dismiss:
-            assert session is not None
-            await session.dismiss()
         scheme_decision = self.reception_scheme
         if scheme_decision is not None:
             # Cast once, like a model would: the receiving run in the DM must not

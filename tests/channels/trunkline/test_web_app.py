@@ -5,6 +5,7 @@ import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -979,8 +980,8 @@ async def test_model_choices_keep_only_the_configured_entry_default(
     other_agents: list[str],
 ) -> None:
     class NativeDefaultAgent(FakeAgent):
-        @property
-        def default_model(self) -> None:
+        @cached_property
+        def default_model(self) -> str | None:
             return None
 
     octomate = Octomate()

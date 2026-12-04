@@ -44,7 +44,9 @@ def preparation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     url = f"sqlite+aiosqlite:///{tmp_path / 'octomate.db'}"
     monkeypatch.setenv("OCTOMATE_DB_URL", url)
     monkeypatch.setattr(database_settings, "db_url", url)
-    monkeypatch.setitem(OctomateConfig.model_config, "env_file", ".env")
+    config = OctomateConfig.model_config.copy()
+    config["env_file"] = ".env"
+    monkeypatch.setattr(OctomateConfig, "model_config", config)
 
     def check_configuration(
         arguments: list[str], *, cwd: Path, env: dict[str, str], check: bool

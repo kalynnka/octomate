@@ -437,10 +437,11 @@ async def test_fork_copies_history_settings_and_preserves_source(
                 target.id, await target.project, context.user_id
             )
         ).path
+        assert target_cwd == context.cwd
         assert (target_cwd / "work.txt").read_text() == "Uncommitted work"
-        (target_cwd / "work.txt").write_text("Independent fork")
+        (target_cwd / "work.txt").write_text("Shared project edit")
         assert context.cwd is not None
-        assert (context.cwd / "work.txt").read_text() == "Uncommitted work"
+        assert (context.cwd / "work.txt").read_text() == "Shared project edit"
     with pytest.raises(ValueError, match="latest run"):
         await agent.command_approval(copied, "review-1")
     assert len(FakeCodex.turn_calls) == 1

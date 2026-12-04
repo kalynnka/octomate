@@ -7,7 +7,7 @@ the person of its turn.
 from __future__ import annotations
 
 from base64 import urlsafe_b64encode
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import TracebackType
@@ -15,6 +15,7 @@ from types import TracebackType
 import httpx2
 import pytest
 from fastmcp import Client, FastMCP
+from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_headers
 from mcp.shared.auth import OAuthClientInformationFull
@@ -193,7 +194,7 @@ def a_turn(profile: UserProfile) -> OctomateSession:
 @asynccontextmanager
 async def upstream_of(
     upstream: FastMCP,
-) -> AsyncIterator[httpx2.AsyncBaseTransport]:
+) -> AsyncGenerator[httpx2.AsyncBaseTransport]:
     """`upstream` served, as a transport a proxy's client can be routed into."""
     app = upstream.http_app()
     async with app.router.lifespan_context(app):
@@ -205,7 +206,7 @@ async def proxied(
     tentacle: BareMcpTentacle | OAuthMcpTentacle,
     session: OctomateSession,
     upstream: FastMCP,
-) -> AsyncIterator[Client]:
+) -> AsyncGenerator[Client[FastMCPTransport]]:
     """The tentacles' server for `session`, `tentacle`'s upstream being `upstream`."""
     if session.user_profile is not None:
         await install_tentacle(tentacle, session.user_profile)
@@ -495,9 +496,7 @@ class SpyToolset(FunctionToolset[None]):
 
     async def __aexit__(
         self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
+        *exc: type[BaseException] | BaseException | TracebackType | None,
     ) -> bool | None:
         self.exited += 1
         return None
@@ -512,9 +511,7 @@ class FailingToolset(FunctionToolset[None]):
 
     async def __aexit__(
         self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
+        *exc: type[BaseException] | BaseException | TracebackType | None,
     ) -> bool | None:
         return None
 

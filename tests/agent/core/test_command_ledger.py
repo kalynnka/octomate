@@ -103,6 +103,15 @@ async def test_commands_stay_in_history_without_consuming_pending_chat(
     assert thread.source_cursor_message_id is None
 
 
+async def test_command_kind_is_frozen_through_the_ledger_base(
+    receipt: ThreadCommand,
+) -> None:
+    message: ThreadMessage = receipt
+    with pytest.raises(ValidationError, match="Field is frozen"):
+        message.kind = "command"
+    assert receipt.kind == "command"
+
+
 async def test_deleted_conversation_keeps_the_command_receipt(
     receipt: ThreadCommand,
 ) -> None:

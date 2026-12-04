@@ -503,15 +503,16 @@ class FakeThreadManager(ThreadManager):
         *,
         project: Project | None = None,
         additional_projects: list[Project] | None = None,
+        worktree: bool | None = None,
         title: str | None = None,
         new: bool = False,
         native: bool = False,
         owner_id: UUID7 | None = None,
         entry_message_id: UUID7 | None = None,
     ) -> Thread:
-        if additional_projects or new:
+        if additional_projects or worktree or new:
             raise NotImplementedError(
-                "FakeThreadManager does not create explicit project selections or fresh tasks"
+                "FakeThreadManager does not create explicit project selections, worktrees or fresh tasks"
             )
         key = (
             ThreadKey.model_validate(address_or_key)

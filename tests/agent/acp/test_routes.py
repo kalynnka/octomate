@@ -97,7 +97,7 @@ def rpc(
     socket.send_json(
         {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
     )
-    frames = []
+    frames: list[dict[str, JsonValue]] = []
     while True:
         frame = socket.receive_json()
         frames.append(frame)

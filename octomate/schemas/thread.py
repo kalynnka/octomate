@@ -128,7 +128,7 @@ class ThreadMessage(BaseTransmuter):
     model_config = ConfigDict(from_attributes=True)
 
     id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
-    kind: Literal["message"] = Field(
+    kind: Literal["message", "command", "artifact"] = Field(
         default="message",
         frozen=True,
         description="Whether this ledger row is a chat message, explicit command, or artifact reference.",
@@ -180,7 +180,8 @@ class ThreadCommand(ThreadMessage):
     invoking the runtime; an absent outcome does not make replay safe.
     """
 
-    kind: Literal["command"] = Field(default="command", frozen=True)
+    # Pydantic freezes this field; ty incorrectly treats it as writable.
+    kind: Literal["command"] = Field(default="command", frozen=True)  # ty: ignore[incompatible-mutable-override]
     conversation_id: UUID7 | None = Field(
         description="The command's target conversation; null after that conversation is deleted."
     )
@@ -209,7 +210,7 @@ class ThreadArtifact(ThreadMessage):
     Artifact data requires an independently authorized read.
     """
 
-    kind: Literal["artifact"] = Field(default="artifact", frozen=True)
+    kind: Literal["artifact"] = Field(default="artifact", frozen=True)  # ty: ignore[incompatible-mutable-override]
     artifact_id: UUID7 = Field(
         frozen=True,
         description="Referenced artifact UUID, distinct from this ledger row's UUID.",
@@ -412,7 +413,7 @@ class Thread(BaseTransmuter):
         handoff = self.latest_handoff
         if handoff is not None:
             return handoff.to_agent_tentacle_id
-        conversations = [
+        conversations: list[Conversation] = [
             conversation
             for conversation in self.conversations
             if not conversation.subagent_id

@@ -466,10 +466,11 @@ def revisions(database: Path) -> tuple[str, ...]:
                     "Existing database has no Alembic revision; refusing to initialize it."
                 )
             return ()
-        return tuple(
+        versions: tuple[str, ...] = tuple(
             row[0]
             for row in connection.execute("SELECT version_num FROM alembic_version")
         )
+        return versions
 
 
 def backup_database(database: Path) -> DatabaseBackup:
