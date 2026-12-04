@@ -13,7 +13,7 @@ import signal
 import socket
 import sys
 from collections import deque
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -24,6 +24,7 @@ import anyio
 from anyio import to_thread
 from anyio.abc import ByteStream, SocketStream
 from pydantic import UUID7, BaseModel
+from pydantic_ai.workspaces import CommandResult, WorkspaceCommand
 
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.base import HabitatError, RehPaths, WorkspaceHabitat
@@ -193,6 +194,35 @@ class SrtHabitat(WorkspaceHabitat):
             request, expected, workdir=str(cwd), on_event=on_event
         )
 
+    async def resolve_workdir(self, workdir: str) -> str:
+        cwd = Path(await anyio.Path(workdir).resolve())
+        if not any(
+            cwd.is_relative_to(root)
+            for root in (self.host_path, *self.additional_dirs, *self.state_paths)
+        ):
+            raise HabitatError(
+                "SRT working directory must be inside the owner's storage"
+            )
+        return str(cwd)
+
+    async def run(
+        self,
+        command: WorkspaceCommand,
+        *,
+        workdir: str,
+        shell: bool = False,
+        env: Mapping[str, str] | None = None,
+        # Match the upstream command contract; RemoteCommands owns the deadline.
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> CommandResult:
+        return await super().run(
+            command,
+            workdir=await self.resolve_workdir(workdir),
+            shell=shell,
+            env=self.environment() | dict(env or {}),
+            timeout=timeout,
+        )
+
     async def start_runtime(self) -> None:
         if self.settings is None:
             if platform.system() != "Darwin":
@@ -325,17 +355,9 @@ class SrtHabitat(WorkspaceHabitat):
     ) -> AsyncGenerator[ByteStream]:
         if self.settings is None:
             raise HabitatError("Prepare the SRT habitat before starting a process")
-        cwd = Path(await anyio.Path(workdir).resolve())
-        if not any(
-            cwd.is_relative_to(root)
-            for root in (self.host_path, *self.additional_dirs, *self.state_paths)
-        ):
-            raise HabitatError(
-                "SRT working directory must be inside the owner's storage"
-            )
         async with super().resident(
             *command,
-            workdir=str(cwd),
+            workdir=await self.resolve_workdir(workdir),
             env=self.environment() | (env or {}),
             stderr=stderr,
         ) as stream:
@@ -353,14 +375,7 @@ class SrtHabitat(WorkspaceHabitat):
             raise HabitatError("Prepare the SRT habitat before starting a process")
         if not command:
             raise ValueError("Command must not be empty")
-        cwd = Path(await anyio.Path(workdir).resolve())
-        if not any(
-            cwd.is_relative_to(root)
-            for root in (self.host_path, *self.additional_dirs, *self.state_paths)
-        ):
-            raise HabitatError(
-                "SRT working directory must be inside the owner's storage"
-            )
+        cwd = await self.resolve_workdir(workdir)
         parent, child = socket.socketpair()
         with parent, child:
             async with await SocketStream.from_socket(parent) as stream:

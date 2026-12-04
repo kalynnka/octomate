@@ -37,6 +37,7 @@ from octomate.config.agents import ClaudeCodeConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.fibers import FiberError
 from octomate.habitat import HabitatError, ManagedHabitat
+from octomate.habitat.reh.client import RehClient
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
@@ -93,9 +94,12 @@ def options(tmp_path: Path) -> ClaudeAgentOptions:
 
 
 @pytest.fixture
-def executable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_client: RehClient
+) -> Path:
     """Isolate harness protocol tests from the separately tested REH launcher."""
     monkeypatch.setattr(SbxHabitat, "resident", SbxHabitat.bootstrap)
+    monkeypatch.setattr(SbxHabitat, "rpc", AsyncMock(return_value=command_client))
 
     async def realpath(self: SbxHabitat, path: str) -> str:
         return await LocalWorkspaceBackend(self.host_path).realpath(path)

@@ -28,6 +28,7 @@ from octomate.habitat.executor import (
 )
 from octomate.habitat.srt import SrtHabitat
 from octomate.tentacles.acp.workspace import AcpWorkspace, Terminal, workspace
+from tests.habitat.test_commands import run_legacy
 
 
 @pytest.fixture
@@ -284,8 +285,10 @@ def test_terminal_retains_utf8_tail(
 async def test_terminals_share_executor_and_cancel_independently(
     client: AcpWorkspace,
 ) -> None:
-    result = await client.habitat.run(
-        [sys.executable, "-c", "import os; print(os.getppid())"], workdir=client.cwd
+    result = await run_legacy(
+        client.habitat,
+        [sys.executable, "-c", "import os; print(os.getppid())"],
+        workdir=client.cwd,
     )
     executor_pid = int(result.stdout)
     created = [
@@ -321,8 +324,10 @@ async def test_terminals_share_executor_and_cancel_independently(
     os.kill(pids[1][0], 0)
     assert not terminals[1].task.done()
     await test_files_lines_and_missing_parents(client)
-    result = await client.habitat.run(
-        [sys.executable, "-c", "import os; print(os.getppid())"], workdir=client.cwd
+    result = await run_legacy(
+        client.habitat,
+        [sys.executable, "-c", "import os; print(os.getppid())"],
+        workdir=client.cwd,
     )
     assert int(result.stdout) == executor_pid
 
@@ -381,7 +386,7 @@ async def test_streaming_timeout_reaps_child_and_preserves_delivered_output(
     pid = int(output)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
-    result = await client.habitat.run(["printf", "alive"], workdir=client.cwd)
+    result = await run_legacy(client.habitat, ["printf", "alive"], workdir=client.cwd)
     assert result.stdout == "alive"
 
 
@@ -412,7 +417,7 @@ async def test_cancelling_noisy_terminal_keeps_executor_framing_intact(
         "terminal/kill",
         {"sessionId": client.session_id, "terminalId": created.terminal_id},
     )
-    result = await client.habitat.run(["printf", "intact"], workdir=client.cwd)
+    result = await run_legacy(client.habitat, ["printf", "intact"], workdir=client.cwd)
     assert result.stdout == "intact"
     assert terminal.output == "xxxx"
     assert terminal.truncated

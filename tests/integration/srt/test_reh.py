@@ -20,7 +20,7 @@ from tests.habitat.test_reh_filesystem import (
 )
 
 
-async def test_reh_connections_preserve_service_and_executor(tmp_path: Path) -> None:
+async def test_commands_and_files_share_reh(tmp_path: Path) -> None:
     executable = os.environ.get("SRT_TEST_EXECUTABLE")
     directory = os.environ.get("SRT_TEST_REH")
     if not executable or not directory:
@@ -94,9 +94,10 @@ async def test_reh_connections_preserve_service_and_executor(tmp_path: Path) -> 
         )
         assert habitat.executor is None
         result = await habitat.run(
-            ["/bin/echo", "executor-retained"], workdir=str(habitat.host_path)
+            ["/bin/echo", "rpc-command"], workdir=str(habitat.host_path)
         )
-        assert result.stdout.strip() == "executor-retained"
+        assert result.stdout.strip() == "rpc-command"
+        assert habitat.executor is None
         assert habitat.reh.client is client
         fresh = await check_shared_rpc(
             habitat, PurePosixPath(habitat.host_path / "shared")

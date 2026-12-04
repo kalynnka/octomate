@@ -48,7 +48,8 @@ async def check_remote_commands(commands: RemoteCommands) -> None:
             if overflow
             else "process.stderr.write('before'); "
         )
-        source += "setInterval(() => {}, 1000)"
+        if not overflow:
+            source += "setInterval(() => {}, 1000)"
         expected = WorkspaceOutputLimitError if overflow else WorkspaceTimeoutError
         with pytest.raises(expected) as failure:
             await commands.run([commands.node, "-e", source], timeout=2)
@@ -66,15 +67,19 @@ async def check_remote_commands(commands: RemoteCommands) -> None:
 
 
 @pytest.mark.parametrize("streams", [(11, 0), (0, 11), (6, 6)])
+@pytest.mark.parametrize("exit_immediately", [False, True])
 async def test_output_limit_reaps_child_and_retains_previews(
-    commands: RemoteCommands, peer: TerminalPeer, streams: tuple[int, int]
+    commands: RemoteCommands,
+    peer: TerminalPeer,
+    streams: tuple[int, int],
+    exit_immediately: bool,
 ) -> None:
     source = (
         "import os,sys,time; from pathlib import Path; "
         "Path('command.pid').write_text(str(os.getpid())); "
         f"sys.stdout.buffer.write(b'x'*({streams[0]}*1024*1024)); sys.stdout.flush(); "
         f"sys.stderr.buffer.write(b'y'*({streams[1]}*1024*1024)); sys.stderr.flush(); "
-        "time.sleep(30)"
+        f"time.sleep({0 if exit_immediately else 30})"
     )
     with pytest.raises(WorkspaceOutputLimitError) as failure:
         await commands.run([sys.executable, "-c", source])
@@ -217,3 +222,37 @@ async def test_repeated_cancellation_waits_for_child_cleanup(
     finally:
         release.set()
         await asyncio.gather(running, return_exceptions=True)
+
+
+@pytest.mark.parametrize("transient", [False, True])
+async def test_signal_denial_is_retried_after_reaping(
+    commands: RemoteCommands, peer: TerminalPeer, transient: bool
+) -> None:
+    prefix = (
+        "const originalKill = process.kill.bind(process); let denied = false; "
+        "process.kill = (pid, name) => { "
+        f"if (name === 'SIGTERM' && ({'!denied' if transient else 'true'})) {{ "
+        "denied = true; "
+        + ("originalKill(pid, name); " if transient else "")
+        + "throw Object.assign(new Error('signal refused'), { code: 'EPERM' }); } "
+        "return originalKill(pid, name); };\n"
+    )
+
+    async def call(channel: str, command: str, args: RpcValue) -> RpcValue:
+        result = await peer.call(channel, command, args)
+        if command == "$createProcess":
+            assert peer.launch is not None
+            peer.launch.args[-1] = prefix + peer.launch.args[-1]
+        return result
+
+    peer.client.call = AsyncMock(side_effect=call)
+    expected = WorkspaceTimeoutError if transient else WorkspaceUnavailableError
+    with pytest.raises(expected):
+        await commands.run(
+            [
+                sys.executable,
+                "-c",
+                "import time; print('before', flush=True); time.sleep(0.8)",
+            ],
+            timeout=0.2,
+        )

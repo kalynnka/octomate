@@ -1,26 +1,42 @@
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 
 process.stdin.setRawMode(true);
 let child;
 let input = '';
 let stopping;
+let reaping;
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
-const signal = name => {
+const signal = async name => {
   if (!child?.pid) return;
   try {
     process.kill(-child.pid, name);
   } catch (error) {
-    if (error.code !== 'ESRCH') throw error;
+    if (error.code === 'ESRCH') return;
+    if (error.code !== 'EPERM') throw error;
+    // Reap an exiting leader before retrying; preserve live or persistent denial.
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        await once(child, 'exit', { signal: AbortSignal.timeout(2000) });
+      } catch {
+        throw error;
+      }
+    }
+    try {
+      process.kill(-child.pid, name);
+    } catch (retry) {
+      if (retry.code !== 'ESRCH') throw retry;
+    }
   }
 };
-const stop = () => {
-  if (!child) {
-    send({ type: 'exit', code: 0, signal: null });
+const stop = async () => {
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    if (!child) send({ type: 'exit', code: 0, signal: null });
     process.stdin.pause();
     return;
   }
-  signal('SIGTERM');
-  stopping ??= setTimeout(() => signal('SIGKILL'), 2000);
+  stopping ??= setTimeout(() => signal('SIGKILL').catch(fail), 2000);
+  await signal('SIGTERM');
 };
 const output = (stream, data) => {
   if (!send({ type: stream, data: data.toString('base64') })) {
@@ -34,7 +50,7 @@ process.stdout.on('drain', () => {
 });
 const fail = error => {
   send({ type: 'error', message: error.message, code: error.code ?? null });
-  stop();
+  stop().catch(error => send({ type: 'error', message: error.message, code: error.code ?? null }));
   process.stdin.pause();
   process.exitCode = 1;
 };
@@ -63,11 +79,12 @@ const receive = message => {
       child.stdout.on('data', data => output('stdout', data));
       child.stderr.on('data', data => output('stderr', data));
       child.stdout.on('end', () => send({ type: 'stdoutClosed' }));
-      child.on('exit', () => signal('SIGKILL'));
-      child.on('close', (code, signal) => {
+      child.on('exit', () => { reaping = signal('SIGKILL').catch(fail); });
+      child.on('close', async (code, signal) => {
         clearTimeout(stopping);
+        await reaping;
         send({ type: 'exit', code, signal });
-        process.stdin.pause();
+        // Core releases the terminal after draining the child's output.
       });
       break;
     case 'input':
@@ -79,7 +96,7 @@ const receive = message => {
       child.stdin.end(() => send({ type: 'accepted', error: null }));
       break;
     case 'terminate':
-      stop();
+      stop().catch(fail);
       break;
     default:
       throw new Error('Unknown process message');
@@ -95,6 +112,6 @@ process.stdin.on('data', data => {
     fail(error);
   }
 });
-process.stdin.on('end', stop);
-for (const name of ['SIGHUP', 'SIGTERM', 'SIGINT']) process.on(name, stop);
+process.stdin.on('end', () => stop().catch(fail));
+for (const name of ['SIGHUP', 'SIGTERM', 'SIGINT']) process.on(name, () => stop().catch(fail));
 send({ type: 'ready' });

@@ -277,6 +277,16 @@ async def test_resident_rejects_unprepared_and_external_cwd(
         await habitat.stop()
 
 
+async def test_run_rejects_external_cwd_before_connecting(
+    habitat: SrtHabitat, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rpc = AsyncMock()
+    monkeypatch.setattr(habitat, "rpc", rpc)
+    with pytest.raises(HabitatError, match="working directory"):
+        await habitat.run(["true"], workdir=str(tmp_path))
+    rpc.assert_not_awaited()
+
+
 async def test_resident_accepts_granted_state_cwd(
     habitat: SrtHabitat, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2,7 +2,6 @@
 
 import asyncio
 import builtins
-import math
 import secrets
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable, Mapping
@@ -32,7 +31,6 @@ from octomate.habitat.client import ExecutorClient
 from octomate.habitat.executor import (
     CommandEvent,
     CommandRequest,
-    CommandResponse,
     FileError,
     OperationError,
     ValueErrorResponse,
@@ -457,26 +455,16 @@ class ManagedHabitat(Habitat):
         workdir: str,
         shell: bool = False,
         env: Mapping[str, str] | None = None,
-        # Required by upstream SupportsCommands; enforced by the guest backend.
+        # Required by upstream SupportsCommands; enforced by the RPC backend.
         timeout: float | None = None,  # noqa: ASYNC109
     ) -> CommandResult:
-        if isinstance(command, str) != shell:
-            raise TypeError("Use shell=True for a string command, shell=False for argv")
-        if not command:
-            raise ValueError("Command must not be empty")
-        if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
-            raise ValueError("Timeout must be finite and positive")
-        response = await self.request(
-            CommandRequest(
-                command=command if isinstance(command, str) else list(command),
-                shell=shell,
-                env=dict(env or {}),
-                timeout=timeout,
-            ),
-            CommandResponse,
-            workdir=workdir,
-        )
-        return response.result
+        try:
+            client = await self.rpc()
+        except (HabitatError, RehError) as error:
+            raise WorkspaceUnavailableError("Habitat RPC is unavailable") from error
+        return await RemoteCommands(
+            client, str(self.reh_directory / "node"), workdir
+        ).run(command, shell=shell, env=env, timeout=timeout)
 
     async def realpath(self, path: str) -> str:
         """Resolve in the habitat, retaining missing components for workspace guards."""

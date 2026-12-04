@@ -27,7 +27,7 @@ from tests.integration.sbx import remove_sandbox
 
 
 @pytest.mark.timeout(600)
-async def test_reh_connections_preserve_service_and_executor(
+async def test_commands_and_files_share_reh(
     tmp_path: Path,
     sbx_cleanup: AsyncExitStack,
 ) -> None:
@@ -43,7 +43,7 @@ async def test_reh_connections_preserve_service_and_executor(
     await habitat.prepare(
         Volume(owner_id=owner, usage="home", storage=HostDirectory(home))
     )
-    executor = habitat.executor
+    assert habitat.executor is None
     client = await habitat.rpc()
     environment = await client.environment()
     assert environment.os == 3
@@ -120,12 +120,12 @@ async def test_reh_connections_preserve_service_and_executor(
     )
     await check_workspace_realpaths(habitat, habitat.mount_path / "resolver")
     await check_workspace_filesystem(habitat, habitat.mount_path / "files")
-    assert habitat.executor is executor
+    assert habitat.executor is None
     result = await habitat.run(
-        ["/bin/echo", "executor-retained"], workdir=str(habitat.mount_path)
+        ["/bin/echo", "rpc-command"], workdir=str(habitat.mount_path)
     )
-    assert result.stdout.strip() == "executor-retained"
-    assert habitat.executor is executor
+    assert result.stdout.strip() == "rpc-command"
+    assert habitat.executor is None
     assert habitat.reh.client is client
     fresh = await check_shared_rpc(habitat, habitat.mount_path / "shared")
     files = RemoteFileSystem(fresh)

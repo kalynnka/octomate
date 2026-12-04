@@ -287,9 +287,14 @@ async def check_shared_rpc(habitat: ManagedHabitat, root: PurePosixPath) -> RehC
     assert client.connected
     assert await files.read_bytes(str(root / "1")) == bytes([1]) * 32768
     pid = (await client.environment()).pid
-    executor = habitat.executor
-    assert executor is not None
-    await executor.close()
+    results = await asyncio.gather(
+        *(
+            habitat.run([node, "-e", f"console.log({index})"], workdir=str(root))
+            for index in range(3)
+        )
+    )
+    assert [result.stdout.strip() for result in results] == ["0", "1", "2"]
+    assert habitat.executor is None
     await client.socket.close()
     fresh = await habitat.rpc()
     assert fresh is not client

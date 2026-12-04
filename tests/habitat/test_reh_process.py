@@ -7,7 +7,7 @@ import pty
 import shutil
 import signal
 import sys
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -164,6 +164,54 @@ async def peer(tmp_path: Path) -> AsyncGenerator[TerminalPeer]:
         yield peer
     finally:
         await peer.close()
+
+
+@pytest.fixture
+async def command_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RehClient:
+    """Run concurrent commands through real adapters without installing REH."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to exercise the pipe adapter")
+    control = TerminalPeer(node, tmp_path)
+    control.client.call = AsyncMock(side_effect=control.call)
+
+    @asynccontextmanager
+    async def connect(
+        executable: str,
+        command: tuple[str, ...],
+        *,
+        workdir: str,
+        env: dict[str, str] | None,
+        stderr: Callable[[str], None] | None,
+        stderr_bytes: Callable[[bytes], None] | None = None,
+        check: bool = True,
+        env_allowlist: tuple[str, ...] | None = None,
+    ) -> AsyncGenerator[RehProcess]:
+        terminal = TerminalPeer(executable, tmp_path)
+        terminal.client.call = AsyncMock(side_effect=terminal.call)
+        terminal.client.listen = Mock(side_effect=terminal.listen)
+        try:
+            async with terminal.client.connect(
+                executable,
+                command,
+                workdir=workdir,
+                env=env,
+                stderr=stderr,
+                stderr_bytes=stderr_bytes,
+                check=check,
+                env_allowlist=env_allowlist,
+            ) as process:
+                yield process
+        finally:
+            await terminal.close()
+
+    control.client.connect = Mock(side_effect=connect)
+    monkeypatch.setattr(
+        SbxHabitat,
+        "reh_directory",
+        PropertyMock(return_value=PurePosixPath(node).parent),
+    )
+    return control.client
 
 
 async def collect(stream: RehProcess) -> bytes:

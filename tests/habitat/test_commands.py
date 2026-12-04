@@ -3,21 +3,31 @@
 import asyncio
 import os
 import signal
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
 import anyio
 import pytest
-from pydantic_ai.workspaces import WorkspaceTimeoutError, WorkspaceUnavailableError
+from pydantic_ai.workspaces import (
+    CommandResult,
+    WorkspaceCommand,
+    WorkspaceTimeoutError,
+    WorkspaceUnavailableError,
+)
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat import ManagedHabitat, NativeHabitat
 from octomate.habitat.base import Habitat
 from octomate.habitat.client import ExecutorClient
-from octomate.habitat.executor import CancelRequest, ExecutionRequest
+from octomate.habitat.executor import (
+    CancelRequest,
+    CommandRequest,
+    CommandResponse,
+    ExecutionRequest,
+)
 from octomate.habitat.sbx import SbxHabitat
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
@@ -63,6 +73,8 @@ async def test_run_captures_output_exit_and_explicit_environment(
     assert result.exit_code == 7
     assert result.stdout.splitlines() == [str(tmp_path), "explicit"]
     assert result.stderr == "diagnostic\ufffd"
+    if isinstance(habitat, ManagedHabitat):
+        assert habitat.executor is None
 
 
 async def test_concurrent_runs_keep_their_directories_separate(
@@ -135,6 +147,29 @@ async def test_invalid_command_is_rejected(
         )
 
 
+async def run_legacy(
+    habitat: Habitat,
+    command: WorkspaceCommand,
+    *,
+    workdir: str,
+    shell: bool = False,
+    env: Mapping[str, str] | None = None,
+    # Preserve executor coverage while ACP terminals still use its request API.
+    timeout: float | None = None,  # noqa: ASYNC109
+) -> CommandResult:
+    response = await habitat.request(
+        CommandRequest(
+            command=command if isinstance(command, str) else list(command),
+            shell=shell,
+            env=dict(env or {}),
+            timeout=timeout,
+        ),
+        CommandResponse,
+        workdir=workdir,
+    )
+    return response.result
+
+
 async def test_retained_executor_reuses_imports_and_runs_operations_concurrently(
     habitat: Habitat,
     tmp_path: Path,
@@ -142,8 +177,8 @@ async def test_retained_executor_reuses_imports_and_runs_operations_concurrently
     if not isinstance(habitat, ManagedHabitat):
         pytest.skip("Native execution does not use the managed executor")
     command = ["python", "-c", "import os; print(os.getppid())"]
-    first = await habitat.run(command, workdir=str(tmp_path))
-    second = await habitat.run(command, workdir=str(tmp_path))
+    first = await run_legacy(habitat, command, workdir=str(tmp_path))
+    second = await run_legacy(habitat, command, workdir=str(tmp_path))
     assert first.stdout == second.stdout
     script = (
         "import sys,time; from pathlib import Path; "
@@ -152,11 +187,17 @@ async def test_retained_executor_reuses_imports_and_runs_operations_concurrently
         "print(sys.argv[1])"
     )
     results = await asyncio.gather(
-        habitat.run(
-            ["python", "-c", script, "left", "right"], workdir=str(tmp_path), timeout=5
+        run_legacy(
+            habitat,
+            ["python", "-c", script, "left", "right"],
+            workdir=str(tmp_path),
+            timeout=5,
         ),
-        habitat.run(
-            ["python", "-c", script, "right", "left"], workdir=str(tmp_path), timeout=5
+        run_legacy(
+            habitat,
+            ["python", "-c", script, "right", "left"],
+            workdir=str(tmp_path),
+            timeout=5,
         ),
     )
     assert [result.stdout.strip() for result in results] == ["left", "right"]
@@ -164,7 +205,7 @@ async def test_retained_executor_reuses_imports_and_runs_operations_concurrently
     await habitat.resources.aclose()
     with pytest.raises(ProcessLookupError):
         os.kill(executor_pid, 0)
-    restarted = await habitat.run(command, workdir=str(tmp_path))
+    restarted = await run_legacy(habitat, command, workdir=str(tmp_path))
     assert restarted.stdout != first.stdout
 
 
@@ -174,14 +215,19 @@ async def test_failed_executor_is_reported_without_automatic_restart(
 ) -> None:
     if not isinstance(habitat, ManagedHabitat):
         pytest.skip("Native execution does not use the managed executor")
-    result = await habitat.run(
-        ["python", "-c", "import os; print(os.getppid())"], workdir=str(tmp_path)
+    result = await run_legacy(
+        habitat,
+        ["python", "-c", "import os; print(os.getppid())"],
+        workdir=str(tmp_path),
     )
     client = habitat.executor
     assert client is not None
     running = asyncio.create_task(
-        habitat.run(
-            "echo $$ > orphan.pid; exec sleep 30", shell=True, workdir=str(tmp_path)
+        run_legacy(
+            habitat,
+            "echo $$ > orphan.pid; exec sleep 30",
+            shell=True,
+            workdir=str(tmp_path),
         )
     )
     try:
@@ -195,7 +241,7 @@ async def test_failed_executor_is_reported_without_automatic_restart(
             ):
                 await running
         with pytest.raises(WorkspaceUnavailableError, match="executor is unavailable"):
-            await habitat.run(["printf", "unexpected"], workdir=str(tmp_path))
+            await run_legacy(habitat, ["printf", "unexpected"], workdir=str(tmp_path))
         assert habitat.executor is client
     finally:
         # Killing the executor removes supervision, not the child's process group.
@@ -212,7 +258,8 @@ async def test_executor_shutdown_reaps_active_commands(
     if not isinstance(habitat, ManagedHabitat):
         pytest.skip("Native execution does not use the managed executor")
     running = asyncio.create_task(
-        habitat.run(
+        run_legacy(
+            habitat,
             "echo $$ > active.pid; exec sleep 30",
             shell=True,
             workdir=str(tmp_path),
@@ -249,8 +296,11 @@ async def test_repeated_cancellation_waits_for_guest_acknowledgement(
 
     monkeypatch.setattr(ExecutorClient, "send", delayed_cancel)
     running = asyncio.create_task(
-        sandbox.run(
-            "echo $$ > command.pid; exec sleep 30", shell=True, workdir=str(tmp_path)
+        run_legacy(
+            sandbox,
+            "echo $$ > command.pid; exec sleep 30",
+            shell=True,
+            workdir=str(tmp_path),
         )
     )
     try:
@@ -270,7 +320,9 @@ async def test_repeated_cancellation_waits_for_guest_acknowledgement(
                 await running
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
-        result = await sandbox.run(["printf", "peer-alive"], workdir=str(tmp_path))
+        result = await run_legacy(
+            sandbox, ["printf", "peer-alive"], workdir=str(tmp_path)
+        )
         assert result.stdout == "peer-alive"
     finally:
         release.set()
