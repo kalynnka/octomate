@@ -15,7 +15,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import ToolListChangedNotification
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from octomate_protocol.gateway import GATEWAY_NAMESPACE, gateway_tool
-from pydantic import UUID7, WithJsonSchema
+from pydantic import UUID7, Field, WithJsonSchema
 
 from octomate.capabilities.history import history_instructions
 from octomate.managers.conversation import ConversationManager
@@ -25,9 +25,14 @@ from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.mcp.base import OCTOMATE_MCP_PATH as OCTOMATE_MCP_PATH
 from octomate.mcp.base import OCTOMATE_SERVER_NAME, KnownBearers
-from octomate.mcp.gateway import gateway_instructions, mount_gateway
+from octomate.mcp.gateway import (
+    gateway_instructions,
+    handoff_instructions,
+    mount_gateway,
+)
 from octomate.mcp.history import HISTORY_TOOL_NAMES, mount_history
 from octomate.mcp.oauth import OAUTH_NAMESPACE, mount_oauth
+from octomate.mcp.projects import project_instructions, projects_mcp
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider, ToolSearch
 from octomate.mcp.skills import skills_mcp
 from octomate.mcp.todos import mount_todos, todo_instructions
@@ -102,6 +107,8 @@ def octomate_instructions() -> str:
         [
             todo_instructions(),
             gateway_instructions(gateway_tool),
+            project_instructions(),
+            handoff_instructions(),
             history_instructions(history_tool),
             tentacle_instructions(),
         ]
@@ -161,19 +168,41 @@ def tentacles_mcp(
         name=INSTALL_MCP,
         description=(
             "Install an MCP for the current user. For a configured tentacle, pass its "
-            "id and URL from mcp_list_tentacles and omit auth. For a remote URL, "
+            "id as tentacle_id and its URL from mcp_list_tentacles; omit auth. For a remote URL, "
             "choose none or oauth. Namespace is a unique local name without personal/. "
             "Installation enables the MCP; OAuth authorization is a separate step."
         ),
         annotations={"destructiveHint": False},
     )
     async def install(
-        name: str,
-        namespace: str,
-        url: HttpsUrl,
+        name: Annotated[
+            str, Field(description="Human-readable display name for this installation.")
+        ],
+        namespace: Annotated[
+            str,
+            Field(
+                description="Choose a unique local name: 1-64 characters, starting with a lowercase letter, then lowercase letters, digits, hyphens or underscores. Omit personal/; the returned namespace includes that prefix. Use the returned namespace for discovery and OAuth."
+            ),
+        ],
+        url: Annotated[
+            HttpsUrl,
+            Field(
+                description="MCP server's HTTPS endpoint. For a configured offering, copy url from mcp_list_tentacles. url is required even when tentacle_id is supplied."
+            ),
+        ],
         *,
-        tentacle_id: str | None = None,
-        auth: Literal["none", "oauth"] | None = None,
+        tentacle_id: Annotated[
+            str | None,
+            Field(
+                description="For a configured offering, copy its id from mcp_list_tentacles. Omit for an arbitrary remote URL; this is not an installation id or namespace."
+            ),
+        ] = None,
+        auth: Annotated[
+            Literal["none", "oauth"] | None,
+            Field(
+                description="Omit for a configured offering so its authentication settings apply. For an arbitrary remote URL, choose none or oauth; authorization happens separately after installation."
+            ),
+        ] = None,
         user: User = Depends(resolve_owner),  # noqa: B008
     ) -> McpServerSummary:
         match auth:
@@ -306,6 +335,7 @@ def octomate_mcp(
         gateway, resolve_session, thread_manager, nerves, conversations=conversations
     )
     mcp.mount(gateway, namespace=GATEWAY_NAMESPACE)
+    mcp.mount(projects_mcp(resolve_session), namespace="projects")
     history = FastMCP(HISTORY_NAMESPACE)
     mount_history(history, resolve_session, thread_manager)
     mcp.mount(history, namespace=HISTORY_NAMESPACE)

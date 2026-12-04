@@ -78,6 +78,16 @@ class SrtHabitat(WorkspaceHabitat):
         additional = tuple(
             [Path(await anyio.Path(path).resolve()) for path in additional_dirs]
         )
+        mounted = [
+            Path(await anyio.Path(path).resolve())
+            for path in self.mounts["working"].values()
+        ]
+        additional += tuple(
+            path
+            for path in mounted
+            if path not in (root, *additional)
+            and any(directory.is_relative_to(path) for directory in (root, *additional))
+        )
         if any(
             not path.is_relative_to(self.host_path)
             for path in (root, *states, *additional)
@@ -317,7 +327,8 @@ class SrtHabitat(WorkspaceHabitat):
             raise HabitatError("Prepare the SRT habitat before starting a process")
         cwd = Path(await anyio.Path(workdir).resolve())
         if not any(
-            cwd.is_relative_to(root) for root in (self.host_path, *self.additional_dirs)
+            cwd.is_relative_to(root)
+            for root in (self.host_path, *self.additional_dirs, *self.state_paths)
         ):
             raise HabitatError(
                 "SRT working directory must be inside the owner's storage"
@@ -344,7 +355,8 @@ class SrtHabitat(WorkspaceHabitat):
             raise ValueError("Command must not be empty")
         cwd = Path(await anyio.Path(workdir).resolve())
         if not any(
-            cwd.is_relative_to(root) for root in (self.host_path, *self.additional_dirs)
+            cwd.is_relative_to(root)
+            for root in (self.host_path, *self.additional_dirs, *self.state_paths)
         ):
             raise HabitatError(
                 "SRT working directory must be inside the owner's storage"

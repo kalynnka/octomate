@@ -5,6 +5,7 @@ import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -40,6 +41,7 @@ from octomate.events import (
     RunEndedEvent,
     ThreadTitleChangedEvent,
 )
+from octomate.habitat import NativeHabitat
 from octomate.managers.oauth import OAuthConnector
 from octomate.nerve import Impulse, ThreadTopic, UserTopic
 from octomate.schemas.conversation import ChannelAddress
@@ -174,7 +176,7 @@ async def _send(
     client: httpx2.AsyncClient,
     octomate: Octomate,
     thread_key: str,
-    body: dict[str, str | list[str] | ReplyData | None],
+    body: dict[str, str | bool | list[str] | ReplyData | None],
 ) -> httpx2.Response:
     """Post a directive over HTTP and wait for its turn to settle, as the console
     does on the thread's socket."""
@@ -978,8 +980,8 @@ async def test_model_choices_keep_only_the_configured_entry_default(
     other_agents: list[str],
 ) -> None:
     class NativeDefaultAgent(FakeAgent):
-        @property
-        def default_model(self) -> None:
+        @cached_property
+        def default_model(self) -> str | None:
             return None
 
     octomate = Octomate()
@@ -1103,9 +1105,11 @@ async def test_a_directive_cannot_bind_another_owners_project(
     )
 
 
+@pytest.mark.parametrize("worktree", [False, True])
 async def test_a_new_thread_posted_by_the_console_carries_its_project(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
+    worktree: bool,
 ) -> None:
     """The whole path the console drives: pick a project, post the first directive
     to a fresh thread key, and read the thread back filed under it."""
@@ -1115,6 +1119,30 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
     octomate.workspaces.projects = await a_registry(
         a_project(inky, owner_id=CONSOLE_USER_ID)
     )
+    if worktree:
+        habitat = NativeHabitat()
+        result = await habitat.run(
+            ["git", "-C", str(inky), "init", "--template="], workdir=str(inky)
+        )
+        assert result.exit_code == 0, result.stderr
+        result = await habitat.run(["git", "worktree", "add", "-h"], workdir=str(inky))
+        if "relative-paths" not in result.stdout + result.stderr:
+            pytest.skip("Git 2.48+ is required for session worktrees")
+        result = await habitat.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+            workdir=str(inky),
+        )
+        assert result.exit_code == 0, result.stderr
     agent, _ = build_scripted_agent(["done"])
     await _register(octomate, agent)
 
@@ -1132,12 +1160,26 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
             client,
             octomate,
             "trunkline-abc123",
-            {"text": "what is this repo?", "projects": [offered[0]["id"]]},
+            {
+                "text": "what is this repo?",
+                "projects": [offered[0]["id"]],
+                "worktree": worktree,
+            },
         )
         [listed] = (await client.get("/api/trunkline/threads")).json()
         filed = (
             await client.get(f"/api/trunkline/threads/{listed['id']}/projects")
         ).json()
+        thread = await octomate.threads.get(
+            uuid.UUID(listed["id"]), with_messages=False
+        )
+        assert thread is not None
+        assert thread.worktree is worktree
+        refused = await client.post(
+            "/api/trunkline/threads/trunkline-abc123/messages",
+            json={"text": "change mode", "worktree": not worktree},
+        )
+        assert refused.status_code == 422
 
     assert filed[0]["name"] == "inky"
     assert filed[0]["root"] == str(inky)

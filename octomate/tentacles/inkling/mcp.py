@@ -24,9 +24,10 @@ from octomate.events import (
     SubagentStartedEvent,
 )
 from octomate.mcp.gateway import (
-    HANDOFF_INSTRUCTION,
     gateway_instructions,
+    handoff_instructions,
 )
+from octomate.mcp.projects import project_instructions
 from octomate.mcp.server import history_tool, tentacle_instructions
 from octomate.mcp.todos import TODO_TOOL_NAMES, todo_instructions
 from octomate.schemas.triage import TELEPORT_DEFER_KIND
@@ -113,7 +114,8 @@ class OctomateTools(Toolset[None]):
         return "\n".join(
             (
                 gateway_instructions(lambda name: name),
-                HANDOFF_INSTRUCTION,
+                project_instructions(),
+                handoff_instructions(),
                 history_instructions(lambda name: name),
                 todo_instructions(),
                 tentacle_instructions(),
@@ -171,6 +173,12 @@ class OctomateTools(Toolset[None]):
                 id="gateway",
             ),
             Toolset(
+                tools.filtered(lambda ctx, tool: tool.name.startswith("projects_")),
+                id="projects",
+                description="Discover, create, update and promote the user's projects.",
+                defer_loading=True,
+            ),
+            Toolset(
                 tools.filtered(lambda ctx, tool: tool.name in TODO_TOOL_NAMES),
                 id="todos",
                 description="Persisted task list for planning and tracking multi-step work.",
@@ -184,7 +192,10 @@ class OctomateTools(Toolset[None]):
             ),
             Toolset(
                 tools.filtered(
-                    lambda ctx, tool: tool.name not in {*names, *TODO_TOOL_NAMES}
+                    lambda ctx, tool: (
+                        tool.name not in {*names, *TODO_TOOL_NAMES}
+                        and not tool.name.startswith("projects_")
+                    )
                 ),
                 id="tentacles",
                 description="The user's installed MCP tools and account linking.",

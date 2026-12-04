@@ -436,9 +436,7 @@ class AcpBroker:
             else None
         )
         requested_project = (
-            await app.projects.resolve(owner_id, Path(cwd))
-            if cwd and not Path(cwd).is_relative_to(app.workspaces.volumes_dir)
-            else None
+            await app.projects.resolve(owner_id, Path(cwd)) if cwd else None
         )
         rows = await app.threads.list_threads(
             self.tentacle.id, chat_id=str(self.sender.user_id), limit=100, offset=offset

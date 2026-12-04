@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -130,13 +130,14 @@ class Invocation:
     @property
     def cwd(self) -> Path | PurePosixPath:
         """The harness's working directory; `workspace.path` remains host-side."""
-        return self.habitat.path(self.volume)
+        return self.habitat.path(self.volume) / self.workspace.directory
 
     @property
     def additional_dirs(self) -> list[Path | PurePosixPath]:
-        """Additional project checkouts, resolved inside this invocation's habitat."""
+        """Additional project volumes, resolved inside this invocation's habitat."""
         return [
-            self.habitat.path(volume) for volume in self.workspace.additional_checkouts
+            self.habitat.path(volume) / self.workspace.directory
+            for volume in self.workspace.additional_volumes
         ]
 
     @property
@@ -210,66 +211,74 @@ class HabitatManager:
         """
         invocation_id = uuid7()
         control = interruption or Interruption()
-        with habitat_logfire.span(
-            "habitat.invoke",
-            invocation_id=invocation_id,
-            thread_id=thread.id,
-            conversation_id=conversation.id,
-            user_id=owner_id,
-            provider=self.config.provider,
-        ):
+        async with AsyncExitStack() as resources:
+            resources.enter_context(
+                habitat_logfire.span(
+                    "habitat.invoke",
+                    invocation_id=invocation_id,
+                    thread_id=thread.id,
+                    conversation_id=conversation.id,
+                    user_id=owner_id,
+                    provider=self.config.provider,
+                )
+            )
             selected = (
                 await self.workspaces.projects_for(thread, owner_id)
                 if owner_id is not None
                 else []
             )
             project = selected[0] if selected else None
-            if isinstance(self.config, NativeHabitatConfig):
-                if thread.project_id is not None and owner_id is None:
-                    raise UnregisteredProjectError(
-                        "A project workspace requires a registered user"
-                    )
-                habitat = NativeHabitat(config=self.config)
-                try:
-                    async with (
-                        habitat.resources,
-                        self.workspaces.open(
-                            thread.id,
-                            project,
-                            owner_id,
-                            additional_projects=selected[1:],
-                        ) as workspace,
-                    ):
-                        await habitat.prepare(*workspace.volumes)
-                        yield Invocation(
-                            id=invocation_id,
-                            conversation=conversation,
-                            workspace=workspace,
-                            habitat=habitat,
-                            interruption=control,
-                        )
-                finally:
-                    await habitat.stop()
-                return
-            if owner_id is None:
-                raise HabitatError("Running in a sandbox requires a registered user")
-            scope = InvocationScope(
-                user_id=owner_id, conversation_id=conversation.id, thread_id=thread.id
-            )
-            # Release the sandbox lease before the workspace it mounts.
-            async with (
-                self.workspaces.open(
-                    thread.id, project, owner_id, additional_projects=selected[1:]
-                ) as workspace,
-                self.enter(scope, invocation_id, *workspace.volumes) as residence,
-            ):
-                yield Invocation(
-                    id=invocation_id,
-                    conversation=conversation,
-                    workspace=workspace,
-                    habitat=residence.habitat,
-                    interruption=control,
+            if thread.project_id is not None and owner_id is None:
+                raise UnregisteredProjectError(
+                    "A project workspace requires a registered user"
                 )
+            habitat: Habitat
+            if isinstance(self.config, NativeHabitatConfig):
+                habitat = NativeHabitat(config=self.config)
+                scope = None
+            elif owner_id is None:
+                raise HabitatError("Running in a sandbox requires a registered user")
+            else:
+                scope = InvocationScope(
+                    user_id=owner_id,
+                    conversation_id=conversation.id,
+                    thread_id=thread.id,
+                )
+                habitat = self.residence(scope).habitat
+            if scope is None:
+                resources.push_async_callback(habitat.stop)
+                await resources.enter_async_context(habitat.resources)
+            workspace = await resources.enter_async_context(
+                self.workspaces.open(
+                    thread.id,
+                    project,
+                    owner_id,
+                    additional_projects=selected[1:],
+                    worktree=thread.worktree,
+                )
+            )
+            if scope is None:
+                await habitat.prepare(*workspace.volumes)
+            else:
+                await resources.enter_async_context(
+                    self.enter(scope, invocation_id, *workspace.volumes)
+                )
+            async with asyncio.TaskGroup() as tasks:
+                for volume in (
+                    [workspace.volume, *workspace.additional_volumes]
+                    if workspace.worktree
+                    else []
+                ):
+                    tasks.create_task(
+                        self.workspaces.worktree(habitat, volume, thread.id)
+                    )
+            yield Invocation(
+                id=invocation_id,
+                conversation=conversation,
+                workspace=workspace,
+                habitat=habitat,
+                interruption=control,
+            )
 
     def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool:
         """Whether an invocation of the conversation is inside the user's sandbox now."""

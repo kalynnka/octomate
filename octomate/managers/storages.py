@@ -26,11 +26,6 @@ class HostStorageManager(Manager):
         """Where registered owners' volumes are allocated."""
         return self.root / "volumes"
 
-    @property
-    def mirrors_dir(self) -> Path:
-        """Where the service's project mirrors are kept."""
-        return self.root / "mirrors"
-
     def slot(self, owner_id: UUID7, usage: VolumeUsage) -> Path:
         """Where an owner's one volume of this kind lives.
 

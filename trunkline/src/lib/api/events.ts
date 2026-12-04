@@ -807,11 +807,9 @@ export interface ApiConversation {
 export interface ApiProject {
   id: string
   name: string
-  origin: string
   root: string
-  extra_roots: string[]
   description: string | null
-  /** false once its root is no longer on disk; /projects offers only enabled ones */
+  /** false when archived; its volume and existing thread bindings are retained */
   enabled: boolean
 }
 

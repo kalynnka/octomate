@@ -158,7 +158,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             if with_runs:
                 await conversation.runs
         if with_messages:
-            conversation.messages = await self.effective_messages(conversation)
+            conversation.messages = list(await self.effective_messages(conversation))
             mark_stored(conversation, conversation.messages)
         return conversation
 
@@ -953,7 +953,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
     async def latest_model(self, conversation_id: UUID7) -> str | None:
         """Read the last reported model without loading the conversation's history."""
         async with async_session() as session:
-            return await session.scalar(
+            model_name: str | None = await session.scalar(
                 select(AgentRun["model_name"])
                 .where(
                     AgentRun["id"].in_(
@@ -966,11 +966,12 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 .order_by(AgentRun["started_at"].desc(), AgentRun["id"].desc())
                 .limit(1)
             )
+            return model_name
 
     async def latest_context_window(self, conversation_id: UUID7) -> int | None:
         """The latest run's capacity, including None when its route reported none."""
         async with async_session() as session:
-            return await session.scalar(
+            context_window: int | None = await session.scalar(
                 select(AgentRun["context_window"])
                 .where(
                     AgentRun["id"].in_(
@@ -982,11 +983,12 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 .order_by(AgentRun["started_at"].desc(), AgentRun["id"].desc())
                 .limit(1)
             )
+            return context_window
 
     async def latest_cwd(self, conversation_id: UUID7) -> Path | None:
         """The last run's directory, for harnesses whose session cannot relocate."""
         async with async_session() as session:
-            return await session.scalar(
+            cwd: Path | None = await session.scalar(
                 select(AgentRun["cwd"])
                 .where(
                     AgentRun["id"].in_(
@@ -998,6 +1000,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 .order_by(AgentRun["started_at"].desc(), AgentRun["id"].desc())
                 .limit(1)
             )
+            return cwd
 
     async def ensure(
         self,
@@ -1269,16 +1272,18 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         elif parent_run_id not in (None, run.parent_run_id):
             raise ValueError("Run is registered with a different parent")
         run.absorb(
-            type(run).Update(
-                name=name,
-                model_name=model_name,
-                context_window=context_window,
-                context_used=context_used,
-                permission_mode=permission_mode,
-                cwd=cwd,
-                native_session_id=external_id,
-                native_turn_id=native_turn_id,
-                parent_tool_call_id=parent_tool_call_id,
+            type(run).Update.model_validate(
+                {
+                    "name": name,
+                    "model_name": model_name,
+                    "context_window": context_window,
+                    "context_used": context_used,
+                    "permission_mode": permission_mode,
+                    "cwd": cwd,
+                    "native_session_id": external_id,
+                    "native_turn_id": native_turn_id,
+                    "parent_tool_call_id": parent_tool_call_id,
+                },
             )
         )
         run.messages.extend([vars(m) for m in messages])
@@ -1407,23 +1412,26 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
 
             run = stored or ExternalAgentRun(id=run_id, conversation_id=conversation.id)
             run.absorb(
-                ExternalAgentRun.Update(
-                    conversation_id=conversation.id,
-                    native_session_id=native_session_id,
-                    native_turn_id=run_id,
-                    parent_run_id=parent_run_id,
-                    parent_tool_call_id=parent_tool_call_id or run.parent_tool_call_id,
-                    name=name,
-                    model_name=model_name,
-                    context_window=context_window,
-                    context_used=context_used,
-                    permission_mode=permission_mode,
-                    cwd=cwd,
-                    started_at=messages[0].timestamp if messages else None,
-                    source=source,
-                    start_offset=start_offset,
-                    end_offset=end_offset,
-                    last_line_uuid=last_line_uuid,
+                ExternalAgentRun.Update.model_validate(
+                    {
+                        "conversation_id": conversation.id,
+                        "native_session_id": native_session_id,
+                        "native_turn_id": run_id,
+                        "parent_run_id": parent_run_id,
+                        "parent_tool_call_id": parent_tool_call_id
+                        or run.parent_tool_call_id,
+                        "name": name,
+                        "model_name": model_name,
+                        "context_window": context_window,
+                        "context_used": context_used,
+                        "permission_mode": permission_mode,
+                        "cwd": cwd,
+                        "started_at": messages[0].timestamp if messages else None,
+                        "source": source,
+                        "start_offset": start_offset,
+                        "end_offset": end_offset,
+                        "last_line_uuid": last_line_uuid,
+                    },
                 )
             )
 
@@ -1777,7 +1785,7 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
             source.external_id = None
         elif external_id is not None:
             target.external_id = external_id
-        forked = [run.id for run in origin.runs if run.id not in dropped]
+        forked: list[str] = [run.id for run in origin.runs if run.id not in dropped]
         return forked[-1] if forked else None
 
     async def transcript_offsets(
@@ -2189,10 +2197,11 @@ class ConversationStore(PydanticConversationStore):
         current = await self.manager.get(identity, with_runs=False, with_messages=True)
         if current.revision != conversation.revision:
             raise ConversationConflict(str(identity))
+        current_messages = current.ledger_messages
         retained = {
             id(message): row
             for message, row in zip(
-                conversation.messages, current.messages, strict=True
+                conversation.messages, current_messages, strict=True
             )
         }
         replacements: list[ModelRequest | ModelResponse] = []
@@ -2204,7 +2213,7 @@ class ConversationStore(PydanticConversationStore):
             replacements.append(row)
         revision = await self.manager.record_context_compaction(
             current,
-            before=current.messages,
+            before=current_messages,
             after=replacements,
             trigger=trigger,
             usage=conversation.usage,

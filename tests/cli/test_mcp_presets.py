@@ -10,10 +10,11 @@ from octomate_cli.main import app
 from typer.testing import CliRunner
 
 from octomate import Octomate
-from octomate.config import OAuthMcpConfig, OctomateConfig
+from octomate.config import GithubConfig, OctomateConfig
 from octomate.config.mcp.base import AuthorizationCodeFlowConfig, DeviceFlowConfig
 from octomate.oauth.flows import AuthorizationCodeFlow, DeviceAuthorizationFlow
-from octomate.tentacles.mcp import OAuthMcpTentacle, build_mcp
+from octomate.tentacles.github import GithubTentacle
+from octomate.tentacles.mcp import build_mcp
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +27,7 @@ def preset_config_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("read_only", [False, True])
-def test_github_preset_generates_generic_oauth_config(
+def test_github_preset_generates_github_config(
     read_only: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(
@@ -53,8 +54,8 @@ def test_github_preset_generates_generic_oauth_config(
     assert "OCTOMATE__TENTACLES__GITHUB_WORK__CLIENT_SECRET" in result.output
     assert "/oauth/github_work/callback" in result.output
     config = OctomateConfig().tentacles["github_work"]
-    assert isinstance(config, OAuthMcpConfig)
-    assert config.type == "oauth"
+    assert isinstance(config, GithubConfig)
+    assert config.type == "github"
     device, browser = config.flows
     assert isinstance(device, DeviceFlowConfig)
     assert isinstance(browser, AuthorizationCodeFlowConfig)
@@ -91,7 +92,7 @@ def test_github_preset_generates_generic_oauth_config(
     host = Octomate()
     assert host.config.tentacles["github_work"] == config
     tentacle = build_mcp("github_work", config, host)
-    assert type(tentacle) is OAuthMcpTentacle
+    assert type(tentacle) is GithubTentacle
     assert isinstance(
         host.oauth.connector("github_work").select_flow(), DeviceAuthorizationFlow
     )
@@ -130,7 +131,7 @@ def test_preset_works_without_importing_the_server(tmp_path: Path) -> None:
         check=True,
     )
     assert str(tmp_path / "tentacles.yaml") in result.stdout
-    assert "type: oauth" in (tmp_path / "tentacles.yaml").read_text()
+    assert "type: github" in (tmp_path / "tentacles.yaml").read_text()
 
 
 def test_preset_preserves_other_tentacles_and_settings(tmp_path: Path) -> None:

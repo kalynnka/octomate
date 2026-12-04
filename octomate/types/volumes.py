@@ -4,5 +4,4 @@ from __future__ import annotations
 
 from typing import Literal
 
-VolumeKind = Literal["directory", "git"]
-VolumeUsage = Literal["tree", "mirror", "memory", "cache", "home"]
+VolumeUsage = Literal["tree", "memory", "cache", "home"]

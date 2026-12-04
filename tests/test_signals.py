@@ -138,7 +138,6 @@ def awake(request: pytest.FixtureRequest) -> Signal:
                 owner_id=owner_id,
                 source_conversation_id=uuid7(),
                 project="project",
-                ref="main",
             )
         case "continue":
             return ContinueSignal(

@@ -72,14 +72,15 @@ async def test_concurrent_borrowers_share_one_connection(
     habitat: ManagedHabitat, clients: list[RehClient], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started, release = asyncio.Event(), asyncio.Event()
-    opening = AsyncMock(return_value=clients[0])
+    opening = AsyncMock()
 
     async def open_client(
         endpoint: str | Path, token: SecretStr, *, max_message_bytes: int
     ) -> RehClient:
         started.set()
         await release.wait()
-        return await opening(endpoint, token, max_message_bytes=max_message_bytes)
+        await opening(endpoint, token, max_message_bytes=max_message_bytes)
+        return clients[0]
 
     monkeypatch.setattr(RehClient, "open", open_client)
     first = asyncio.create_task(habitat.rpc())

@@ -11,14 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers.project import ProjectManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.project import (
-    GithubProject,
     Project,
-    ProjectAdapter,
 )
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User
@@ -66,7 +63,7 @@ async def test_pages_filter_before_limiting_and_keep_stable_order(
         a_project(tmp_path / "disabled", enabled=False),
         a_project(tmp_path / "foreign", owner_id=other.id),
     )
-    manager = ProjectManager()
+    manager = await a_registry()
     first = await manager.list(PROJECT_OWNER_ID, enabled=True, limit=2)
     assert [project.id for project in first] == [p.id for p in projects[:2]]
     assert first.total == 5
@@ -158,13 +155,15 @@ async def test_search_filters_names_and_descriptions_before_paging(
 
 @pytest.mark.parametrize("limit", [0, -1, 101])
 async def test_project_pages_reject_invalid_limits(limit: int) -> None:
+    manager = await a_registry()
     with pytest.raises(ValueError, match="between 1 and 100"):
-        await ProjectManager().list(PROJECT_OWNER_ID, limit=limit)
+        await manager.list(PROJECT_OWNER_ID, limit=limit)
 
 
 async def test_project_pages_reject_invalid_cursors() -> None:
+    manager = await a_registry()
     with pytest.raises(ValueError, match="cursor"):
-        await ProjectManager().list(PROJECT_OWNER_ID, cursor="not-a-cursor")
+        await manager.list(PROJECT_OWNER_ID, cursor="not-a-cursor")
 
 
 async def test_a_cwd_under_a_registered_root_resolves_to_that_project(
@@ -217,19 +216,6 @@ async def test_nested_roots_resolve_to_the_deeper_project(tmp_path: Path) -> Non
     assert resolved.name == "octoverse"
 
 
-async def test_a_cwd_under_an_extra_root_resolves(tmp_path: Path) -> None:
-    manager = await a_registry(
-        a_project(
-            directory(tmp_path / "inky"),
-            extra_roots=[directory(tmp_path / "vscode")],
-        )
-    )
-
-    resolved = await manager.resolve(PROJECT_OWNER_ID, tmp_path / "vscode" / "User")
-    assert resolved is not None
-    assert resolved.name == "inky"
-
-
 async def test_a_root_written_with_a_tilde_expands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -250,48 +236,6 @@ async def test_a_relative_root_is_made_absolute() -> None:
     project = a_project(Path("octomate"))
 
     assert project.root == Path.cwd() / "octomate"
-
-
-async def test_a_root_written_as_a_url_is_refused() -> None:
-    # `Path("file:///srv/inky")` is a real relative path that matches nothing, so a
-    # url has to be refused rather than quietly converted.
-    # Validated from a string: `PurePath` collapses `://` to `:/`, so a `Path` built
-    # first would have hidden the scheme before the check could see it.
-    with pytest.raises(ValidationError, match="a root is a plain local path"):
-        Project.model_validate({"root": "file:///srv/inky"})
-
-
-async def test_the_filesystem_root_is_refused() -> None:
-    # It is a directory and it exists, but it has no name to be called by — the one
-    # case that would leave a project unnameable.
-    with pytest.raises(ValidationError, match="is the filesystem root"):
-        Project.model_validate({"owner_id": PROJECT_OWNER_ID, "root": "/"})
-
-
-async def test_a_github_project_round_trips(tmp_path: Path) -> None:
-    remote_url = "git@github.com:octoverse/inky.git"
-    await a_registry(
-        a_project(
-            owner_id=PROJECT_OWNER_ID,
-            root=tmp_path / "inky",
-            remote_url=remote_url,
-        )
-    )
-
-    stored = await find_project("inky")
-    assert isinstance(stored, GithubProject)
-    assert stored.remote_url == remote_url
-    assert stored.kind == "github"
-
-
-async def test_a_local_project_round_trips_without_a_remote(tmp_path: Path) -> None:
-    await a_registry(a_project(tmp_path / "inky"))
-
-    stored = await find_project("inky")
-    assert type(stored) is Project
-    assert stored.kind == "project"
-    assert stored.root == tmp_path / "inky"
-    assert "remote_url" not in stored.model_dump()
 
 
 def test_a_project_requires_a_canonical_volume(tmp_path: Path) -> None:
@@ -368,7 +312,7 @@ async def test_a_new_manager_reads_every_row_without_preloading(tmp_path: Path) 
     project = a_project(root)
     await a_registry(project)
 
-    fresh = ProjectManager()
+    fresh = await a_registry()
 
     assert {stored.id for stored in await fresh.list(PROJECT_OWNER_ID)} == {project.id}
     resolved = await fresh.resolve(PROJECT_OWNER_ID, root / "octomate")
@@ -400,7 +344,7 @@ async def test_get_is_none_for_a_name_nothing_is_registered_as(tmp_path: Path) -
 async def test_existing_managers_see_new_projects_without_reloading(
     tmp_path: Path,
 ) -> None:
-    manager = ProjectManager()
+    manager = await a_registry()
     assert await manager.get(PROJECT_OWNER_ID, name="inky") is None
     assert not await manager.list(PROJECT_OWNER_ID)
     assert await manager.resolve(PROJECT_OWNER_ID, tmp_path / "inky") is None
@@ -443,12 +387,16 @@ async def test_same_named_projects_remain_distinct(tmp_path: Path) -> None:
     assert second_named.id == second.id
 
 
-async def test_a_project_is_named_after_its_root_directory(tmp_path: Path) -> None:
-    manager = await a_registry(a_project(directory(tmp_path / "octoverse" / "kraken")))
+@pytest.mark.parametrize("name", ["", "   "])
+def test_project_requires_a_nonblank_name(tmp_path: Path, name: str) -> None:
+    with pytest.raises(ValidationError, match="name"):
+        a_project(tmp_path / "kraken", name=name)
 
-    assert [project.name for project in await manager.list(PROJECT_OWNER_ID)] == [
-        "kraken"
-    ]
+
+def test_project_requires_an_explicit_name(tmp_path: Path) -> None:
+    project = a_project(tmp_path / "kraken")
+    with pytest.raises(ValidationError, match="name"):
+        Project.model_validate(project.model_dump(exclude={"name"}))
 
 
 async def test_project_reads_hide_another_owners_projects(tmp_path: Path) -> None:
@@ -522,8 +470,9 @@ async def test_project_lookup_combines_filters(tmp_path: Path) -> None:
 
 
 async def test_project_lookup_requires_a_filter() -> None:
+    manager = await a_registry()
     with pytest.raises(ValueError, match="requires an ID, name, or thread"):
-        await ProjectManager().get(PROJECT_OWNER_ID)
+        await manager.get(PROJECT_OWNER_ID)
 
 
 async def test_a_threads_project_is_the_registered_one(tmp_path: Path) -> None:
@@ -592,10 +541,8 @@ async def test_renaming_a_project_preserves_thread_resolution(tmp_path: Path) ->
 async def test_an_unattributed_thread_is_in_no_project() -> None:
     # Every thread until one is declared for it, and every thread of a kind that
     # cannot carry one.
-    assert (
-        await ProjectManager().get(PROJECT_OWNER_ID, thread=await a_work_thread(None))
-        is None
-    )
+    manager = await a_registry()
+    assert await manager.get(PROJECT_OWNER_ID, thread=await a_work_thread(None)) is None
 
 
 async def test_a_thread_filed_under_a_disabled_project_is_in_none(
@@ -619,7 +566,8 @@ async def test_a_threads_project_is_available_to_another_manager(
     registry = await a_registry(a_project(directory(tmp_path / "inky")))
     thread = await a_work_thread(await registry.get(PROJECT_OWNER_ID, name="inky"))
 
-    resolved = await ProjectManager().get(PROJECT_OWNER_ID, thread=thread)
+    fresh = await a_registry()
+    resolved = await fresh.get(PROJECT_OWNER_ID, thread=thread)
     assert resolved is not None
     assert resolved.id == thread.project_id
 
@@ -655,36 +603,3 @@ async def test_project_owner_must_exist(tmp_path: Path) -> None:
         session.add(a_project(tmp_path, owner_id=uuid7()))
         with pytest.raises(IntegrityError, match="FOREIGN KEY"):
             await session.commit()
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"kind": "project", "remote_url": "https://github.com/example/repo.git"},
-        {"kind": "github"},
-        {"kind": "unknown"},
-        {"kind": "github", "remote_url": "/tmp/repo"},
-        {"kind": "github", "remote_url": "https://gitlab.com/example/repo.git"},
-        {"kind": "project", "upstream": {"kind": "directory", "path": "/tmp"}},
-    ],
-)
-def test_project_variants_reject_incompatible_fields(
-    tmp_path: Path, payload: dict[str, str | dict[str, str]]
-) -> None:
-    with pytest.raises(ValidationError):
-        ProjectAdapter.validate_python(
-            payload | a_project(tmp_path).model_dump(exclude={"kind"})
-        )
-
-
-@pytest.mark.parametrize("kind", ["project", "github"])
-def test_project_variant_serialization_round_trips(tmp_path: Path, kind: str) -> None:
-    payload = {"kind": kind}
-    if kind == "github":
-        payload["remote_url"] = "https://github.com/example/repo.git"
-    project = ProjectAdapter.validate_python(
-        payload | a_project(tmp_path).model_dump(exclude={"kind"})
-    )
-    restored = ProjectAdapter.validate_json(ProjectAdapter.dump_json(project))
-    assert type(restored) is type(project)
-    assert restored.model_dump() == project.model_dump()

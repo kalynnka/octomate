@@ -22,6 +22,8 @@ class Storage(Protocol):
     lifetime. Habitat destination paths and access modes belong to habitats.
     """
 
+    retained: bool  # Persistent use or promotion prevents temporary cleanup.
+
     @property
     def path(self) -> Path:
         """Absolute service-local path, distinct from its habitat destination."""
@@ -60,6 +62,9 @@ class HostDirectory:
     uses: int = Field(
         default=0, exclude=True, init=False
     )  # Active uses; never persisted.
+    retained: bool = Field(
+        default=False, exclude=True, init=False
+    )  # Shared across uses so promotion also protects earlier temporary claims.
 
     def __post_init__(self) -> None:
         if ".." in self.path.parts:
@@ -76,7 +81,8 @@ class HostDirectory:
         if not self.path.is_absolute():
             raise RuntimeError("A recorded host directory must be resolved before use")
         async with self.lock:
-            if ephemeral and not self.uses and self.path.exists():
+            self.retained = self.retained or not ephemeral
+            if not self.retained and not self.uses and self.path.exists():
                 await asyncio.to_thread(shutil.rmtree, self.path)
             self.uses += 1
 
@@ -86,7 +92,7 @@ class HostDirectory:
             if not self.uses:
                 raise RuntimeError("The host directory has no active use to release")
             self.uses -= 1
-            if ephemeral and not self.uses and self.path.is_dir():
+            if ephemeral and not self.retained and not self.uses and self.path.is_dir():
                 await asyncio.to_thread(shutil.rmtree, self.path)
 
     @asynccontextmanager

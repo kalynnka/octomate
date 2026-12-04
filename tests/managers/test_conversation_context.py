@@ -186,13 +186,13 @@ async def test_store_loads_effective_context_and_carryover(
     assert revision is not None
     assert revision != previous_revision
     assert context.messages is messages
-    assert [message.id for message in context.messages] == [run.messages[0].id]
+    assert [message.id for message in context.ledger_messages] == [run.messages[0].id]
     assert context.new_message_index == cursor
     assert context.revision == previous_revision
 
     loaded = await store.load(str(conversation.id))
     assert loaded is not None
-    assert [message.id for message in loaded.messages] == [summary.id]
+    assert [message.id for message in loaded.ledger_messages] == [summary.id]
     assert loaded.new_message_index == 1
     assert loaded.usage == context.usage
     assert loaded.deferred_tool_requests == context.deferred_tool_requests
@@ -272,7 +272,7 @@ async def test_get_loads_runs_and_effective_context_independently(
         event.remove(in_memory_engine.sync_engine, "before_cursor_execute", queries)
 
     assert loaded.runs.loaded is with_runs
-    assert [message.id for message in loaded.messages] == (
+    assert [message.id for message in loaded.ledger_messages] == (
         [summary.id] if with_messages else []
     )
     assert loaded.new_message_index == (1 if with_messages else None)
@@ -340,7 +340,7 @@ async def test_history_is_explicit_and_limits_the_database_read(
     ]
     assert await manager.history(conversation.id, limit=0) == []
     loaded = await manager.get(conversation.id, with_runs=False, with_messages=True)
-    assert [message.id for message in loaded.messages] == [summary.id]
+    assert [message.id for message in loaded.ledger_messages] == [summary.id]
     assert [message.id for message in await manager.history(conversation.id)] == [
         message.id for message in run.messages
     ]
@@ -377,6 +377,14 @@ async def test_runtime_context_validates_serializes_and_revalidates(
     assert runtime.messages[0] is message
     assert runtime.new_message_index == 1
     assert runtime.__transmuter_provided__ is provider
+    message = runtime.ledger_messages[0]
+    restored = adapter.validate_json(
+        adapter.dump_json(
+            runtime, include={"thread_id", "agent_tentacle_id", "messages"}
+        )
+    )
+    assert restored.ledger_messages[0].id == message.id
+    assert restored.ledger_messages[0].parts == message.parts
 
     with pytest.raises(ValidationError, match="messages"):
         adapter.validate_python(
@@ -397,6 +405,13 @@ async def test_runtime_context_validates_serializes_and_revalidates(
     for name in ("messages", "new_message_index"):
         with pytest.raises(KeyError, match=f"Transient field '{name}'"):
             Conversation[name]
+
+    upstream_context: PydanticConversation = runtime
+    request = PydanticModelRequest(parts=[UserPromptPart("new runtime message")])
+    upstream_context.messages.append(request)
+    assert runtime.messages[-1] is request
+    with pytest.raises(TypeError, match="without a ledger identity"):
+        _ = runtime.ledger_messages
 
 
 async def test_listing_serializes_prefetched_runs_without_reading_messages(
@@ -452,7 +467,7 @@ async def test_loading_and_editing_runtime_context_does_not_dirty_the_archive(
         )
     loaded = await manager.get(conversation.id, with_runs=False, with_messages=True)
     assert not loaded.runs.loaded
-    assert [message.id for message in loaded.messages] == [
+    assert [message.id for message in loaded.ledger_messages] == [
         message.id for message in context
     ]
     assert loaded.new_message_index == len(context)
@@ -487,7 +502,7 @@ async def test_loading_and_editing_runtime_context_does_not_dirty_the_archive(
         message.id for message in (await ConversationManager().history(archive.id))
     ] == archive_ids
     restored = await manager.get(conversation.id, with_runs=False, with_messages=True)
-    assert [message.id for message in restored.messages] == [
+    assert [message.id for message in restored.ledger_messages] == [
         message.id for message in context
     ]
     assert restored.new_message_index == len(context)
@@ -552,7 +567,7 @@ async def test_context_reuses_rows_and_replaces_cumulative_usage(
         assert isinstance(response, ModelResponse)
         assert response.model_id == "provider:model"
         assert response.canonical_system == "provider"
-        assert [m.id for m in restored.messages] == [m.id for m in run.messages]
+        assert [m.id for m in restored.ledger_messages] == [m.id for m in run.messages]
         assert restored.usage == usage
         assert vars(restored.usage)["custom_counter"] == 11
         assert restored.deferred_tool_requests == deferred
@@ -637,7 +652,7 @@ async def test_record_conversation_rejects_run_results_before_database_access(
     try:
         with pytest.raises(ValidationError, match="dataclass_type"):
             # Rejected call is the input under test: callers must extract conversation.
-            await store.record_conversation(result)  # pyright: ignore[reportArgumentType]
+            await store.record_conversation(result)  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]
     finally:
         event.remove(in_memory_engine.sync_engine, "before_cursor_execute", queries)
     assert queries.call_count == 0
@@ -676,14 +691,14 @@ async def test_compaction_and_fork_share_rows_and_lifetime_usage(
         await store.record_conversation(stale)
     restored = await manager.get(conversation.id, with_runs=False, with_messages=True)
     assert restored.revision == revision
-    assert [m.id for m in restored.messages] == [m.id for m in after]
+    assert [m.id for m in restored.ledger_messages] == [m.id for m in after]
     assert restored.usage == usage
     assert restored.new_message_index == 3
     assert await store.record_conversation(restored) == []
     target = await manager.ensure(await a_thread("fork"), agent_tentacle_id="inkling")
     await manager.fork(conversation, target)
     forked = await manager.get(target.id, with_runs=False, with_messages=True)
-    assert [m.id for m in forked.messages] == [m.id for m in after]
+    assert [m.id for m in forked.ledger_messages] == [m.id for m in after]
     assert forked.usage == usage
     assert forked.revision != restored.revision
     restored.usage = RunUsage(requests=5, tool_calls=4, input_tokens=600)
@@ -928,7 +943,10 @@ async def test_incremental_save_preserves_an_existing_runs_messages(
     loaded.messages.append(ModelResponse(run_id=run_id, parts=[TextPart("answer")]))
     [response] = await store.record_conversation(loaded)
     restored = await manager.get(conversation.id, with_runs=False, with_messages=True)
-    assert [message.id for message in restored.messages] == [request.id, response.id]
+    assert [message.id for message in restored.ledger_messages] == [
+        request.id,
+        response.id,
+    ]
     async with async_session() as session:
         assert await session.count(AgentRun) == 1
         assert await session.count(ConversationRun) == 1
@@ -976,13 +994,13 @@ async def test_upstream_summary_survives_storage_and_continuation(
         await store.record_conversation(loaded)
     restored = await manager.get(conversation.id, with_runs=False, with_messages=True)
     assert await store.record_conversation(restored) == []
-    assert restored.messages[0].id == summary.id
+    assert restored.ledger_messages[0].id == summary.id
     assert restored.messages[0].parts == compacted[0].parts
     agent = Agent(TestModel(), deps_type=type(None))
     result = await agent.run("continue", conversation=restored)
     await store.record_conversation(result.conversation)
     continued = await manager.get(conversation.id, with_runs=False, with_messages=True)
-    assert continued.messages[0].id == summary.id
+    assert continued.ledger_messages[0].id == summary.id
     assert len(continued.messages) == 3 + len(result.new_messages())
     async with async_session() as session:
         assert await session.count(ModelMessage) == 5 + len(result.new_messages())

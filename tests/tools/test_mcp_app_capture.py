@@ -281,7 +281,7 @@ async def test_two_calls_inside_a_wrapper_remain_two_invocations(
             "<first />",
         ]
         assert turn.calls == ["<first />", "<second />"]
-        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("tools/list") == 1
         assert requests.methods.count("tools/call") == 2
 
 

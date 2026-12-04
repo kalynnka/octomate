@@ -26,7 +26,7 @@ from octomate.managers.mcp import McpManager
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
-from octomate.mcp.gateway import HANDOFF_INSTRUCTION, gateway_instructions
+from octomate.mcp.gateway import gateway_instructions, handoff_instructions
 from octomate.mcp.server import octomate_mcp
 from octomate.nerve import Nerve, Nerves
 from octomate.schemas.conversation import ChannelAddress, ChatType
@@ -144,14 +144,14 @@ def _decision(
 
 def test_summon_decision_requires_model_field() -> None:
     with pytest.raises(ValidationError, match="model"):
-        # The omission is the input under test: pyright is right that the call is
-        # invalid, and that it is invalid is exactly what this asserts.
-        SummonDecision(  # pyright: ignore[reportCallIssue]
-            action="summon",
-            agent_id="claude",
-            reason="needs coding",
-            hint="Working on it",
-            brief="Please investigate the failing test.",
+        SummonDecision.model_validate(
+            {
+                "action": "summon",
+                "agent_id": "claude",
+                "reason": "needs coding",
+                "hint": "Working on it",
+                "brief": "Please investigate the failing test.",
+            }
         )
 
 
@@ -168,7 +168,7 @@ def test_summon_decision_rejects_empty_model() -> None:
 
 
 def test_gate_instruction_explains_each_spell_in_plain_words() -> None:
-    instructions = gateway_instructions(lambda name: name) + HANDOFF_INSTRUCTION
+    instructions = gateway_instructions(lambda name: name) + handoff_instructions()
 
     assert "`inspect`" in instructions
     assert "`summon`" in instructions
@@ -642,7 +642,6 @@ async def test_teleport_defers_a_crossing_with_the_far_account_named(
         "destination": asdict(capability.decision.destination),
         "new_thread": True,
         "project": "",
-        "ref": "",
         "resume": False,
     }
 
@@ -1243,8 +1242,6 @@ async def test_inspect_browses_a_channel_one_level_at_a_time(
     # `inside` names a place a channel listed, so it needs the channel.
     with pytest.raises(GatewayRefusal, match="`inside` opens a place"):
         await capability.inspect("destinations", inside="200")
-    with pytest.raises(GatewayRefusal, match="Only routes and destinations"):
-        await capability.inspect("projects", channel="far")
     with pytest.raises(GatewayRefusal, match="cannot be browsed"):
         await capability.inspect("destinations", channel="im")
 

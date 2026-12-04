@@ -13,7 +13,6 @@ class GatewayTool(StrEnum):
     SUMMON = "summon"
     TELEPORT = "teleport"
     SCHEME = "scheme"
-    DISMISS = "dismiss"
     COMMISSION = "commission"
     WHISPER = "whisper"
     SEND = "send"

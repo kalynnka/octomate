@@ -2,31 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
-from dataclasses import replace
-from typing import Unpack
+from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
+from typing import Literal
 
 import httpx2
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
-from fastmcp.client.transports.base import (
-    ClientTransport,
-    SessionKwargs,
-    TransportOptions,
-)
+from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
-from fastmcp.server import create_proxy
+from fastmcp.server.dependencies import get_context
 from fastmcp.server.providers import Provider
+from fastmcp.server.providers.proxy import ProxyClient, ProxyTool
 from fastmcp.server.transforms import GetToolNext, Namespace
 from fastmcp.server.transforms.search import RegexSearchTransform
 from fastmcp.tools import Tool, ToolResult
 from fastmcp.tools.base import InputRequiredToolResult
 from fastmcp.tools.tool_transform import forward_raw
-from fastmcp.utilities.versions import VersionSpec
-from mcp import ClientSession
+from fastmcp.utilities.versions import VersionSpec, version_sort_key
+from mcp.client.extension import advertise
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ToolAnnotations
+from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from pydantic import UUID7, JsonValue, ValidationError
 
 from octomate.managers.gateway import OctomateSession
@@ -47,44 +45,6 @@ def installation_prefix(namespace: str) -> str:
     return namespace.replace("/", "-").replace("_", ".")
 
 
-class InstalledMcpTransport(ClientTransport):
-    """Supply installation credentials while FastMCP owns the proxy connection."""
-
-    def __init__(
-        self,
-        manager: McpManager,
-        resolve_session: Callable[[], Awaitable[OctomateSession]],
-        installation_id: UUID7,
-    ) -> None:
-        self.manager: McpManager = manager
-        self.resolve_session: Callable[[], Awaitable[OctomateSession]] = resolve_session
-        self.installation_id: UUID7 = installation_id
-
-    @asynccontextmanager
-    async def connect_session(
-        self,
-        *,
-        transport_options: TransportOptions | None = None,
-        **session_kwargs: Unpack[SessionKwargs],
-    ) -> AsyncGenerator[ClientSession]:
-        transport = await self.manager.transport(
-            await self.resolve_session(), mcp_id=self.installation_id
-        )
-        # Each installation owns its credentials; never forward the caller's
-        # Octomate bearer or other frontend headers to an upstream server.
-        options = replace(
-            transport_options or TransportOptions(), forward_incoming_headers=False
-        )
-        session_kwargs["extensions"] = {
-            **(session_kwargs.get("extensions") or {}),
-            UI_EXTENSION_ID: {"mimeTypes": [UI_MIME_TYPE]},
-        }
-        async with transport.connect_session(
-            transport_options=options, **session_kwargs
-        ) as session:
-            yield session
-
-
 class InstalledMcpProvider(Provider):
     """Resolve installations per request; retained tools remain bound to UUIDs."""
 
@@ -99,6 +59,35 @@ class InstalledMcpProvider(Provider):
 
     async def installations(self, scope: OctomateSession) -> list[Mcp]:
         return await self.manager.list(scope.owner_id, enabled=True)
+
+    @property
+    def client_mode(self) -> Literal["auto", "legacy"]:
+        try:
+            request = get_context().request_context
+        except RuntimeError:
+            request = None
+        # Keep handshake callbacks for older callers; newer callers can also
+        # reach installations that only support the handshake protocol.
+        return (
+            "legacy"
+            if request is None
+            or request.protocol_version in HANDSHAKE_PROTOCOL_VERSIONS
+            else "auto"
+        )
+
+    async def client(
+        self, installation_id: UUID7
+    ) -> ProxyClient[StreamableHttpTransport]:
+        # Resolve authorization before FastMCP wraps connection failures.
+        transport = await self.manager.transport(
+            await self.resolve_session(), mcp_id=installation_id
+        )
+        return ProxyClient(
+            transport,
+            mode=self.client_mode,
+            forward_incoming_headers=False,
+            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
+        )
 
     def proxy_tool(self, instance: Mcp, proxy: Tool) -> Tool:
         tool = proxy.to_mcp_tool()
@@ -140,49 +129,88 @@ class InstalledMcpProvider(Provider):
         return []
 
     async def _list_tools(self) -> list[Tool]:
-        tools: list[Tool] = []
         try:
             scope = await self.resolve_session()
         except InactiveTurn:
             return []
-        for instance in await self.installations(scope):
-            proxy = create_proxy(
-                InstalledMcpTransport(self.manager, self.resolve_session, instance.id),
-                provider_error_strategy="raise",
-            )
+
+        instances = await self.installations(scope)
+        try:
+            request = get_context().request_context
+        except RuntimeError:
+            request = None
+        # FastMCP enumerates an unnamespaced mount after a foreign tool lookup misses.
+        # That internal lookup must not refresh unrelated upstream catalogs.
+        refresh = request is None or request._srctx.method == "tools/list"
+        if request is not None and request._srctx.method == "tools/call":
+            params = request._srctx.params
+            name = params.get("name") if params is not None else None
+            if name == SEARCH_MCP_TOOLS:
+                refresh = True
+            elif isinstance(name, str):
+                instances = [
+                    instance
+                    for instance in instances
+                    if name.startswith(f"{installation_prefix(instance.namespace)}_")
+                ]
+
+        async def discover(instance: Mcp) -> list[Tool]:
             try:
-                upstream_tools = await proxy.list_tools()
+                catalog = await self.manager.catalog(
+                    scope, mcp_id=instance.id, refresh=refresh, mode=self.client_mode
+                )
             except McpUnavailable:
-                continue
-            except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError):
-                logger.warning("Could not discover MCP installation %s", instance.id)
-                continue
+                return []
+            except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
+                logger.warning(
+                    "Could not discover MCP installation %s (%s): %s",
+                    instance.namespace,
+                    instance.id,
+                    error,
+                )
+                return []
             namespace = Namespace(installation_prefix(instance.namespace))
-            tools.extend(
+            return list(
                 await namespace.list_tools(
-                    [self.proxy_tool(instance, tool) for tool in upstream_tools]
+                    [
+                        self.proxy_tool(
+                            instance,
+                            ProxyTool.from_mcp_tool(
+                                partial(self.client, instance.id), tool
+                            ),
+                        )
+                        for tool in catalog.tools
+                    ]
                 )
             )
-        return tools
+
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(discover(instance)) for instance in instances]
+        return [tool for task in tasks for tool in task.result()]
 
     async def _get_tool(
         self, name: str, version: VersionSpec | None = None
     ) -> Tool | None:
         prefix, separator, upstream_name = name.partition("_")
-        if not separator or not prefix.startswith("personal-"):
+        if not separator:
             return None
         scope = await self.resolve_session()
         for instance in await self.installations(scope):
             if installation_prefix(instance.namespace) != prefix:
                 continue
-            proxy = create_proxy(
-                InstalledMcpTransport(self.manager, self.resolve_session, instance.id),
-                provider_error_strategy="raise",
+            catalog = await self.manager.catalog(
+                scope, mcp_id=instance.id, mode=self.client_mode
             )
-            upstream = await proxy.get_tool(upstream_name, version=version)
-            if upstream is None:
+            matches = [
+                ProxyTool.from_mcp_tool(partial(self.client, instance.id), tool)
+                for tool in catalog.tools
+                if tool.name == upstream_name
+            ]
+            if version is not None:
+                matches = [tool for tool in matches if version.matches(tool.version)]
+            if not matches:
                 return None
-            tool = self.proxy_tool(instance, upstream)
+            tool = self.proxy_tool(instance, max(matches, key=version_sort_key))
             return tool.model_copy(update={"name": name})
         return None
 

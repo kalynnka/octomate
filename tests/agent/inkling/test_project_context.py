@@ -411,7 +411,7 @@ async def test_file_tools_cover_selected_projects_and_reject_other_trees(
         tools = capability.toolset.wrapped
         assert isinstance(tools, FileSystemToolset)
         backend = LocalWorkspaceBackend(str(invocation.cwd))
-        additional = invocation.workspace.additional_checkouts[0].path
+        additional = invocation.workspace.additional_volumes[0].path
         (additional / "proof.txt").write_text("second project")
         assert "second project" in await tools.read_file(
             str(additional / "proof.txt"), workspace=backend

@@ -215,8 +215,6 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
     agent.gateway = gateway
     capabilities = AsyncMock(return_value=[])
     monkeypatch.setattr(agent, "user_capabilities", capabilities)
-    save = AsyncMock(wraps=app.workspaces.save)
-    monkeypatch.setattr(app.workspaces, "save", save)
     state = ReflexState(
         user_profile=UserProfile(
             channel_tentacle_id=signal.context.address.channel_tentacle_id,
@@ -267,7 +265,6 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
     assert isinstance(agent.suspender, ReflexSuspender)
     assert agent.suspender.decision is None
     assert (agent.session is not None) is gateway
-    save.assert_not_awaited()
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -500,8 +497,6 @@ async def test_refused_command_does_not_mount_user_tools_or_save_a_workspace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app, agent, channel, signal = scenario
-    save = AsyncMock(wraps=app.workspaces.save)
-    monkeypatch.setattr(app.workspaces, "save", save)
     conversation = signal.context.conversation
     assert conversation is not None
     if reason == "busy":
@@ -517,7 +512,6 @@ async def test_refused_command_does_not_mount_user_tools_or_save_a_workspace(
     assert outcome.status == reason
     assert not agent.intents
     capabilities.assert_not_awaited()
-    save.assert_not_awaited()
     if reason == "busy":
         assert conversation.id in app.gateway.sessions
         assert app.gateway.sessions[conversation.id] is None

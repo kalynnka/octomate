@@ -83,12 +83,11 @@ def test_additional_memberships_preserve_primary_bindings(
     with monkeypatch.context() as patch:
         patch.setattr(MigrationContext, "run_migrations", fail_after_backfill)
         with pytest.raises(RuntimeError, match="after volume backfill"):
-            command.upgrade(config, "head")
+            command.upgrade(config, "b3cf9e3be222")
     with sqlite3.connect(database) as db:
         assert list(db.iterdump()) == before
 
-    command.upgrade(config, "head")
-    command.check(config)
+    command.upgrade(config, "b3cf9e3be222")
     engine = create_engine(f"sqlite:///{database}")
     try:
         with sqlalchemy_materia, Session(bind=engine) as session:

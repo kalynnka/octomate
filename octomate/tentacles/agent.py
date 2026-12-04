@@ -1123,7 +1123,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             raise ValueError("A fork requires an independent destination thread")
         target = await self.conversations.ensure(thread.id, agent_tentacle_id=self.id)
         if driven:
-            await self.workspaces.carry(source_thread, thread, owner_id)
             async with self.inhabit(
                 thread=thread, conversation=target, owner_id=owner_id
             ) as invocation:
