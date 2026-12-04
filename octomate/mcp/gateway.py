@@ -177,6 +177,7 @@ waiting on someone keeps its tree, and idle ones are swept on their own. Wrap up
 the same turn; your working directory goes with it.
 """
 
+
 HANDOFF_INSTRUCTION = """
 
 ### Writing a brief
@@ -190,6 +191,11 @@ the receiver reads every thread this person has spoken in, so cite a message by
 its `#msg:<id>` handle and name what to search for instead of repeating it. Do
 not restate the project — the workspace's own instructions carry that.
 """
+
+
+def handoff_instructions() -> str:
+    return HANDOFF_INSTRUCTION
+
 
 SEND_INSTRUCTION_TEMPLATE = """\
 

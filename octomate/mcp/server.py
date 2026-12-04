@@ -26,8 +26,8 @@ from octomate.managers.thread import ThreadManager
 from octomate.mcp.base import OCTOMATE_MCP_PATH as OCTOMATE_MCP_PATH
 from octomate.mcp.base import OCTOMATE_SERVER_NAME, KnownBearers
 from octomate.mcp.gateway import (
-    HANDOFF_INSTRUCTION,
     gateway_instructions,
+    handoff_instructions,
     mount_gateway,
 )
 from octomate.mcp.history import HISTORY_TOOL_NAMES, mount_history
@@ -106,7 +106,7 @@ def octomate_instructions() -> str:
         [
             todo_instructions(),
             gateway_instructions(gateway_tool),
-            HANDOFF_INSTRUCTION,
+            handoff_instructions(),
             history_instructions(history_tool),
             tentacle_instructions(),
         ]

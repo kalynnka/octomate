@@ -30,16 +30,6 @@ HISTORY_LINE_CHARS = 400
 # for something it cannot have and should know.
 HISTORY_PAGE_LIMIT = 50
 
-HISTORY_RESULT_CONTRACT = (
-    f"\n\nReturns text previews, at most {HISTORY_PAGE_LIMIT} messages per call. "
-    f"Each formatted line, including identifiers and header, is clipped after "
-    f"{HISTORY_LINE_CHARS} characters and marked with an ellipsis when clipped. "
-    "Use the leading row id or #msg:<id> handle as message_id for paging. "
-    "Before/after tools exclude the anchor and read adjacent messages; they do "
-    "not retrieve the clipped remainder of a message. These tools do not expose "
-    "a full-message read operation."
-)
-
 # The served names, keyed by the capability's own tool names: one instruction
 # template renders both, and the namespace the server mounts this family under
 # supplies the `history_` half.
@@ -75,8 +65,7 @@ def mount_history(
 
     @mcp.tool(
         name=HISTORY_TOOL_NAMES["search_thread_history"],
-        description=capability_contract(HistoryCapability.search_thread_history)
-        + HISTORY_RESULT_CONTRACT,
+        description=capability_contract(HistoryCapability.search_thread_history),
         annotations={"readOnlyHint": True},
     )
     async def search_thread_history(
@@ -109,8 +98,7 @@ def mount_history(
 
     @mcp.tool(
         name=HISTORY_TOOL_NAMES["read_thread_history_before"],
-        description=capability_contract(HistoryCapability.read_thread_history_before)
-        + HISTORY_RESULT_CONTRACT,
+        description=capability_contract(HistoryCapability.read_thread_history_before),
         annotations={"readOnlyHint": True},
     )
     async def read_thread_history_before(
@@ -144,8 +132,7 @@ def mount_history(
 
     @mcp.tool(
         name=HISTORY_TOOL_NAMES["read_thread_history_after"],
-        description=capability_contract(HistoryCapability.read_thread_history_after)
-        + HISTORY_RESULT_CONTRACT,
+        description=capability_contract(HistoryCapability.read_thread_history_after),
         annotations={"readOnlyHint": True},
     )
     async def read_thread_history_after(

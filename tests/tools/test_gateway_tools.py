@@ -36,12 +36,12 @@ from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.mcp.gateway import (
-    HANDOFF_INSTRUCTION,
     NATIVE_TELEPORT_STARTED,
     TELEPORT_RECORDED,
     gateway_instructions,
+    handoff_instructions,
 )
-from octomate.mcp.history import HISTORY_RESULT_CONTRACT
+from octomate.mcp.history import HISTORY_LINE_CHARS, HISTORY_PAGE_LIMIT
 from octomate.mcp.server import octomate_instructions, octomate_mcp
 from octomate.nerve import Nerve, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, ChatType
@@ -299,7 +299,10 @@ async def test_history_contracts_include_mcp_preview_limits() -> None:
     for name, spell in contracts.items():
         doc = spell.__doc__
         assert doc is not None
-        assert tools[name].description == cleandoc(doc) + HISTORY_RESULT_CONTRACT
+        assert tools[name].description == cleandoc(doc)
+        assert f"at most {HISTORY_PAGE_LIMIT} messages per call" in cleandoc(doc)
+        assert f"{HISTORY_LINE_CHARS} characters" in cleandoc(doc)
+        assert "full-message" in cleandoc(doc)
     client = MCPToolset(Client(server))
     ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
     async with client:
@@ -317,7 +320,7 @@ async def test_history_contracts_include_mcp_preview_limits() -> None:
 
 
 def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
-    inkling = gateway_instructions(lambda name: name) + HANDOFF_INSTRUCTION
+    inkling = gateway_instructions(lambda name: name) + handoff_instructions()
     assert inkling.startswith(gateway_instructions(lambda name: name))
     # Inkling has no skill loader, so its handoff guidance rides here.
     assert "### Writing a brief" in inkling
@@ -339,7 +342,7 @@ def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
     assert "{" not in mcp
     # The complete MCP instructions add the baseline alongside runtime skills.
     assert "Writing a brief" not in mcp
-    assert HANDOFF_INSTRUCTION in octomate_instructions()
+    assert handoff_instructions() in octomate_instructions()
     assert "Follow any applicable handoff skill" in octomate_instructions()
 
     for instructions in (inkling, mcp):
