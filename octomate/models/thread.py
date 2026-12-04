@@ -10,17 +10,17 @@ from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7, JsonValue
 from sqlalchemy import (
     JSON,
+    Boolean,
     Float,
     ForeignKey,
     Index,
     Integer,
     MetaData,
     String,
-    Table,
     Uuid,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs, UTCDateTime
@@ -264,6 +264,13 @@ class Thread(Base, TransmuterProxiedMixin):
             "named must not take the thread's history with it."
         ),
     )
+    worktree: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("0"),
+        comment="Prepare a persistent Git worktree for each selected project; fixed when the thread is created.",
+    )
     status: Mapped[ThreadStatus] = mapped_column(
         String, nullable=False, default="active", index=True
     )
@@ -385,11 +392,15 @@ class ThreadMessage(Base, TransmuterProxiedMixin):
     """One user-facing message in a thread's chat ledger."""
 
     __tablename__ = "thread_messages"
-    __mapper_args__: ClassVar[MapperArgs] = {
-        "polymorphic_on": "kind",
-        "polymorphic_identity": "message",
-        "with_polymorphic": "*",
-    }
+
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {
+            "polymorphic_on": "kind",
+            "polymorphic_identity": "message",
+            "with_polymorphic": "*",
+        }
+
     # One row per delivery. A platform re-sends a message when it misses an ack, and
     # the second send is the same message — a duplicate here is a duplicate in
     # everyone's scroll-back and a second turn answering what is already answered.
@@ -489,7 +500,9 @@ class ThreadMessage(Base, TransmuterProxiedMixin):
 class ThreadCommand(ThreadMessage):
     """A command delivery in the shared ledger, separate from model input."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "command"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "command"}
 
     conversation_id: Mapped[UUID7 | None] = mapped_column(
         Uuid,
@@ -517,7 +530,9 @@ class ThreadCommand(ThreadMessage):
 class ThreadArtifact(ThreadMessage):
     """An artifact's appearance in a ledger, independent of the content's lifetime."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "artifact"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "artifact"}
 
     artifact_id: Mapped[UUID7] = mapped_column(
         Uuid,
@@ -644,7 +659,6 @@ class ThreadMessageFTS(Base, TransmuterProxiedMixin):
     """The derived FTS5 index, with its schema managed by Alembic."""
 
     __tablename__ = "thread_messages_fts"
-    __table__: ClassVar[Table]
     # Alembic owns this virtual table, outside ordinary metadata.create_all().
     metadata: ClassVar[MetaData] = MetaData()
 

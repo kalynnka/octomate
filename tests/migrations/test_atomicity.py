@@ -18,6 +18,7 @@ from octomate.config.database import database_settings
     ("start", "target", "direction"),
     [
         ("base", "14cf9e689624", "upgrade"),
+        ("9ff13dd227c0", "4bf21a02c80d", "upgrade"),
         ("6be7bdf6bc41", "14cf9e689624", "upgrade"),
         ("14cf9e689624", "6be7bdf6bc41", "downgrade"),
         ("3b056ca1c824", "b3cf9e3be222", "upgrade"),

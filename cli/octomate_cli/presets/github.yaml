@@ -1,6 +1,6 @@
 tentacles:
   ${name}:
-    type: oauth
+    type: github
     url: https://api.githubcopilot.com/mcp/${endpoint}
     client_id: ${client_id}
     scopes:

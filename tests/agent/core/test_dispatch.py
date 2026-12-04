@@ -1505,7 +1505,8 @@ def test_connect_holds_a_tentacle_of_no_particular_kind() -> None:
 
     assert result is tentacle
     assert tentacle.octomate is octomate
-    assert octomate.tentacles == {"bare": tentacle}
+    assert list(octomate.tentacles) == ["bare"]
+    assert octomate.tentacles["bare"] is tentacle
     assert octomate.agents == {}
     assert octomate.channels == {}
 

@@ -37,7 +37,7 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Kick, ThreadKey
-from octomate.schemas.volumes import GitVolume
+from octomate.schemas.volumes import Volume
 from octomate.signals import AsleepSignal, UserMessageSignal
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.codex import CodexTentacle
@@ -326,10 +326,9 @@ async def test_interrupt_then_resume_preserves_files_and_history(
         first_message_ids = [
             message.id for run in saved.runs for message in run.messages
         ]
-        assert isinstance(prepared.volume, GitVolume)
-        assert await host.workspaces.saved(prepared.volume)
-        assert await host.workspaces.reclaim(prepared.volume)
-        assert not workspace.exists()
+        assert isinstance(prepared.volume, Volume)
+        assert prepared.volume.path.is_dir()
+        assert workspace.exists()
         if harness != "deepseek":
             state.arguments = {"cmd": resume_command, "yield_time_ms": 1000}
             state.call_id = str(uuid7())

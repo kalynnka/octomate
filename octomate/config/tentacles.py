@@ -12,6 +12,7 @@ from octomate.config.agents import (
     InklingConfig,
 )
 from octomate.config.channels import ChannelConfigVariant
+from octomate.config.github import GithubConfig
 from octomate.config.mcp import McpConfigVariant
 
 type TentacleConfigVariant = Annotated[
@@ -21,6 +22,7 @@ type TentacleConfigVariant = Annotated[
     | CodexConfig
     | DeepseekConfig
     | InklingConfig
+    | GithubConfig
     | ChannelConfigVariant
     | McpConfigVariant,
     Field(discriminator="type"),

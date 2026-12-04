@@ -86,7 +86,11 @@ from octomate.tentacles.inkling.capabilities.ask import AskCapability
 from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
-from tests.support.managers import a_habitat_manager, a_workspace_manager
+from tests.support.managers import (
+    FakeVolumeManager,
+    a_habitat_manager,
+    a_workspace_manager,
+)
 
 FakeRunOutput = ChannelOutput
 FAKE_CONTEXT = cast(RunContext[None], None)
@@ -213,7 +217,9 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     octomate: Octomate = field(default_factory=Octomate)
     nerves: Nerves = field(default_factory=Nerves)
     conversations: ConversationManager = field(default_factory=ConversationManager)
-    projects: ProjectManager = field(default_factory=ProjectManager)
+    projects: ProjectManager = field(
+        default_factory=lambda: ProjectManager(volumes=FakeVolumeManager())
+    )
     workspaces: WorkspaceManager = field(default_factory=a_workspace_manager)
     habitats: HabitatManager = field(init=False)
     reception_output: ChannelOutput = "handled"
@@ -232,9 +238,6 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
     # its turn as the same deferral, the way that runtime's tentacle does once
     # interrupted on it; the resumed run gets `reception_output`.
     reception_recorded_teleport: str | None = None
-    # When set, the reception run casts `dismiss` through the mounted gateway, the
-    # way a model does mid-run, and carries on to `reception_output`.
-    reception_dismiss: bool = False
     # What a streamed run yields in place of its bare result.
     reception_script: list[ReactStreamEvent[ChannelOutput]] | None = None
     models: dict[AgentRouteModelName, Model | str] = field(
@@ -442,9 +445,6 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 await deferred_suspender.suspend(deferral)
             yield AgentRunResultEvent(AgentRunResult(deferral))
             return
-        if self.reception_dismiss:
-            assert session is not None
-            await session.dismiss()
         scheme_decision = self.reception_scheme
         if scheme_decision is not None:
             # Cast once, like a model would: the receiving run in the DM must not

@@ -15,9 +15,10 @@ from arcanus import (
     Transmuter,
 )
 from arcanus.dataclass import dataclass as arcanus_dataclass
-from pydantic import UUID7, ConfigDict, Field, with_config
+from pydantic import UUID7, ConfigDict, Field, ValidateAs, with_config
 from pydantic.dataclasses import dataclass
 from pydantic_ai import Conversation as PydanticConversation
+from pydantic_ai.messages import ModelMessage as PydanticModelMessage
 from typing_extensions import TypedDict
 from uuid_utils.compat import uuid7
 
@@ -49,22 +50,48 @@ class ChannelAddress:
     """One surface on a channel — a DM, a group, a thread — and the user spoken to
     on it."""
 
-    channel_tentacle_id: str
-    chat_type: ChatType
-    chat_id: str
-    user_id: str
-    # The platform's own thread id — a Slack `thread_ts`, a Lark sub-thread's root
-    # message. None on a surface that is not a thread. Never `Thread.id`, which is
-    # the row a ledger message points at.
-    channel_thread_id: str | None = None
-    # Whether anyone besides `user_id` can read this surface, carried from the
-    # message that resolved it. `chat_type` cannot answer it: a thread overwrites
-    # the type it sits in, so a thread in a Slack DM and a group thread both arrive
-    # as "thread". False is the safe default — a spell that moves work somewhere
-    # private then refuses rather than moving it out of a surface already private.
-    shared: bool = False
-    # A channel's extras for showing this surface; never part of its identity.
-    metadata: AddressMetadata = field(default_factory=AddressMetadata, compare=False)
+    channel_tentacle_id: Annotated[
+        str,
+        Field(
+            description="Connected channel ID from an inspected or known address; not a platform chat ID."
+        ),
+    ]
+    chat_type: Annotated[
+        ChatType,
+        Field(
+            description="Surface type copied from the address. A thread may be private or shared; preserve shared separately."
+        ),
+    ]
+    chat_id: Annotated[
+        str,
+        Field(
+            description="Platform chat ID from the address, not an Octomate thread or conversation ID. Preserve an empty value returned for a DM."
+        ),
+    ]
+    user_id: Annotated[
+        str,
+        Field(
+            description="Requesting user's linked identity on this channel, copied from the address; not the bot ID or Octomate account ID."
+        ),
+    ]
+    channel_thread_id: Annotated[
+        str | None,
+        Field(
+            description="Platform thread ID, such as Slack thread_ts; never an Octomate Thread.id. Use null on a parent address when creating a new thread."
+        ),
+    ] = None
+    shared: Annotated[
+        bool,
+        Field(
+            description="Whether people besides user_id can read this surface. Preserve the address's visibility; do not infer it from chat_type or omit a known true value."
+        ),
+    ] = False
+    metadata: Annotated[
+        AddressMetadata,
+        Field(
+            description="Discovery hints, not address identity: inside is passed to inspect to browse a container; barred explains why landing is unavailable. Preserve channel-specific extras."
+        ),
+    ] = field(default_factory=AddressMetadata, compare=False)
 
     # A channel's subclass only types `metadata`, so it is still the same address.
     def __eq__(self, other: object) -> bool:
@@ -224,7 +251,11 @@ class Conversation(Transmuter, PydanticConversation):
     )
 
     runs: RelationCollection[AgentRun | ExternalAgentRun] = Relationships()
-    messages: Annotated[list[ModelRequest | ModelResponse], Transient] = Field(
+    messages: Annotated[
+        list[PydanticModelMessage],
+        ValidateAs(list[ModelRequest | ModelResponse], lambda messages: messages),
+        Transient,
+    ] = Field(
         default_factory=list,
         description="Effective context populated by ConversationManager.get with with_messages=True; an ordinary list, not a persistence relationship.",
     )
@@ -234,6 +265,16 @@ class Conversation(Transmuter, PydanticConversation):
 
     def __post_init__(self) -> None:
         self.conversation_id = str(self.id)
+
+    @property
+    def ledger_messages(self) -> list[ModelRequest | ModelResponse]:
+        """Context messages with ledger identities, for persistence operations."""
+        messages: list[ModelRequest | ModelResponse] = []
+        for message in self.messages:
+            if not isinstance(message, ModelRequest | ModelResponse):
+                raise TypeError("context contains a message without a ledger identity")
+            messages.append(message)
+        return messages
 
     @property
     def native_run_ids(self) -> set[str]:

@@ -53,15 +53,16 @@ from octomate.config.channels import (
     SlackChannelConfig,
 )
 from octomate.config.habitat import HabitatConfig, HabitatName, NativeHabitatConfig
-from octomate.config.mcp import DiscoveredOAuthMcpConfig, OAuthMcpConfig
+from octomate.config.mcp import (
+    DiscoveredOAuthMcpConfig,
+    OAuthMcpConfig,
+)
 from octomate.config.mcp.base import AuthorizationCodeFlowConfig
 from octomate.config.mcp.pool import McpPoolConfig
-from octomate.config.mirrors import MirrorsConfig
 from octomate.config.oauth import OAuthConfig
 from octomate.config.observability import LogfireConfig, LoggingConfig
 from octomate.config.providers import ProvidersConfig
 from octomate.config.tentacles import TentacleConfigVariant
-from octomate.config.workspaces import WorkspacesConfig
 
 DEFAULTS_DIR = Path(__file__).parent / "defaults"
 
@@ -114,14 +115,6 @@ class OctomateConfig(BaseSettings):
     auth: AuthConfig | None = Field(
         default=None,
         description="Local account credentials; required to sign in to Trunkline.",
-    )
-    mirrors: MirrorsConfig = Field(
-        default_factory=MirrorsConfig,
-        description="How project mirrors are synced.",
-    )
-    workspaces: WorkspacesConfig = Field(
-        default_factory=WorkspacesConfig,
-        description="When a thread's workspace is reclaimed.",
     )
     habitats: dict[HabitatName, HabitatConfig] = Field(
         default_factory=lambda: dict[HabitatName, HabitatConfig](

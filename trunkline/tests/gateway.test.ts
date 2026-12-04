@@ -848,7 +848,7 @@ for (const action of ['model', 'project', 'new_thread', 'worktree'] as const) {
     test(`${action} opens its shared control from ${existing ? 'an existing thread' : 'a draft'} without executing`, async () => {
       const fetch = mock.method(globalThis, 'fetch', async () => { throw new Error('must not execute or create a thread') })
       queryClient.setQueryData(['routes'], { routes: [{ id: 'claude:sonnet', agent: 'claude', model: 'sonnet' }] })
-      const projects: ApiProject[] = [{ id: 'sample-id', name: 'sample', root: '/sample', origin: '', extra_roots: [], description: null, enabled: true }]
+      const projects: ApiProject[] = [{ id: 'sample-id', name: 'sample', root: '/sample', description: null, enabled: true }]
       useConsole.setState({ ntOn: !existing, ntStarted: false, ntProjects: projects, ntMenu: null, ntRouteId: null, composer: 'keep my draft', detail: existing ? {
         key: 'source', live: true, sendKey: 'source-key', msgCount: 0, sessions: [session], ledger: [], ctxK: 0,
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheRate: null }, project: { name: 'sample', path: '/sample' },
@@ -982,7 +982,7 @@ test('changing a model clears the previous models effort selection', () => {
 
 test('the first directive carries all selected IDs in primary-first order', async () => {
   const fetch = mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? live(result) : Response.json([]))
-  const projects: ApiProject[] = ['primary', 'additional'].map(name => ({ id: `${name}-id`, name, root: `/${name}`, origin: '', extra_roots: [], description: null, enabled: true }))
+  const projects: ApiProject[] = ['primary', 'additional'].map(name => ({ id: `${name}-id`, name, root: `/${name}`, description: null, enabled: true }))
   useConsole.setState({ ntOn: true, ntStarted: false, ntEffort: 'auto', ntRouteId: 'codex:', ntProjects: projects, ntPermissionMode: null })
   useConsole.getState().actions.sendNewThread('work on both')
   for (let at = 0; at < 200 && useConsole.getState().running; at++) await new Promise(resolve => setTimeout(resolve, 0))

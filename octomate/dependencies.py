@@ -17,12 +17,12 @@ from octomate.managers.project import ProjectManager
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
-from octomate.managers.workspaces import MirrorManager, WorkspaceManager
+from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import Nerves
 
 
 def application(connection: HTTPConnection) -> Octomate:
-    return connection.app
+    return connection.app  # ty: ignore[unsound-return]
 
 
 def user_manager(app: Annotated[Octomate, Depends(application)]) -> UserManager:
@@ -75,10 +75,6 @@ def habitat_managers(
 
 def project_manager(app: Annotated[Octomate, Depends(application)]) -> ProjectManager:
     return app.projects
-
-
-def mirror_manager(app: Annotated[Octomate, Depends(application)]) -> MirrorManager:
-    return app.mirrors
 
 
 def conversation_manager(

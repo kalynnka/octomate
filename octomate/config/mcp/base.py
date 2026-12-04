@@ -6,34 +6,41 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    model_validator,
+)
+from typing_extensions import TypeVar
 
 from octomate.types.oauth import HttpsUrl
 
 
-class McpConfig(BaseModel):
+class McpConfig[Kind: str](BaseModel):
     """What every MCP tentacle is configured with: the server, and the name its
     tools are listed under."""
 
-    type: str
+    type: Kind
     enabled: bool = True
 
 
-class BareMcpConfig(McpConfig):
+class BareMcpConfig(McpConfig[Literal["bare"]]):
     """A vendor's MCP server spoken to with one operator credential for every
     caller: the deployment's identity, not the person's."""
 
-    type: Literal["bare"] = "bare"  # ty: ignore[incompatible-mutable-override]
+    type: Literal["bare"] = "bare"
     url: str
     token: SecretStr | None = None
 
 
-class DiscoveredOAuthMcpConfig(McpConfig):
+class DiscoveredOAuthMcpConfig(McpConfig[Literal["oauth_discovery"]]):
     """OAuth settings discovered from the resource server, using DCR or CIMD."""
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["oauth_discovery"] = "oauth_discovery"  # ty: ignore[incompatible-mutable-override]
+    type: Literal["oauth_discovery"] = "oauth_discovery"
     url: HttpsUrl
 
 
@@ -59,10 +66,13 @@ class AuthorizationCodeFlowConfig(BaseModel):
     ] = "none"
 
 
-class OAuthMcpConfig(McpConfig):
+OAuthKind = TypeVar("OAuthKind", bound=str, default=Literal["oauth"])
+
+
+class OAuthMcpConfig(McpConfig[OAuthKind]):
     """A configured OAuth application whose grants belong to individual users."""
 
-    type: Literal["oauth"] = "oauth"  # ty: ignore[incompatible-mutable-override]
+    type: Annotated[OAuthKind, Field(default="oauth")]
     url: HttpsUrl
     client_id: str = Field(min_length=1)
     client_secret: SecretStr | None = None

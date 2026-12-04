@@ -8,7 +8,7 @@ import colorsys
 import logging
 import zlib
 from collections.abc import AsyncGenerator, Iterator
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from itertools import count
@@ -40,7 +40,7 @@ from octomate.managers.storages import HostStorageManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.volumes import VolumeManager
-from octomate.managers.workspaces import MirrorManager, WorkspaceManager
+from octomate.managers.workspaces import WorkspaceManager
 from octomate.mcp.base import KnownBearers
 from octomate.mcp.gateway import served_session
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
@@ -129,7 +129,7 @@ class Octomate(FastAPI):
     oauth: OAuthManager = field(init=False)
     mcp: McpManager = field(init=False)
     artifacts: ArtifactManager = field(init=False)
-    users: UserManager = field(default_factory=UserManager)
+    users: UserManager = field(init=False)
     files: FileManager = field(default_factory=FileManager)
     skills: SkillManager = field(init=False)
 
@@ -186,12 +186,32 @@ class Octomate(FastAPI):
             redoc_url=None,
             lifespan=self.lifespan,
         )
+        self.users = UserManager(
+            authorization_base_uri=(
+                self.config.oauth.callback_base_uri
+                if self.config.auth is not None
+                else None
+            ),
+            authorization_lifetime=self.config.oauth.authorization_lifetime,
+        )
+        self.oauth = OAuthManager(
+            users=self.users,
+            encryption_key=self.oauth_encryption_key,
+            callback_base_uri=self.config.oauth.callback_base_uri,
+            authorization_lifetime=self.config.oauth.authorization_lifetime,
+            client_metadata_url=self.config.oauth.client_metadata_url,
+            token_refresh_leeway=self.config.oauth.token_refresh_leeway,
+        )
+        self.mcp = McpManager(
+            users=self.users,
+            cipher=self.oauth.cipher,
+            idle_timeout=self.config.mcp_pool.idle_timeout,
+            oauth=self.oauth,
+        )
         volumes = VolumeManager(host_storage=HostStorageManager())
         self.workspaces = WorkspaceManager(
-            projects=ProjectManager(),
+            projects=ProjectManager(volumes=volumes),
             volumes=volumes,
-            mirrors=MirrorManager(config=self.config.mirrors, volumes=volumes),
-            config=self.config.workspaces,
         )
         self.threads = ThreadManager(users=self.users, nerve=self.nerves.events)
         self.skills = SkillManager(files=self.files)
@@ -212,26 +232,6 @@ class Octomate(FastAPI):
             AuthManager(self.config.auth) if self.config.auth is not None else None
         )
         self.bearers = KnownBearers(self.auth, users=self.users)
-        self.users.authorization_base_uri = (
-            self.config.oauth.callback_base_uri
-            if self.config.auth is not None
-            else None
-        )
-        self.users.authorization_lifetime = self.config.oauth.authorization_lifetime
-        self.oauth = OAuthManager(
-            users=self.users,
-            encryption_key=self.oauth_encryption_key,
-            callback_base_uri=self.config.oauth.callback_base_uri,
-            authorization_lifetime=self.config.oauth.authorization_lifetime,
-            client_metadata_url=self.config.oauth.client_metadata_url,
-            token_refresh_leeway=self.config.oauth.token_refresh_leeway,
-        )
-        self.mcp = McpManager(
-            users=self.users,
-            cipher=self.oauth.cipher,
-            idle_timeout=self.config.mcp_pool.idle_timeout,
-            oauth=self.oauth,
-        )
         self.artifacts = ArtifactManager(
             config=self.config.artifacts,
             mcp=self.mcp,
@@ -267,11 +267,6 @@ class Octomate(FastAPI):
     def volumes(self) -> VolumeManager:
         """The volume registry shared with workspace preparation."""
         return self.workspaces.volumes
-
-    @property
-    def mirrors(self) -> MirrorManager:
-        """The mirror manager shared with workspace preparation."""
-        return self.workspaces.mirrors
 
     @property
     def agents(self) -> dict[str, AgentTentacle[Any, Any]]:
@@ -345,25 +340,16 @@ class Octomate(FastAPI):
                 self.fastmcp.lifespan(self.fastmcp),
                 self.mcp.lifespan(),
             ):
-                # Reclaiming disk is maintenance: it runs for as long as
-                # the host does, and stops when the host stops.
-                sweeping = asyncio.create_task(self.workspaces.sweep())
                 try:
-                    # The server enters tentacles only after opening its listener.
                     yield {"octomate": self}
                 finally:
-                    sweeping.cancel()
-                    try:
-                        with suppress(asyncio.CancelledError):
-                            await sweeping
-                    finally:
-                        results = await asyncio.gather(
-                            *(manager.close() for manager in self.habitats.values()),
-                            return_exceptions=True,
-                        )
-                        for result in results:
-                            if isinstance(result, BaseException):
-                                raise result
+                    results = await asyncio.gather(
+                        *(manager.close() for manager in self.habitats.values()),
+                        return_exceptions=True,
+                    )
+                    for result in results:
+                        if isinstance(result, BaseException):
+                            raise result
 
     @asynccontextmanager
     async def run_tentacles(self) -> AsyncGenerator[None]:
@@ -438,6 +424,7 @@ class Octomate(FastAPI):
         from octomate.mcp.routes import mcp_router
         from octomate.oauth.design import design_router
         from octomate.oauth.routes import oauth_router
+        from octomate.projects import project_router
         from octomate.skills import skill_router
         from octomate.tentacles.trunkline.base import ConsoleFiles, TrunklineTentacle
 
@@ -452,6 +439,7 @@ class Octomate(FastAPI):
         self.include_router(command_router)
         self.include_router(habitat_router)
         self.include_router(mcp_router)
+        self.include_router(project_router)
         self.include_router(skill_router)
         # FastAPI builds this on first serving, after tentacles have registered.
         # The OAuth router is the project's own, not a tentacle's, and it is mounted

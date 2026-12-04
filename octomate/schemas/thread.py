@@ -30,7 +30,7 @@ from octomate.schemas.artifacts import Artifact
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.commands import CommandIntent, CommandOutcome
 from octomate.schemas.conversation import ChannelAddress, Conversation
-from octomate.schemas.project import GithubProject, Project
+from octomate.schemas.project import Project
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.user import UserProfile
 from octomate.types.conversations import ChatType
@@ -128,7 +128,7 @@ class ThreadMessage(BaseTransmuter):
     model_config = ConfigDict(from_attributes=True)
 
     id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
-    kind: Literal["message"] = Field(
+    kind: Literal["message", "command", "artifact"] = Field(
         default="message",
         frozen=True,
         description="Whether this ledger row is a chat message, explicit command, or artifact reference.",
@@ -190,7 +190,8 @@ class ThreadCommand(ThreadMessage):
     invoking the runtime; an absent outcome does not make replay safe.
     """
 
-    kind: Literal["command"] = Field(default="command", frozen=True)  # ty: ignore[incompatible-attribute-override]
+    # Pydantic freezes this field; ty incorrectly treats it as writable.
+    kind: Literal["command"] = Field(default="command", frozen=True)  # ty: ignore[incompatible-mutable-override]
     conversation_id: UUID7 | None = Field(
         description="The command's target conversation; null after that conversation is deleted."
     )
@@ -219,7 +220,7 @@ class ThreadArtifact(ThreadMessage):
     Artifact data requires an independently authorized read.
     """
 
-    kind: Literal["artifact"] = Field(default="artifact", frozen=True)  # ty: ignore[incompatible-attribute-override]
+    kind: Literal["artifact"] = Field(default="artifact", frozen=True)  # ty: ignore[incompatible-mutable-override]
     artifact_id: UUID7 = Field(
         frozen=True,
         description="Referenced artifact UUID, distinct from this ledger row's UUID.",
@@ -350,18 +351,23 @@ class Thread(BaseTransmuter):
             "the manager can state and a field cannot."
         ),
     )
+    worktree: bool = Field(
+        default=False,
+        frozen=True,
+        description="Prepare a persistent Git worktree for each selected project; fixed when the thread is created.",
+    )
     source_cursor_message_id: UUID7 | None = None
     status: ThreadStatus = "active"
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
-    project: Relation[Project | GithubProject | None] = Field(
+    project: Relation[Project | None] = Field(
         default_factory=Relation,
         frozen=True,
         exclude=True,
         description="The project this thread's work is in, eagerly loaded.",
     )
-    additional_projects: RelationCollection[Project | GithubProject] = Relationships(
+    additional_projects: RelationCollection[Project] = Relationships(
         exclude=True,
         description="Additional projects in this thread's workspace, loaded when requested.",
     )

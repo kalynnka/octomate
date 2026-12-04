@@ -322,6 +322,33 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
     assert await anyio.Path(state / "history").read_text() == "retained"
 
 
+@pytest.mark.parametrize("read_only", [False, True])
+async def test_workspace_scope_includes_only_selected_project_volumes(
+    habitat: SrtHabitat,
+    monkeypatch: pytest.MonkeyPatch,
+    read_only: bool,
+) -> None:
+    monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
+    source = habitat.host_path / "source"
+    workspace = source / ".worktrees" / str(uuid7())
+    unrelated = habitat.host_path / "unrelated"
+    workspace.mkdir(parents=True)
+    unrelated.mkdir()
+    habitat.mounts["working"] = {
+        uuid7(): PurePosixPath(source),
+        uuid7(): PurePosixPath(unrelated),
+    }
+    async with habitat.scope(workspace, read_only=read_only) as scoped:
+        assert scoped.settings is not None
+        policy = json.loads((Path(scoped.settings.name) / "settings.json").read_text())
+        readable = [entry["path"] for entry in policy["filesystem"]["allowRead"]]
+        writable = [entry["path"] for entry in policy["filesystem"]["allowWrite"]]
+        assert str(source) in readable
+        assert (str(source) in writable) is not read_only
+        assert str(unrelated) not in readable
+        assert str(unrelated) not in writable
+
+
 async def test_workspace_scope_retains_mounted_home_and_cache(
     habitat: SrtHabitat,
     monkeypatch: pytest.MonkeyPatch,

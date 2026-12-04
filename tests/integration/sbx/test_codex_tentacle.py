@@ -40,7 +40,6 @@ from tests.integration.native_sandbox.provider import (
 )
 from tests.integration.sbx import cli_pids, expire_idle, remove_sandbox
 from tests.support.invocations import invocation_for
-from tests.support.managers import a_project, a_registry
 from tests.support.users import a_user, auth_config
 
 
@@ -85,10 +84,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
     host = Octomate(config=OctomateConfig(auth=auth_config()))
     host.habitats["native"].config = SbxHabitatConfig(image=image)
     owner = await a_user("codex-owner")
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    project = a_project(project_root, name="codex-habitat", owner_id=owner.id)
-    host.workspaces.projects = await a_registry(project)
+    project = await host.projects.create(owner.id, name="codex-habitat")
     thread = await host.threads.ensure(
         ThreadKey(
             channel_tentacle_id="im",
@@ -166,6 +162,8 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
         external_id = None
         memory_token = uuid7().hex
         boot = None
+        last_invocation: Invocation | None = None
+        ink = tentacle.ink
         for turn, command in enumerate(
             (
                 "printf habitat-proof > proof.txt; uname -s",
@@ -183,6 +181,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 thread_id=thread_id,
                 owner_id=owner.id,
             ) as invocation:
+                last_invocation = invocation
                 if boot is not None:
                     assert (
                         await sandbox.control(
@@ -230,7 +229,6 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                     assert state.outcome is not None
                     assert "Linux" in state.outcome.text
                     assert previous is None or "habitat-proof" in state.outcome.text
-                ink = tentacle.ink
                 client = await ink.pool.acquire(invocation.habitat)
                 assert client is not await ink.pool.acquire()
                 assert client.transport.config.env is not None
@@ -292,6 +290,10 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
         assert not list(core_home.glob("sessions/**/*.jsonl"))
         if not live:
             assert external_id is not None
+            assert last_invocation is not None
+            assert previous is not None
+            invocation = last_invocation
+            client = previous
             source = await AsyncThread(client, external_id).read(include_turns=True)
             assert len(source.thread.turns) == 3
             destination = str(invocation.cwd / "fork")
