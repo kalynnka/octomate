@@ -16,7 +16,7 @@ from anyio.lowlevel import checkpoint
 from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
-import octomate.habitat.sbx as sbx_module
+import octomate.habitat.sbx.base as sbx_module
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.events import HabitatFailedEvent, HabitatProgressEvent
 from octomate.habitat import ManagedHabitat

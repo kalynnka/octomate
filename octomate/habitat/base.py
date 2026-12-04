@@ -35,6 +35,8 @@ from octomate.habitat.executor import (
     execute,
     file_errors,
 )
+from octomate.habitat.reh import RehServer
+from octomate.habitat.reh.client import RehClient
 from octomate.schemas.volumes import Volume
 
 
@@ -223,6 +225,12 @@ class ManagedHabitat(Habitat):
     executor_lock: asyncio.Lock = field(
         default_factory=asyncio.Lock, init=False, repr=False
     )
+    reh: RehServer | None = field(default=None, init=False, repr=False)
+    reh_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
+
+    async def rpc(self) -> RehClient:
+        """Open a new authenticated REH connection; the habitat owns the service."""
+        raise HabitatError("This habitat does not provide a remote host service")
 
     @property
     @abstractmethod

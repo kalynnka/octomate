@@ -19,7 +19,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from pydantic import BaseModel, HttpUrl
 from uuid_utils.compat import uuid7
 
-import octomate.habitat.sbx as sbx_module
+import octomate.habitat.sbx.base as sbx_module
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat import HabitatError
 from octomate.habitat.sbx import SbxHabitat

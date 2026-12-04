@@ -33,7 +33,7 @@ async def test_reap_retries_after_waiting_for_exited_leader(
             ProcessLookupError(),
         ]
     )
-    monkeypatch.setattr("octomate.habitat.srt.os.killpg", killpg)
+    monkeypatch.setattr("octomate.habitat.srt.base.os.killpg", killpg)
 
     await habitat.reap(process)
 
@@ -53,7 +53,9 @@ async def test_reap_preserves_permission_failure_after_leader_exit(
     process.wait = AsyncMock(return_value=0)
     habitat.processes.add(process)
     failure = PermissionError("denied")
-    monkeypatch.setattr("octomate.habitat.srt.os.killpg", Mock(side_effect=failure))
+    monkeypatch.setattr(
+        "octomate.habitat.srt.base.os.killpg", Mock(side_effect=failure)
+    )
 
     with pytest.raises(PermissionError) as caught:
         await habitat.reap(process)
@@ -70,7 +72,7 @@ async def test_reap_preserves_permission_failure_for_live_leader(
     habitat.processes.add(process)
     failure = PermissionError("denied")
     killpg = Mock(side_effect=failure)
-    monkeypatch.setattr("octomate.habitat.srt.os.killpg", killpg)
+    monkeypatch.setattr("octomate.habitat.srt.base.os.killpg", killpg)
 
     with pytest.raises(PermissionError) as caught:
         await habitat.reap(process)
@@ -164,7 +166,7 @@ def habitat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SrtHabitat:
     executable = runtime / "cli.js"
     executable.write_text("")
     monkeypatch.setattr(
-        "octomate.habitat.srt.shutil.which",
+        "octomate.habitat.srt.base.shutil.which",
         lambda value: "/usr/bin/true" if value == "node" else value,
     )
     return SrtHabitat(
@@ -231,16 +233,16 @@ def test_volume_owner_and_resolved_path_are_checked(
 async def test_prepare_checks_platform_and_executable(
     habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Linux")
+    monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Linux")
     with pytest.raises(HabitatError, match="macOS only"):
         await habitat.prepare()
-    monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
-    monkeypatch.setattr("octomate.habitat.srt.shutil.which", lambda _: None)
+    monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
+    monkeypatch.setattr("octomate.habitat.srt.base.shutil.which", lambda _: None)
     with pytest.raises(HabitatError, match="Install SRT"):
         await habitat.prepare()
     assert habitat.settings is None
     monkeypatch.setattr(
-        "octomate.habitat.srt.shutil.which",
+        "octomate.habitat.srt.base.shutil.which",
         lambda value: "/usr/bin/true" if value == "node" else value,
     )
     try:
@@ -278,7 +280,7 @@ async def test_resident_rejects_unprepared_and_external_cwd(
 async def test_workspace_scope_owns_policy_and_disposable_lifetime(
     habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch, read_only: bool
 ) -> None:
-    monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
+    monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
     workspace = habitat.host_path / "work"
     additional = habitat.host_path / "second"
     additional.mkdir(parents=True)
@@ -326,7 +328,7 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
     habitat: SrtHabitat,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("octomate.habitat.srt.platform.system", lambda: "Darwin")
+    monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
     workspace = habitat.host_path / "work"
     workspace.mkdir(parents=True)
     home, cache = habitat.host_path / "home", habitat.host_path / "cache"

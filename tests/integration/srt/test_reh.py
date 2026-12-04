@@ -1,0 +1,69 @@
+"""Authenticated core RPC, confinement and cleanup against a real SRT remote host."""
+
+import os
+from pathlib import Path
+
+import pytest
+from pydantic import SecretStr
+from uuid_utils.compat import uuid7
+
+from octomate.config.habitat import SrtHabitatConfig
+from octomate.habitat.reh.client import RehClient, RehError
+from octomate.habitat.srt import SrtHabitat
+
+
+async def test_reh_connections_preserve_service_and_executor(tmp_path: Path) -> None:
+    executable = os.environ.get("SRT_TEST_EXECUTABLE")
+    directory = os.environ.get("SRT_TEST_REH")
+    if not executable or not directory:
+        pytest.fail("Set SRT_TEST_EXECUTABLE and SRT_TEST_REH for real REH acceptance")
+    peer = tmp_path / "peer.txt"
+    peer.write_text("outside this owner")
+    habitat = SrtHabitat(
+        SrtHabitatConfig(executable=executable, reh_dir=Path(directory)),
+        uuid7(),
+        tmp_path / "owner",
+    )
+    try:
+        async with await habitat.rpc() as client:
+            environment = await client.environment()
+            assert environment.os == 2
+            assert habitat.executor is None
+            assert habitat.reh is not None
+            service = habitat.reh
+            endpoint = await service.ready
+            with pytest.raises(RehError, match="authentication"):
+                await RehClient.open(
+                    endpoint,
+                    SecretStr("incorrect"),
+                    max_message_bytes=habitat.config.rpc_max_message_bytes,
+                )
+            with pytest.raises(RehError, match="rejected"):
+                await client.call(
+                    "remoteFilesystem",
+                    "stat",
+                    [
+                        {
+                            "$mid": 1,
+                            "scheme": "vscode-remote",
+                            "authority": "octomate",
+                            "path": str(peer.resolve()),
+                        }
+                    ],
+                )
+        async with await habitat.rpc() as fresh:
+            assert (await fresh.environment()).pid == environment.pid
+        result = await habitat.run(
+            ["/bin/echo", "executor-retained"], workdir=str(habitat.host_path)
+        )
+        assert result.stdout.strip() == "executor-retained"
+        assert habitat.executor is not None
+        assert habitat.reh is service
+    finally:
+        await habitat.stop()
+    assert service.task.done()
+    assert not habitat.processes
+    assert isinstance(endpoint, Path)
+    assert not endpoint.exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(environment.pid, 0)
