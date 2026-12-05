@@ -1,19 +1,7 @@
 import { useConsole } from '@/state/console'
-import type { SettingsSection } from '@/state/console'
 import { useRailDrag } from '@/lib/useRailDrag'
-import { ellipsis, label, mono } from '@/components/text'
-import { settingsHints } from './sections'
-
-const defs: { id: Exclude<SettingsSection, ''>; label: string }[] = [
-  { id: 'dashboard', label: 'Dashboard' },
-  { id: 'habitats', label: 'Habitats' },
-  { id: 'agents', label: 'Agents' },
-  { id: 'mcp', label: 'MCP' },
-  { id: 'skills', label: 'Skills' },
-  { id: 'profile', label: 'Profile' },
-  { id: 'keys', label: 'API Keys' },
-  { id: 'appearance', label: 'Appearance' },
-]
+import { ellipsis, label, microSection, mono } from '@/components/text'
+import { settingsCategories, settingsHints, settingsOrder } from './sections'
 
 /** Management rail — the Settings sections index beside the sidebar. */
 export function SettingsRail() {
@@ -92,64 +80,91 @@ export function SettingsRail() {
         }}
       />
       <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, paddingBottom: 8 }}>
-        {defs.map((d, i) => {
-          const on = mgmtSec === d.id
+        {settingsCategories.map((category, categoryIndex) => {
+          const headingId = `trk-settings-cat-${category.id}`
           return (
-            <button
-              key={d.id}
-              type="button"
-              aria-current={on ? 'page' : undefined}
-              onClick={() => setSettingsSection(d.id)}
-              className="hov-wash"
+            <div
+              key={category.id}
+              role="group"
+              aria-labelledby={headingId}
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 12,
-                padding: '10px 16px 10px 13px',
-                width: '100%',
-                border: 0,
-                textAlign: 'left',
-                cursor: 'pointer',
-                borderLeft: `3px solid ${on ? 'var(--color-accent)' : 'transparent'}`,
-                background: on ? 'var(--card-bg-hover)' : 'transparent',
+                marginTop: categoryIndex === 0 ? 4 : 8,
+                paddingTop: categoryIndex === 0 ? 0 : 8,
+                borderTop: categoryIndex === 0 ? undefined : '1px solid var(--line-divider)',
               }}
             >
-              <span
+              <div
+                id={headingId}
                 style={{
-                  ...mono(10, 700),
-                  letterSpacing: '.1em',
-                  color: on ? 'var(--color-accent)' : 'var(--fg-3)',
-                  width: 26,
-                  flexShrink: 0,
+                  ...microSection,
+                  color: 'var(--fg-3)',
+                  padding: '4px 16px 4px',
                 }}
               >
-                {`${d.label.charAt(0)}0${i + 1}`}
-              </span>
-              <span
-                style={{
-                  ...mono(12, on ? 700 : 500),
-                  color: on ? 'var(--fg-1)' : 'var(--trk-settings-item-fg)',
-                  flexShrink: 0,
-                }}
-              >
-                {d.label}
-              </span>
-              <span style={{ flex: 1 }} />
-              <span style={{ ...mono(8), color: 'var(--fg-3)', ...ellipsis, minWidth: 0, flexShrink: 1 }}>
-                {settingsHints[d.id]}
-              </span>
-              {on && (
-                <i
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: 9999,
-                    background: 'var(--color-accent)',
-                    flexShrink: 0,
-                  }}
-                />
-              )}
-            </button>
+                {category.label}
+              </div>
+              {category.sections.map((section) => {
+                const on = mgmtSec === section.id
+                const index = settingsOrder.indexOf(section.id) + 1
+                return (
+                  <button
+                    key={section.id}
+                    type="button"
+                    aria-current={on ? 'page' : undefined}
+                    onClick={() => setSettingsSection(section.id)}
+                    className="hov-wash"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 12,
+                      padding: '9px 16px 9px 13px',
+                      width: '100%',
+                      border: 0,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      borderLeft: `3px solid ${on ? 'var(--color-accent)' : 'transparent'}`,
+                      background: on ? 'var(--card-bg-hover)' : 'transparent',
+                    }}
+                  >
+                    <span
+                      style={{
+                        ...mono(10, 700),
+                        letterSpacing: '.1em',
+                        color: on ? 'var(--color-accent)' : 'var(--fg-3)',
+                        width: 26,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {`${section.label.charAt(0)}${String(index).padStart(2, '0')}`}
+                    </span>
+                    <span
+                      style={{
+                        ...mono(12, on ? 700 : 500),
+                        color: on ? 'var(--fg-1)' : 'var(--trk-settings-item-fg)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {section.label}
+                    </span>
+                    <span style={{ flex: 1 }} />
+                    <span style={{ ...mono(8), color: 'var(--fg-3)', ...ellipsis, minWidth: 0, flexShrink: 1 }}>
+                      {settingsHints[section.id]}
+                    </span>
+                    {on && (
+                      <i
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: 9999,
+                          background: 'var(--color-accent)',
+                          flexShrink: 0,
+                        }}
+                      />
+                    )}
+                  </button>
+                )
+              })}
+            </div>
           )
         })}
       </div>
@@ -183,7 +198,7 @@ export function SettingsRail() {
             flexShrink: 0,
           }}
         >
-          {`D0${defs.length + 1}`}
+          {`D${String(settingsOrder.length + 1).padStart(2, '0')}`}
         </span>
         <span style={{ ...mono(12, 500), color: 'var(--fg-2)', flexShrink: 0 }}>
           Docs

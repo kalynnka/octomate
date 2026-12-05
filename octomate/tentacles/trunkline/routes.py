@@ -106,6 +106,7 @@ from octomate.schemas.deferred import DeferredActionBatch
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.operations import ThreadOperations
 from octomate.schemas.project import Project
+from octomate.schemas.runs import AgentRunBrief
 from octomate.schemas.segments import ReplyData
 from octomate.schemas.thread import (
     Thread,
@@ -582,6 +583,16 @@ def build_trunkline_router(
         """Every token the thread's own conversations spent, summed over their
         responses — the total a reader paging the ledger cannot add up itself."""
         return await conversations.usage(thread.id)
+
+    @router.post("/threads/{thread_id}/runs/briefs")
+    async def thread_run_briefs(
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
+        run_ids: Annotated[list[str], Body(embed=True, min_length=1, max_length=200)],
+        conversations: Annotated[ConversationManager, Depends(conversation_manager)],
+    ) -> list[AgentRunBrief]:
+        """Lightweight summaries for the requested agent runs in this thread
+        (across parent and subagent conversations), fetched lazily on hover."""
+        return await conversations.run_briefs(thread.id, run_ids)
 
     @router.get(
         "/threads/{thread_id}/conversations/{conversation_id}/messages",

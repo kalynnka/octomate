@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from arcanus import BaseTransmuter, Identity, RelationCollection, Relationships
-from pydantic import UUID7, AwareDatetime, ConfigDict, Field
+from pydantic import UUID7, AwareDatetime, BaseModel, ConfigDict, Field
 
 from octomate.models.runs import AgentRun as AgentRunModel
 from octomate.models.runs import ExternalAgentRun as ExternalAgentRunModel
@@ -89,8 +89,30 @@ class ExternalAgentRun(AgentRun):
     """A run rebuilt from an external runtime's transcript (native Claude session).
     Carries the transcript coordinates its offsets check-point ingest against."""
 
-    kind: Literal["external"] = "external"  # pyright: ignore[reportIncompatibleVariableOverride]
+    kind: Literal["external"] = "external"  # type: ignore[ty:incompatible-attribute-override]
     source: str | None = None
     start_offset: int | None = None
     end_offset: int | None = None
     last_line_uuid: str | None = None
+
+
+class AgentRunBrief(BaseModel):
+    """Lightweight summary of one agent run, loaded lazily on demand without
+    deserializing full model message payloads."""
+
+    run_id: str = Field(description="Agent run identifier this brief summarizes.")
+    conversation_id: UUID7 = Field(description="Owning conversation within the thread.")
+    uid: str = Field(
+        description="Ledger card identity to jump to: the opening bound human message id, unbound user-prompt request id, or first spoken response id."
+    )
+    prompt: str = Field(
+        description="Plain-text preview of the prompt that opened this agent run (or spoken content if the run resumed without a new user prompt)."
+    )
+    reply: str = Field(
+        default="",
+        description="Plain-text preview of the last spoken assistant reply produced by this agent run, if any.",
+    )
+    timestamp: AwareDatetime | None = Field(
+        default=None,
+        description="When the opening message or run occurred.",
+    )

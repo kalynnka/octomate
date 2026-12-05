@@ -723,6 +723,8 @@ export interface ApiThread {
   title: string | null
   /** Primary project; the complete selection is read from /threads/{id}/projects. */
   project_id: string | null
+  /** Whether this thread uses persistent Git worktrees for its selected projects. */
+  worktree?: boolean
   status: 'active' | 'closed'
   created_at: string
   updated_at: string
@@ -781,6 +783,16 @@ export interface ApiAgentRun {
   end_offset?: number | null
 }
 
+/** One lightweight agent-run brief from `/threads/{id}/runs/briefs`. */
+export interface ApiAgentRunBrief {
+  run_id: string
+  conversation_id: string
+  uid: string
+  prompt: string
+  reply: string
+  timestamp: string | null
+}
+
 export interface ApiConversation {
   id: string
   external_id: string | null
@@ -802,15 +814,36 @@ export interface ApiConversation {
   runs: ApiAgentRun[]
 }
 
-/** The project a thread's work is in, or one a new thread can be filed under.
- *  Read-only — the relay takes a project's *name* on a directive, never a row. */
-export interface ApiProject {
+/** Owner-facing project metadata returned by `/api/projects` (`ProjectInfo`). */
+export interface ApiProjectInfo {
   id: string
+  volume_id: string
   name: string
-  root: string
   description: string | null
   /** false when archived; its volume and existing thread bindings are retained */
   enabled: boolean
+}
+
+/** A project read from `/api/trunkline/projects` or `/threads/{id}/projects`,
+ *  which includes the resolved host volume `root`. */
+export interface ApiProject extends Omit<ApiProjectInfo, 'volume_id'> {
+  volume_id?: string
+  root: string
+}
+
+/** A selectable project in the new-thread flow — either paged from
+ *  `/api/trunkline/projects` (with `root`) or just created via `/api/projects`. */
+export type SelectedProject = Omit<ApiProject, 'root'> & { root?: string }
+
+export interface ProjectCreateBody {
+  name: string
+  description?: string | null
+}
+
+export interface ProjectUpdateBody {
+  name?: string
+  description?: string | null
+  enabled?: boolean
 }
 
 /** An unanswered batch, in the same action shapes the stream's `action_batch`
@@ -856,6 +889,8 @@ export interface DirectiveBody {
   model?: string
   /** Owned project IDs, primary first; bound on the first directive only. */
   projects?: string[]
+  /** On creation, prepare persistent Git worktree checkouts for the selected projects. */
+  worktree?: boolean
   /** a posture from /permissions, in the picked agent's own vocabulary —
    *  how a thread with no row yet gets one; an owned thread's is PATCHed */
   permission_mode?: string

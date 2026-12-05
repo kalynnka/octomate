@@ -19,12 +19,11 @@ import type {
   ThreadDetail,
 } from '@/lib/api/types'
 import { api, resolveBatch, sendDirective } from '@/lib/api'
-import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, fetchThreadProjects, fetchThreads, watchThread } from '@/lib/api/client'
+import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, invalidateThreadRunBriefs, fetchThreadProjects, fetchThreads, watchThread } from '@/lib/api/client'
 import type {
   ActionBatchAnsweredEvent,
   ActionBatchUpdatedEvent,
   ApiCommandDescriptor,
-  ApiProject,
   BatchResponseBody,
   ChannelAddress,
   CommandContextBody,
@@ -32,6 +31,7 @@ import type {
   CommandStreamEvent,
   GatewayEvent,
   GatewayRequest,
+  SelectedProject,
   WireEvent,
 } from '@/lib/api/events'
 import { queryClient } from '@/lib/queryClient'
@@ -42,7 +42,7 @@ import { COMMAND_CONTROLS } from '@/features/chat/commands'
 import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/ledger'
 import { withArtifact } from '@/features/artifacts/ledger'
 
-export type SettingsSection = '' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance'
+export type SettingsSection = '' | 'projects' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance'
 export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'
@@ -307,6 +307,8 @@ export interface ConsoleActions {
   resumeLiveUpdates(): Promise<void>
   refreshThreadProject(thId: string): Promise<void>
   findMessage(id: string, reveal?: boolean): Promise<ChatMessage | undefined>
+  /** Lazily page back until a turn/ledger card `uid` (or `${uid}.*`) is mounted, then jump to it. */
+  revealLedgerUid(uid: string): Promise<boolean>
   loadOlder(): void
   onChatScroll(scrollTop: number): void
   setSysDark(dark: boolean): void
@@ -368,7 +370,9 @@ export interface ConsoleActions {
   ): void
   setNtMenu(menu: ConsoleState['ntMenu'], pos?: { top: number; right: number }): void
   /** file the thread being created under a project, or under none */
-  setNtProjects(projects: ApiProject[]): void
+  setNtProjects(projects: SelectedProject[]): void
+  /** prepare persistent Git worktree checkouts for the selected projects */
+  setNtWorktree(worktree: boolean): void
   /** step the working agent's approval posture one along its own vocabulary */
   cyclePermissionMode(): Promise<void>
   /** choose a mode for the draft or persist it on the current conversation */
@@ -453,7 +457,9 @@ interface ConsoleState {
   ntRouteId: string | null
   /** the project a new thread will be filed under; null is a real answer —
    *  the thread is then a chat, in no project at all */
-  ntProjects: ApiProject[]
+  ntProjects: SelectedProject[]
+  /** whether the first directive asks for persistent Git worktree checkouts */
+  ntWorktree: boolean
   /** the approval posture a new thread's first directive carries; null declares
    *  nothing and leaves the agent's configured default deciding. Held here only
    *  while the thread has no conversation row to hold it */
@@ -512,6 +518,7 @@ const operator = () => useAuth.getState().user?.name ?? 'operator'
 export const useConsole = create<ConsoleState>()((set, get) => {
   const prefs = loadChannelPrefs()
   let threadSelection = 0
+  let revealRequest = 0
   let threadTransition: ViewTransition | undefined
 
   const saveChannelPrefs = () => {
@@ -573,7 +580,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   let olderFrame: number | undefined
 
   /** Fold one more page onto the open thread — of the read holding the other back. */
-  const pageBack = (thId: string) => {
+  const pageBack = (thId: string, limit?: number) => {
     const conversationId = get().selConversationId
     const reads = get().detail?.reads
     const read = reads === undefined ? null : holdingBack(reads)
@@ -581,7 +588,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     const key = conversationId ?? thId
     if (paging.has(key)) return paging.get(key)
     if (get().selThreadId !== thId || read === null || !cursor) return
-    const pending = api.olderPage(thId, read, cursor, conversationId).then(older => {
+    const pending = api.olderPage(thId, read, cursor, conversationId, limit).then(older => {
       const current = get().detail
       // A reader who moved on, or a refresh that replaced the pages, has no use for it.
       if (get().selThreadId !== thId || get().selConversationId !== conversationId || !current?.reads || current.reads.cursors[read] !== cursor) return
@@ -786,6 +793,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         void invalidateThreadConversations(thId, 'active')
       } else if (event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
         void invalidateThreadConversations(thId)
+        void invalidateThreadRunBriefs(thId)
       }
       if (conversationId) {
         if (event.event_kind === 'subagent_settled' || event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
@@ -1093,6 +1101,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         } else parked.delete(selId)
       }
       void queryClient.invalidateQueries({ queryKey: ['thread-operations', selId] })
+      void invalidateThreadRunBriefs(selId)
     }
   }
 
@@ -1262,6 +1271,42 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         await pageBack(thread)
         if (detail.reads === get().detail?.reads) return
       }
+    },
+
+    async revealLedgerUid(uid) {
+      const request = ++revealRequest
+      const selection = threadSelection
+      const thread = get().selThreadId
+      const conversationId = get().selConversationId
+      const matches = (item: LedgerItem) =>
+        item.uid === uid || (item.kind === 'user' && item.uid.startsWith(`${uid}.`))
+      while (
+        request === revealRequest
+        && selection === threadSelection
+        && get().selThreadId === thread
+        && get().selConversationId === conversationId
+      ) {
+        const { detail, live, ledgerN } = get()
+        const liveItem = live.find(matches)
+        if (liveItem) {
+          await goLedgerTarget(liveItem.uid)
+          return true
+        }
+        if (!detail) return false
+        const index = detail.ledger.findIndex(matches)
+        if (index >= 0) {
+          const item = detail.ledger[index]
+          if (ledgerN < detail.ledger.length - index) {
+            flushSync(() => set({ ledgerN: detail.ledger.length - index }))
+          }
+          await goLedgerTarget(item.uid)
+          return true
+        }
+        if (!detail.earlier) return false
+        await pageBack(thread, 500)
+        if (detail.reads === get().detail?.reads) return false
+      }
+      return false
     },
 
     loadOlder() {
@@ -1927,6 +1972,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         ntStarted: false,
         ntTitle: '',
         ntProjects: [],
+        ntWorktree: false,
         ntPermissionMode: null,
         ntEffort: 'auto',
         ntMenu: null,
@@ -1960,7 +2006,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       set((s) => ({ ntMenu: s.ntMenu === menu ? null : menu, ...(pos ? { ntMenuPos: pos } : {}) }))
     },
     closeNtMenu: () => set({ ntMenu: null }),
-    setNtProjects: (projects: ApiProject[]) => set({ ntProjects: projects }),
+    setNtProjects: (projects: SelectedProject[]) =>
+      set((s) => ({ ntProjects: projects, ntWorktree: projects.length > 0 ? s.ntWorktree : false })),
+    setNtWorktree: (worktree: boolean) =>
+      set((s) => ({ ntWorktree: worktree && s.ntProjects.length > 0 })),
 
     /**
      * Step the working agent's approval posture one along its own vocabulary —
@@ -2077,6 +2126,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         set({
           ntMenu: control === 'model' ? 'sel' : control === 'new_thread' ? null : 'proj',
           ntProjects: control === 'new_thread' ? [] : projects,
+          ntWorktree: control === 'worktree' && projects.length > 0,
           ntAgent: route.agent,
           ntModel: route.model ?? 'Harness default',
           ntRouteId: route.id,
@@ -2132,13 +2182,14 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       // Same rule for the project: a thread's is frozen when the row is written,
       // so only the directive that creates it carries one.
       const projects = started ? undefined : s.ntProjects.map(project => project.id)
+      const worktree = !started && s.ntWorktree && s.ntProjects.length > 0 ? true : undefined
       // The posture is not frozen — it rides every directive of this flow, since
       // the console holds it until the thread is reopened and its conversation
       // starts answering for it.
       const posture = s.ntPermissionMode ?? undefined
       const effort = !started && s.ntEffort !== 'auto' ? s.ntEffort : undefined
       void runLive(threadId, { key: threadId }, () =>
-        sendDirective(threadId, { text: body, message_id: messageId, model: routeId, projects, permission_mode: posture, effort }),
+        sendDirective(threadId, { text: body, message_id: messageId, model: routeId, projects, worktree, permission_mode: posture, effort }),
       )
 
     },
@@ -2157,6 +2208,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         notices: [],
         ntOn: false,
         ntStarted: false,
+        ntProjects: [],
+        ntWorktree: false,
         mgmtOpen: false,
         mgmtSec: '',
         pvOpen: false,
@@ -2213,6 +2266,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     ntStarted: false,
     ntTitle: '',
     ntProjects: [],
+    ntWorktree: false,
     ntPermissionMode: null,
     ntAgent: 'claude',
     ntModel: 'opus-4.1',

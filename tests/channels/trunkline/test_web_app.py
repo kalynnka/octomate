@@ -16,6 +16,7 @@ from pydantic_ai.messages import (
     FunctionToolResultEvent,
     ModelMessage,
     PartDeltaEvent,
+    TextPart,
     TextPartDelta,
     ToolCallPart,
     ToolReturnPart,
@@ -47,7 +48,7 @@ from octomate.nerve import Impulse, ThreadTopic, UserTopic
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.mcp import NoAuthMcp, OAuthMcp
-from octomate.schemas.messages import ModelRequest
+from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.oauth import OAuthConnection
 from octomate.schemas.segments import (
@@ -2486,3 +2487,233 @@ async def test_native_history_endpoints_page_by_message_id() -> None:
                 "second",
                 "first",
             ]
+
+
+async def test_thread_run_briefs_load_lazily_for_requested_runs_including_subagents(
+    octomate: Octomate,
+) -> None:
+    agent, _ = build_scripted_agent(
+        ["first reply", "second reply", "third reply", "other reply"]
+    )
+    await _register(octomate, agent)
+    transport = httpx2.ASGITransport(app=octomate)
+    async with (
+        listening(octomate),
+        httpx2.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+            headers={"X-Octomate-Request": "1"},
+        ) as client,
+    ):
+        for prompt in ("first prompt", "second prompt", "third prompt"):
+            await _send(client, octomate, "trunkline-runs-whole", {"text": prompt})
+        await _send(client, octomate, "trunkline-runs-other", {"text": "other thread"})
+        threads = (await client.get("/api/trunkline/threads")).json()
+        thread = next(
+            t for t in threads if t["channel_thread_id"] == "trunkline-runs-whole"
+        )
+        other_thread = next(
+            t for t in threads if t["channel_thread_id"] == "trunkline-runs-other"
+        )
+        [parent_conversation] = (
+            await client.get(f"/api/trunkline/threads/{thread['id']}/conversations")
+        ).json()
+        [other_conversation] = (
+            await client.get(
+                f"/api/trunkline/threads/{other_thread['id']}/conversations"
+            )
+        ).json()
+        parent_run_ids = [run["id"] for run in parent_conversation["runs"]]
+        other_run_id = other_conversation["runs"][0]["id"]
+        assert len(parent_run_ids) == 3
+
+        # Subagent runs inside the same owned thread use the same single route.
+        subagent = await octomate.conversations.ensure(
+            uuid.UUID(thread["id"]),
+            agent_tentacle_id="inkling",
+            subagent_id="worker-1",
+            parent_conversation_id=uuid.UUID(parent_conversation["id"]),
+        )
+        sub_req = ModelRequest(parts=[UserPromptPart("subagent brief")])
+        sub_resp = ModelResponse(parts=[TextPart("subagent report")])
+        sub_run_id = str(uuid7())
+        await octomate.conversations.record_external_run(
+            subagent,
+            run_id=sub_run_id,
+            native_session_id="worker-1",
+            messages=[sub_req, sub_resp],
+        )
+
+        # Fetch only the second run lazily (plus a run from another thread, which must be excluded).
+        single_res = await client.post(
+            f"/api/trunkline/threads/{thread['id']}/runs/briefs",
+            json={"run_ids": [parent_run_ids[1], other_run_id]},
+        )
+        assert single_res.status_code == 200, single_res.text
+        single_briefs = single_res.json()
+
+        batch_res = await client.post(
+            f"/api/trunkline/threads/{thread['id']}/runs/briefs",
+            json={"run_ids": parent_run_ids},
+        )
+        assert batch_res.status_code == 200, batch_res.text
+        batch_briefs = batch_res.json()
+
+        subagent_res = await client.post(
+            f"/api/trunkline/threads/{thread['id']}/runs/briefs",
+            json={"run_ids": [sub_run_id]},
+        )
+        assert subagent_res.status_code == 200, subagent_res.text
+        subagent_briefs = subagent_res.json()
+
+        missing_param = await client.post(
+            f"/api/trunkline/threads/{thread['id']}/runs/briefs"
+        )
+        for invalid_ids in ([], parent_run_ids[:1] * 201):
+            invalid_batch = await client.post(
+                f"/api/trunkline/threads/{thread['id']}/runs/briefs",
+                json={"run_ids": invalid_ids},
+            )
+            assert invalid_batch.status_code == 422
+        missing_thread = await client.post(
+            f"/api/trunkline/threads/{uuid7()}/runs/briefs",
+            json={"run_ids": [parent_run_ids[0]]},
+        )
+        ledger = (
+            await client.get(f"/api/trunkline/threads/{thread['id']}/messages")
+        ).json()["items"]
+
+    inbound_ids = [
+        row["id"]
+        for row in reversed(ledger)
+        if row["direction"] == "inbound" and row["actor_kind"] == "human"
+    ]
+    assert len(single_briefs) == 1
+    assert single_briefs[0]["run_id"] == parent_run_ids[1]
+    assert single_briefs[0]["uid"] == inbound_ids[1]
+    assert single_briefs[0]["prompt"] == "second prompt"
+    assert single_briefs[0]["reply"] == "second reply"
+
+    assert [run["uid"] for run in batch_briefs] == inbound_ids
+    assert [run["conversation_id"] for run in batch_briefs] == [
+        parent_conversation["id"]
+    ] * 3
+    assert [run["prompt"] for run in batch_briefs] == [
+        "first prompt",
+        "second prompt",
+        "third prompt",
+    ]
+    assert [run["reply"] for run in batch_briefs] == [
+        "first reply",
+        "second reply",
+        "third reply",
+    ]
+    assert [run["uid"] for run in subagent_briefs] == [str(sub_req.id)]
+    assert [run["conversation_id"] for run in subagent_briefs] == [str(subagent.id)]
+    assert [run["run_id"] for run in subagent_briefs] == [sub_run_id]
+    assert [run["prompt"] for run in subagent_briefs] == ["subagent brief"]
+    assert [run["reply"] for run in subagent_briefs] == ["subagent report"]
+    assert missing_param.status_code == 422
+    assert missing_thread.status_code == 404
+
+
+async def test_thread_run_briefs_support_multi_conversation_and_promptless_resumed_runs(
+    octomate: Octomate,
+) -> None:
+    agent, _ = build_scripted_agent(["done"])
+    await _register(octomate, agent)
+    key = ThreadKey(
+        channel_tentacle_id="codex", chat_type="thread", chat_id="multi-conv-runs"
+    )
+    thread = await octomate.threads.ensure(key, native=True, owner_id=CONSOLE_USER_ID)
+    codex_conv = await octomate.conversations.ensure(
+        thread.id, agent_tentacle_id="codex"
+    )
+    claude_conv = await octomate.conversations.ensure(
+        thread.id, agent_tentacle_id="claude"
+    )
+    at = datetime(2026, 10, 14, 9, 1, tzinfo=UTC)
+    inbound = await octomate.threads.record_inbound(
+        MessageEvent(
+            tentacle_id="codex",
+            chat_type="thread",
+            chat_id=key.chat_id,
+            message_id="run-1",
+            timestamp=at.timestamp(),
+            sender=UserProfile(channel_user_id="operator", user_id=CONSOLE_USER_ID),
+            segments=[TextSegment(data={"text": "investigate turn dial"})],
+        )
+    )
+    first_req = ModelRequest(
+        parts=[UserPromptPart("investigate turn dial")], timestamp=at
+    )
+    first_resp = ModelResponse(parts=[TextPart("checking logs")], timestamp=at)
+    first_run_id = str(uuid7())
+    await octomate.conversations.record_external_run(
+        codex_conv,
+        run_id=first_run_id,
+        native_session_id=key.chat_id,
+        messages=[first_req, first_resp],
+    )
+    await octomate.threads.bind_messages(
+        [inbound.id], first_req.id, kind="request_source", run_id=first_run_id
+    )
+    # A second conversation in the same thread runs next.
+    at_second = datetime(2026, 10, 14, 9, 2, tzinfo=UTC)
+    second_req = ModelRequest(
+        parts=[UserPromptPart("summon claude for review")], timestamp=at_second
+    )
+    second_resp = ModelResponse(
+        parts=[TextPart("claude review complete")], timestamp=at_second
+    )
+    second_run_id = str(uuid7())
+    await octomate.conversations.record_external_run(
+        claude_conv,
+        run_id=second_run_id,
+        native_session_id="claude-session",
+        messages=[second_req, second_resp],
+    )
+    # A resumed run in the first conversation with no user prompt still surfaces
+    # its spoken content rather than an empty/model-name fallback.
+    at_followup = datetime(2026, 10, 14, 9, 3, tzinfo=UTC)
+    followup_resp = ModelResponse(
+        parts=[TextPart("codex root cause confirmed")], timestamp=at_followup
+    )
+    followup_run_id = str(uuid7())
+    await octomate.conversations.record_external_run(
+        codex_conv,
+        run_id=followup_run_id,
+        native_session_id=key.chat_id,
+        messages=[followup_resp],
+    )
+    async with (
+        listening(octomate),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=octomate), base_url="http://testserver"
+        ) as client,
+    ):
+        response = await client.post(
+            f"/api/trunkline/threads/{thread.id}/runs/briefs",
+            json={"run_ids": [first_run_id, second_run_id, followup_run_id]},
+            headers={"X-Octomate-Request": "1"},
+        )
+        assert response.status_code == 200, response.text
+        runs = response.json()
+
+    assert [run["run_id"] for run in runs] == [
+        first_run_id,
+        second_run_id,
+        followup_run_id,
+    ]
+    assert runs[0]["uid"] == str(inbound.id)
+    assert runs[0]["conversation_id"] == str(codex_conv.id)
+    assert runs[0]["prompt"] == "investigate turn dial"
+    assert runs[0]["reply"] == "checking logs"
+    assert runs[1]["uid"] == str(second_req.id)
+    assert runs[1]["conversation_id"] == str(claude_conv.id)
+    assert runs[1]["prompt"] == "summon claude for review"
+    assert runs[1]["reply"] == "claude review complete"
+    assert runs[2]["uid"] == str(followup_resp.id)
+    assert runs[2]["conversation_id"] == str(codex_conv.id)
+    assert runs[2]["prompt"] == "codex root cause confirmed"
+    assert runs[2]["reply"] == ""
