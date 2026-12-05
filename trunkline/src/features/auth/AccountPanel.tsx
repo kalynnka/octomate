@@ -460,10 +460,14 @@ function PasswordDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
+const PROFILE_CONNECT_POLL_MS = 2_000
+const PROFILE_CONNECT_TIMEOUT_MS = 2 * 60_000
+
 export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserProfile[] | undefined; profilesError: boolean }) {
   const user = useAuth((s) => s.user)
   const authorizations = useProfileAuthorizations()
   const [connecting, setConnecting] = useState<string | null>(null)
+  const [awaitingChannel, setAwaitingChannel] = useState<string | null>(null)
   const [connectError, setConnectError] = useState<string | null>(null)
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -477,6 +481,33 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
     if (confirmingId) confirmationRef.current?.querySelector('button')?.focus()
     else if (notice) pickerRef.current?.querySelector<HTMLButtonElement>('button[data-channel="false"]')?.focus()
   }, [confirmingId, notice])
+  useEffect(() => {
+    if (!awaitingChannel) return
+    const linked = profiles?.find((profile) => profile.channel_tentacle_id === awaitingChannel)
+    if (!linked) return
+    setAwaitingChannel(null)
+    setSelectedId(linked.id)
+    void queryClient.invalidateQueries({ queryKey: ['threads'] })
+  }, [awaitingChannel, profiles])
+  useEffect(() => {
+    if (!awaitingChannel) return
+    const refresh = () => {
+      void queryClient.invalidateQueries({ queryKey: ['profile'] })
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    const poll = window.setInterval(refresh, PROFILE_CONNECT_POLL_MS)
+    const timeout = window.setTimeout(() => setAwaitingChannel(null), PROFILE_CONNECT_TIMEOUT_MS)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.clearInterval(poll)
+      window.clearTimeout(timeout)
+    }
+  }, [awaitingChannel])
   if (!user) return null
   const cards = [user, ...(profiles ?? [])]
   const selected = profiles?.find((profile) => profile.id === selectedId) ?? user
@@ -497,7 +528,10 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
     setConnectError(null)
     try {
       const authorization = await authorizeProfile(channelId)
-      if (!authorizationTab.closed) authorizationTab.location.replace(authorization.authorization_uri)
+      if (!authorizationTab.closed) {
+        authorizationTab.location.replace(authorization.authorization_uri)
+        setAwaitingChannel(channelId)
+      }
     } catch (error) {
       authorizationTab.close()
       setConnectError(refusalText(error) ?? 'Could not start authorization. Try again.')
@@ -532,69 +566,6 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
     <div className="trk-settings-scroll">
       {notice && <p className="trk-settings-note" role="status">{notice}</p>}
       <div className="trk-profile-workspace">
-        <div ref={pickerRef} className="trk-profile-picker" role="group" aria-label="Choose a profile">
-          <div className="trk-profile-picker-heading">
-            <span style={label(9)}>Channels</span>
-            <span style={mono(9)}>{profiles === undefined ? '—' : String(profiles.length).padStart(2, '0')}</span>
-          </div>
-          {cards.map((card, index) => {
-            const channel = 'channel_tentacle_id' in card ? channelMeta(card.channel_tentacle_id) : null
-            const id = 'username' in card ? 'account' : card.id
-            const name = card.name || ('username' in card ? card.username : 'Unnamed profile')
-            return (
-              <button
-                key={id}
-                type="button"
-                aria-label={`Show ${channel?.label ?? 'Octomate'} profile for ${name}`}
-                aria-pressed={card === selected}
-                aria-controls={`trk-profile-card-${id}`}
-                data-channel={channel !== null}
-                style={{ color: channel?.brand ?? 'var(--color-accent)' }}
-                disabled={disconnecting}
-                onClick={() => {
-                  setSelectedId('username' in card ? null : card.id)
-                  setConfirmingId(null)
-                  setDisconnectError(null)
-                  setNotice(null)
-                }}
-              >
-                <span className="trk-profile-picker-index" aria-hidden="true" style={mono(9, 700)}>
-                  {`${channel ? 'C' : 'U'}${String(index + 1).padStart(2, '0')}`}
-                </span>
-                <span className="trk-profile-picker-copy">
-                  <span style={{ ...label(9, '.14em'), color: channel?.brand ?? 'var(--fg-1)' }}>{channel?.label ?? 'Octomate account'}</span>
-                  <span title={name} style={{ ...mono(10), color: 'var(--fg-2)' }}>{name}</span>
-                </span>
-                <span className="trk-profile-picker-status" aria-hidden="true" />
-              </button>
-            )
-          })}
-          {profiles === undefined ? (
-            <p className="trk-settings-note" role="status">{profilesError ? 'Could not load channels.' : 'Loading channels…'}</p>
-          ) : profiles.length === 0 && (
-            <p className="trk-settings-note">No channel identities are linked to your account.</p>
-          )}
-          {!allChannelsLinked && <div style={{ marginTop: 16, marginLeft: 18, paddingTop: 12, borderTop: '1px solid var(--line-divider)' }}>
-            <p style={{ ...label(9), color: 'var(--fg-3)', margin: '0 10px 8px' }}>Link a channel</p>
-            {unlinkedChannels?.map((channel) => {
-              const meta = channelMeta(channel.type)
-              return (
-                <button key={channel.id} type="button" className="trk-profile-picker-connect" disabled={connecting !== null || disconnecting}
-                  onClick={() => { void connect(channel.id) }} style={{ color: meta.brand }}>
-                  <span className="trk-profile-picker-index" aria-hidden="true" style={mono(14)}>+</span>
-                  <span className="trk-profile-picker-copy">
-                    <span style={label(9)}>{connecting === channel.id ? 'Opening…' : `Connect ${meta.label}`}</span>
-                    {channel.id !== channel.type && <span style={{ ...mono(10), color: 'var(--fg-3)' }}>{channel.id}</span>}
-                  </span>
-                </button>
-              )
-            })}
-            {authorizations.isPending && <p className="trk-settings-note" role="status">Loading sign-in options…</p>}
-            {authorizations.isError && <div role="alert"><Refusal>Could not load sign-in options. <button type="button" onClick={() => { void authorizations.refetch() }}>Retry</button></Refusal></div>}
-            {authorizations.data?.length === 0 && <p className="trk-settings-note">No channel OAuth is configured. You can still ask the bot to link your profile in a DM.</p>}
-            {connectError && <div role="alert"><Refusal>{connectError}</Refusal></div>}
-          </div>}
-        </div>
         <div className="trk-profile-stack" style={{ marginBottom: Math.min(cards.length - 1, 3) * 12, marginRight: Math.min(cards.length - 1, 3) * 12 }}>
           {cards.slice(1, 4).map((card, index) => (
             <div
@@ -682,6 +653,73 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
               </article>
             )
           })}
+        </div>
+        <div ref={pickerRef} className="trk-profile-picker" role="group" aria-label="Choose a profile">
+          <div className="trk-profile-picker-heading">
+            <span style={label(9)}>Channels</span>
+            <span style={mono(9)}>{profiles === undefined ? '—' : String(profiles.length).padStart(2, '0')}</span>
+          </div>
+          {cards.map((card, index) => {
+            const channel = 'channel_tentacle_id' in card ? channelMeta(card.channel_tentacle_id) : null
+            const id = 'username' in card ? 'account' : card.id
+            const name = card.name || ('username' in card ? card.username : 'Unnamed profile')
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-label={`Show ${channel?.label ?? 'Octomate'} profile for ${name}`}
+                aria-pressed={card === selected}
+                aria-controls={`trk-profile-card-${id}`}
+                data-channel={channel !== null}
+                style={{ color: channel?.brand ?? 'var(--color-accent)' }}
+                disabled={disconnecting}
+                onClick={() => {
+                  setSelectedId('username' in card ? null : card.id)
+                  setConfirmingId(null)
+                  setDisconnectError(null)
+                  setNotice(null)
+                }}
+              >
+                <span className="trk-profile-picker-index" aria-hidden="true" style={mono(9, 700)}>
+                  {`${channel ? 'C' : 'U'}${String(index + 1).padStart(2, '0')}`}
+                </span>
+                <span className="trk-profile-picker-copy">
+                  <span style={{ ...label(9, '.14em'), color: channel?.brand ?? 'var(--fg-1)' }}>{channel?.label ?? 'Octomate account'}</span>
+                  <span title={name} style={{ ...mono(10), color: 'var(--fg-2)' }}>{name}</span>
+                </span>
+                <span className="trk-profile-picker-status" aria-hidden="true" />
+              </button>
+            )
+          })}
+          {profiles === undefined ? (
+            <p className="trk-settings-note" role="status">{profilesError ? 'Could not load channels.' : 'Loading channels…'}</p>
+          ) : profiles.length === 0 && (
+            <p className="trk-settings-note">No channel identities are linked to your account.</p>
+          )}
+          {!allChannelsLinked && <div style={{ marginTop: 16, marginLeft: 18, paddingTop: 12, borderTop: '1px solid var(--line-divider)' }}>
+            <p style={{ ...label(9), color: 'var(--fg-3)', margin: '0 10px 8px' }}>Link a channel</p>
+            {unlinkedChannels?.map((channel) => {
+              const meta = channelMeta(channel.type)
+              return (
+                <button key={channel.id} type="button" className="trk-profile-picker-connect" disabled={connecting !== null || disconnecting}
+                  onClick={() => { void connect(channel.id) }} style={{ color: meta.brand }}>
+                  <span className="trk-profile-picker-index" aria-hidden="true" style={mono(14)}>+</span>
+                  <span className="trk-profile-picker-copy">
+                    <span style={label(9)}>{connecting === channel.id ? 'Opening…' : `Connect ${meta.label}`}</span>
+                    {awaitingChannel === channel.id ? (
+                      <span style={{ ...mono(10), color: 'var(--fg-3)' }}>Waiting for authorization…</span>
+                    ) : channel.id !== channel.type && (
+                      <span style={{ ...mono(10), color: 'var(--fg-3)' }}>{channel.id}</span>
+                    )}
+                  </span>
+                </button>
+              )
+            })}
+            {authorizations.isPending && <p className="trk-settings-note" role="status">Loading sign-in options…</p>}
+            {authorizations.isError && <div role="alert"><Refusal>Could not load sign-in options. <button type="button" onClick={() => { void authorizations.refetch() }}>Retry</button></Refusal></div>}
+            {authorizations.data?.length === 0 && <p className="trk-settings-note">No channel OAuth is configured. You can still ask the bot to link your profile in a DM.</p>}
+            {connectError && <div role="alert"><Refusal>{connectError}</Refusal></div>}
+          </div>}
         </div>
       </div>
       {passwordOpen && <PasswordDialog onClose={() => setPasswordOpen(false)} />}

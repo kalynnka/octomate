@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useProjects } from '@/lib/api/hooks'
 import { useConsole } from '@/state/console'
+import { Icon } from '@/components/Icon'
 import { ellipsis, label, mono } from '@/components/text'
 import { TextSwap } from '@/components/TextSwap'
 import { navigateGatewayMenu } from './gateway'
+import { ProjectCreateDialog } from './ProjectCreateDialog'
 
 /**
  * The strip above a new trunkline thread: where its work will live.
@@ -22,10 +24,12 @@ export function NewThreadStrip() {
   const searchInput = useRef<HTMLInputElement>(null)
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
+  const [creating, setCreating] = useState(false)
   const ntProjects = useConsole((s) => s.ntProjects)
+  const ntWorktree = useConsole((s) => s.ntWorktree)
   const ntStarted = useConsole((s) => s.ntStarted)
   const ntMenu = useConsole((s) => s.ntMenu)
-  const { closeNtMenu, setNtMenu, setNtProjects } = useConsole((s) => s.actions)
+  const { closeNtMenu, setNtMenu, setNtProjects, setNtWorktree } = useConsole((s) => s.actions)
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isPending, isError } = useProjects(query)
   const projects = data?.pages.flatMap(page => page.items)
   const chosen = ntProjects[0]
@@ -67,10 +71,11 @@ export function NewThreadStrip() {
       </span>
       <span onKeyDown={(event) => {
         if (event.key !== 'Escape' || !open) return
+        event.preventDefault()
         event.stopPropagation()
         closeNtMenu()
         trigger.current?.focus()
-      }} style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
+      }} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
         {open && (
           <span onClick={() => setNtMenu('proj')} style={{ position: 'fixed', inset: 0, zIndex: 75 }} />
         )}
@@ -92,7 +97,7 @@ export function NewThreadStrip() {
             background: 'var(--surface-raised)',
             border: `1px solid ${open ? 'var(--color-accent)' : 'var(--line-divider)'}`,
             borderRadius: 2,
-            width: 100,
+            width: 132,
             height: 20,
             flexShrink: 0,
             boxSizing: 'border-box',
@@ -105,6 +110,7 @@ export function NewThreadStrip() {
             zIndex: 76,
           }}
         >
+          <Icon name="folder" size={11} style={{ flexShrink: 0, color: chosen ? 'var(--color-accent)' : 'var(--fg-3)' }} />
           <TextSwap style={{ ...ellipsis, minWidth: 0, flex: 1, textAlign: 'left', color: chosen ? 'var(--color-accent)' : 'var(--fg-2)' }}>
             {chosen?.name ?? 'no project'}
           </TextSwap>
@@ -143,6 +149,44 @@ export function NewThreadStrip() {
             ×
           </button>
         )}
+        {chosen && (!ntStarted || ntWorktree) && (
+          <button
+            type="button"
+            disabled={ntStarted}
+            aria-label="Git worktree"
+            aria-pressed={ntWorktree}
+            onClick={ntStarted ? undefined : () => setNtWorktree(!ntWorktree)}
+            title={
+              ntStarted
+                ? 'Persistent Git worktree enabled for this thread'
+                : ntProjects.length > 1
+                  ? 'Prepare persistent Git worktree checkouts for each selected project (fixed with the first directive)'
+                  : 'Prepare a persistent Git worktree checkout for the primary project (fixed with the first directive)'
+            }
+            className={ntStarted ? undefined : 'hov-border'}
+            style={{
+              ...label(8, '.08em'),
+              marginLeft: 6,
+              height: 20,
+              boxSizing: 'border-box',
+              padding: '0 7px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              borderRadius: 2,
+              border: `1px solid ${ntWorktree ? 'var(--color-accent)' : 'var(--line-divider)'}`,
+              background: ntWorktree ? 'color-mix(in srgb, var(--color-accent) 12%, var(--surface-raised))' : 'var(--surface-raised)',
+              color: ntWorktree ? 'var(--color-accent)' : 'var(--fg-2)',
+              cursor: ntStarted ? 'default' : 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+              zIndex: 76,
+            }}
+          >
+            <Icon name="gitBranch" size={11} style={{ flexShrink: 0 }} />
+            <span>worktree</span>
+          </button>
+        )}
         {open && (
           <span
             onKeyDown={navigateGatewayMenu}
@@ -154,45 +198,36 @@ export function NewThreadStrip() {
               position: 'absolute',
               top: 'calc(100% + 6px)',
               left: 0,
-              width: 'min(302px, calc(100vw - 44px))',
+              width: 'min(312px, calc(100vw - 44px))',
               zIndex: 80,
               background: 'var(--surface-raised)',
               border: '1px solid var(--line-color)',
-              boxShadow: 'var(--shadow-soft)',
+              boxShadow: 'var(--shadow-card)',
               display: 'flex',
               flexDirection: 'column',
-              maxHeight: 'min(310px, calc(100dvh - 140px))',
               overflow: 'hidden',
             }}
           >
-            <input
-              ref={searchInput}
-              type="search"
-              aria-label="Search projects"
-              placeholder="Search projects…"
-              value={search}
-              onChange={(event) => {
-                setSearch(event.target.value)
-              }}
-              style={{
-                ...mono(10),
-                margin: 8,
-                padding: '6px 8px',
-                minWidth: 0,
-                flexShrink: 0,
-                border: '1px solid var(--line-color)',
-                borderRadius: 2,
-                background: 'var(--surface-raised)',
-                color: 'var(--fg-1)',
-              }}
-            />
+            <span className="trk-project-search">
+              <Icon name="search" size={12} style={{ flexShrink: 0 }} />
+              <input
+                ref={searchInput}
+                type="search"
+                aria-label="Search projects"
+                placeholder="Search projects…"
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value)
+                }}
+              />
+            </span>
             {ntProjects.length > 0 && (
-              <span role="group" aria-label="Selected projects" style={{ display: 'flex', flexDirection: 'column', maxHeight: 100, overflowY: 'auto', flexShrink: 0, borderBottom: '1px solid var(--line-color)' }}>
+              <span role="group" aria-label="Selected projects" className="trk-quiet-scroll trk-project-list" style={{ maxHeight: 92, flexShrink: 0, borderBottom: '1px solid var(--line-divider)' }}>
                 {ntProjects.map((project, index) => (
                   <ProjectOption
                     key={project.id}
                     name={project.name}
-                    root={project.description ?? project.root}
+                    subtitle={project.description ?? project.root ?? ''}
                     on
                     primary={index === 0}
                     onPick={() => {
@@ -208,13 +243,14 @@ export function NewThreadStrip() {
               role="group"
               aria-label="Project results"
               aria-busy={searching}
-              style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}
+              className="trk-quiet-scroll trk-project-list"
+              style={{ maxHeight: 'min(230px, calc(100dvh - 240px))', minHeight: 0 }}
             >
               {!searching && (projects ?? []).filter(project => !ntProjects.some(selected => selected.id === project.id)).map((project) => (
                 <ProjectOption
                   key={project.id}
                   name={project.name}
-                  root={project.description ?? project.root}
+                  subtitle={project.description ?? project.root ?? ''}
                   on={false}
                   onPick={() => {
                     setNtProjects([...ntProjects, project])
@@ -222,47 +258,91 @@ export function NewThreadStrip() {
                   }}
                 />
               ))}
-              {searching && <span role="status" style={{ ...mono(10), padding: '8px 12px' }}>Searching…</span>}
+              {searching && <span role="status" style={{ ...mono(10), color: 'var(--fg-3)', padding: '8px 12px' }}>Searching…</span>}
               {!searching && !isError && !projects?.length && (
-                <span role="status" style={{ ...mono(10), padding: '8px 12px' }}>No matching projects.</span>
+                <span role="status" style={{ ...mono(10), color: 'var(--fg-3)', padding: '8px 12px' }}>No matching projects.</span>
               )}
-              {isError && <span role="alert" style={{ ...mono(10), padding: '8px 12px' }}>Could not load projects.</span>}
+              {isError && <span role="alert" style={{ ...mono(10), color: 'var(--color-red)', padding: '8px 12px' }}>Could not load projects.</span>}
               {!searching && hasNextPage && (
                 <button
                   type="button"
                   data-gateway-option
                   disabled={isFetchingNextPage}
                   onClick={() => void fetchNextPage()}
-                  className="hov-wash"
-                  style={{ ...mono(10), padding: '8px 12px', border: 0, flexShrink: 0, background: 'transparent', color: 'var(--fg-2)' }}
+                  className="trk-project-more hov-wash"
+                  style={{ ...mono(10), padding: '8px 12px', flexShrink: 0, background: 'transparent', color: 'var(--fg-2)', cursor: 'pointer', textAlign: 'left' }}
                 >
                   {isFetchingNextPage ? 'Loading…' : 'Load more projects'}
                 </button>
               )}
             </span>
+            <button
+              type="button"
+              data-gateway-option
+              className="trk-project-action hov-wash"
+              onClick={() => {
+                closeNtMenu()
+                setCreating(true)
+              }}
+            >
+              <Icon name="folderPlus" size={13} style={{ flexShrink: 0, color: 'var(--color-accent)' }} />
+              <span>New Project</span>
+            </button>
+            {ntProjects.length > 0 && (
+              <button
+                type="button"
+                data-gateway-option
+                data-muted="true"
+                className="trk-project-action hov-wash"
+                onClick={() => {
+                  setNtProjects([])
+                  closeNtMenu()
+                  trigger.current?.focus()
+                }}
+              >
+                <Icon name="folderOff" size={13} style={{ flexShrink: 0 }} />
+                <span>No Project</span>
+              </button>
+            )}
           </span>
         )}
       </span>
       <span style={{ ...mono(8.5), color: 'var(--fg-3)', ...ellipsis, minWidth: 0, flexShrink: 1 }}>
-        <TextSwap>{chosen ? chosen.root : 'nothing is registered until a project claims it'}</TextSwap>
+        <TextSwap>{chosen ? (chosen.root || chosen.description || 'persistent volume') : 'nothing is registered until a project claims it'}</TextSwap>
       </span>
       <span style={{ flex: 1, minWidth: 8 }} />
-      <span style={{ ...mono(8), color: 'var(--fg-3)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+      <span style={{ ...mono(8), color: 'var(--fg-3)', ...ellipsis, minWidth: 0, flexShrink: 1 }}>
         <TextSwap>{ntStarted ? 'filed — projects fixed' : 'filed with the first directive'}</TextSwap>
       </span>
+      {creating && (
+        <ProjectCreateDialog
+          initialName={!searching && projects?.length === 0 ? search.trim() : ''}
+          onClose={() => {
+            setCreating(false)
+            trigger.current?.focus()
+          }}
+          onCreated={(project) => {
+            setCreating(false)
+            setNtProjects(ntProjects.some(selected => selected.id === project.id) ? ntProjects : [...ntProjects, project])
+            setSearch('')
+            setQuery('')
+            trigger.current?.focus()
+          }}
+        />
+      )}
     </div>
   )
 }
 
 function ProjectOption({
   name,
-  root,
+  subtitle,
   on,
   primary = false,
   onPick,
 }: {
   name: string
-  root: string
+  subtitle: string
   on: boolean
   primary?: boolean
   onPick: () => void
@@ -277,26 +357,18 @@ function ProjectOption({
         e.stopPropagation()
         onPick()
       }}
-      className="hov-wash"
+      className="trk-project-option hov-wash"
       style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 3,
-        padding: '8px 12px',
-        cursor: 'pointer',
         background: primary ? 'color-mix(in srgb, var(--color-accent) 18%, transparent)' : on ? 'color-mix(in srgb, var(--color-accent) 7%, transparent)' : 'transparent',
-        border: 0,
-        textAlign: 'left',
-        flexShrink: 0,
-        borderBottom: '1px solid var(--line-color)',
       }}
     >
       <span style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
+        <Icon name="folder" size={12} style={{ flexShrink: 0, color: on ? 'var(--color-accent)' : 'var(--fg-2)' }} />
         <span style={{ ...mono(10, 700), ...ellipsis, flex: 1, minWidth: 0, color: on ? 'var(--color-accent)' : 'var(--fg-1)' }}>{name}</span>
         {primary && <span style={{ ...mono(8), color: 'var(--color-accent)' }}>primary</span>}
         {on && <span aria-hidden="true" style={{ ...mono(12), width: 20, flexShrink: 0, textAlign: 'center', color: 'var(--fg-2)' }}>×</span>}
       </span>
-      <span style={{ ...mono(8), color: 'var(--fg-3)', lineHeight: 1.55, ...ellipsis }}>{root}</span>
+      {subtitle && <span style={{ ...mono(8), color: 'var(--fg-3)', lineHeight: 1.55, paddingLeft: 20, ...ellipsis }}>{subtitle}</span>}
     </button>
   )
 }
