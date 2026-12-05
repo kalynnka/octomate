@@ -158,10 +158,7 @@ class ProjectManager(Manager, Locks[UUID7]):
             )
             if project is None:
                 raise FileNotFoundError("Project not found")
-            # TODO: Restore absorb() once Arcanus preserves omitted fields across
-            # update-model types.
-            for name in update.model_fields_set:
-                setattr(project, name, getattr(update, name))
+            project.absorb(update)
             await session.commit()
             await self.volumes.resolve(await project.volume)
             return project
@@ -221,10 +218,9 @@ class ProjectManager(Manager, Locks[UUID7]):
         if enabled is not None:
             scope.append(Project["enabled"].is_(enabled))
         if query := query.strip():
-            # Arcanus's expression wrapper does not yet accept autoescape.
             scope.append(
-                Project["name"]().icontains(query, autoescape=True)
-                | Project["description"]().icontains(query, autoescape=True)
+                Project["name"].icontains(query, autoescape=True)
+                | Project["description"].icontains(query, autoescape=True)
             )
         bookmark = None if cursor is None else Cursor[Project](cursor).bookmark
         after = (
