@@ -30,7 +30,11 @@ from octomate.tentacles.feelers.output import (
 )
 from octomate.tentacles.feelers.status import PlainTextStatusFeeler
 from octomate.tentacles.napcat import NapcatChromo, NapcatInk, NapcatTentacle
-from octomate.tentacles.napcat.schema import NapcatImageResource, NapcatOutboundMessage
+from octomate.tentacles.napcat.schema import (
+    NapcatFileResource,
+    NapcatImageResource,
+    NapcatOutboundMessage,
+)
 from octomate.tentacles.siphon import Siphon
 from octomate.types.json import JsonObject
 from tests.channels.napcat.fakes import FakeNapcatHTTP
@@ -430,3 +434,84 @@ async def test_napcat_consume_renders_plain_answer_via_default_timeline() -> Non
             },
         )
     ]
+
+
+@pytest.mark.parametrize("group_id", [None, "2002"])
+async def test_generic_file_download_resolves_remote_url(group_id: str | None) -> None:
+    requests: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if request.method == "POST":
+            return httpx2.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "retcode": 0,
+                    "data": {"url": "https://files.test/opaque"},
+                },
+            )
+        return httpx2.Response(
+            200, content=b"pdf", headers={"content-type": "application/pdf"}
+        )
+
+    ink = NapcatInk("http://napcat.test", SecretStr("token"))
+    await ink.httpx.aclose()
+    async with httpx2.AsyncClient(
+        base_url=ink.http_url,
+        headers={"Authorization": "Bearer token"},
+        transport=httpx2.MockTransport(respond),
+    ) as client:
+        ink.httpx = client
+        upload = await ink.download_file(
+            NapcatFileResource(
+                file="file-key", name="report.pdf", user_id="3003", group_id=group_id
+            ),
+            "1001",
+        )
+        try:
+            assert await upload.read() == b"pdf"
+            assert upload.filename == "report.pdf"
+            assert upload.content_type == "application/pdf"
+        finally:
+            await upload.close()
+    lookup, download = requests
+    assert lookup.url.path == (
+        "/get_group_file_url" if group_id else "/get_private_file_url"
+    )
+    assert json.loads(lookup.content) == {
+        "file_id": "file-key",
+        "group_id" if group_id else "user_id": group_id or "3003",
+    }
+    assert lookup.headers["Authorization"] == "Bearer token"
+    assert str(download.url) == "https://files.test/opaque"
+    assert "Authorization" not in download.headers
+
+
+@pytest.mark.parametrize("api_failure", [True, False])
+async def test_generic_file_download_propagates_failures(api_failure: bool) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST":
+            return httpx2.Response(
+                200,
+                json={
+                    "status": "failed" if api_failure else "ok",
+                    "retcode": 1 if api_failure else 0,
+                    "data": None
+                    if api_failure
+                    else {"url": "https://files.test/expired"},
+                },
+            )
+        return httpx2.Response(403)
+
+    ink = NapcatInk("http://napcat.test")
+    await ink.httpx.aclose()
+    async with httpx2.AsyncClient(
+        base_url=ink.http_url, transport=httpx2.MockTransport(respond)
+    ) as client:
+        ink.httpx = client
+        with pytest.raises(RuntimeError if api_failure else httpx2.HTTPStatusError):
+            await ink.download_file(
+                NapcatFileResource(file="file-key", name="report.pdf", user_id="3003"),
+                "1001",
+            )

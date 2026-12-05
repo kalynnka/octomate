@@ -41,6 +41,7 @@ from tests.channels.lark.fakes import FakeLarkInk, lark_channel
     [
         (LarkImageResource(file="image-key"), "image"),
         (FileData(file="file-key", name="scan.png"), "file"),
+        (FileData(file="document-key", name="report.pdf"), "file"),
     ],
 )
 async def test_download_uses_native_resource_type_not_filename(

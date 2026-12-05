@@ -18,7 +18,7 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.tentacles.napcat import NapcatChromo
-from octomate.tentacles.napcat.schema import NapcatOutboundMessage
+from octomate.tentacles.napcat.schema import NapcatFileResource, NapcatOutboundMessage
 from octomate.types.json import JsonObject
 
 
@@ -229,3 +229,42 @@ async def test_napcat_chromo_outbound_segments_missing_file_raises(
     segments: list[MessageSegment] = [FileSegment(data=FileData(file=str(missing)))]
     with pytest.raises(FileNotFoundError):
         await chromo.outbound_segments(segments)
+
+
+@pytest.mark.parametrize("message_type", ["private", "group"])
+async def test_napcat_decodes_files_with_native_id_and_chat_context(
+    message_type: str,
+) -> None:
+    event = await NapcatChromo().sip(
+        json.dumps(
+            {
+                "post_type": "message",
+                "message_type": message_type,
+                "message_id": 1001,
+                "user_id": 3003,
+                "group_id": 2002,
+                "message": [
+                    {"type": "text", "data": {"text": "read this"}},
+                    {
+                        "type": "file",
+                        "data": {
+                            "file": "report.pdf",
+                            "file_id": "file-key",
+                            "file_size": 42,
+                        },
+                    },
+                ],
+            }
+        )
+    )
+    assert event is not None
+    assert isinstance(event.segments[0], TextSegment)
+    assert event.segments[1] == FileSegment(
+        data=NapcatFileResource(
+            file="file-key",
+            name="report.pdf",
+            size=42,
+            user_id="3003",
+            group_id="2002" if message_type == "group" else None,
+        )
+    )

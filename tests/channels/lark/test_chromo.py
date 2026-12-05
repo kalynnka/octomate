@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from lark_oapi.api.im.v1.model.p2_im_message_receive_v1 import P2ImMessageReceiveV1
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
@@ -245,7 +246,7 @@ async def test_lark_chromo_decodes_post_content() -> None:
             chat_type="group",
             content={
                 "title": "Release",
-                "zh_cn": [
+                "content": [
                     [
                         {"tag": "text", "text": "ready "},
                         {"tag": "a", "href": "https://example.com"},
@@ -370,3 +371,58 @@ def test_lark_chromo_streaming_card_renders_markdown_tables_verbatim() -> None:
             "element_id": "octomate_answer",
         }
     ]
+
+
+@pytest.mark.parametrize("chat_type", ["p2p", "group"])
+async def test_lark_chromo_decodes_generic_files(chat_type: str) -> None:
+    event = await LarkChromo().sip(
+        _lark_raw(
+            message_type="file",
+            chat_type=chat_type,
+            content={"file_key": "file-key", "file_name": "report.pdf"},
+        )
+    )
+    assert event is not None
+    assert event.segments == [
+        FileSegment(data=FileData(file="file-key", name="report.pdf"))
+    ]
+
+
+def test_lark_post_preserves_row_order_and_ignores_unsupported_tags() -> None:
+    segments = LarkChromo().parse_segments(
+        "post",
+        json.dumps(
+            {
+                "title": "Rows",
+                "content": [
+                    [{"tag": "text", "text": "first"}, {"tag": "hr"}],
+                    [],
+                    [
+                        {"tag": "a", "href": "https://example.com"},
+                        {"tag": "text", "text": "last"},
+                    ],
+                ],
+                "unrelated": [[{"tag": "text", "text": "ignore me"}]],
+            }
+        ),
+        None,
+    )
+    assert [str(segment) for segment in segments] == [
+        "[Rows]\n",
+        "first",
+        "https://example.com",
+        "last",
+    ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"content": "not rows"},
+        {"content": [{"tag": "text", "text": "not a row"}]},
+        {"content": [[{"tag": "text", "text": 123}]]},
+    ],
+)
+def test_lark_post_validates_rows_and_element_fields(content: JsonObject) -> None:
+    with pytest.raises(ValidationError):
+        LarkChromo().parse_segments("post", json.dumps(content), None)

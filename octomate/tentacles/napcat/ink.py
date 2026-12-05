@@ -16,8 +16,10 @@ from octomate.tentacles.channel import ChannelInk
 from octomate.tentacles.feelers.output import IMMessageID
 from octomate.tentacles.napcat.schema import (
     ActionResponse,
+    FileUrl,
     GroupInfo,
     ImageInfo,
+    NapcatFileResource,
     NapcatImageResource,
     NapcatOutboundMessage,
     NapcatUserProfile,
@@ -98,16 +100,31 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
         return data.url
 
     async def download(self, url: str) -> httpx2.Response:
-        resp = await self.httpx.get(url)
+        request = self.httpx.build_request("GET", url)
+        request.headers.pop("Authorization", None)
+        resp = await self.httpx.send(request)
         resp.raise_for_status()
         return resp
 
     async def download_file(self, file: FileData, message_id: str) -> UploadFile:
-        if not isinstance(file, NapcatImageResource):
-            raise NotImplementedError("NapCat file downloads are not implemented")
-        url = file.url or await self.get_image_url(file.file)
+        match file:
+            case NapcatImageResource():
+                url = file.url or await self.get_image_url(file.file)
+            case NapcatFileResource():
+                endpoint = (
+                    "/get_group_file_url" if file.group_id else "/get_private_file_url"
+                )
+                payload: JsonObject = {"file_id": file.file}
+                if file.group_id:
+                    payload["group_id"] = file.group_id
+                else:
+                    payload["user_id"] = file.user_id
+                result = await self.call_api(endpoint, payload, ActionResponse[FileUrl])
+                url = result.url
+            case _:
+                raise ValueError("NapCat requires a native image or file resource")
         if not url:
-            raise ValueError("NapCat could not resolve the attached image")
+            raise ValueError("NapCat could not resolve the attached file")
         response = await self.download(url)
         name = file.name or url.rsplit("/", 1)[-1] or file.file
         return UploadFile(

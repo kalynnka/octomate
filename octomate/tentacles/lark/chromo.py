@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from itertools import chain
 
 import lark_oapi
 from lark_oapi.api.im.v1.model.mention_event import MentionEvent
@@ -24,6 +25,11 @@ from octomate.tentacles.lark.schema import (
     LarkCardReference,
     LarkImageResource,
     LarkOutboundMessage,
+    LarkPostContent,
+    LarkPostImage,
+    LarkPostLink,
+    LarkPostMention,
+    LarkPostText,
 )
 from octomate.types.conversations import ChatType
 from octomate.types.json import JsonObject
@@ -35,7 +41,7 @@ LARK_STREAM_ELEMENT_ID = "octomate_answer"
 
 
 class LarkChromo(Chromo[P2ImMessageReceiveV1, LarkOutboundMessage]):
-    """Lark translation: text, image and post messages decoded with their
+    """Lark translation: text, image, file and post messages decoded with their
     mentions; outbound markdown wrapped in an interactive card."""
 
     async def sip(self, raw: P2ImMessageReceiveV1) -> MessageEvent | None:
@@ -190,92 +196,76 @@ class LarkChromo(Chromo[P2ImMessageReceiveV1, LarkOutboundMessage]):
             return [TextSegment(data={"text": content_json})]
 
         segments: list[MessageSegment] = []
-        if msg_type == "text":
-            raw_text = content.get("text", "")
-            text = raw_text if isinstance(raw_text, str) else ""
-            if mentions:
-                for mention in mentions:
-                    placeholder = mention.key
-                    if not placeholder or placeholder not in text:
-                        continue
-                    before, _, after = text.partition(placeholder)
-                    if before:
-                        segments.append(TextSegment(data={"text": before}))
-                    mention_id = mention.id
-                    user_id = (
-                        mention_id.open_id if mention_id else None
-                    ) or placeholder
-                    segments.append(
-                        AtSegment(data=AtData(user_id=user_id, name=mention.name or ""))
-                    )
-                    text = after
-            if text:
-                segments.append(TextSegment(data={"text": text}))
-        elif msg_type == "image":
-            raw_image_key = content.get("image_key", "")
-            image_key = raw_image_key if isinstance(raw_image_key, str) else ""
-            segments.append(
-                FileSegment(data=LarkImageResource(file=image_key, name=image_key))
-            )
-        elif msg_type == "post":
-            raw_title = content.get("title", "")
-            title = raw_title if isinstance(raw_title, str) else ""
-            if title:
-                segments.append(TextSegment(data={"text": f"[{title}]\n"}))
-            for lang_content in content.values():
-                if not isinstance(lang_content, list):
-                    continue
-                for line in lang_content:
-                    if not isinstance(line, list):
-                        continue
-                    for element in line:
-                        if not isinstance(element, dict):
+        match msg_type:
+            case "text":
+                raw_text = content.get("text", "")
+                text = raw_text if isinstance(raw_text, str) else ""
+                if mentions:
+                    for mention in mentions:
+                        placeholder = mention.key
+                        if not placeholder or placeholder not in text:
                             continue
-                        tag = element.get("tag", "")
-                        if tag == "text":
-                            text = element.get("text", "")
-                            segments.append(
-                                TextSegment(
-                                    data={"text": text if isinstance(text, str) else ""}
-                                )
+                        before, _, after = text.partition(placeholder)
+                        if before:
+                            segments.append(TextSegment(data={"text": before}))
+                        mention_id = mention.id
+                        user_id = (
+                            mention_id.open_id if mention_id else None
+                        ) or placeholder
+                        segments.append(
+                            AtSegment(
+                                data=AtData(user_id=user_id, name=mention.name or "")
                             )
-                        elif tag == "a":
-                            href = element.get("href", "")
-                            segments.append(
-                                TextSegment(
-                                    data={"text": href if isinstance(href, str) else ""}
-                                )
-                            )
-                        elif tag == "at":
-                            user_id = element.get("user_id", "")
-                            user_name = element.get("user_name", "")
+                        )
+                        text = after
+                if text:
+                    segments.append(TextSegment(data={"text": text}))
+            case "image":
+                raw_image_key = content.get("image_key", "")
+                image_key = raw_image_key if isinstance(raw_image_key, str) else ""
+                segments.append(
+                    FileSegment(data=LarkImageResource(file=image_key, name=image_key))
+                )
+            case "file":
+                segments.append(
+                    FileSegment.model_validate(
+                        {
+                            "type": "file",
+                            "data": {
+                                "file": content["file_key"],
+                                "name": content.get("file_name"),
+                            },
+                        }
+                    )
+                )
+            case "post":
+                post = LarkPostContent.model_validate(content)
+                if post.title:
+                    segments.append(TextSegment(data={"text": f"[{post.title}]\n"}))
+                for element in chain.from_iterable(post.content):
+                    match element:
+                        case LarkPostText():
+                            segments.append(TextSegment(data={"text": element.text}))
+                        case LarkPostLink():
+                            segments.append(TextSegment(data={"text": element.href}))
+                        case LarkPostMention():
                             segments.append(
                                 AtSegment(
                                     data=AtData(
-                                        user_id=(
-                                            user_id if isinstance(user_id, str) else ""
-                                        ),
-                                        name=(
-                                            user_name
-                                            if isinstance(user_name, str)
-                                            else ""
-                                        ),
+                                        user_id=element.user_id,
+                                        name=element.user_name,
                                     )
                                 )
                             )
-                        elif tag == "img":
-                            raw_image_key = element.get("image_key", "")
-                            image_key = (
-                                raw_image_key if isinstance(raw_image_key, str) else ""
-                            )
+                        case LarkPostImage():
                             segments.append(
                                 FileSegment(
                                     data=LarkImageResource(
-                                        file=image_key, name=image_key
+                                        file=element.image_key,
+                                        name=element.image_key,
                                     )
                                 )
                             )
-                break
-        else:
-            segments.append(TextSegment(data={"text": f"[{msg_type}]"}))
+            case _:
+                segments.append(TextSegment(data={"text": f"[{msg_type}]"}))
         return segments

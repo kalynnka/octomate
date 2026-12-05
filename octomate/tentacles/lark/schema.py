@@ -72,6 +72,63 @@ class LarkImageContent(BaseModel):
     image_key: str
 
 
+class LarkPostText(BaseModel):
+    tag: Literal["text"] = "text"
+    text: str = ""
+
+
+class LarkPostLink(BaseModel):
+    tag: Literal["a"] = "a"
+    href: str = ""
+
+
+class LarkPostMention(BaseModel):
+    tag: Literal["at"] = "at"
+    user_id: str = ""
+    user_name: str = ""
+
+
+class LarkPostImage(BaseModel):
+    tag: Literal["img"] = "img"
+    image_key: str = ""
+
+
+class LarkUnsupportedPostElement(BaseModel):
+    tag: str = ""
+
+
+def lark_post_element_kind(
+    value: JsonObject
+    | LarkPostText
+    | LarkPostLink
+    | LarkPostMention
+    | LarkPostImage
+    | LarkUnsupportedPostElement,
+) -> str:
+    tag = value.get("tag") if isinstance(value, dict) else value.tag
+    return (
+        tag
+        if isinstance(tag, str) and tag in {"text", "a", "at", "img"}
+        else "unsupported"
+    )
+
+
+class LarkPostContent(BaseModel):
+    title: str = ""
+    content: list[
+        list[
+            Annotated[
+                Annotated[LarkPostText, Tag("text")]
+                | Annotated[LarkPostLink, Tag("a")]
+                | Annotated[LarkPostMention, Tag("at")]
+                | Annotated[LarkPostImage, Tag("img")]
+                | Annotated[LarkUnsupportedPostElement, Tag("unsupported")],
+                Discriminator(lark_post_element_kind),
+            ]
+        ]
+    ]
+
+
 class LarkImageResource(FileData):
     """A native image key, downloaded with the Lark image resource type."""
 
