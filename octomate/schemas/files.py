@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal
@@ -31,7 +32,10 @@ class File(BaseTransmuter):
         description="Filename including its extension, without directories."
     )
     media_type: str = Field(
-        default="application/octet-stream", min_length=1, description="File MIME type."
+        default="application/octet-stream",
+        min_length=1,
+        frozen=True,
+        description="File MIME type, fixed with its metadata subtype at creation.",
     )
     size: int = Field(ge=0, description="Stored content size in bytes.")
     provider: FileProviderName = Field(
@@ -62,42 +66,48 @@ class File(BaseTransmuter):
 class Binary(File):
     """Metadata for unclassified binary content."""
 
-    media_type: Literal["application/octet-stream"] = "application/octet-stream"
+    media_type: Literal["application/octet-stream"] = Field(  # type: ignore  # noqa: PGH003
+        default="application/octet-stream", frozen=True
+    )
 
 
 @sqlalchemy_materia.bless(file_models.Text)
 class Text(File):
     """Metadata for a plain text file."""
 
-    media_type: Literal["text/plain"] = "text/plain"
+    media_type: Literal["text/plain"] = Field(default="text/plain", frozen=True)  # type: ignore  # noqa: PGH003
 
 
 @sqlalchemy_materia.bless(file_models.Markdown)
 class Markdown(File):
     """Metadata for a Markdown document."""
 
-    media_type: Literal["text/markdown"] = "text/markdown"
+    media_type: Literal["text/markdown"] = Field(default="text/markdown", frozen=True)  # type: ignore  # noqa: PGH003
 
 
 @sqlalchemy_materia.bless(file_models.Html)
 class Html(File):
     """Metadata for an HTML document whose contents live in the storage provider."""
 
-    media_type: Literal["text/html"] = "text/html"
+    media_type: Literal["text/html"] = Field(default="text/html", frozen=True)  # type: ignore  # noqa: PGH003
 
 
 @sqlalchemy_materia.bless(file_models.Json)
 class Json(File):
     """Metadata for a JSON document."""
 
-    media_type: Literal["application/json"] = "application/json"
+    media_type: Literal["application/json"] = Field(  # type: ignore  # noqa: PGH003
+        default="application/json", frozen=True
+    )
 
 
 @sqlalchemy_materia.bless(file_models.Jsonl)
 class Jsonl(File):
     """Metadata for newline-separated JSON records."""
 
-    media_type: Literal["application/jsonl"] = "application/jsonl"
+    media_type: Literal["application/jsonl"] = Field(  # type: ignore  # noqa: PGH003
+        default="application/jsonl", frozen=True
+    )
 
 
 @sqlalchemy_materia.bless(file_models.Image)
@@ -109,21 +119,21 @@ class Image(File):
 class Gif(Image):
     """Metadata for a GIF image."""
 
-    media_type: Literal["image/gif"] = "image/gif"
+    media_type: Literal["image/gif"] = Field(default="image/gif", frozen=True)  # type: ignore  # noqa: PGH003
 
 
 @sqlalchemy_materia.bless(file_models.Png)
 class Png(Image):
     """Metadata for a PNG image."""
 
-    media_type: Literal["image/png"] = "image/png"
+    media_type: Literal["image/png"] = Field(default="image/png", frozen=True)  # type: ignore  # noqa: PGH003
 
 
 @sqlalchemy_materia.bless(file_models.Jpeg)
 class Jpeg(Image):
     """Metadata for a JPEG image, including .jpg files."""
 
-    media_type: Literal["image/jpeg"] = "image/jpeg"
+    media_type: Literal["image/jpeg"] = Field(default="image/jpeg", frozen=True)  # type: ignore  # noqa: PGH003
 
 
 type FileVariant = Annotated[
@@ -135,3 +145,22 @@ type FileVariant = Annotated[
     Field(union_mode="left_to_right"),
 ]
 FileVariantAdapter: TypeAdapter[FileVariant] = TypeAdapter(FileVariant)
+
+
+@dataclass(frozen=True, kw_only=True)
+class MaterializedFile:
+    """An attachment copy retained for a thread, independently of its invocations."""
+
+    file: FileVariant  # Stored metadata; the copy never replaces the stored content.
+    thread_id: uuid.UUID  # Thread authorized to resolve this handle across runs.
+    volume_id: uuid.UUID  # Cache volume containing the retained copy.
+    relative_path: PurePosixPath  # Location beneath the volume's habitat-visible root.
+
+    def __post_init__(self) -> None:
+        if (
+            self.relative_path.is_absolute()
+            or ".." in self.relative_path.parts
+            or not self.relative_path.parts
+            or "\x00" in str(self.relative_path)
+        ):
+            raise ValueError("Materialized file paths must stay within their volume")
