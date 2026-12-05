@@ -7,8 +7,10 @@ import { ProjectStrip } from './ProjectStrip'
 import { NewThreadStrip } from './NewThreadStrip'
 import { ActivityLine } from './ActivityLine'
 import { ChatLog } from './ChatLog'
+import { TurnDial } from './TurnDial'
 import { Composer } from './Composer'
 import { SessionBar } from './SessionBar'
+import { useThreadTimeline } from '@/features/timeline/model'
 
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage').then(module => ({ default: module.SettingsPage })))
 
@@ -21,6 +23,8 @@ export function ChatMain() {
   const hasWorkspace = useConsole((s) => !!s.detail?.project || !!s.detail?.vscode)
   const theme = useConsole((s) => s.theme)
   const sysDark = useConsole((s) => s.sysDark)
+  const { selThreadId, dialRuns } = useThreadTimeline()
+  const showDial = !mgmtSec && dialRuns.length > 0
 
   const isDark = theme === 'dark' || (theme === 'auto' && sysDark)
   const grainA = isDark ? 1.6 : 3.2
@@ -49,9 +53,10 @@ export function ChatMain() {
             {!ntOn && hasWorkspace && <ProjectStrip />}
             {ntOn && <NewThreadStrip />}
             <div className="trk-chat-workspace">
-              <div className="trk-chat-history">
+              <div className="trk-chat-history" data-dial={showDial ? 'true' : undefined}>
                 <ChatLog />
                 <ActivityLine />
+                {showDial && <TurnDial threadId={selThreadId} runs={dialRuns} />}
               </div>
               <Composer />
             </div>

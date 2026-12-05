@@ -166,6 +166,44 @@ class ProjectManager(Manager, Locks[UUID7]):
             await self.volumes.resolve(await project.volume)
             return project
 
+    async def delete(self, owner_id: UUID7, project_id: UUID7) -> None:
+        """Permanently remove an archived project, its volume row, and managed files.
+
+        Active projects and in-use volumes are refused. Directories outside the
+        managed volumes root are left untouched on disk.
+        """
+        async with self.lock(owner_id), async_session() as session:
+            project = await session.one_or_none(
+                Project,
+                expressions=[
+                    Project["owner_id"] == owner_id,
+                    Project["id"] == project_id,
+                ],
+            )
+            if project is None:
+                raise FileNotFoundError("Project not found")
+            if project.enabled:
+                raise ValueError("Archive the project before deleting it")
+            volume = await self.volumes.resolve(await project.volume)
+            storage = volume.storage
+            async with storage.lock:
+                if storage.uses:
+                    raise ValueError("Cannot delete a project while it is in use")
+                await session.delete(project)
+                await session.flush()
+                await session.delete(volume)
+                await session.commit()
+                managed_root = await AsyncPath(
+                    self.volumes.host_storage.volumes_dir
+                ).resolve()
+                resolved_path = await AsyncPath(storage.path).resolve()
+                if (
+                    resolved_path.is_relative_to(managed_root)
+                    and resolved_path != managed_root
+                ):
+                    await storage.release()
+                self.volumes.host_storage.directories.pop(storage.path, None)
+
     async def get(
         self,
         owner_id: UUID7,

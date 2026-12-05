@@ -177,6 +177,7 @@ function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' 
       {item.chips && item.chips.length > 0 && <UserChips chips={item.chips} width="min(440px,72%)" />}
       <MessageReferences annotations={item.annotations} workspace={item.workspace} position="before" />
       <div
+        className="trk-user-bubble"
         style={{
           background: 'var(--card-bg)',
           border: '1px solid var(--line-divider)',

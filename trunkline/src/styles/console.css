@@ -193,8 +193,8 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
 .trk-profile-info { margin: 0 0 24px; }
 .trk-profile-info > div { border-bottom: 1px solid var(--line-divider); padding: 14px 0; }
 .trk-profile-info dd { margin: 6px 0 0; overflow-wrap: anywhere; }
-.trk-profile-workspace { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 24px; padding: 2px 2px 12px; }
-.trk-profile-picker { display: flex; flex-direction: column; gap: 2px; flex: 1 1 200px; max-width: 248px; min-width: 0; }
+.trk-profile-workspace { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 28px 36px; padding: 2px 2px 12px; }
+.trk-profile-picker { display: flex; flex-direction: column; gap: 2px; flex: 1 1 240px; max-width: 300px; min-width: 220px; }
 .trk-profile-picker-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 10px 10px; margin-bottom: 6px; border-bottom: 1px solid var(--line-divider); color: var(--fg-3); }
 .trk-profile-picker-heading::before { content: ''; width: 22px; height: 5px; background: repeating-linear-gradient(115deg, var(--trk-bracket) 0 1px, transparent 1px 5px); }
 .trk-profile-picker-heading > span:first-of-type { flex: 1; }
@@ -247,7 +247,7 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
 .trk-profile-disconnect { width: 100%; }
 .trk-profile-disconnect p { margin: 0 0 16px; color: var(--fg-2); font-size: 13px; line-height: 1.6; }
 .trk-profile-disconnect > div:last-child { display: flex; flex-wrap: wrap; gap: 10px; }
-.trk-profile-stack { display: grid; grid-template-columns: minmax(0, 1fr); position: relative; isolation: isolate; flex: 3 1 340px; min-width: 0; max-width: 560px; }
+.trk-profile-stack { display: grid; grid-template-columns: minmax(0, 1fr); position: relative; isolation: isolate; flex: 2.4 1 380px; min-width: 0; }
 .trk-account-card, .trk-profile-back {
   position: relative;
   grid-area: 1 / 1;
@@ -558,7 +558,8 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
     box-shadow: inset 0 0 0 2px transparent;
   }
 }
-.trk-flash:not(.trk-agent-message) {
+.trk-flash:not(.trk-agent-message, .trk-user-message),
+.trk-user-message.trk-flash > .trk-user-bubble {
   animation: trkFlash 1.4s var(--ease-out) both;
 }
 
@@ -759,7 +760,9 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 .trk-nav-button:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
 .trk-channel-toggle:focus-visible { outline: none; }
 .trk-channel-toggle:focus-visible > span:first-of-type { text-decoration: underline; text-underline-offset: 3px; }
-#trk-chatlog [tabindex="-1"]:focus-visible:not(.trk-agent-message) { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+#trk-chatlog [tabindex="-1"]:focus-visible:not(.trk-agent-message, .trk-user-message),
+#trk-chatlog .trk-user-message[tabindex="-1"]:focus-visible > .trk-user-bubble { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+#trk-chatlog .trk-user-message[tabindex="-1"]:focus-visible { outline: none; }
 .trk-thread-pick { display: block; width: 100%; position: relative; padding: var(--trk-th-pad, 7px 14px); cursor: pointer; }
 .trk-thread-pick:focus-visible { outline: none; }
 .trk-thread-pick:focus-visible .trk-thread-title { text-decoration: underline; text-underline-offset: 3px; }
@@ -1538,7 +1541,8 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
    controls keep a visible keyboard focus, and the effort scale is a drawing
    under a native range that carries the keyboard and the pointer. */
 .trk-chat-workspace, .trk-chat-history { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.trk-chat-history { overflow: hidden; }
+.trk-chat-history { position: relative; overflow: hidden; }
+.trk-chat-history[data-dial='true'] #trk-chatlog { padding-left: 52px; }
 .trk-composer-toolbar { flex-shrink: 0; }
 .trk-composer-expand { width: 20px; height: 20px; flex-basis: 20px; }
 .trk-composer-frame { transition: border-color var(--motion-base) var(--ease-out); }
@@ -1677,3 +1681,518 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
 .trk-habitat a { color: var(--fg-2); font-size: 12px; }
 .trk-habitat-connection { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 12px 0; font-size: 12px; color: var(--fg-2); }
 .trk-habitat-chip { flex-shrink: 0; border: 0; border-left: 1px solid var(--line-color); padding: 0 9px; background: none; color: inherit; font: inherit; cursor: pointer; }
+
+/* Project picker menu and creation modal — Lonetrail sharp surfaces. */
+.trk-project-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line-divider);
+  background: var(--trk-wash);
+  color: var(--fg-3);
+  flex-shrink: 0;
+  transition: border-color var(--motion-fast) linear, background var(--motion-fast) linear;
+}
+.trk-project-search:focus-within {
+  border-bottom-color: var(--color-accent);
+  background: var(--trk-wash-strong);
+  color: var(--color-accent);
+}
+.trk-project-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg-1);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+.trk-project-search input::placeholder { color: var(--fg-3); }
+.trk-project-option {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  height: 46px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  cursor: pointer;
+  border: 0;
+  text-align: left;
+  flex-shrink: 0;
+  scroll-snap-align: start;
+}
+.trk-project-more {
+  border: 0;
+  border-top: 1px solid var(--line-color);
+  height: 36px;
+  box-sizing: border-box;
+  scroll-snap-align: end;
+}
+.trk-project-list {
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+}
+.trk-project-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--line-divider);
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg-1);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.trk-project-action[data-muted='true'] { color: var(--fg-2); font-weight: 500; }
+.trk-project-action:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.trk-input-group {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--line-divider);
+  background: var(--surface-sunken);
+  transition: border-color var(--motion-fast) linear;
+}
+.trk-input-group:focus-within { border-color: var(--color-accent); }
+.trk-input-group[data-invalid='true'] { border-color: var(--color-red); }
+.trk-input-prefix {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--line-divider);
+  color: var(--fg-2);
+}
+.trk-input-group:focus-within .trk-input-prefix { color: var(--color-accent); }
+.trk-input-group > .trk-input { border: 0; background: transparent; flex: 1; min-width: 0; }
+.trk-textarea { resize: vertical; min-height: 76px; line-height: 1.55; }
+.trk-projects-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin-bottom: 16px;
+  flex-shrink: 0;
+}
+.trk-projects-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 200px;
+  max-width: 280px;
+  padding: 0 10px;
+  border: 1px solid var(--line-divider);
+  background: var(--trk-wash);
+  color: var(--fg-3);
+  transition: border-color var(--motion-fast) linear, background var(--motion-fast) linear;
+}
+.trk-projects-search:focus-within {
+  border-color: var(--color-accent);
+  background: var(--trk-wash-strong);
+  color: var(--color-accent);
+}
+.trk-projects-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg-1);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.trk-projects-search input::placeholder { color: var(--fg-3); }
+.trk-project-table table { min-width: 640px; table-layout: fixed; }
+.trk-project-cell-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.trk-project-cell-desc { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trk-project-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.trk-project-row-actions-end { justify-content: flex-end; }
+.trk-project-availability { display: flex; flex-direction: column; align-items: flex-end; }
+
+/* Radio-channel wave turn dial — shares TimelinePanel's runs along the left margin. */
+.trk-turn-dial {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 40px;
+  padding-left: 10px;
+  box-sizing: border-box;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  pointer-events: auto;
+}
+.trk-dial-rail {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 2px 4px 0;
+  max-height: min(62vh, 360px);
+  overflow-y: auto;
+  overflow-x: visible;
+  opacity: 0;
+  transform: translateX(-6px);
+  transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out);
+}
+.trk-turn-dial:hover .trk-dial-rail,
+.trk-turn-dial:has(:focus-visible) .trk-dial-rail,
+.trk-turn-dial[data-open='true'] .trk-dial-rail {
+  opacity: 1;
+  transform: translateX(0);
+}
+.trk-dial-tick {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 28px;
+  height: 11px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.trk-dial-tick:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 0;
+}
+.trk-dial-bar {
+  display: block;
+  width: var(--dial-w, 7px);
+  height: 2px;
+  background: var(--fg-3);
+  opacity: var(--dial-o, 0.42);
+  transform-origin: left center;
+  transition: width 180ms var(--ease-out), background 150ms linear, opacity 150ms linear, height 180ms var(--ease-out), transform 180ms var(--ease-out);
+}
+.trk-dial-tick[data-active='true'] .trk-dial-bar {
+  background: var(--fg-1);
+  opacity: 0.92;
+}
+.trk-dial-tick[data-group='true'] {
+  height: 14px;
+}
+.trk-dial-tick[data-group='true'] .trk-dial-bar {
+  height: 5px;
+}
+.trk-dial-tick[data-focus='true'] .trk-dial-bar {
+  background: var(--color-accent);
+  height: 2.5px;
+  opacity: 1;
+}
+.trk-dial-tick[data-group='true'][data-focus='true'] .trk-dial-bar {
+  height: 6px;
+}
+.trk-dial-tick[data-bookmarked='true']:not([data-focus='true']) .trk-dial-bar {
+  background: var(--color-gold);
+  opacity: 0.95;
+}
+.trk-dial-tick[data-live='true'] .trk-dial-bar {
+  animation: trkPulse 1.4s ease-in-out infinite;
+}
+.trk-dial-pip {
+  width: 3px;
+  height: 3px;
+  flex-shrink: 0;
+  display: block;
+  background: var(--color-gold);
+}
+.trk-dial-pip[data-attention='true'] {
+  animation: trkPulse 1.2s ease-in-out infinite;
+}
+.trk-dial-bridge {
+  position: absolute;
+  left: 100%;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+}
+@keyframes trk-dial-card-in {
+  from {
+    opacity: 0;
+    transform: translate(-8px, -50%) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, -50%) scale(1);
+  }
+}
+@keyframes trk-dial-content-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.trk-dial-card {
+  position: absolute;
+  left: calc(100% + 6px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: min(308px, calc(100vw - 120px));
+  padding: 10px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--line-divider);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-soft);
+  color: var(--fg-1);
+  isolation: isolate;
+  z-index: 46;
+  transform: translate(0, -50%);
+  transition: top 180ms var(--ease-out), width var(--motion-base) var(--ease-out);
+  animation: trk-dial-card-in var(--motion-base) var(--ease-out) both;
+}
+.trk-dial-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  animation: trk-dial-content-in var(--motion-fast) var(--ease-out) both;
+}
+.trk-dial-upper-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.trk-dial-upper-hit {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.trk-dial-upper-hit:focus-visible,
+.trk-dial-reply-hit:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.trk-dial-bookmark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin: -2px -2px 0 0;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-3);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 150ms linear, background 150ms linear;
+}
+.trk-dial-bookmark:hover {
+  color: var(--fg-1);
+  background: var(--trk-wash);
+}
+.trk-dial-bookmark[aria-pressed='true'] {
+  color: var(--color-gold);
+}
+.trk-dial-bookmark:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.trk-dial-prompt {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-1);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.trk-dial-prompt-initial {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: color-mix(in srgb, var(--color-accent) 50%, var(--trk-on-fill));
+}
+.trk-dial-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.trk-dial-skeleton-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding-top: 2px;
+}
+.trk-dial-skeleton-line-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.trk-dial-skeleton-initial {
+  display: inline-block;
+  width: 10px;
+  height: 12px;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--color-accent) 26%, var(--skeleton-bed));
+}
+.trk-dial-skeleton-bar {
+  display: block;
+  height: 10px;
+}
+.trk-dial-skeleton-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.trk-dial-skeleton-sub {
+  display: block;
+  height: 7px;
+}
+.trk-dial-reply-hit {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.trk-dial-reply {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--fg-2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.trk-dial-card-group {
+  width: min(336px, calc(100vw - 120px));
+  gap: 8px;
+  padding: 10px 10px 8px;
+}
+.trk-dial-group-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 2px;
+}
+.trk-dial-group-range {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-1);
+  line-height: 1.35;
+}
+.trk-dial-group-count {
+  color: var(--fg-3);
+}
+.trk-dial-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 248px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+}
+.trk-dial-group-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  transition: background 120ms linear;
+}
+.trk-dial-group-row:hover,
+.trk-dial-group-row[data-active='true'] {
+  background: var(--trk-wash);
+}
+.trk-dial-group-hit {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 5px 4px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.trk-dial-group-hit:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -1px;
+}
+.trk-dial-group-time {
+  color: var(--fg-3);
+  flex-shrink: 0;
+}
+.trk-dial-group-prompt {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--fg-1);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  animation: trk-dial-content-in var(--motion-fast) var(--ease-out) both;
+}
+.trk-dial-group-row[data-active='true'] .trk-dial-group-prompt {
+  color: color-mix(in srgb, var(--color-accent) 55%, var(--trk-on-fill));
+}
+.trk-dial-group-skeleton {
+  display: inline-block;
+  height: 9px;
+  align-self: center;
+}
+.trk-dial-group-bookmark {
+  margin: 0;
+  opacity: 0;
+}
+.trk-dial-group-row:hover .trk-dial-group-bookmark,
+.trk-dial-group-row:focus-within .trk-dial-group-bookmark,
+.trk-dial-group-row[data-bookmarked='true'] .trk-dial-group-bookmark {
+  opacity: 1;
+}
+@media (max-width: 599px) {
+  .trk-turn-dial { display: none; }
+  .trk-chat-history[data-dial='true'] #trk-chatlog { padding-left: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trk-dial-rail,
+  .trk-dial-bar,
+  .trk-dial-pip,
+  .trk-dial-card,
+  .trk-dial-card-body,
+  .trk-dial-group-prompt {
+    transition: none;
+    animation: none !important;
+  }
+}

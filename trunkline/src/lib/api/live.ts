@@ -616,7 +616,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     project:
       project === null
         ? undefined
-        : { name: project.name, path: project.root, cwd: drift },
+        : { name: project.name, path: project.root, cwd: drift, ...(thread.worktree && { worktree: true }) },
     vscode:
       openDir && vscodeCanOpen(thread, agent)
       ? {

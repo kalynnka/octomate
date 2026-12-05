@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchApiKeys, fetchProfileAuthorizations } from './auth'
-import { fetchAddresses, fetchCommandCatalog, threadConversations, fetchThreadOperations, modelMessagePage } from './client'
+import { fetchAddresses, fetchCommandCatalog, fetchManagedProjects, runBrief, threadConversations, fetchThreadOperations, modelMessagePage } from './client'
 import type { CommandContextBody } from './events'
 import { api } from './index'
 import { groupLiveThreads, nestedSessions, resolveSpawnNames, type UnnamedSpawn } from './live'
@@ -70,6 +70,16 @@ export function useThreadSummary(threadId: string) {
   return Object.values(data ?? {}).flat().find(thread => thread.id === threadId)
 }
 
+/** Lazy agent-run briefs fetched only for the hovered dial bar or group. */
+export const useRunBriefs = (threadId: string, runIds: string[]) => useQueries({
+  queries: runIds.map(runId => ({ ...runBrief(threadId, runId), enabled: Boolean(threadId) })),
+  combine: results => ({
+    data: results.flatMap(result => result.data ? [result.data] : []),
+    isPending: results.some(result => result.isPending),
+    isFetching: results.some(result => result.isFetching),
+  }),
+})
+
 export const useHealth = () =>
   useQuery({
     queryKey: ['health'],
@@ -88,6 +98,22 @@ export const useProjects = (query = '') =>
     initialPageParam: '',
     getNextPageParam: page => page.has_more ? page.next_cursor : undefined,
     staleTime: 60_000,
+  })
+
+export type ProjectFilter = 'active' | 'archived' | 'all'
+
+export const useManagedProjects = (filter: ProjectFilter, query = '', enabled = true) =>
+  useInfiniteQuery({
+    queryKey: ['managed-projects', filter, query],
+    queryFn: ({ pageParam }) => fetchManagedProjects({
+      cursor: pageParam || undefined,
+      enabled: filter === 'all' ? undefined : filter === 'active',
+      query,
+    }),
+    initialPageParam: '',
+    getNextPageParam: page => page.has_more ? page.next_cursor : undefined,
+    enabled,
+    staleTime: 30_000,
   })
 
 export const usePermissionModes = () =>
