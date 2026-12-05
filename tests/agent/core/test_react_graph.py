@@ -29,7 +29,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
-from octomate.managers import ConversationManager, ThreadManager, UserManager
+from octomate.managers import ConversationManager, UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
@@ -58,7 +58,12 @@ from tests.support.agents import (
     build_non_stream_agent,
     build_scripted_agent,
 )
-from tests.support.managers import FakeConversation, FakeConversationManager, a_thread
+from tests.support.managers import (
+    FakeConversation,
+    FakeConversationManager,
+    a_thread,
+    a_thread_manager,
+)
 
 
 @dataclass
@@ -514,7 +519,7 @@ async def test_run_agent_binds_request_sources_and_advances_cursor(
 ) -> None:
     await a_thread(chat_id="test")
     address = _key()
-    thread_manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    thread_manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     first = await thread_manager.record_inbound(_event("m1", "first detail"))
     second = await thread_manager.record_inbound(
         _event("m2", "second detail", user_id="other")
@@ -568,7 +573,7 @@ async def test_run_agent_binds_request_sources_and_advances_cursor(
         )
         assert stored_first is not None
         await stored_first.model_messages
-    fresh_thread = await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(
+    fresh_thread = await a_thread_manager(nerve=Nerve(), users=UserManager()).ensure(
         address
     )
 
@@ -592,7 +597,7 @@ async def test_deferred_resume_loop_skips_source_binding(
     # the loop-back must skip it, not crash on the missing user ModelRequest.
     await a_thread(chat_id="test")
     address = _key()
-    thread_manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    thread_manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     trigger = await thread_manager.record_inbound(_event("m1", "please ask"))
     thread = await thread_manager.ensure(address)
     conversations = ConversationManager()

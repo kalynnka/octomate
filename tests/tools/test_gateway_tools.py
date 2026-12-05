@@ -33,7 +33,6 @@ from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
 from octomate.managers.skills import SkillManager
-from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.mcp.gateway import (
     NATIVE_TELEPORT_STARTED,
@@ -65,6 +64,7 @@ from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,
     RecordingWorkspaceManager,
+    a_thread_manager,
     a_workspace_manager,
     fixed_session,
 )
@@ -790,7 +790,7 @@ async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
     spoke in, bob's replies there included; bob's own direct messages are not."""
     await a_user("alice", profiles={"im": "alice"})
     await a_user("bob", profiles={"im": "bob"})
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = a_thread_manager(nerve=Nerve(), users=UserManager())
 
     def said(
         message_id: str,
@@ -879,7 +879,7 @@ async def test_a_native_session_reads_its_users_history(
     any turn."""
     await a_user("luhui", profiles={"im": "alice"})
     users = UserManager()
-    threads = ThreadManager(nerve=Nerve(), users=users)
+    threads = a_thread_manager(nerve=Nerve(), users=users)
     await threads.record_inbound(
         MessageEvent(
             tentacle_id="im",

@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
-from octomate.managers import ThreadManager, UserManager
+from octomate.managers import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.artifacts import Artifact, InstalledMcpAppSource, McpAppArtifact
 from octomate.schemas.events import MessageEvent
@@ -23,7 +23,7 @@ from octomate.schemas.thread import (
     ThreadMessage,
 )
 from octomate.schemas.user import UserProfile
-from tests.support.managers import a_thread
+from tests.support.managers import a_thread, a_thread_manager
 from tests.support.users import a_user
 
 
@@ -79,7 +79,7 @@ async def app_artifact(in_memory_engine: AsyncEngine) -> McpAppArtifact:
 
 @pytest.fixture
 async def app_entry(app_artifact: McpAppArtifact) -> ThreadArtifact:
-    opening = await ThreadManager(nerve=Nerve(), users=UserManager()).record_inbound(
+    opening = await a_thread_manager(nerve=Nerve(), users=UserManager()).record_inbound(
         MessageEvent(
             tentacle_id="im",
             chat_type="group",
@@ -129,7 +129,7 @@ async def test_generic_ledger_serialization_exposes_only_the_artifact_id(
     async with async_session() as session:
         session.add(app_entry)
         await session.commit()
-    thread = await ThreadManager(nerve=Nerve(), users=UserManager()).get(
+    thread = await a_thread_manager(nerve=Nerve(), users=UserManager()).get(
         app_entry.thread_id
     )
     assert thread is not None
@@ -251,7 +251,7 @@ async def test_distinct_artifact_entries_follow_ledger_paging_and_fork_cuts(
             )
         )
         await session.commit()
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = a_thread_manager(nerve=Nerve(), users=UserManager())
     newest = await threads.messages_page(app_entry.thread_id, limit=1, unbound=True)
     assert [row.id for row in newest.items] == [second.id]
     assert newest.has_more

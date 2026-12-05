@@ -1,8 +1,8 @@
 """A thread row says which surface it is, and only work can carry a project.
 
-`Thread.kind` records the surface when the row is created; `ThreadManager.ensure`
-refuses a project for a DM or a group chat rather than dropping it, and
-`ThreadManager.bind` refuses them the same way through the door that opens later.
+`Thread.kind` records the surface when the row is created; new DMs and group chats
+refuse project bindings. Continuing an existing thread ignores project arguments;
+an explicit `ThreadManager.bind` still refuses ineligible surfaces.
 """
 
 from __future__ import annotations
@@ -14,14 +14,19 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
-from octomate.managers import ThreadManager, UserManager
+from octomate.managers import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.project import Project
 from octomate.schemas.thread import (
     Thread,
     ThreadKey,
 )
-from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
+from tests.support.managers import (
+    PROJECT_OWNER_ID,
+    a_project,
+    a_registry,
+    a_thread_manager,
+)
 from tests.support.users import a_user
 
 SLACK_DM = ThreadKey(channel_tentacle_id="slack", chat_type="dm", chat_id="D1")
@@ -63,7 +68,7 @@ async def inky(tmp_path: Path) -> Project:
 
 
 async def test_each_surface_is_recorded_as_what_it_is() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     owner = await a_user("alice")
 
     kinds = [
@@ -97,17 +102,19 @@ async def test_each_surface_is_recorded_as_what_it_is() -> None:
 async def test_the_kind_is_on_the_row_a_later_reader_loads() -> None:
     """The point of the column: a later reader takes the kind off the row."""
     owner = await a_user("alice")
-    await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(
+    await a_thread_manager(nerve=Nerve(), users=UserManager()).ensure(
         SLACK_DM, owner_id=owner.id
     )
 
-    reloaded = await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(SLACK_DM)
+    reloaded = await a_thread_manager(nerve=Nerve(), users=UserManager()).ensure(
+        SLACK_DM
+    )
 
     assert reloaded.kind == "dm"
 
 
 async def test_native_kind_is_explicit_and_survives_address_only_lookup() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     key = ThreadKey(
         channel_tentacle_id="coding", chat_type="thread", chat_id="uploaded-session"
     )
@@ -154,39 +161,50 @@ def test_a_native_row_requires_a_thread_address() -> None:
 
 
 async def test_a_dm_is_refused_a_project(tmp_path: Path) -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
 
     with pytest.raises(ValueError, match="is a dm and cannot be attributed"):
-        await manager.ensure(SLACK_DM, project=project)
+        await manager.ensure(SLACK_DM, project=project, owner_id=project.owner_id)
 
     # Refused, not dropped — and no row written behind the caller's back.
     assert await manager.get(SLACK_DM, with_messages=False) is None
 
 
 async def test_a_group_chat_is_refused_a_project(tmp_path: Path) -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
 
     with pytest.raises(ValueError, match="is a group and cannot be attributed"):
         await manager.ensure(SLACK_CHANNEL, project=project)
 
 
-async def test_a_dm_that_already_exists_is_refused_too(tmp_path: Path) -> None:
-    """`ensure` ignores `project` for an existing thread, so the refusal must not
-    depend on which call came first."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+@pytest.mark.parametrize("key", [SLACK_DM, SLACK_CHANNEL])
+@pytest.mark.parametrize("primary", [False, True])
+async def test_existing_chat_ignores_unused_project_arguments(
+    tmp_path: Path, key: ThreadKey, primary: bool
+) -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
-    await manager.ensure(SLACK_DM, owner_id=project.owner_id)
+    existing = await manager.ensure(key, owner_id=project.owner_id)
 
-    with pytest.raises(ValueError, match="is a dm and cannot be attributed"):
-        await manager.ensure(SLACK_DM, project=project)
+    continued = await manager.ensure(
+        key,
+        project=project if primary else None,
+        additional_projects=[] if primary else [project],
+    )
+
+    assert continued.id == existing.id
+    stored = await manager.get(existing.id, with_messages=False)
+    assert stored is not None
+    assert stored.project_id is None
+    assert not await stored.additional_projects
 
 
 async def test_a_slack_thread_and_a_lark_sub_thread_are_attributed(
     tmp_path: Path,
 ) -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
 
     slack = await manager.ensure(
@@ -202,7 +220,7 @@ async def test_a_slack_thread_and_a_lark_sub_thread_are_attributed(
 async def test_a_native_thread_keeps_the_attribution_octo_31_gives_it(
     tmp_path: Path,
 ) -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
 
     claude = await manager.ensure(
@@ -220,7 +238,7 @@ async def test_a_chat_thread_binds_to_the_project_it_had_none_of(
 ) -> None:
     # The attribution a chat thread has no way to be given at creation,
     # arriving on the turn someone says what the thread is about.
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
     thread = await manager.ensure(SLACK_THREAD, owner_id=PROJECT_OWNER_ID)
     assert thread.project_id is None
@@ -239,7 +257,7 @@ async def test_a_chat_thread_binds_to_the_project_it_had_none_of(
 async def test_a_dm_cannot_be_bound_either(tmp_path: Path) -> None:
     # `ensure` refuses a DM a project at creation; binding is the other door into
     # the same room, and a DM outlives every project in it either way.
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
     dm = await manager.ensure(SLACK_DM, owner_id=project.owner_id)
 
@@ -250,7 +268,7 @@ async def test_a_dm_cannot_be_bound_either(tmp_path: Path) -> None:
 async def test_binding_a_thread_that_does_not_exist_is_refused(
     tmp_path: Path,
 ) -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     project = await inky(tmp_path)
 
     with pytest.raises(ValueError, match="no thread"):

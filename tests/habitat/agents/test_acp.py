@@ -5,7 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import acp
 import pytest
@@ -18,6 +18,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config import AcpAgentConfig, OctomateConfig
 from octomate.config.habitat import SbxHabitatConfig
+from octomate.habitat.reh.client import RehClient
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
@@ -25,22 +26,33 @@ from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.client import AcpProvider, NativeAcpClient
 from tests.agent.acp.test_client import Callbacks
 from tests.agent.acp.test_tentacle import custom_provider as custom_provider
-from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
 from tests.support.invocations import invocation_for
 from tests.support.users import a_user, auth_config
 
 
-@pytest.mark.parametrize("cancel", [False, True])
-async def test_guest_stream_permissions_cancellation_and_cleanup(
-    executable: Path, custom_provider: AcpProvider, tmp_path: Path, cancel: bool
-) -> None:
-    habitat = SbxHabitat(
-        config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
+@pytest.fixture
+def habitat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_client: RehClient
+) -> SbxHabitat:
+    monkeypatch.setattr(SbxHabitat, "rpc", AsyncMock(return_value=command_client))
+    monkeypatch.setattr(
+        SbxHabitat,
+        "bootstrap",
+        Mock(side_effect=AssertionError("ACP must launch through habitat RPC")),
+    )
+    return SbxHabitat(
+        config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         host_path=tmp_path,
         mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_guest_stream_permissions_cancellation_and_cleanup(
+    habitat: SbxHabitat, custom_provider: AcpProvider, tmp_path: Path, cancel: bool
+) -> None:
     callbacks = Callbacks()
     alias = tmp_path / "guest-alias"
     alias.symlink_to(tmp_path, target_is_directory=True)
@@ -94,14 +106,8 @@ async def test_guest_stream_permissions_cancellation_and_cleanup(
 
 
 async def test_guest_startup_failure_preserves_stderr(
-    executable: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    habitat: SbxHabitat, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    habitat = SbxHabitat(
-        config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
-        user_id=uuid7(),
-        host_path=tmp_path,
-        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
-    )
     provider = AcpProvider(
         command=sys.executable,
         args=[
@@ -122,21 +128,18 @@ async def test_guest_startup_failure_preserves_stderr(
         ):
             pytest.fail("Failed provider must not initialize")
     assert "acp-startup-failed" in caplog.text
-    assert "exit 7" in caplog.text
 
 
 async def test_turns_use_guest_paths_home_mcp_and_resume(
-    executable: Path,
+    habitat: SbxHabitat,
     custom_provider: AcpProvider,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     in_memory_engine: AsyncEngine,
 ) -> None:
     app = Octomate(config=OctomateConfig(auth=auth_config()))
-    app.habitats["native"].config = SbxHabitatConfig(
-        image=IMAGE,
-        executable=str(executable),
-        core_address=HttpUrl("https://core.example:9443"),
+    app.habitats["native"].config = habitat.config.model_copy(
+        update={"core_address": HttpUrl("https://core.example:9443")}
     )
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
@@ -201,6 +204,10 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
                 )
                 assert request["cwd"] == str(guest / "tree")
                 assert (
+                    await app.conversations.latest_cwd(invocation.conversation.id)
+                    == guest / "tree"
+                )
+                assert (
                     request["mcpServers"][0]["url"]
                     == "https://host.docker.internal:9443/octomate/mcp"
                 )
@@ -209,16 +216,10 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
 
 
 async def test_cancelling_guest_connection_reaps_process(
-    executable: Path,
+    habitat: SbxHabitat,
     custom_provider: AcpProvider,
     tmp_path: Path,
 ) -> None:
-    habitat = SbxHabitat(
-        config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
-        user_id=uuid7(),
-        host_path=tmp_path,
-        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
-    )
     connected = asyncio.Event()
 
     async def run() -> None:

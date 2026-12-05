@@ -213,7 +213,9 @@ class Octomate(FastAPI):
             projects=ProjectManager(volumes=volumes),
             volumes=volumes,
         )
-        self.threads = ThreadManager(users=self.users, nerve=self.nerves.events)
+        self.threads = ThreadManager(
+            users=self.users, projects=self.projects, nerve=self.nerves.events
+        )
         self.skills = SkillManager(files=self.files)
         self.habitats = {
             name: HabitatManager(config, self.nerves.events, self.workspaces, name=name)
