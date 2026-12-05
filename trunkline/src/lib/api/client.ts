@@ -24,7 +24,9 @@ import type {
   ApiPermissionModes,
   ApiProfileInfo,
   ApiProject,
+  ApiProjectInfo,
   ApiRoute,
+  ApiAgentRunBrief,
   ApiThread,
   ApiThreadMessage,
   ApiUsage,
@@ -38,6 +40,8 @@ import type {
   ThreadOperations,
   McpInstallBody,
   OAuthFlowKind,
+  ProjectCreateBody,
+  ProjectUpdateBody,
   WireEvent,
 } from './events'
 import type { EffortStep } from './types'
@@ -81,6 +85,42 @@ export function fetchProjects(cursor?: string, query = ''): Promise<ApiPage<ApiP
   if (cursor) params.set('cursor', cursor)
   if (query) params.set('query', query)
   return getJson<ApiPage<ApiProject>>(`/api/trunkline/projects?${params}`)
+}
+
+/** Allocate a new owner-scoped project backed by an empty persistent volume. */
+export async function createProject(body: ProjectCreateBody): Promise<ApiProjectInfo> {
+  const res = await apiFetch('/api/projects', { method: 'POST', json: body })
+  if (!res.ok) return refuse(res)
+  return (await res.json()) as ApiProjectInfo
+}
+
+/** Page owner-scoped projects for management, optionally filtered by enabled state. */
+export function fetchManagedProjects(options: {
+  cursor?: string
+  limit?: number
+  enabled?: boolean
+  query?: string
+} = {}): Promise<ApiPage<ApiProjectInfo>> {
+  const params = new URLSearchParams()
+  if (options.cursor) params.set('cursor', options.cursor)
+  if (options.limit !== undefined) params.set('limit', String(options.limit))
+  if (options.enabled !== undefined) params.set('enabled', String(options.enabled))
+  if (options.query) params.set('query', options.query)
+  const suffix = params.size ? `?${params}` : ''
+  return getJson<ApiPage<ApiProjectInfo>>(`/api/projects${suffix}`)
+}
+
+/** Update a project's metadata or archive/restore it (`enabled`), retaining files. */
+export async function updateProject(id: string, body: ProjectUpdateBody): Promise<ApiProjectInfo> {
+  const res = await apiFetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', json: body })
+  if (!res.ok) return refuse(res)
+  return (await res.json()) as ApiProjectInfo
+}
+
+/** Permanently delete an archived project, its volume row, and managed files. */
+export async function deleteProject(id: string): Promise<void> {
+  const res = await apiFetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!res.ok) return refuse(res)
 }
 
 /** Each registered agent's approval vocabulary, in cycling order. */
@@ -182,21 +222,28 @@ export const fetchThread = (id: string) => threadRead<ApiThread>(id, '')
 
 /** A page of the model messages of the thread's own conversations, newest first,
  *  each with the chat rows bound to it; `cursor` reads on from a page's end. */
-export const modelMessagePage = (id: string, cursor?: string, conversationId?: string) => ({
-  queryKey: ['model-messages', id, conversationId, cursor],
-  queryFn: () => threadRead<ApiPage<ApiModelMessage>>(
-    id,
-    `/conversations${conversationId === undefined ? '' : `/${encodeURIComponent(conversationId)}`}/messages${cursor === undefined ? '' : `?cursor=${encodeURIComponent(cursor)}`}`,
-  ),
-})
+export const modelMessagePage = (id: string, cursor?: string, conversationId?: string, limit?: number) => {
+  const params = new URLSearchParams()
+  if (cursor !== undefined) params.set('cursor', cursor)
+  if (limit !== undefined) params.set('limit', String(limit))
+  const query = params.size ? `?${params}` : ''
+  return {
+    queryKey: ['model-messages', id, conversationId, cursor, limit],
+    queryFn: () => threadRead<ApiPage<ApiModelMessage>>(
+      id,
+      `/conversations${conversationId === undefined ? '' : `/${encodeURIComponent(conversationId)}`}/messages${query}`,
+    ),
+  }
+}
 
 /** A page of the thread's chat rows no model message carries — its notices, or a
  *  chat room's talk — newest first. */
-export const fetchThreadUnbound = (id: string, cursor?: string) =>
-  threadRead<ApiPage<ApiThreadMessage>>(
-    id,
-    `/messages?unbound=true${cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`}`,
-  )
+export const fetchThreadUnbound = (id: string, cursor?: string, limit?: number) => {
+  const params = new URLSearchParams({ unbound: 'true' })
+  if (cursor !== undefined) params.set('cursor', cursor)
+  if (limit !== undefined) params.set('limit', String(limit))
+  return threadRead<ApiPage<ApiThreadMessage>>(id, `/messages?${params}`)
+}
 
 /** What the thread's own conversations spent, summed by the relay — the pages
  *  in hand are never the whole thread. */
@@ -204,6 +251,17 @@ export const fetchThreadUsage = (id: string, conversationId?: string) => threadR
   id,
   `${conversationId === undefined ? '' : `/conversations/${encodeURIComponent(conversationId)}`}/usage`,
 )
+
+/** Lightweight briefs for specific agent runs in this thread, fetched lazily on hover or jump. */
+export const fetchRunBriefs = (id: string, runIds: string[]) => {
+  const params = new URLSearchParams()
+  for (const runId of runIds) params.append('run_id', runId)
+  return threadRead<ApiAgentRunBrief[]>(id, `/runs/briefs?${params}`)
+}
+
+export function invalidateThreadRunBriefs(id: string) {
+  return queryClient.invalidateQueries({ queryKey: ['thread-run-briefs', id] })
+}
 
 /** The thread's conversations, each carrying its runs. */
 export const threadConversations = (id: string) => ({

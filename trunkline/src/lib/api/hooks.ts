@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchApiKeys, fetchProfileAuthorizations } from './auth'
-import { fetchAddresses, fetchCommandCatalog, threadConversations, fetchThreadOperations, modelMessagePage } from './client'
+import { fetchAddresses, fetchCommandCatalog, fetchManagedProjects, fetchRunBriefs, threadConversations, fetchThreadOperations, modelMessagePage } from './client'
 import type { CommandContextBody } from './events'
 import { api } from './index'
 import { groupLiveThreads, nestedSessions, resolveSpawnNames, type UnnamedSpawn } from './live'
@@ -70,6 +70,18 @@ export function useThreadSummary(threadId: string) {
   return Object.values(data ?? {}).flat().find(thread => thread.id === threadId)
 }
 
+/** Lazy agent-run briefs fetched only for the hovered dial bar or group. */
+export const useRunBriefs = (threadId: string, runIds: string[], enabled = true) => {
+  const key = runIds.join(',')
+  return useQuery({
+    queryKey: ['thread-run-briefs', threadId, key] as const,
+    queryFn: () => fetchRunBriefs(threadId, runIds),
+    enabled: enabled && Boolean(threadId) && runIds.length > 0,
+    staleTime: Infinity,
+    retry: false,
+  })
+}
+
 export const useHealth = () =>
   useQuery({
     queryKey: ['health'],
@@ -88,6 +100,22 @@ export const useProjects = (query = '') =>
     initialPageParam: '',
     getNextPageParam: page => page.has_more ? page.next_cursor : undefined,
     staleTime: 60_000,
+  })
+
+export type ProjectFilter = 'active' | 'archived' | 'all'
+
+export const useManagedProjects = (filter: ProjectFilter, query = '', enabled = true) =>
+  useInfiniteQuery({
+    queryKey: ['managed-projects', filter, query],
+    queryFn: ({ pageParam }) => fetchManagedProjects({
+      cursor: pageParam || undefined,
+      enabled: filter === 'all' ? undefined : filter === 'active',
+      query,
+    }),
+    initialPageParam: '',
+    getNextPageParam: page => page.has_more ? page.next_cursor : undefined,
+    enabled,
+    staleTime: 30_000,
   })
 
 export const usePermissionModes = () =>

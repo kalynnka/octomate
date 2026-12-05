@@ -38,12 +38,14 @@ from pydantic_ai.usage import RequestUsage, RunUsage
 from sqlalchemy import (
     Select,
     and_,
+    case,
     delete,
     func,
     insert,
     literal,
     or_,
     select,
+    union_all,
 )
 from sqlalchemy.orm.exc import StaleDataError
 from uuid_utils.compat import uuid7
@@ -65,7 +67,7 @@ from octomate.schemas.conversation import (
 )
 from octomate.schemas.files import File, FileVariant, Jsonl
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
-from octomate.schemas.runs import AgentRun, ExternalAgentRun
+from octomate.schemas.runs import AgentRun, AgentRunBrief, ExternalAgentRun
 from octomate.schemas.thread import (
     MessageBinding,
     Thread,
@@ -84,6 +86,8 @@ from octomate.types.permissions import AgentPermissionMode
 RunT = TypeVar("RunT", bound=AgentRun)
 
 request_usage_adapter: TypeAdapter[RequestUsage] = TypeAdapter(RequestUsage)
+# Caps non-envelope previews in AgentRunBrief fetched lazily per hovered run/group.
+RUN_BRIEF_MAX = 600
 
 
 def own_runs(
@@ -1215,6 +1219,163 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 map(request_usage_adapter.validate_python, usages),
                 RequestUsage(),
             )
+
+    async def run_briefs(
+        self,
+        thread_id: UUID7,
+        run_ids: list[str],
+    ) -> list[AgentRunBrief]:
+        """Lightweight summaries for the requested agent runs in any conversation
+        of `thread_id` (parent or subagent). Traverses relationships and sorts in
+        the database without deserializing model message `parts`."""
+        if not run_ids:
+            return []
+        async with async_session() as session:
+            run_scope = (
+                Conversation["thread_id"] == thread_id,
+                AgentRun["id"].in_(run_ids),
+            )
+            bound_prompts = (
+                select(
+                    AgentRun["started_at"].label("run_started_at"),
+                    AgentRun["id"].label("run_id"),
+                    Conversation["id"].label("conversation_id"),
+                    case(
+                        (AgentRun["kind"] == "external", ModelMessage["id"]),
+                        else_=ThreadMessage["id"],
+                    ).label("sort_key"),
+                    literal(0).label("order_bias"),
+                    ThreadMessage["id"].label("uid"),
+                    literal(True).label("is_user"),
+                    ThreadMessage["happened_at"].label("ts"),
+                    ThreadMessage["message_text"].label("body"),
+                    ModelMessage["id"].label("model_message_id"),
+                )
+                .select_from(Conversation)
+                .join(Conversation["runs"])
+                .join(AgentRun["messages"])
+                .join(ModelMessage["thread_messages"])
+                .where(
+                    *run_scope,
+                    ThreadMessage["direction"] == "inbound",
+                    ThreadMessage["actor_kind"] == "human",
+                    ThreadMessage["kind"] != "artifact",
+                    ThreadMessage["message_text"].is_not(None),
+                    ThreadMessage["message_text"] != "",
+                )
+                .cte("bound_prompts")
+            )
+            bound_entries = select(
+                bound_prompts.c.run_started_at,
+                bound_prompts.c.run_id,
+                bound_prompts.c.conversation_id,
+                bound_prompts.c.sort_key,
+                bound_prompts.c.order_bias,
+                bound_prompts.c.uid,
+                bound_prompts.c.is_user,
+                bound_prompts.c.ts,
+                bound_prompts.c.body,
+            )
+            model_entries = (
+                select(
+                    AgentRun["started_at"].label("run_started_at"),
+                    AgentRun["id"].label("run_id"),
+                    Conversation["id"].label("conversation_id"),
+                    ModelMessage["id"].label("sort_key"),
+                    case((ModelMessage["role"] == "user", 0), else_=1).label(
+                        "order_bias"
+                    ),
+                    ModelMessage["id"].label("uid"),
+                    case(
+                        (ModelMessage["role"] == "user", literal(True)),
+                        else_=literal(False),
+                    ).label("is_user"),
+                    ModelMessage["timestamp"].label("ts"),
+                    ModelMessage["message_text"].label("body"),
+                )
+                .select_from(Conversation)
+                .join(Conversation["runs"])
+                .join(AgentRun["messages"])
+                .where(
+                    *run_scope,
+                    ModelMessage["message_text"].is_not(None),
+                    ModelMessage["message_text"] != "",
+                    ModelMessage["id"].not_in(select(bound_prompts.c.model_message_id)),
+                )
+            )
+            combined = union_all(bound_entries, model_entries).subquery()
+            statement = select(combined).order_by(
+                combined.c.run_started_at,
+                combined.c.run_id,
+                combined.c.sort_key,
+                combined.c.order_bias,
+                combined.c.uid,
+            )
+            rows = (await session.execute(statement)).all()
+
+        briefs: list[AgentRunBrief] = []
+        by_run: dict[str, AgentRunBrief] = {}
+        has_user_prompt: set[str] = set()
+        for (
+            run_started_at,
+            run_id,
+            conv_id,
+            _,
+            _,
+            uid,
+            is_user,
+            timestamp,
+            raw_body,
+        ) in rows:
+            body = (raw_body or "").strip()
+            if not body:
+                continue
+            brief = by_run.get(run_id)
+            if is_user:
+                if run_id in has_user_prompt:
+                    continue
+                has_user_prompt.add(run_id)
+                # Keep native question reply envelopes whole so the console can unwrap them.
+                prompt = (
+                    body
+                    if body.startswith(
+                        ("<send_user_message_question_reply>", '{"kind"')
+                    )
+                    else body[:RUN_BRIEF_MAX]
+                )
+                if brief is None:
+                    brief = AgentRunBrief(
+                        run_id=run_id,
+                        conversation_id=conv_id,
+                        uid=str(uid),
+                        prompt=prompt,
+                        reply="",
+                        timestamp=timestamp or run_started_at,
+                    )
+                    by_run[run_id] = brief
+                    briefs.append(brief)
+                else:
+                    brief.uid = str(uid)
+                    brief.prompt = prompt
+                    brief.timestamp = timestamp or run_started_at
+                continue
+            reply = body[:RUN_BRIEF_MAX]
+            if brief is None:
+                brief = AgentRunBrief(
+                    run_id=run_id,
+                    conversation_id=conv_id,
+                    uid=str(uid),
+                    prompt=reply,
+                    reply="",
+                    timestamp=timestamp or run_started_at,
+                )
+                by_run[run_id] = brief
+                briefs.append(brief)
+            elif run_id in has_user_prompt:
+                brief.reply = reply
+            else:
+                brief.prompt = reply
+        return briefs
 
     async def thread_id(self, conversation_id: UUID7) -> UUID7 | None:
         async with async_session() as session:

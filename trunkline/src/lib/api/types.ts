@@ -350,6 +350,8 @@ export interface ProjectRef {
   path: string
   /** the latest run's directory, when it sits below the root rather than on it */
   cwd?: string
+  /** whether this thread uses persistent Git worktree checkouts */
+  worktree?: boolean
   /** git state has no relay endpoint yet; unset means unknown, not "no git" */
   git?: boolean
   branch?: string

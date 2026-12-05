@@ -141,12 +141,12 @@ export const api = {
   },
 
   /** The next page of one of a thread's reads; `withOlderPage` folds it on. */
-  async olderPage(id: string, read: ThreadRead, cursor: string, conversationId?: string): Promise<OlderPage> {
+  async olderPage(id: string, read: ThreadRead, cursor: string, conversationId?: string, limit?: number): Promise<OlderPage> {
     if (read === 'model') {
-      const page = await queryClient.fetchQuery(modelMessagePage(id, cursor, conversationId))
+      const page = await queryClient.fetchQuery(modelMessagePage(id, cursor, conversationId, limit))
       if (page !== null) return { read, page }
     } else {
-      const page = await fetchThreadUnbound(id, cursor)
+      const page = await fetchThreadUnbound(id, cursor, limit)
       if (page !== null) return { read, page }
     }
     throw new Error(`thread ${id} not found on the relay`)
