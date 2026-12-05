@@ -11,6 +11,8 @@ import httpx2
 import pytest
 import uvicorn
 from fastapi import WebSocket
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.responses import JSONResponse
 from websockets.asyncio.client import connect
@@ -62,16 +64,23 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
                 async with httpx2.AsyncClient(base_url=url, trust_env=False) as client:
                     response = await client.post("/test-hook")
                     assert response.json() == {"ok": True}
-                    response = await client.post(
-                        "/octomate/mcp",
-                        headers={
-                            "Authorization": "Bearer test-token",
-                            "Accept": "application/json, text/event-stream",
-                        },
-                        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                    )
-                    assert response.status_code == 200
-                    assert "tools" in response.text
+                async with Client(
+                    StreamableHttpTransport(
+                        f"{url}/octomate/mcp",
+                        headers={"Authorization": "Bearer test-token"},
+                        httpx_client_factory=lambda headers=None, timeout=None, auth=None, follow_redirects=False: (
+                            httpx2.AsyncClient(
+                                headers=headers,
+                                timeout=timeout,
+                                auth=auth,
+                                follow_redirects=follow_redirects,
+                                trust_env=False,
+                            )
+                        ),
+                    ),
+                    mode="legacy",
+                ) as mcp:
+                    assert await mcp.list_tools()
                 self.models = {"discovered": "fake-model"}
                 entered.append("agent")
                 return await super().__aenter__()
