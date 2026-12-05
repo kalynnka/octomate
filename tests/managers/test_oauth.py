@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from base64 import urlsafe_b64encode
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from inspect import Parameter, signature
@@ -11,6 +11,7 @@ from inspect import Parameter, signature
 import httpx2
 import pytest
 from fastmcp import Client
+from fastmcp.client.transports import FastMCPTransport
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import UUID7, AnyHttpUrl, SecretStr, TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -958,7 +959,7 @@ async def provider_auth(
 @asynccontextmanager
 async def linking(
     manager: OAuthManager, profile: UserProfile, connector_id: str
-) -> AsyncIterator[tuple[Client, RecordingOAuthFeeler, Mcp | None]]:
+) -> AsyncGenerator[tuple[Client[FastMCPTransport], RecordingOAuthFeeler, Mcp | None]]:
     """The served link tools for `connector_id`, called by `profile` from a private
     surface whose cards are recorded rather than rendered."""
     tentacle = provider(manager, connector_id)

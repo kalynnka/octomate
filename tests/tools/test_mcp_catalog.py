@@ -120,7 +120,8 @@ async def test_configured_github_is_an_owner_installed_mcp_preset(suffix: str) -
 @pytest.mark.parametrize("suffix", ["", "/", "/readonly", "?query=1", "#fragment"])
 def test_generic_oauth_does_not_select_github_from_its_url(suffix: str) -> None:
     host = Octomate(oauth_encryption_key=ENCRYPTION_KEY)
-    config = OAuthMcpConfig(
+    config: OAuthMcpConfig = OAuthMcpConfig(
+        type="oauth",
         url=AnyHttpUrl(GithubTentacle.upstream + suffix),
         client_id="application",
         flows=[

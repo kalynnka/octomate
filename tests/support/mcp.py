@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager, nullcontext
 import httpx2
 import pytest
 from fastmcp import Client, FastMCP
-from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.utilities.asgi_transport import run_asgi_lifespan
 from pydantic import AnyUrl
 from pydantic_ai import AgentCapability
@@ -104,13 +104,16 @@ def tentacles_mcp(
     return mcp
 
 
-async def discover(server: Client | FastMCP, namespace: str) -> McpToolCatalog:
+async def discover[Transport: ClientTransport](
+    server: Client[Transport] | FastMCP, namespace: str
+) -> McpToolCatalog:
     result = await server.call_tool(LIST_MCP_TOOLS, {"namespace": namespace})
     return McpToolCatalog.model_validate(result.structured_content)
 
 
 def configured_mcp(*, client_id: str = "test-app") -> OAuthMcpConfig:
     return OAuthMcpConfig(
+        type="oauth",
         url=AnyUrl("https://mcp.example/mcp"),
         client_id=client_id,
         scopes=["tools:read"],

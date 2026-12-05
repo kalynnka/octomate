@@ -144,6 +144,7 @@ async def test_oauth_discovery_lists_both_flows_and_preserves_grants_until_unins
         build_mcp(
             "coding",
             OAuthMcpConfig(
+                type="oauth",
                 url=AnyHttpUrl("https://mcp.example/mcp"),
                 client_id="app-id",
                 client_secret=SecretStr("app-secret"),
@@ -283,11 +284,11 @@ async def test_management_requires_a_registered_owner(
             INSTALL_MCP,
             {"name": "Remote", "namespace": "remote", "url": "https://mcp.example/mcp"},
         ),
-        *[
-            (tool, {"mcp_id": str(uuid7())})
-            for tool in (ENABLE_MCP, DISABLE_MCP, UNINSTALL_MCP)
-        ],
     ]
+    calls.extend(
+        (tool, {"mcp_id": str(uuid7())})
+        for tool in (ENABLE_MCP, DISABLE_MCP, UNINSTALL_MCP)
+    )
     for tool, arguments in calls:
         with pytest.raises(ToolError):
             await server.call_tool(tool, arguments)
