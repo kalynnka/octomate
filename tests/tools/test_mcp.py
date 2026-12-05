@@ -262,7 +262,7 @@ async def test_an_installed_bare_tentacle_uses_its_operator_credential() -> None
         tools = await client.list_tools()
         catalog = await discover(client, "personal/linear")
         result = await client.call_tool(
-            "personal-linear_list_issues",
+            "personal_linear_list_issues",
             {},
         )
 
@@ -274,7 +274,7 @@ async def test_an_installed_bare_tentacle_uses_its_operator_credential() -> None
         DISABLE_MCP,
         UNINSTALL_MCP,
         LIST_MCP_TOOLS,
-        "personal-linear_list_issues",
+        "personal_linear_list_issues",
         CONNECT_TOOL,
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
@@ -302,12 +302,12 @@ async def test_a_linked_person_speaks_with_their_own_token() -> None:
         linked = await client.list_tools()
         catalog = await discover(client, "personal/gh")
         result = await client.call_tool(
-            "personal-gh_list_repos",
+            "personal_gh_list_repos",
             {},
         )
 
     assert {tool.name for tool in linked} - {tool.name for tool in unlinked} == {
-        "personal-gh_list_repos"
+        "personal_gh_list_repos"
     }
     assert [tool.name for tool in linked] == [
         LIST_MCP_TENTACLES,
@@ -320,7 +320,7 @@ async def test_a_linked_person_speaks_with_their_own_token() -> None:
         CONNECT_TOOL,
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
-        "personal-gh_list_repos",
+        "personal_gh_list_repos",
         SEARCH_MCP_TOOLS,
     ]
     assert [tool.name for tool in catalog.tools] == ["list_repos"]
@@ -410,16 +410,16 @@ async def test_inkling_calls_a_tentacle_in_process_and_hears_a_refusal_as_a_retr
         await host.mcp.confirm(owner, installed.id, profile=profile)
         after = await toolset.get_tools(ctx)
         answer = await toolset.call_tool(
-            "personal-gh_list_repos",
+            "personal_gh_list_repos",
             {},
             ctx,
-            after["personal-gh_list_repos"],
+            after["personal_gh_list_repos"],
         )
 
     # MCP refusals are retries; once linked, the
     # call goes as the person and what comes back is what the provider said.
-    assert "personal-gh_list_repos" not in before
-    assert "personal-gh_list_repos" in after
+    assert "personal_gh_list_repos" not in before
+    assert "personal_gh_list_repos" in after
     assert answer == "answered"
     assert seen == ["Bearer github-user-token"]
 

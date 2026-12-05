@@ -1,4 +1,6 @@
+from base64 import b64decode
 from typing import Literal
+from urllib.parse import quote
 
 import httpx2
 import pytest
@@ -21,12 +23,14 @@ from mcp.types import (
     TextResourceContents,
 )
 from mcp.types import Tool as McpTool
-from pydantic import TypeAdapter
+from pydantic import JsonValue, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncEngine
+from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.managers.mcp import McpClientKey, McpUnavailable
+from octomate.mcp.apps import APP_RESOURCE_SCHEME
 from octomate.mcp.gateway import CLIENT_HEADER
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider
 from octomate.mcp.server import OCTOMATE_MCP_PATH
@@ -43,6 +47,21 @@ from tests.tools.test_mcp_serving import served
 URI = "ui://forms/index.html?theme=dark#form"
 TOOL_RESULT = TypeAdapter(CallToolResult)
 TOOL_LIST = TypeAdapter(list[McpTool])
+APP_DOCUMENT = TypeAdapter(dict[str, JsonValue])
+
+
+def app_document(
+    resource: TextResourceContents | BlobResourceContents,
+) -> dict[str, JsonValue]:
+    html = (
+        resource.text
+        if isinstance(resource, TextResourceContents)
+        else b64decode(resource.blob).decode()
+    )
+    config = html.split('<script id="octomate-app" type="application/json">', 1)[
+        1
+    ].split("</script>", 1)[0]
+    return APP_DOCUMENT.validate_json(config)
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
@@ -99,7 +118,7 @@ async def test_ui_negotiation_resource_read_and_identity_callback(
         if supports_mcp_apps
         else []
     )
-    tool_name = "personal-diagrams_form"
+    tool_name = "personal_diagrams_form"
     async with (
         connected(turn.host.mcp, turn.upstream) as requests,
         Client(turn.server, mode=mode, extensions=extensions) as client,
@@ -115,7 +134,15 @@ async def test_ui_negotiation_resource_read_and_identity_callback(
         assert declaration.meta["vendor"] == {"preserved": True}
         [resource] = await client.read_resource(uri)
         assert isinstance(resource, TextResourceContents)
-        assert resource.text == "<html><body>Submit</body></html>"
+        document = app_document(resource)
+        assert document["html"] == "<html><body>Submit</body></html>"
+        assert document["installationId"] == str(turn.installation.id)
+        names = document["toolNames"]
+        assert isinstance(names, dict)
+        assert names["submit"] == "personal_diagrams_submit"
+        assert (
+            names[hashed_backend_name("forms", "submit")] == "personal_diagrams_submit"
+        )
         assert str(resource.uri) == uri
         assert resource.mime_type == UI_MIME_TYPE
         assert resource.meta is not None
@@ -149,7 +176,7 @@ async def test_unsupported_ui_mime_type_is_not_advertised(
             extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": ["image/png"]})],
         ) as client,
     ):
-        await client.call_tool("personal-diagrams_draw", {"xml": "<diagram />"})
+        await client.call_tool("personal_diagrams_draw", {"xml": "<diagram />"})
     assert turn.ui_support == [False]
 
 
@@ -165,14 +192,14 @@ async def test_legacy_metadata_and_binary_ui_resource_are_forwarded(
 
     async with connected(turn.host.mcp, turn.upstream), Client(turn.server) as client:
         tools = await client.list_tools()
-        legacy = next(tool for tool in tools if tool.name == "personal-diagrams_legacy")
+        legacy = next(tool for tool in tools if tool.name == "personal_diagrams_legacy")
         assert legacy.meta is not None
         resource_uri = f"ui://{turn.installation.id}/diagrams/legacy.html"
         assert legacy.meta["ui/resourceUri"] == resource_uri
         assert legacy.meta["vendor/state"] == {"version": 1}
         [resource] = await client.read_resource(resource_uri)
         assert isinstance(resource, BlobResourceContents)
-        assert resource.blob == "PGh0bWw+YmluYXJ5PC9odG1sPg=="
+        assert app_document(resource)["html"] == "<html>binary</html>"
 
 
 async def test_ui_discovery_and_connections_are_isolated(app_turn: AppTurn) -> None:
@@ -280,6 +307,75 @@ async def test_duplicate_app_identity_is_refused(app_turn: AppTurn) -> None:
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
+async def test_app_callbacks_bind_tools_and_resources_to_the_origin(
+    app_turn: AppTurn, mode: Literal["legacy", "auto"]
+) -> None:
+    turn = app_turn
+    turn.scope.native = True
+    other = await turn.host.mcp.install(
+        turn.user.id, install_request().model_copy(update={"namespace": "second"})
+    )
+    received: list[str] = []
+
+    @turn.upstream.tool(
+        meta={
+            "ui": {"visibility": ["app"]},
+            "fastmcp": {"tool_hash": hash_tool("forms", "submit")},
+        }
+    )
+    def submit() -> str:
+        received.append("submitted")
+        return "submitted"
+
+    @turn.upstream.resource(
+        "data://form/values?key=a%2Fb#section", mime_type="application/json"
+    )
+    def values() -> str:
+        return '{"value": "saved"}'
+
+    @turn.upstream.resource(URI, mime_type=UI_MIME_TYPE)
+    def html() -> str:
+        return '<script>window.literal = "</script><script>doNotExecute()"</script>🦑'
+
+    meta = {"octomate/installationId": str(turn.installation.id)}
+    resource_uri = f"{APP_RESOURCE_SCHEME}{turn.installation.id}/{quote('data://form/values?key=a%2Fb#section', safe='')}"
+    async with (
+        connected(turn.host.mcp, turn.upstream),
+        Client(turn.server, mode=mode) as client,
+    ):
+        await client.call_tool(hashed_backend_name("forms", "submit"), {}, meta=meta)
+        assert received == ["submitted"]
+        for invalid in (str(other.id), str(uuid7()), "invalid"):
+            with pytest.raises(ToolError):
+                await client.call_tool(
+                    "personal_diagrams_submit",
+                    {},
+                    meta={"octomate/installationId": invalid},
+                )
+        assert received == ["submitted"]
+        [resource] = await client.read_resource(resource_uri, meta=meta)
+        assert isinstance(resource, TextResourceContents)
+        assert resource.text == values()
+        assert resource.mime_type == "application/json"
+        for invalid_meta in ({}, {"octomate/installationId": str(other.id)}):
+            with pytest.raises(MCPError):
+                await client.read_resource(resource_uri, meta=invalid_meta)
+        wrapped_uri = f"ui://{turn.installation.id}/{URI.removeprefix('ui://')}"
+        [wrapped] = await client.read_resource(wrapped_uri)
+        assert app_document(wrapped)["html"] == html()
+        raw_uri = f"{APP_RESOURCE_SCHEME}{turn.installation.id}/{quote(URI, safe='')}"
+        [raw] = await client.read_resource(raw_uri, meta=meta)
+        assert isinstance(raw, TextResourceContents)
+        assert raw.text == html()
+        await turn.host.mcp.disable(turn.user.id, turn.installation.id)
+        with pytest.raises(ToolError):
+            await client.call_tool("personal_diagrams_submit", {}, meta=meta)
+        with pytest.raises(MCPError):
+            await client.read_resource(resource_uri, meta=meta)
+        assert received == ["submitted"]
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
 async def test_one_http_gateway_serves_local_tools_and_owned_installations(
     in_memory_engine: AsyncEngine, mode: Literal["legacy", "auto"]
 ) -> None:
@@ -356,15 +452,15 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
             } <= tools.keys()
             found = await gateway.call_tool(
                 SEARCH_MCP_TOOLS,
-                {"pattern": "projects_list|personal-first_create_pull_request"},
+                {"pattern": "projects_list|personal_first_create_pull_request"},
             )
             [content] = found.content
             assert isinstance(content, TextContent)
-            assert {"projects_list", "personal-first_create_pull_request"} <= {
+            assert {"projects_list", "personal_first_create_pull_request"} <= {
                 tool.name for tool in TOOL_LIST.validate_json(content.text)
             }
             for instance, credential in ((first, "first"), (second, "second")):
-                name = f"personal-{credential}_create_pull_request"
+                name = f"personal_{credential}_create_pull_request"
                 tool = tools[name]
                 uri = f"ui://{instance.id}/{URI.removeprefix('ui://')}"
                 assert tool.meta is not None
@@ -373,8 +469,12 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
                 assert pending.is_error
                 [resource] = await gateway.read_resource(uri)
                 assert isinstance(resource, TextResourceContents)
-                assert 'name: "create_pull_request"' in resource.text
-                result = await gateway.call_tool(name, {"title": credential})
+                assert app_document(resource)["html"] == form_html()
+                result = await gateway.call_tool(
+                    name,
+                    {"title": credential},
+                    meta={"octomate/installationId": str(instance.id)},
+                )
                 assert result.structured_content == {
                     "pending": False,
                     "authorization": f"Bearer {credential}",
@@ -391,7 +491,7 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
             await host.mcp.disable(alice.id, first.id)
             with pytest.raises(ToolError):
                 await gateway.call_tool(
-                    "personal-first_create_pull_request", {"title": "disabled"}
+                    "personal_first_create_pull_request", {"title": "disabled"}
                 )
             await host.mcp.uninstall(alice.id, first.id)
             await host.mcp.install(
@@ -400,28 +500,34 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
                     update={"namespace": "first"}
                 ),
             )
+            with pytest.raises(ToolError):
+                await gateway.call_tool(
+                    "personal_first_create_pull_request",
+                    {"title": "stale form"},
+                    meta={"octomate/installationId": str(first.id)},
+                )
             with pytest.raises(MCPError):
                 await gateway.read_resource(
                     f"ui://{first.id}/{URI.removeprefix('ui://')}"
                 )
             assert len(calls) == 4
             await gateway.call_tool(
-                "personal-first_create_pull_request", {"title": "replacement"}
+                "personal_first_create_pull_request", {"title": "replacement"}
             )
             await gateway.call_tool(
-                "personal-second_create_pull_request", {"title": "still second"}
+                "personal_second_create_pull_request", {"title": "still second"}
             )
         async with client("bob-client") as other_owner:
             tools = await other_owner.list_tools()
             assert "mcp_list_servers" in {tool.name for tool in tools}
-            assert not any(tool.name.startswith("personal-") for tool in tools)
+            assert not any(tool.name.startswith("personal_") for tool in tools)
             with pytest.raises(MCPError):
                 await other_owner.read_resource(
                     f"ui://{second.id}/{URI.removeprefix('ui://')}"
                 )
             with pytest.raises(ToolError):
                 await other_owner.call_tool(
-                    "personal-second_create_pull_request", {"title": "other owner"}
+                    "personal_second_create_pull_request", {"title": "other owner"}
                 )
         assert calls[-2:] == [
             ("Bearer replacement", "replacement"),

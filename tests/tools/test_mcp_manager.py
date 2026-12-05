@@ -450,7 +450,7 @@ async def test_private_discovery_and_cached_calls_recheck_access(
         listed = await alice_server.call_tool(LIST_MCPS, {})
         assert "Private research" in str(listed.structured_content)
         assert "Private research" not in (alice_server.instructions or "")
-        tool = await alice_server.get_tool("personal-research_answer")
+        tool = await alice_server.get_tool("personal_research_answer")
         assert tool is not None
         cached = sdk_tool(tool, alice_server)
         args: dict[str, JsonValue] = {}
@@ -492,7 +492,7 @@ async def test_concurrent_users_never_share_credentials(manager: McpManager) -> 
         await asyncio.gather(
             *(
                 server.call_tool(
-                    "personal-research_answer",
+                    "personal_research_answer",
                     {},
                 )
                 for server in servers

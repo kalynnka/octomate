@@ -276,8 +276,8 @@ async def test_sdk_discovers_and_calls_provider_tools_through_fixed_helpers(
             "answer",
             "refuse",
         }
-        answered = await tools["personal-provider_answer"].handler({})
-        refused = await tools["personal-provider_refuse"].handler({})
+        answered = await tools["personal_provider_answer"].handler({})
+        refused = await tools["personal_provider_refuse"].handler({})
 
     assert the_text(answered) == "answered"
     assert calls == ["Bearer key"]

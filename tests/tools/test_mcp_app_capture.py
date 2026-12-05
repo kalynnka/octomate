@@ -322,7 +322,7 @@ async def test_capture_uses_refreshed_tool_declaration(
             ThreadTopic(turn.thread.key)
         ) as live:
             await turn.server.call_tool(
-                "personal-diagrams_draw", {"xml": "<updated />"}
+                "personal_diagrams_draw", {"xml": "<updated />"}
             )
             event = (await live.receive()).event
         assert isinstance(event, ArtifactAvailableEvent)
@@ -454,7 +454,7 @@ async def test_storage_failure_does_not_publish_or_repeat_tool(
             ThreadTopic(turn.thread.key)
         ) as live:
             with pytest.raises(ToolError, match="storage refused"):
-                await turn.server.call_tool("personal-diagrams_draw", {"xml": "once"})
+                await turn.server.call_tool("personal_diagrams_draw", {"xml": "once"})
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(live.receive(), 0.01)
         assert turn.calls == ["once"]
@@ -478,7 +478,7 @@ async def test_ledger_http_replay_exposes_only_references_without_tool_calls(
 ) -> None:
     turn = app_turn
     async with connected(turn.host.mcp, turn.upstream):
-        await turn.server.call_tool("personal-diagrams_draw", {"xml": "saved input"})
+        await turn.server.call_tool("personal_diagrams_draw", {"xml": "saved input"})
     turn.host.dependency_overrides[current_user] = lambda: turn.user
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=turn.host), base_url="http://localhost"
