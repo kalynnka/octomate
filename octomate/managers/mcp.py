@@ -4,12 +4,13 @@ clients."""
 from __future__ import annotations
 
 import asyncio
+import builtins
 import logging
 from base64 import b64decode
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple, overload
 
 from cachetools import LRUCache
 from fastmcp import Client
@@ -85,6 +86,7 @@ class McpClientKey(NamedTuple):
 
     user_id: UUID7
     mcp_id: UUID7
+    mode: Literal["auto", "legacy"] = "auto"
 
 
 class McpManager(Manager, Locks[UUID7]):
@@ -112,14 +114,14 @@ class McpManager(Manager, Locks[UUID7]):
         self.httpx_client_factory: McpHttpClientFactory = httpx_client_factory
         self.tentacles: dict[str, McpTentacle] = {}
         self.oauth = oauth
-        self.clients: dict[McpClientKey, Client] = {}
+        self.clients: dict[McpClientKey, Client[StreamableHttpTransport]] = {}
         # Latest discovery per pooled connection, bounded by least-recent use.
         self.tool_catalogs: LRUCache[McpClientKey, McpToolCatalog] = LRUCache(
             maxsize=256
         )
         self.sweaps: dict[McpClientKey, asyncio.Task[None]] = {}
 
-    def available(self) -> list[McpTentacleInfo]:
+    def available(self) -> builtins.list[McpTentacleInfo]:
         return [
             tentacle.info for tentacle in self.tentacles.values() if tentacle.serving
         ]
@@ -217,13 +219,30 @@ class McpManager(Manager, Locks[UUID7]):
                 raise ValueError("MCP namespace is already installed") from error
         return instance
 
+    @overload
     async def list[McpT: Mcp](
         self,
         user_id: UUID7,
         *,
         enabled: bool = False,
-        mcp_type: type[McpT] = Mcp,
-    ) -> list[McpT]:
+        mcp_type: type[McpT],
+    ) -> builtins.list[McpT]: ...
+
+    @overload
+    async def list(
+        self,
+        user_id: UUID7,
+        *,
+        enabled: bool = False,
+    ) -> builtins.list[Mcp]: ...
+
+    async def list[McpT: Mcp](
+        self,
+        user_id: UUID7,
+        *,
+        enabled: bool = False,
+        mcp_type: type[McpT] | type[Mcp] = Mcp,
+    ) -> builtins.list[McpT] | builtins.list[Mcp]:
         expressions = [Mcp["user_id"] == user_id]
         if enabled:
             expressions.append(Mcp["enabled"].is_(True))
@@ -298,7 +317,14 @@ class McpManager(Manager, Locks[UUID7]):
                     instance.enabled = False
                     instance.updated_at = datetime.now(UTC)
                     await session.commit()
-            await self.evict(McpClientKey(user_id=user_id, mcp_id=mcp_id))
+            keys = [
+                key
+                for key in self.clients
+                if key.user_id == user_id and key.mcp_id == mcp_id
+            ]
+            async with asyncio.TaskGroup() as group:
+                for key in keys:
+                    group.create_task(self.evict(key))
             return instance
 
     async def uninstall(self, user_id: UUID7, mcp_id: UUID7) -> None:
@@ -326,7 +352,14 @@ class McpManager(Manager, Locks[UUID7]):
                 ):
                     await session.delete(instance)
                     await session.commit()
-            await self.evict(McpClientKey(user_id=user_id, mcp_id=mcp_id))
+            keys = [
+                key
+                for key in self.clients
+                if key.user_id == user_id and key.mcp_id == mcp_id
+            ]
+            async with asyncio.TaskGroup() as group:
+                for key in keys:
+                    group.create_task(self.evict(key))
 
     async def authorizable(
         self,
@@ -509,6 +542,7 @@ class McpManager(Manager, Locks[UUID7]):
         *,
         mcp_id: UUID7 | None = None,
         refresh: bool = False,
+        mode: Literal["auto", "legacy"] = "auto",
     ) -> McpToolCatalog:
         """Read cached discovery, loading it when absent or explicitly refreshed.
 
@@ -517,10 +551,10 @@ class McpManager(Manager, Locks[UUID7]):
         """
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
         async with (
-            self.acquire(user, mcp_id=instance.id) as client,
+            self.acquire(user, mcp_id=instance.id, mode=mode) as client,
             self.lock(instance.id),
         ):
-            key = McpClientKey(user.id, instance.id)
+            key = McpClientKey(user.id, instance.id, mode)
             catalog = self.tool_catalogs.get(key)
             if catalog is not None and not refresh:
                 return catalog
@@ -680,14 +714,15 @@ class McpManager(Manager, Locks[UUID7]):
         namespace: str | None = None,
         *,
         mcp_id: UUID7 | None = None,
-    ) -> AsyncGenerator[Client]:
+        mode: Literal["auto", "legacy"] = "auto",
+    ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
         user_id = user.id
         async with self.lock(instance.id):
             # The first lookup finds the lock; reload under it so disabling or
             # deleting an instance wins before another call is dispatched.
             transport = await self.transport(user, mcp_id=instance.id)
-            key = McpClientKey(user_id=user_id, mcp_id=instance.id)
+            key = McpClientKey(user_id=user_id, mcp_id=instance.id, mode=mode)
             client = self.clients.get(key)
             if client is not None and not client.is_connected():
                 await self.evict(key)
@@ -695,7 +730,7 @@ class McpManager(Manager, Locks[UUID7]):
             if client is None:
                 client = Client(
                     transport=transport,
-                    mode="auto",
+                    mode=mode,
                     cache=False,
                     extensions=[
                         advertise(

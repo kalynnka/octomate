@@ -11,7 +11,7 @@ from octomate.database import async_session
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
-from octomate.schemas.project import GithubProject, Project
+from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread, ThreadKey
 from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
 
@@ -26,14 +26,12 @@ async def project_thread(
         a_project(
             owner_id=PROJECT_OWNER_ID,
             root=tmp_path / "github",
-            remote_url="https://github.com/example/repository.git",
         ),
     ]
     if request.param == "github":
         projects[0] = a_project(
             owner_id=PROJECT_OWNER_ID,
             root=tmp_path / "primary",
-            remote_url="https://github.com/example/primary.git",
         )
     await a_registry(*projects)
     thread = await ThreadManager(users=UserManager(), nerve=Nerve()).ensure(
@@ -74,7 +72,7 @@ async def test_additional_projects_round_trip_without_replacing_the_primary(
         assert type(primary) is type(projects[0])
         additional = await saved.additional_projects
         assert [project.id for project in additional] == [p.id for p in projects[1:]]
-        assert isinstance(additional[1], GithubProject)
+        assert isinstance(additional[1], Project)
         assert "additional_projects" not in saved.model_dump()
 
 

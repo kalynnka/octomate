@@ -24,7 +24,7 @@ dependencies = [
     "pydantic-graph>=2.20.0",
     "pydantic-ai-harness[code-mode]>=0.77.0",
     "watchfiles>=1.1.1",
-    "arcanus>=0.1.5",
+    "arcanus>=0.1.6",
     "sqlalchemy[aiosqlite]>=2.0.58",
     "uuid-utils>=0.9",
     "alembic>=1.15",
@@ -37,7 +37,7 @@ dependencies = [
     "cryptography>=48",
     "google-genai>=1.55.0",
     "fastapi>=0.133",
-    "uvicorn>=0.35",
+    "uvicorn>=0.55.0",
     "logfire[httpx,sqlalchemy]>=4.29.0",
     "rich>=13",
     "openai-codex>=0.171.0",
@@ -88,9 +88,7 @@ line-length = 88
 target-version = "py312"
 
 [tool.ruff.lint]
-# Ruff is the gate: what it accepts is what the tree is allowed to contain. Pylance
-# runs pyright in the editor, but its inference reports enough false positives here
-# to make it advice rather than a verdict — so nothing is suppressed to satisfy it.
+# Ruff enforces style and lint rules; ty checks types alongside it in CI.
 # Rules are listed one per line so adding one is a one-line, reviewable diff.
 select = [
     "E4",     # imports: not-at-top, multiple on one line
@@ -138,6 +136,12 @@ dev = [
     "pytest-xdist>=3.8,<4",
     "pytest-socket>=0.7",
 ]
+
+[tool.ty.rules]
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "warn"
+unsound-return = "error"
 
 [tool.pyright]
 typeCheckingMode = "basic"

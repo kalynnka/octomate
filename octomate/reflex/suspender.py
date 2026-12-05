@@ -61,7 +61,6 @@ class TeleportRequest:
                 hint=str(meta.get("hint") or ""),
                 new_thread=bool(meta.get("new_thread", True)),
                 project=str(meta.get("project") or "") or None,
-                ref=str(meta.get("ref") or "") or None,
                 resume=bool(meta.get("resume", False)),
                 # The address validates itself, being a pydantic dataclass.
                 destination=ChannelAddress(**destination),

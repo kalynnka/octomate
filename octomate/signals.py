@@ -136,7 +136,6 @@ class SummonSignal(GatewaySignal):
     agent_id: str  # The requesting agent, kept as the handoff's source.
 
     project: str | None = None  # The validated project to bind the new thread to.
-    ref: str | None = None  # The validated starting ref for that project's workspace.
     target_mode: ResponseTargetMode = "sub"  # Reply placement at the destination.
     source_conversation_id: UUID7 | None = None
     event_kind: Literal["summon_signal"] = "summon_signal"

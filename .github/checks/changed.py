@@ -19,7 +19,7 @@ if paths:
     subprocess.run(["uvx", "ruff==0.16.4", "check", *paths], check=True)
     subprocess.run(["uvx", "ruff==0.16.4", "format", "--check", *paths], check=True)
     subprocess.run(
-        ["uvx", "pyright==1.1.409", "--pythonpath", sys.executable, *paths], check=True
+        ["uvx", "ty==1.0.0", "check", "--python", sys.executable, *paths], check=True
     )
 else:
     print("No changed Python files.")

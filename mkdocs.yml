@@ -139,7 +139,6 @@ nav:
           - Channels: api/config/channels.md
           - MCP connectors: api/config/mcp.md
           - Accounts and OAuth: api/config/auth.md
-          - Projects and workspaces: api/config/projects.md
           - Providers and models: api/config/providers.md
           - Observability: api/config/observability.md
       - Tentacle interfaces:

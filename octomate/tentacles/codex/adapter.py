@@ -95,7 +95,7 @@ CODEX_FINISH_REASON_MAP: dict[TurnStatus, FinishReason] = {
     TurnStatus.failed: "error",
 }
 
-json_object_adapter = TypeAdapter(JsonObject)
+json_object_adapter = TypeAdapter[JsonObject](JsonObject)
 
 # Codex thread items that are genuine tool activity, rendered as tool call/return.
 # Everything else — agent/user messages, reasoning, plans, and unknown items — is

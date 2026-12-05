@@ -2,65 +2,50 @@
 
 import asyncio
 import os
-import signal
+import shutil
 import sys
-from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import acp
 import anyio
 import pytest
 from acp import schema
-from anyio.abc import ByteStream
-from anyio.streams.stapled import StapledByteStream
-from pydantic_ai.workspaces import WorkspaceTimeoutError
+from pydantic import JsonValue
+from pydantic_ai.workspaces import LocalWorkspaceBackend
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.habitat.executor import (
-    CommandEvent,
-    CommandOutput,
-    CommandRequest,
-    CommandResponse,
-)
+from octomate.habitat.reh.client import RehClient
 from octomate.habitat.srt import SrtHabitat
-from octomate.tentacles.acp.workspace import AcpWorkspace, Terminal
+from octomate.tentacles.acp.workspace import AcpWorkspace, Terminal, workspace
 
 
 @pytest.fixture
 async def client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_client: RehClient
 ) -> AsyncGenerator[AcpWorkspace]:
-    @asynccontextmanager
-    async def resident(
-        self: SrtHabitat,
-        *command: str,
-        workdir: str,
-        env: dict[str, str] | None = None,
-        stderr: Callable[[str], None] | None = None,
-    ) -> AsyncGenerator[ByteStream]:
-        async with await anyio.open_process(
-            command,
-            cwd=workdir,
-            env={
-                "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.defpath}",
-                **(env or {}),
-            },
-            start_new_session=True,
-        ) as process:
-            assert process.stdin is not None
-            assert process.stdout is not None
-            try:
-                yield StapledByteStream(process.stdin, process.stdout)
-            finally:
-                with anyio.CancelScope(shield=True):
-                    with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
-                    await process.wait()
+    monkeypatch.setattr(SrtHabitat, "rpc", AsyncMock(return_value=command_client))
 
-    monkeypatch.setattr(SrtHabitat, "resident", resident)
-    habitat = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), root=tmp_path)
+    async def realpath(self: SrtHabitat, path: str) -> str:
+        return await LocalWorkspaceBackend(self.host_path).realpath(path)
+
+    monkeypatch.setattr(SrtHabitat, "realpath", realpath)
+
+    def filesystem(_habitat: SrtHabitat, cwd: str) -> LocalWorkspaceBackend:
+        return LocalWorkspaceBackend(cwd)
+
+    monkeypatch.setattr(
+        "octomate.tentacles.acp.workspace.WorkspaceFileSystem", filesystem
+    )
+    node = shutil.which("node")
+    assert node is not None
+    habitat = SrtHabitat(
+        config=SrtHabitatConfig(reh_dir=Path(node).parent),
+        user_id=uuid7(),
+        host_path=tmp_path,
+    )
     instance = AcpWorkspace(
         habitat,
         str(tmp_path),
@@ -71,6 +56,32 @@ async def client(
     finally:
         await instance.close()
         await habitat.resources.aclose()
+
+
+async def test_workspace_scope_resolves_cwd_and_routes_file_writes(
+    client: AcpWorkspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SrtHabitat, "prepare", AsyncMock())
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(checkout, target_is_directory=True)
+    async with workspace(client.habitat, str(alias)) as scoped:
+        assert scoped is not None
+        assert scoped.cwd == str(checkout.resolve())
+        scoped.session_id = client.session_id
+        assert (
+            await scoped.handle(
+                "fs/write_text_file",
+                {
+                    "sessionId": scoped.session_id,
+                    "path": str(checkout / "proof"),
+                    "content": "scoped workspace",
+                },
+            )
+            == {}
+        )
+    assert (checkout / "proof").read_text() == "scoped workspace"
 
 
 async def test_files_lines_and_missing_parents(client: AcpWorkspace) -> None:
@@ -141,7 +152,10 @@ async def test_terminal_exit_environment_stderr_and_release(
             },
         )
     )
-    params = {"sessionId": client.session_id, "terminalId": created.terminal_id}
+    params: dict[str, JsonValue] = {
+        "sessionId": client.session_id,
+        "terminalId": created.terminal_id,
+    }
     assert await client.handle("terminal/wait_for_exit", params) == {"exitCode": 7}
     output = schema.TerminalOutputResponse.model_validate(
         await client.handle("terminal/output", params)
@@ -168,6 +182,35 @@ async def test_terminal_start_failure_preserves_diagnostic(
         )
 
 
+async def test_terminal_decodes_split_utf8_on_both_streams(
+    client: AcpWorkspace,
+) -> None:
+    created = schema.CreateTerminalResponse.model_validate(
+        await client.handle(
+            "terminal/create",
+            {
+                "sessionId": client.session_id,
+                "command": sys.executable,
+                "args": [
+                    "-u",
+                    "-c",
+                    "import os,time; os.write(1,b'\\xf0\\x9f'); os.write(2,b'\\xe4'); "
+                    "time.sleep(0.05); os.write(1,b'\\x99\\x82'); os.write(2,b'\\xb8\\xad')",
+                ],
+            },
+        )
+    )
+    params: dict[str, JsonValue] = {
+        "sessionId": client.session_id,
+        "terminalId": created.terminal_id,
+    }
+    assert await client.handle("terminal/wait_for_exit", params) == {"exitCode": 0}
+    output = schema.TerminalOutputResponse.model_validate(
+        await client.handle("terminal/output", params)
+    )
+    assert sorted(output.output) == sorted("🙂中")
+
+
 @pytest.mark.parametrize("ending", ["kill", "release", "disconnect"])
 async def test_running_output_cancelled_wait_kill_and_cleanup(
     client: AcpWorkspace,
@@ -187,7 +230,10 @@ async def test_running_output_cancelled_wait_kill_and_cleanup(
             },
         )
     )
-    params = {"sessionId": client.session_id, "terminalId": created.terminal_id}
+    params: dict[str, JsonValue] = {
+        "sessionId": client.session_id,
+        "terminalId": created.terminal_id,
+    }
     terminal = client.terminals[created.terminal_id]
     with anyio.fail_after(5):
         while not terminal.output:  # noqa: ASYNC110 - Wait for a real subprocess output boundary.
@@ -235,13 +281,10 @@ def test_terminal_retains_utf8_tail(
     assert terminal.truncated
 
 
-async def test_terminals_share_executor_and_cancel_independently(
+async def test_terminals_share_rpc_and_cancel_independently(
     client: AcpWorkspace,
 ) -> None:
-    result = await client.habitat.run(
-        [sys.executable, "-c", "import os; print(os.getppid())"], workdir=client.cwd
-    )
-    executor_pid = int(result.stdout)
+    rpc = await client.habitat.rpc()
     created = [
         schema.CreateTerminalResponse.model_validate(
             await client.handle(
@@ -252,7 +295,7 @@ async def test_terminals_share_executor_and_cancel_independently(
                     "args": [
                         "-u",
                         "-c",
-                        "import os,time; print(os.getpid(), os.getppid()); time.sleep(30)",
+                        "import os,time; print(os.getpid()); time.sleep(30)",
                     ],
                 },
             )
@@ -261,24 +304,23 @@ async def test_terminals_share_executor_and_cancel_independently(
     ]
     terminals = [client.terminals[item.terminal_id] for item in created]
     with anyio.fail_after(5):
-        # Wait for both real children to publish their PID and executor PID.
+        # Wait for both real children to publish their PID.
         while not all(terminal.output for terminal in terminals):  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-    pids = [list(map(int, terminal.output.split())) for terminal in terminals]
-    assert [parent for _, parent in pids] == [executor_pid, executor_pid]
+    pids = [int(terminal.output) for terminal in terminals]
+    assert await client.habitat.rpc() is rpc
     await client.handle(
         "terminal/kill",
         {"sessionId": client.session_id, "terminalId": created[0].terminal_id},
     )
     with pytest.raises(ProcessLookupError):
-        os.kill(pids[0][0], 0)
-    os.kill(pids[1][0], 0)
+        os.kill(pids[0], 0)
+    os.kill(pids[1], 0)
     assert not terminals[1].task.done()
     await test_files_lines_and_missing_parents(client)
-    result = await client.habitat.run(
-        [sys.executable, "-c", "import os; print(os.getppid())"], workdir=client.cwd
-    )
-    assert int(result.stdout) == executor_pid
+    result = await client.habitat.run(["printf", "alive"], workdir=client.cwd)
+    assert result.stdout == "alive"
+    assert await client.habitat.rpc() is rpc
 
 
 async def test_streaming_output_limit_retains_tail_without_stopping_command(
@@ -298,7 +340,10 @@ async def test_streaming_output_limit_retains_tail_without_stopping_command(
             },
         )
     )
-    params = {"sessionId": client.session_id, "terminalId": created.terminal_id}
+    params: dict[str, JsonValue] = {
+        "sessionId": client.session_id,
+        "terminalId": created.terminal_id,
+    }
     assert await client.handle("terminal/wait_for_exit", params) == {"exitCode": 0}
     output = schema.TerminalOutputResponse.model_validate(
         await client.handle("terminal/output", params)
@@ -307,36 +352,7 @@ async def test_streaming_output_limit_retains_tail_without_stopping_command(
     assert output.truncated
 
 
-async def test_streaming_timeout_reaps_child_and_preserves_delivered_output(
-    client: AcpWorkspace,
-) -> None:
-    events: list[CommandEvent] = []
-    with pytest.raises(WorkspaceTimeoutError):
-        await client.habitat.request(
-            CommandRequest(
-                command=[
-                    sys.executable,
-                    "-u",
-                    "-c",
-                    "import os,time; print(os.getpid()); time.sleep(30)",
-                ],
-                timeout=0.5,
-            ),
-            CommandResponse,
-            workdir=client.cwd,
-            on_event=events.append,
-        )
-    output = b"".join(
-        event.data for event in events if isinstance(event, CommandOutput)
-    )
-    pid = int(output)
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
-    result = await client.habitat.run(["printf", "alive"], workdir=client.cwd)
-    assert result.stdout == "alive"
-
-
-async def test_cancelling_noisy_terminal_keeps_executor_framing_intact(
+async def test_cancelling_noisy_terminal_keeps_rpc_usable(
     client: AcpWorkspace,
 ) -> None:
     created = schema.CreateTerminalResponse.model_validate(

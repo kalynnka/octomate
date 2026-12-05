@@ -6,7 +6,6 @@ import os
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 from claude_agent_sdk import (
@@ -28,7 +27,7 @@ from octomate.schemas.habitat import InvocationScope
 from octomate.tentacles.claude.adapter import ClaudeRunAccumulator
 from octomate.tentacles.claude.transport import HabitatTransport
 from octomate.types.json import JsonObject
-from tests.integration.sbx import cli_pids, remove_sandbox
+from tests.integration.sbx import a_home_volume, cli_pids, remove_sandbox
 from tests.support.managers import a_workspace_manager
 
 pytestmark = [
@@ -58,11 +57,18 @@ async def guest(
         not in (await sandbox.control("ls", quiet=True)).decode().splitlines()
     )
     try:
-        async with manager.enter(scope, uuid7()):
+        async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
             home = sandbox.mounts["home"]
             assert home is not None
             credential = json.loads(
-                (Path(home) / ".claude" / ".credentials.json").read_text()
+                (
+                    await sandbox.control(
+                        "exec",
+                        sandbox.id,
+                        "cat",
+                        str(home / ".claude" / ".credentials.json"),
+                    )
+                ).decode()
             )["claudeAiOauth"]
             if (
                 credential["accessToken"] != "sk-ant-oat01-proxy-managed"
@@ -137,7 +143,7 @@ async def test_model_tools_resume_interrupt_and_cancel(
     )
     prompt = f"Use Bash to run exactly: {command}\nThen reply with the token you wrote."
     async with (
-        manager.enter(scope, uuid7()),
+        manager.enter(scope, uuid7(), a_home_volume(manager, scope)),
         HabitatTransport.client(sandbox, options) as client,
     ):
         async with asyncio.TaskGroup() as tasks:
@@ -171,7 +177,7 @@ async def test_model_tools_resume_interrupt_and_cancel(
 
     resumed = replace(options, session_id=None, resume=options.session_id, tools=[])
     async with (
-        manager.enter(scope, uuid7()),
+        manager.enter(scope, uuid7(), a_home_volume(manager, scope)),
         HabitatTransport.client(sandbox, resumed) as client,
     ):
         result = await turn(
@@ -185,7 +191,7 @@ async def test_model_tools_resume_interrupt_and_cancel(
 
     async def pending(fresh: ClaudeAgentOptions) -> None:
         async with (
-            manager.enter(scope, uuid7()),
+            manager.enter(scope, uuid7(), a_home_volume(manager, scope)),
             HabitatTransport.client(sandbox, fresh) as client,
         ):
             await client.query(prompt)

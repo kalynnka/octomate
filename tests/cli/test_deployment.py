@@ -27,7 +27,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from octomate.config import CONFIG_FILES, AuthConfig, OAuthMcpConfig, OctomateConfig
+from octomate.config import CONFIG_FILES, AuthConfig, GithubConfig, OctomateConfig
 from octomate.config.acp import AcpAgentConfig
 from octomate.config.agents import AgentConfig, CodexConfig, DeepseekConfig
 from octomate.config.agents.inkling import InklingConfig
@@ -44,7 +44,9 @@ def preparation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     url = f"sqlite+aiosqlite:///{tmp_path / 'octomate.db'}"
     monkeypatch.setenv("OCTOMATE_DB_URL", url)
     monkeypatch.setattr(database_settings, "db_url", url)
-    monkeypatch.setitem(OctomateConfig.model_config, "env_file", ".env")
+    config = OctomateConfig.model_config.copy()
+    config["env_file"] = ".env"
+    monkeypatch.setattr(OctomateConfig, "model_config", config)
 
     def check_configuration(
         arguments: list[str], *, cwd: Path, env: dict[str, str], check: bool
@@ -709,7 +711,7 @@ def test_prepare_reads_mcp_presets_and_saves_private_oauth_configuration(
     ]
     assert list(tentacles) == ["codex", "github_work", "github_personal"]
     for preset in mcps:
-        assert config.tentacles[preset.name] == OAuthMcpConfig.model_validate(
+        assert config.tentacles[preset.name] == GithubConfig.model_validate(
             preset.configuration() | {"client_secret": "FILL_IN_OAUTH_CLIENT_SECRET"}
         )
         assert "client_secret" not in tentacles[preset.name]

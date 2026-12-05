@@ -101,6 +101,22 @@ grants. Verify an actual connector authorisation after configuration.
 
 ## sbx habitat
 
+Managed SBX habitats require SBX 0.51.0 and Docker with Buildx available to build
+the bundled kit. Use the paths supplied by the agent's environment inside the
+sandbox: the owner's exported storage appears beneath `/volumes`, and the home,
+cache and working directories retain their relative locations there. A Mac's
+`/Users/...` workspace path is not the path to use inside the Linux guest.
+
+Files written to the exported volumes remain on the host when the sandbox stops
+or is recreated. Agent permission settings still control which files a command
+can change. Linux mount metadata can disclose the host storage pathname; changing
+the guest path does not conceal that metadata or grant access outside the export.
+See the [SBX path mapping reference](../api/managers/workspaces.md#octomate.habitat.sbx.base.SbxHabitat.path).
+
+An existing sandbox whose mount settings differ is refused. Recreate it to adopt
+the new kit, preserving the owner's volumes. Files stored only in the VM, outside
+those volumes, are lost when the sandbox is removed.
+
 ### Docker usage analytics
 
 The server operator controls sbx CLI usage analytics. To disable those analytics sent to

@@ -1,0 +1,119 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: workload
+displayName: Octomate
+dockerfile: sbx.dockerfile
+args:
+  user_id:
+    required: true
+    env: OCTOMATE_HABITAT_USER_ID
+  storage_id:
+    required: true
+    env: OCTOMATE_HABITAT_STORAGE_ID
+  mount_path:
+    required: true
+    env: OCTOMATE_HABITAT_MOUNT_PATH
+  home:
+    required: true
+    env: OCTOMATE_HABITAT_HOME
+  image:
+    required: true
+    buildArg: OCTOMATE_IMAGE
+  cpus:
+    required: true
+    env: OCTOMATE_HABITAT_CPUS
+  memory_mib:
+    required: true
+    env: OCTOMATE_HABITAT_MEMORY_MIB
+  internet_access:
+    required: true
+    enum: ["true", "false"]
+    env: OCTOMATE_HABITAT_INTERNET_ACCESS
+  denied_domains:
+    required: true
+    env: OCTOMATE_HABITAT_DENIED_DOMAINS
+capabilities:
+  - type: com.docker.sandbox/sbx@1
+  - type: com.docker.sandbox/resources@1
+    config:
+      cpu: ${{ kit.args.cpus }}
+      memory: "${{ kit.args.memory_mib }}m"
+  - type: com.docker.sandbox/host-mount@1
+    config:
+      path: "${{ kit.args.mount_path }}"
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow:
+          - "**"
+          - api.openai.com
+          - api.deepseek.com
+          - api.anthropic.com
+      runtime:
+        allow:
+          - "**"
+          - api.openai.com
+          - api.deepseek.com
+          - api.anthropic.com
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    config:
+      service: deepseek
+      apiKey:
+        name: DEEPSEEK_API_KEY
+        proxyManaged: true
+        inject:
+          - domain: api.deepseek.com
+            header: Authorization
+            format: Bearer %s
+      phase: runtime
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    config:
+      service: openai
+      apiKey:
+        name: OPENAI_API_KEY
+        proxyManaged: true
+        inject:
+          - domain: api.openai.com
+            header: Authorization
+            format: Bearer %s
+      oauth:
+        tokenEndpoint:
+          host: auth.openai.com
+          path: /oauth/token
+        resourceHosts:
+          - chatgpt.com
+        sentinels:
+          accessToken: oai-oat01-proxy-managed
+          refreshToken: oai-ort01-proxy-managed
+      phase: [install, runtime]
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    config:
+      service: anthropic
+      oauth:
+        tokenEndpoint:
+          host: platform.claude.com
+          path: /v1/oauth/token
+        resourceHosts:
+          - api.anthropic.com
+        sentinels:
+          accessToken: sk-ant-oat01-proxy-managed
+          refreshToken: sk-ant-ort01-proxy-managed
+        credentialFile:
+          path: "${{ kit.args.home }}/.claude/.credentials.json"
+          structure:
+            claudeAiOauth:
+              accessToken: "{{.AccessToken}}"
+              refreshToken: "{{.RefreshToken}}"
+              expiresAt: "{{.ExpiresAt}}"
+              scopes: "{{.Scopes}}"
+      phase: runtime
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: [sh, /usr/local/lib/octomate/setup-codex.sh]
+          user: "1000"
+          env: [OCTOMATE_HABITAT_HOME, SBX_CRED_OPENAI_MODE]
+          description: Seed kit-managed Codex config/auth in the mounted home

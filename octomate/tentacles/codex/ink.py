@@ -70,7 +70,8 @@ from pydantic.alias_generators import to_snake
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
-from octomate.habitat import Habitat, HabitatError, ManagedHabitat, WorkspaceHabitat
+from octomate.habitat import HabitatError, ManagedHabitat, WorkspaceHabitat
+from octomate.habitat.base import Habitat
 from octomate.managers.habitat import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.schemas.mcp import McpAppResource

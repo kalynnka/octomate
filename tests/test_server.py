@@ -12,7 +12,9 @@ import pytest
 import uvicorn
 from fastapi import WebSocket
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.responses import JSONResponse
 from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
 
 from octomate.base import Octomate
 from octomate.config.base import OctomateConfig
@@ -26,6 +28,7 @@ from tests.support.users import a_api_key, a_user, auth_config
 
 async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
     in_memory_engine: AsyncEngine,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     entered: list[str] = []
     exited: list[str] = []
@@ -43,6 +46,12 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
         await websocket.accept()
         await websocket.send_text(await websocket.receive_text())
         await websocket.close()
+
+    @app.websocket("/test-denied")
+    async def denied(websocket: WebSocket) -> None:
+        await websocket.send_denial_response(
+            JSONResponse({"detail": "Unauthorized"}, 401)
+        )
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -79,7 +88,7 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
                 exited.append("agent")
                 await super().__aexit__(exc_type, exc_value, traceback)
 
-        class CallbackIntegration(Tentacle[None, None]):
+        class CallbackIntegration(Tentacle):
             async def __aenter__(self) -> Self:
                 async with httpx2.AsyncClient(base_url=url, trust_env=False) as client:
                     response = await client.post("/test-hook")
@@ -100,11 +109,11 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
             async def __aexit__(
                 self,
                 exc_type: type[BaseException] | None = None,
-                exc_value: BaseException | None = None,
+                exc: BaseException | None = None,
                 traceback: TracebackType | None = None,
             ) -> None:
                 exited.append("channel")
-                await super().__aexit__(exc_type, exc_value, traceback)
+                await super().__aexit__(exc_type, exc, traceback)
 
         app.connect(ReadyChannel(octomate=app))
         app.connect(CallbackAgent(octomate=app, models={}))
@@ -117,6 +126,12 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
             await asyncio.wait_for(ready.wait(), timeout=10)
             assert set(entered[:2]) == {"agent", "integration"}
             assert entered[2:] == ["channel"]
+            with pytest.raises(InvalidStatus) as rejection:
+                async with connect(
+                    f"{url.replace('http://', 'ws://')}/test-denied", proxy=None
+                ):
+                    pytest.fail("Unauthorized WebSocket was accepted")
+            assert rejection.value.response.status_code == 401
             async with connect(
                 f"{url.replace('http://', 'ws://')}/test-stream", proxy=None
             ) as websocket:
@@ -128,6 +143,7 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
 
     assert exited == ["channel", "agent"]
     assert not server.lifespan.error_occurred
+    assert "ASGI callable returned without completing handshake" not in caplog.text
 
 
 @pytest.mark.parametrize("failure", ["error", "timeout"])
@@ -163,11 +179,12 @@ async def test_api_startup_failure_does_not_enter_tentacles() -> None:
             new=AsyncMock(side_effect=RuntimeError("fail")),
         ),
         patch.object(app, "run_tentacles") as tentacles,
+        pytest.raises(SystemExit, match="3"),
     ):
         await server.serve()
 
     tentacles.assert_not_called()
-    assert server.should_exit
+    assert server.lifespan.should_exit
     assert not server.started
 
 
@@ -188,7 +205,7 @@ async def test_bind_failure_does_not_enter_tentacles(
                 log_config=None,
             )
         )
-        with pytest.raises(SystemExit, match="1"):
+        with pytest.raises(SystemExit, match="3"):
             await server.serve()
 
     tentacles.assert_not_called()
@@ -235,11 +252,10 @@ async def test_projects_are_read_without_startup_syncing_files(
     project = a_project(tmp_path / "unmounted")
     await a_registry(project)
     app = Octomate()
-    with patch.object(app.mirrors, "sync", new_callable=AsyncMock) as sync:
-        async with app.lifespan(app):
-            loaded = await app.projects.get(PROJECT_OWNER_ID, name=project.name)
-            assert loaded is not None
-            assert loaded.id == project.id
-            assert loaded.enabled
-            await asyncio.sleep(0)
-        sync.assert_not_awaited()
+    async with app.lifespan(app):
+        loaded = await app.projects.get(PROJECT_OWNER_ID, name=project.name)
+        assert loaded is not None
+        assert loaded.id == project.id
+        assert loaded.enabled
+        await asyncio.sleep(0)
+    assert not project.root.exists()

@@ -61,10 +61,10 @@ async def scenario(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[CodexInk, Invocation, ScriptedProvider]]:
     await habitat.stop()
-    habitat.root = sandbox_tree.workspace.parent
+    habitat.host_path = sandbox_tree.workspace.parent
     await habitat.prepare()
     workspace = sandbox_tree.workspace
-    home = habitat.root / "core-home"
+    home = habitat.host_path / "core-home"
     home.mkdir()
     thread_id = uuid7()
     invocation = Invocation(
@@ -75,7 +75,7 @@ async def scenario(
             volume=Volume(owner_id=habitat.user_id, storage=HostDirectory(workspace)),
             home=Volume(
                 owner_id=habitat.user_id,
-                storage=HostDirectory(habitat.root / "home"),
+                storage=HostDirectory(habitat.host_path / "home"),
             ),
         ),
         conversation=Conversation(thread_id=thread_id, agent_tentacle_id="codex"),
@@ -326,8 +326,8 @@ async def test_host_codex_reuses_thread_with_fresh_executors_and_fork(
             )
     assert len(set(executor_pids)) == 4
     assert isinstance(invocation.habitat, SrtHabitat)
-    assert invocation.habitat.executor is not None
-    assert not invocation.habitat.executor.closed
+    assert invocation.habitat.reh.client is not None
+    assert invocation.habitat.reh.client.connected
     assert not (Path(invocation.cwd) / "home").exists()
     assert not (Path(invocation.cwd) / "cache").exists()
 

@@ -94,10 +94,13 @@ use `gateway_send`.
 
 
 class SlackTentacle(
-    ChannelTentacle[SlackMessageEvent, SlackOutboundMessage], OAuthMcpTentacle
+    ChannelTentacle[SlackMessageEvent, SlackOutboundMessage],
+    OAuthMcpTentacle,
 ):
     """Slack channel: a long-lived Socket Mode connection translated into core
     events, and when configured the OAuth-backed MCP offering Slack's own tools."""
+
+    config: SlackChannelConfig  # ty: ignore[incompatible-mutable-override]
 
     brand_color: ClassVar[Style | None] = Style(color="#746576", bold=True)
     dm_strategy: ClassVar[DMStrategy] = "thread"

@@ -26,8 +26,8 @@ pytestmark = pytest.mark.timeout(60)
 async def test_claude_memory_reads_and_writes_inside_srt(
     habitat: SrtHabitat, mode: PermissionMode
 ) -> None:
-    work = habitat.root / "work"
-    config = habitat.root / "home" / ".claude"
+    work = habitat.host_path / "work"
+    config = habitat.host_path / "home" / ".claude"
     memory = config / "memory"
     work.mkdir()
     memory.mkdir(parents=True)
@@ -82,4 +82,6 @@ async def test_claude_controls_approval_and_turn_cleanup(
     )
     with pytest.raises(ProcessLookupError):
         os.kill(info["pid"], 0)
-    assert not habitat.processes
+    assert habitat.reh.client is not None
+    assert habitat.reh.task is not None
+    assert not habitat.reh.task.done()

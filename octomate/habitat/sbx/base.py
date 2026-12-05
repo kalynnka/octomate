@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -14,7 +15,7 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Literal, TypedDict, Unpack
+from typing import ClassVar, Literal, TypedDict, Unpack
 
 import anyio
 from anyio.abc import SocketStream
@@ -22,7 +23,7 @@ from pydantic import UUID7, BaseModel, Field, TypeAdapter
 from yarl import URL
 
 from octomate.config.habitat import SbxHabitatConfig
-from octomate.habitat.base import HabitatError, HostedHabitat
+from octomate.habitat.base import HabitatError, HostedHabitat, RehPaths
 from octomate.schemas.volumes import Volume
 from octomate.telemetry import habitat_logfire
 
@@ -44,7 +45,8 @@ class SbxKitArgs(TypedDict):
     """Inputs declared by the bundled sandbox kit's args block."""
 
     user_id: UUID7
-    root: Path
+    storage_id: str
+    mount_path: PurePosixPath
     home: PurePosixPath
     image: str
     cpus: int
@@ -63,13 +65,15 @@ class SbxOptions(TypedDict, total=False):
     quiet: bool
     deny_network: list[str]
     kit_arg: list[str]
+    mount: list[str]
 
 
 @dataclass
 class SbxHabitat(HostedHabitat):
-    config: SbxHabitatConfig
+    mount_path: ClassVar[PurePosixPath] = PurePosixPath("/volumes")
+    config: SbxHabitatConfig  # ty: ignore[incompatible-mutable-override]
     user_id: UUID7
-    root: Path  # The owner's storage on the host, mounted when the sandbox is made.
+    host_path: Path  # The owner's host storage, exported at mount_path.
     name: str = "default"  # Configured habitat name, independent of the owner.
     managed: bool = field(default=False, init=False)  # Name found or create tried.
 
@@ -91,12 +95,18 @@ class SbxHabitat(HostedHabitat):
         return str(address.with_host("host.docker.internal"))
 
     def path(self, volume: Volume) -> PurePosixPath:
-        """Local sbx shows a mounted host path at the same path in the guest."""
-        if not volume.path.is_relative_to(self.root):
+        """Resolve owner storage beneath /volumes in the guest.
+
+        SBX's VirtioFS mount still reports the host source in mountinfo; the
+        process cwd, home, cache and configuration paths use the guest target.
+        """
+        source = volume.path.resolve()
+        host_path = self.host_path.resolve()
+        if volume.owner_id != self.user_id or not source.is_relative_to(host_path):
             raise HabitatError(
                 "Only the owner's own volumes are visible in their sandbox"
             )
-        return PurePosixPath(super().path(volume))
+        return self.mount_path / source.relative_to(host_path)
 
     @asynccontextmanager
     async def publish(self, port: int) -> AsyncGenerator[str]:
@@ -235,15 +245,16 @@ class SbxHabitat(HostedHabitat):
                 "ssh.agentForwardingEnabled false, then sbx daemon restart"
             )
 
-    async def start(self) -> None:
+    async def start_runtime(self) -> None:
         home = self.mounts["home"]
         if home is None:
-            raise HabitatError("SBX requires an owner home mount before startup")
+            raise HabitatError("SBX requires an owner home volume before startup")
         await self.preflight()
         names = (await self.control("ls", quiet=True)).decode().splitlines()
         kit_args: SbxKitArgs = {
             "user_id": self.user_id,
-            "root": self.root,
+            "storage_id": hashlib.sha256(str(self.host_path).encode()).hexdigest(),
+            "mount_path": self.mount_path,
             "home": home,
             "image": self.config.image,
             "cpus": self.config.cpus,
@@ -255,9 +266,7 @@ class SbxHabitat(HostedHabitat):
         }
         self.managed = True
         if self.id not in names:
-            # sbx takes host paths only when it makes the sandbox, so the whole
-            # root is mounted now and every volume made under it later is seen.
-            await anyio.Path(self.root).mkdir(parents=True, exist_ok=True)
+            await anyio.Path(self.host_path).mkdir(parents=True, exist_ok=True)
             # sbx requires port-free IPv6 addresses in CIDR notation.
             denied_domains = [
                 f"{domain[1:-1]}/128" if domain.endswith("]") else domain
@@ -266,8 +275,8 @@ class SbxHabitat(HostedHabitat):
             await self.control(
                 "create",
                 str(Path(__file__).parent),
-                str(self.root),
                 kit_arg=[f"{key}={value}" for key, value in kit_args.items()],
+                mount=[f"{self.host_path}:{self.mount_path}"],
                 deny_network=denied_domains if self.config.internet_access else ["**"],
                 name=self.id,
                 pull="missing",
@@ -278,7 +287,9 @@ class SbxHabitat(HostedHabitat):
             metadata = await self.control(
                 "exec",
                 self.id,
-                "printenv",
+                "python",
+                "-c",
+                "import os, sys; print('\\n'.join(os.environ.get(key, '') for key in sys.argv[1:]))",
                 *(f"OCTOMATE_HABITAT_{key.upper()}" for key in kit_args),
             )
             if metadata.splitlines() != [
@@ -288,8 +299,39 @@ class SbxHabitat(HostedHabitat):
                     "Existing sandbox owner, storage, image, resource or network settings differ; no automatic replacement is allowed"
                 )
 
+    @property
+    def reh_directory(self) -> PurePosixPath:
+        return PurePosixPath("/opt/octomate/reh")
+
+    @property
+    def reh_workdir(self) -> PurePosixPath:
+        home = self.mounts["home"]
+        if home is None:
+            raise HabitatError("Prepare the sbx home volume before opening RPC")
+        return home
+
+    async def prepare_reh(self) -> RehPaths:
+        if not self.managed:
+            raise HabitatError("Prepare the sbx habitat before opening RPC")
+        runtime = PurePosixPath("/run/octomate/reh")
+        data = PurePosixPath("/var/lib/octomate/reh")
+        await self.control(
+            "exec",
+            "--user=root",
+            self.id,
+            "install",
+            "-d",
+            "-m",
+            "0700",
+            "-o",
+            "agent",
+            str(runtime),
+            str(data),
+        )
+        return RehPaths(runtime=runtime, data=data)
+
     @asynccontextmanager
-    async def resident(
+    async def bootstrap(
         self,
         *command: str,
         workdir: str,
@@ -335,21 +377,21 @@ class SbxHabitat(HostedHabitat):
                                 process.kill()
                         await process.wait()
                         errors = await reader
-                    if process.returncode and (errors or not failed):
-                        logger.error(
-                            "Sandbox command failed (exit %s): %s",
-                            process.returncode,
-                            errors.decode("utf-8", "replace"),
-                        )
-                    if not failed and deadline.cancel_called:
-                        raise HabitatError(
-                            "Sandbox command did not exit after closing stdio"
-                        )
-                    if not failed and process.returncode:
-                        raise HabitatError(
-                            f"Sandbox command failed (exit {process.returncode}); "
-                            "check the process stderr"
-                        )
+                        if process.returncode and (errors or not failed):
+                            logger.error(
+                                "Sandbox command failed (exit %s): %s",
+                                process.returncode,
+                                errors.decode("utf-8", "replace"),
+                            )
+                        if not failed and deadline.cancel_called:
+                            raise HabitatError(
+                                "Sandbox command did not exit after closing stdio"
+                            )
+                        if not failed and process.returncode:
+                            raise HabitatError(
+                                f"Sandbox command failed (exit {process.returncode}); "
+                                "check the process stderr"
+                            )
 
     async def read_stderr(
         self, source: asyncio.StreamReader, callback: Callable[[str], None] | None
@@ -369,8 +411,7 @@ class SbxHabitat(HostedHabitat):
         return b"".join(errors)
 
     async def stop(self) -> None:
-        if self.executor is not None:
-            await self.executor.close()
+        await self.stop_reh()
         if self.managed:
             names = (await self.control("ls", quiet=True)).decode().splitlines()
             if self.id in names:

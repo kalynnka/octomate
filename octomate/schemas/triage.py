@@ -27,7 +27,7 @@ RunName = Literal["react", "summon", "teleport", "resume", "command"]
 # `teleport` — and the routes alone run long enough that showing everything every time
 # buried the line the caller came for. A tool result is the only place a per-user
 # list can reach the model without forking a cached prompt segment.
-InspectFacet = Literal["routes", "destinations", "projects"]
+InspectFacet = Literal["routes", "destinations"]
 # The `teleport` deferral's declared metadata kind. The suspender and dispatch graph
 # classify the deferral by this kind rather than the tool name, so the gateway (which
 # emits it) and `reflex` (which resolves it) agree on one value without matching on
@@ -150,11 +150,6 @@ class TeleportDecision(BaseModel):
         description="The project the thread landed in is bound to, and whose "
         "workspace the agent resumes in; None carries the conversation only.",
     )
-    ref: str | None = Field(
-        default=None,
-        description="The branch, tag or commit that workspace starts from; None "
-        "for the project's default branch.",
-    )
     resume: bool = Field(
         default=False,
         description="Whether the agent carries on at once in a new thread; false "
@@ -176,7 +171,6 @@ class TeleportDecision(BaseModel):
             "destination": asdict(self.destination),
             "new_thread": self.new_thread,
             "project": self.project or "",
-            "ref": self.ref or "",
             "resume": self.resume,
         }
 
@@ -192,7 +186,6 @@ class TeleportDecision(BaseModel):
                         "destination": asdict(self.destination),
                         "new_thread": self.new_thread,
                         "project": self.project,
-                        "ref": self.ref,
                         "resume": self.resume,
                     },
                     tool_call_id=tool_call_id,
@@ -224,18 +217,3 @@ class AgentRoute:
 
     def __str__(self) -> str:
         return f"- agent_id={self.agent_id}, model={self.model!r}: {self.meta}"
-
-
-@dataclass(frozen=True)
-class ProjectSummary:
-    """One registered project, as a model choosing between them needs it."""
-
-    # Deliberately not the root: which absolute path a project is on the server is
-    # the operator's business, and naming it in a chat thread is how it leaks.
-    name: str
-    description: str | None
-
-    def __str__(self) -> str:
-        if self.description is None:
-            return f"- {self.name}"
-        return f"- {self.name}: {self.description}"

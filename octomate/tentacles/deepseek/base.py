@@ -180,10 +180,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
     # Until then, inherit the base rejection to keep teleport/fork blocked.
 
     type: ClassVar[str] = "deepseek"
-    id: ClassVar[str] = type
-    config: DeepseekConfig = field(init=False)
+    id: str = field(default=type, init=False)
+    config: DeepseekConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     default_provider: str | None = field(init=False)
-    ink: DeepseekInk = field(init=False, repr=False)
+    ink: DeepseekInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
     conversations: ConversationManager = field(init=False, repr=False)
     workspaces: WorkspaceManager = field(init=False, repr=False)
     deferred_actions: DeferredActionManager = field(init=False, repr=False)
@@ -794,8 +794,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     future.cancel()
                 self.pendings.clear()
                 self.bridge_contexts.clear()
-            if cancelled:
-                raise asyncio.CancelledError
+                if cancelled:
+                    raise asyncio.CancelledError
 
     async def answer_interaction(
         self, frame: ApprovalRequestedFrame | QuestionRequestedFrame
@@ -1381,7 +1381,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 result = event.result
         if result is None:
             raise RuntimeError("dsh run completed without a result")
-        return result
+        # ty loses the stream's output type when narrowing with isinstance.
+        return result  # ty: ignore[unsound-return]
 
     @overload
     def run_stream_events(

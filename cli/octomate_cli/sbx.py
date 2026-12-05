@@ -35,9 +35,9 @@ def executable() -> str:
     executable = shutil.which("sbx")
     if executable is None:
         raise typer.BadParameter(
-            "Install sbx 0.48.0, then rerun this command: https://docs.docker.com/ai/sandboxes/install/"
+            "Install sbx 0.51.0, then rerun this command: https://docs.docker.com/ai/sandboxes/install/"
         )
     version = run_sbx(executable, "version", capture=True)
-    if re.search(r"\bv0\.48\.0(?:\s|$)", version) is None:
-        raise typer.BadParameter("This Octomate version requires sbx 0.48.0.")
+    if re.search(r"\bv0\.51\.0(?:\s|$)", version) is None:
+        raise typer.BadParameter("This Octomate version requires sbx 0.51.0.")
     return executable

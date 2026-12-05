@@ -3,6 +3,7 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
@@ -14,7 +15,7 @@ from octomate.managers.habitat import Invocation
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.thread import Thread
-from octomate.schemas.volumes import GitVolume, Volume
+from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
 from octomate.tentacles.agent import AgentTentacle
@@ -35,7 +36,7 @@ def a_native_invocation(conversation: Conversation, cwd: Path) -> Invocation:
 
 @asynccontextmanager
 async def invocation_for(
-    agent: AgentTentacle,
+    agent: AgentTentacle[Any, Any],
     *,
     conversation_address: ChannelAddress,
     thread_id: UUID7,
@@ -76,13 +77,11 @@ async def invocation_for(
 
 async def volume_for(
     workspaces: WorkspaceManager, thread_id: UUID7, owner_id: UUID7
-) -> GitVolume:
+) -> Volume:
     async with async_session() as session:
         thread = await session.get(Thread, thread_id)
         assert thread is not None
         project = await workspaces.projects.get(owner_id, thread=thread)
-    volume = await workspaces.volumes.find(
-        owner_id, thread_id, project.id if project else None
-    )
-    assert volume is not None
-    return volume
+    if project is not None:
+        return await workspaces.volumes.resolve(await project.volume)
+    return await workspaces.volumes.tree(owner_id, thread_id)

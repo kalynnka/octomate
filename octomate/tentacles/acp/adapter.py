@@ -24,7 +24,6 @@ from pydantic_ai.messages import (
     FunctionToolResultEvent,
     PartDeltaEvent,
     PartStartEvent,
-    RetryPromptPart,
     TextPart,
     TextPartDelta,
     ThinkingPart,
@@ -55,7 +54,7 @@ type AcpUpdate = (
     | schema.ToolCallProgress
 )
 
-json_value_adapter = TypeAdapter(JsonValue)
+json_value_adapter = TypeAdapter[JsonValue](JsonValue)
 
 
 def prompt_segments(request: schema.PromptRequest) -> list[MessageSegment]:
@@ -89,7 +88,7 @@ def prompt_segments(request: schema.PromptRequest) -> list[MessageSegment]:
     return segments
 
 
-def tool_payload(part: ToolCallPart | ToolReturnPart | RetryPromptPart) -> JsonValue:
+def tool_payload(part: ToolCallPart | ToolReturnPart) -> JsonValue:
     """Serialize tool data with an explicit oversized-data preview.
 
     Raw bytes use base64; Pydantic models retain their own serialization settings.
@@ -100,8 +99,6 @@ def tool_payload(part: ToolCallPart | ToolReturnPart | RetryPromptPart) -> JsonV
     match part:
         case ToolCallPart():
             value = part.args
-        case RetryPromptPart():
-            value = part.model_response()
         case ToolReturnPart():
             value = part.content
     payload = json_value_adapter.validate_json(to_json(value, bytes_mode="base64"))
@@ -165,7 +162,7 @@ class AcpTranslator:
             case FunctionToolResultEvent(part=part):
                 # Commentary before a tool is not the next model response's answer.
                 self.answered = False
-                failed = isinstance(part, RetryPromptPart) or part.outcome != "success"
+                failed = part.outcome != "success"
                 return [
                     acp.update_tool_call(
                         tool_call_id=part.tool_call_id,

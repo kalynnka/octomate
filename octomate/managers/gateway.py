@@ -13,10 +13,9 @@ import asyncio
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from anyio.abc import ObjectSendStream
-from arcanus import Page
 from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
 from pydantic_ai.models import Model
@@ -38,7 +37,6 @@ from octomate.schemas.triage import (
     GatewayDecision,
     HereTarget,
     InspectFacet,
-    ProjectSummary,
     SchemeDecision,
     SchemeTarget,
     SendTarget,
@@ -46,7 +44,6 @@ from octomate.schemas.triage import (
     TeleportDecision,
 )
 from octomate.schemas.user import User, UserProfile
-from octomate.schemas.volumes.git import run_git
 from octomate.signals import DrivenGatewaySignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.agent import AgentTentacle
 from octomate.types.threads import NATIVE_CHANNEL_USER_ID
@@ -111,10 +108,10 @@ class OctomateSession:
 
     # Every connected channel, so `surfaces` can be read for any of them and not
     # just this run's own — what a cross-channel move needs.
-    channels: dict[str, ChannelTentacle] = field(default_factory=dict)
+    channels: dict[str, ChannelTentacle[Any, Any]] = field(default_factory=dict)
     # Which agents are live, narrowing destinations to channels somebody
     # actually serves; also what the accomplice spells run with.
-    agents: dict[str, AgentTentacle] | None = None
+    agents: dict[str, AgentTentacle[Any, Any]] | None = None
     thread_id: UUID7 | None = None
     # Where this run lives; also what `allow_here` and `private_blocked_by` read.
     conversation_address: ChannelAddress | None = None
@@ -132,9 +129,6 @@ class OctomateSession:
     # to publish on the turn's own stream; None for a call no kick drives.
     impulses: ObjectSendStream[Impulse] | None = None
     decision: GatewayDecision | None = field(default=None, init=False)
-    # Whether `dismiss` was cast: the thread's workspace goes when the turn ends,
-    # the graph's doing once the run is out of it.
-    dismissing: bool = field(default=False, init=False)
     # Every route on this run's own channel but the current agent's own — the info
     # shared with the agent to decide where to go, and what a spell landing here
     # validates a chosen route against. A crossing validates against its own.
@@ -162,7 +156,7 @@ class OctomateSession:
 
     def commission_deps(
         self,
-    ) -> tuple[dict[str, AgentTentacle], UUID7, ChannelAddress]:
+    ) -> tuple[dict[str, AgentTentacle[Any, Any]], UUID7, ChannelAddress]:
         """Require the core dependencies for running an accomplice."""
         if (
             self.agents is None
@@ -484,7 +478,7 @@ class OctomateSession:
                 return "The source agent does not support independent session forking."
         return None
 
-    async def channel_profile(self, channel: ChannelTentacle) -> UserProfile:
+    async def channel_profile(self, channel: ChannelTentacle[Any, Any]) -> UserProfile:
         """The requester's identity usable by this channel, never supplied by a tool."""
         profile = self.user_profile
         if channel.thread_user_id(profile) is not None:
@@ -585,26 +579,6 @@ class OctomateSession:
             )
         return route
 
-    async def projects(
-        self, *, cursor: str | None = None, limit: int = 20
-    ) -> Page[ProjectSummary]:
-        """A page of the caller's enabled projects, without filesystem paths."""
-        try:
-            page = await self.workspaces.projects.list(
-                self.owner_id, cursor=cursor, limit=limit, enabled=True
-            )
-        except ValueError as error:
-            raise GatewayRefusal(str(error)) from error
-        return Page(
-            items=tuple(
-                ProjectSummary(name=project.name, description=project.description)
-                for project in page.items
-            ),
-            total=page.total,
-            next_cursor=page.next_cursor,
-            has_more=page.has_more,
-        )
-
     async def resolve_send(self, destination: SendTarget) -> ChannelAddress | None:
         """The address a send delivers to, or None for this conversation itself.
 
@@ -699,9 +673,6 @@ class OctomateSession:
         reveal: Literal["routes"],
         channel: str | None = None,
         inside: str | None = None,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
     ) -> list[AgentRoute]: ...
 
     @overload
@@ -710,40 +681,21 @@ class OctomateSession:
         reveal: Literal["destinations"],
         channel: str | None = None,
         inside: str | None = None,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
     ) -> list[ChannelAddress]: ...
-
-    @overload
-    async def inspect(
-        self,
-        reveal: Literal["projects"],
-        channel: str | None = None,
-        inside: str | None = None,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
-    ) -> Page[ProjectSummary]: ...
 
     async def inspect(
         self,
         reveal: InspectFacet,
         channel: str | None = None,
         inside: str | None = None,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
-    ) -> list[AgentRoute] | list[ChannelAddress] | Page[ProjectSummary]:
-        """Reveal current or selected-channel routes, addresses, or projects.
+    ) -> list[AgentRoute] | list[ChannelAddress]:
+        """Reveal current or selected-channel routes or addresses.
 
         Only the requested facet is computed. Destinations with no channel are the
         suggested addresses; with one they are a level of that channel, the top
         or what `inside` holds, as `list_addresses` lists it. Neither limits which
         addresses execution can validate.
         """
-        if reveal != "projects" and (cursor is not None or limit is not None):
-            raise GatewayRefusal("Pagination is only available for projects.")
         if reveal == "destinations" and channel is not None:
             return await self.list_addresses(channel, inside)
         if inside is not None:
@@ -770,10 +722,6 @@ class OctomateSession:
                 return self.other_routes
             case "destinations":
                 return await self.destinations()
-            case "projects":
-                return await self.projects(
-                    cursor=cursor, limit=20 if limit is None else limit
-                )
 
     async def summon(
         self,
@@ -786,7 +734,6 @@ class OctomateSession:
         destination: ChannelAddress | None = None,
         effort: str | None = None,
         project: str | None = None,
-        ref: str | None = None,
     ) -> str | ChannelAddress:
         """Hand over here, or open independent work at a destination.
 
@@ -804,10 +751,8 @@ class OctomateSession:
                 )
             if refusal := self.summon_unavailable:
                 raise GatewayRefusal(refusal)
-            if project is not None or ref is not None:
-                raise GatewayRefusal(
-                    "A summon naming a project or ref needs a destination."
-                )
+            if project is not None:
+                raise GatewayRefusal("A summon naming a project needs a destination.")
             routes = self.other_routes
         else:
             routes = await self.inspect(
@@ -838,23 +783,12 @@ class OctomateSession:
                 name=profile.name,
                 nickname=profile.nickname,
             )
-        if ref is not None and project is None:
-            raise GatewayRefusal("A starting ref requires a project.")
         if project is not None:
             registered = await self.workspaces.projects.get(self.owner_id, name=project)
             if registered is None or not registered.enabled:
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "
-                    f"Use `{GatewayTool.INSPECT}` with reveal='projects' to discover available projects."
-                )
-            mirror = await self.workspaces.mirrors.sync(registered)
-            if ref is not None and not await run_git(
-                "ls-remote", str(mirror.path), ref
-            ):
-                raise GatewayRefusal(
-                    f"{registered.name!r} has no {ref!r} to start from. Name a "
-                    "branch, tag or commit its mirror has, or omit it for the "
-                    "default branch."
+                    "Use `projects_list` to discover available projects."
                 )
         try:
             opened = await channel.start_thread(destination, hint)
@@ -870,7 +804,6 @@ class OctomateSession:
                 owner_id=self.owner_id,
                 source_conversation_id=self.conversation_id,
                 project=project,
-                ref=ref,
             ),
         )
         return opened
@@ -882,7 +815,6 @@ class OctomateSession:
         destination: ChannelAddress | None = None,
         new_thread: bool = True,
         project: str | None = None,
-        ref: str | None = None,
         resume: bool = False,
         prompt: str | None = None,
     ) -> TeleportDecision:
@@ -895,12 +827,12 @@ class OctomateSession:
         switches one and naming a project there is refused. A `project` binds a
         thread about none: the thread landed in — a new sub-thread or crossing,
         or this thread when `new_thread` is false, the one case a teleport may
-        stay put. The project and the ref are validated here, where a refusal
+        stay put. The project is validated here, where a refusal
         reaches the model; the binding itself is the graph's, on the thread that
         turns out to be landed in. Binding is a trust act (a project's own
         `AGENTS.md` reaches the agent as instructions), so it takes a registered
         user; only a thread binds, so staying put is refused for a DM or a group,
-        before a mirror is synced for nothing.
+        before allocating a destination.
 
         Native history requires a stored thread and a runtime that can import its
         uploaded transcript."""
@@ -985,19 +917,7 @@ class OctomateSession:
             if registered is None or not registered.enabled:
                 raise GatewayRefusal(
                     f"No project called {project!r} is registered here. "
-                    f"Use `{GatewayTool.INSPECT}` with reveal='projects' to discover available projects."
-                )
-            # Ahead of the move, because a thread binds once: a ref that turns out
-            # not to resolve would otherwise leave the thread committed to the
-            # project with no way to ask again for the branch that was meant.
-            mirror = await self.workspaces.mirrors.sync(registered)
-            if ref is not None and not await run_git(
-                "ls-remote", str(mirror.path), ref
-            ):
-                raise GatewayRefusal(
-                    f"{registered.name!r} has no {ref!r} to start from. Name a "
-                    "branch, tag or commit its mirror has, or omit it for the "
-                    "default branch."
+                    "Use `projects_list` to discover available projects."
                 )
         decision = TeleportDecision(
             agent_id=agent_id,
@@ -1005,44 +925,11 @@ class OctomateSession:
             destination=destination,
             new_thread=new_thread,
             project=project,
-            ref=ref,
             resume=resume,
             prompt=prompt,
         )
         self.decision = decision
         return decision
-
-    async def dismiss(self) -> str:
-        """Record that this thread's workspace may go: its agent has said the work
-        in it is done. Validated here, where a refusal reaches the model; the
-        release is the graph's, once the turn ends and its work is saved, so no
-        tree is pulled out from under a run still in it.
-
-        Only the requesting user's tree is released. A thread about no project has
-        nothing to release — its tree goes with the turn — and a native session
-        runs in a directory of its own that Octomate never forked."""
-        if self.native:
-            raise GatewayRefusal(
-                "This session lives in your terminal, in a directory of its own — "
-                "Octomate forked nothing for it, and has nothing to release."
-            )
-        if self.thread_id is None:
-            raise RuntimeError("a dismiss needs the thread this turn is in")
-        thread = await self.threads.get(self.thread_id)
-        if thread is None:
-            raise RuntimeError(f"thread {self.thread_id} vanished")
-        if await thread.project is None:
-            raise GatewayRefusal(
-                "This thread is about no project, and its tree is thrown away when "
-                "this turn ends — there is nothing to release."
-            )
-        self.dismissing = True
-        return (
-            "Releasing this thread's workspace when this turn ends, once its work is "
-            "saved to the project's mirror. Nothing is lost — a later message here "
-            "forks it afresh from there — but finish up now: your working directory "
-            "goes with it."
-        )
 
     async def scheme(
         self,
@@ -1198,8 +1085,8 @@ class GatewayManager(Manager):
 
     def available_routes(
         self,
-        channels: dict[str, ChannelTentacle],
-        agents: dict[str, AgentTentacle],
+        channels: dict[str, ChannelTentacle[Any, Any]],
+        agents: dict[str, AgentTentacle[Any, Any]],
     ) -> dict[str, list[AgentRoute]]:
         """What each channel can route to: every connected agent it exposes, each
         answering with its own discovered or configured model routes.

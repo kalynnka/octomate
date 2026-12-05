@@ -287,7 +287,7 @@ class ReflexDeps:
     )
 
     @property
-    def channels(self) -> dict[str, ChannelTentacle]:
+    def channels(self) -> dict[str, ChannelTentacle[Any, Any]]:
         return {
             id: tentacle
             for id, tentacle in self.tentacles.items()
@@ -295,7 +295,7 @@ class ReflexDeps:
         }
 
     @property
-    def agents(self) -> dict[str, AgentTentacle]:
+    def agents(self) -> dict[str, AgentTentacle[Any, Any]]:
         return {
             id: tentacle
             for id, tentacle in self.tentacles.items()
@@ -377,19 +377,19 @@ class ReflexDeps:
         return ReflexRuntime()
 
     @overload
-    def channel(self, target: ResponseTarget) -> ChannelTentacle: ...
+    def channel(self, target: ResponseTarget) -> ChannelTentacle[Any, Any]: ...
 
     @overload
-    def channel(self, target: str) -> ChannelTentacle: ...
+    def channel(self, target: str) -> ChannelTentacle[Any, Any]: ...
 
-    def channel(self, target: ResponseTarget | str) -> ChannelTentacle:
+    def channel(self, target: ResponseTarget | str) -> ChannelTentacle[Any, Any]:
         channel_id = target.channel_id if isinstance(target, ResponseTarget) else target
         channel = self.tentacles.get(channel_id)
         if not isinstance(channel, ChannelTentacle):
             raise ValueError(f"unknown channel {channel_id!r}")
         return channel
 
-    def agent(self, agent_id: str) -> AgentTentacle:
+    def agent(self, agent_id: str) -> AgentTentacle[Any, Any]:
         agent = self.tentacles.get(agent_id)
         if not isinstance(agent, AgentTentacle):
             raise ValueError(f"unknown agent {agent_id!r}")
@@ -464,7 +464,7 @@ class ReflexDeps:
 
     async def octomate_session(
         self,
-        agent: AgentTentacle,
+        agent: AgentTentacle[Any, Any],
         *,
         user_profile: UserProfile,
         thread_id: UUID7 | None,
@@ -708,17 +708,9 @@ class ReflexRuntime:
     async def finalizing(
         self, ctx: GraphRunContext[ReflexState, ReflexDeps]
     ) -> AsyncGenerator[None]:
-        """Publish finalization, and save the registered work a failed turn left.
-
-        A run that ends checkpoints its own volume. A failure outside the run closes
-        it unsaved, and an unsaved tree is one the sweep never reclaims.
-        """
-        failed = False
+        """Publish finalization; project files persist directly in their volumes."""
         try:
             yield
-        except Exception:
-            failed = True
-            raise
         finally:
             state = ctx.state
             await ctx.deps.impulses.send(
@@ -727,9 +719,6 @@ class ReflexRuntime:
                     state.target.address if state.target is not None else None,
                 )
             )
-            profile = state.user_profile
-            if failed and state.thread is not None and profile.user_id is not None:
-                await ctx.deps.workspaces.save(state.thread, profile.user_id)
 
     async def resources(
         self,
@@ -971,14 +960,6 @@ class ReflexRuntime:
         thread_id = state.thread.id if state.thread else None
         output = run_result.output
         with reflex_logfire.span("reflex.finish", run_id=run_result.run_id) as span:
-            if session is not None and session.dismissing and state.thread is not None:
-                # The agent said this thread's work is done: its tree goes now
-                # that the run is out of it, saved first and kept if that failed.
-                result = await ctx.deps.workspaces.dismiss(state.thread, state.owner_id)
-                span.set_attribute(
-                    "react.dismissed",
-                    result,
-                )
             # `teleport` is resolved by the graph (fork + resume), not a human. The
             # suspender classified it by its declared metadata kind and stashed it,
             # so route on the typed request instead of re-scanning tool names.

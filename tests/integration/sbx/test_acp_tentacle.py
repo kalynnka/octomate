@@ -7,10 +7,11 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 import acp
+import anyio
 import pytest
 from acp import schema
 from acp.utils import notify_model, request_model
-from pydantic import HttpUrl, SecretStr
+from pydantic import HttpUrl, JsonValue, SecretStr
 from pydantic_ai import AgentRunResultEvent
 from pydantic_ai.messages import PartStartEvent
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -27,11 +28,95 @@ from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.client import NativeAcpClient
+from octomate.tentacles.acp.workspace import AcpWorkspace
 from tests.agent.acp.test_client import Callbacks
-from tests.integration.sbx import cli_pids, remove_sandbox
+from tests.integration.sbx import a_home_volume, cli_pids, remove_sandbox
 from tests.support.invocations import invocation_for
 from tests.support.managers import a_workspace_manager
 from tests.support.users import a_user, auth_config
+
+
+@pytest.mark.timeout(180)
+async def test_terminal_callbacks_share_rpc_and_reap_children(
+    sbx_cleanup: AsyncExitStack,
+) -> None:
+    image = os.environ.get("SBX_TEST_IMAGE")
+    if not image:
+        pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    manager = HabitatManager(
+        SbxHabitatConfig(image=image), Nerve(), a_workspace_manager()
+    )
+    scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
+    habitat = manager.residence(scope).habitat
+    assert isinstance(habitat, SbxHabitat)
+    sbx_cleanup.push_async_callback(remove_sandbox, habitat)
+    sbx_cleanup.push_async_callback(manager.close)
+    async with manager.enter(scope, uuid7(), a_home_volume(manager, scope)):
+        client = AcpWorkspace(habitat, str(habitat.mount_path), session_id=str(uuid7()))
+        sbx_cleanup.push_async_callback(client.close)
+        rpc = await habitat.rpc()
+        running = schema.CreateTerminalResponse.model_validate(
+            await client.handle(
+                "terminal/create",
+                {
+                    "sessionId": client.session_id,
+                    "command": "python",
+                    "args": [
+                        "-u",
+                        "-c",
+                        "import os,time; print(os.getpid()); time.sleep(30)",
+                    ],
+                },
+            )
+        )
+        terminal = client.terminals[running.terminal_id]
+        with anyio.fail_after(5):
+            # The child reports its guest PID through its real stdout pipe.
+            while not terminal.output:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        pid = int(terminal.output)
+        completed = schema.CreateTerminalResponse.model_validate(
+            await client.handle(
+                "terminal/create",
+                {
+                    "sessionId": client.session_id,
+                    "command": "python",
+                    "args": [
+                        "-c",
+                        "import os,sys; assert os.environ['PROBE']=='present'; sys.stdout.write('x'*(11*1024*1024)+'tail'); sys.exit(7)",
+                    ],
+                    "env": [{"name": "PROBE", "value": "present"}],
+                    "outputByteLimit": 4,
+                },
+            )
+        )
+        params: dict[str, JsonValue] = {
+            "sessionId": client.session_id,
+            "terminalId": completed.terminal_id,
+        }
+        assert await client.handle("terminal/wait_for_exit", params) == {"exitCode": 7}
+        output = schema.TerminalOutputResponse.model_validate(
+            await client.handle("terminal/output", params)
+        )
+        assert output.output == "tail"
+        assert output.truncated
+        assert not terminal.task.done()
+        params["terminalId"] = running.terminal_id
+        assert await asyncio.gather(
+            client.handle("terminal/kill", params),
+            client.handle("terminal/kill", params),
+        ) == [{}, {}]
+        proof = await habitat.run(
+            [
+                "python",
+                "-c",
+                f"from pathlib import Path; assert not Path('/proc/{pid}').exists()",
+            ],
+            workdir=client.cwd,
+        )
+        assert proof.exit_code == 0, proof.stderr
+        assert await habitat.rpc() is rpc
+        await client.close()
 
 
 @pytest.fixture
@@ -185,7 +270,7 @@ async def test_permission_and_cancellation_cross_guest_stdio(
     sbx_cleanup.push_async_callback(manager.close)
     callbacks = Callbacks()
     async with (
-        manager.enter(scope, uuid7()),
+        manager.enter(scope, uuid7(), a_home_volume(manager, scope)),
         NativeAcpClient.connect(
             provider,
             callbacks,

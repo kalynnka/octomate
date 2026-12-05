@@ -35,7 +35,7 @@ def sbx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Mock:
 
     def command(executable: str, *arguments: str, capture: bool = False) -> str:
         if arguments == ("version",):
-            return "sbx version v0.48.0 test"
+            return "sbx version v0.51.0 test"
         if arguments[:2] == ("settings", "get"):
             return "false\n"
         if arguments[:2] == ("secret", "ls"):
@@ -228,10 +228,13 @@ def test_srt_selection_accepts_supported_agents(agent: str) -> None:
 
 def test_domains_match_the_shipped_kit() -> None:
     kit = yaml.safe_load(
-        (Path(__file__).parents[2] / "octomate/habitat/spec.yaml").read_text()
+        (Path(__file__).parents[2] / "octomate/habitat/sbx/spec.yaml").read_text()
     )
     expected = {}
-    for credential in kit["credentials"]:
+    for capability in kit["capabilities"]:
+        if capability["type"] != "com.docker.sandbox/credential@1":
+            continue
+        credential = capability["config"]
         modes = {}
         if "oauth" in credential:
             oauth = credential["oauth"]

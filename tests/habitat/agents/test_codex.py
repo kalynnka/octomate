@@ -258,7 +258,8 @@ async def test_ink_reuses_and_isolates_habitat_clients(
 
 
 @pytest.fixture
-def sandbox(tmp_path: Path) -> SbxHabitat:
+def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SbxHabitat:
+    monkeypatch.setattr(SbxHabitat, "resident", SbxHabitat.bootstrap)
     executable = tmp_path / "sbx"
     executable.write_text(
         f"#!{sys.executable}\n"
@@ -271,7 +272,7 @@ def sandbox(tmp_path: Path) -> SbxHabitat:
     return SbxHabitat(
         config=SbxHabitatConfig(executable=str(executable), image=IMAGE),
         user_id=uuid7(),
-        root=tmp_path,
+        host_path=tmp_path,
         mounts={"home": PurePosixPath(tmp_path / "home"), "cache": None, "working": {}},
     )
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -15,10 +16,11 @@ from anyio.lowlevel import checkpoint
 from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
-import octomate.habitat.sbx as sbx_module
+import octomate.habitat.sbx.base as sbx_module
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.events import HabitatFailedEvent, HabitatProgressEvent
 from octomate.habitat import ManagedHabitat
+from octomate.habitat.base import RehPaths
 from octomate.habitat.sbx import SbxHabitat, SbxOptions
 from octomate.managers.habitat import HabitatError, HabitatManager
 from octomate.nerve import HabitatTopic, Nerve, UserTopic
@@ -40,6 +42,7 @@ def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatM
     manager = HabitatManager(
         SbxHabitatConfig(image=IMAGE, idle_timeout=0.01), Nerve(), a_workspace_manager()
     )
+    manager.residence(scope).habitat.mounts["home"] = PurePosixPath("/volumes/home")
     monkeypatch.setattr(SbxHabitat, "preflight", AsyncMock())
     monkeypatch.setattr(
         SbxHabitat,
@@ -53,12 +56,12 @@ def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatM
             assert "name" in options
             names.add(options["name"])
         if args[0] == "exec":
-            assert args[2] == "printenv"
+            assert args[2] == "python"
             assert isinstance(manager.config, SbxHabitatConfig)
             internet_access = str(manager.config.internet_access).lower()
             root = manager.workspaces.root(scope.user_id)
             return (
-                f"{scope.user_id}\n{root}\n{root / 'home'}\n{IMAGE}\n"
+                f"{scope.user_id}\n{hashlib.sha256(str(root).encode()).hexdigest()}\n/volumes\n{manager.residence(scope).habitat.mounts['home']}\n{IMAGE}\n"
                 f"2\n2048\n{internet_access}\n"
                 + json.dumps(
                     sorted(set(manager.config.denied_domains)), separators=(",", ":")
@@ -192,12 +195,14 @@ async def test_cancel_scope_during_prepare_finishes_cleanup(
     ],
 )
 @pytest.mark.parametrize("internet_access", [True, False])
+@pytest.mark.parametrize("home", ["/volumes/home", "/volumes/profiles/agent"])
 async def test_create_mounts_only_the_owners_root_scoped_and_budgeted(
     manager: HabitatManager,
     scope: InvocationScope,
     internet_access: bool,
     denied_domains: list[str],
     deny_network: list[str],
+    home: str,
 ) -> None:
     manager.config = SbxHabitatConfig(
         image=IMAGE,
@@ -205,6 +210,10 @@ async def test_create_mounts_only_the_owners_root_scoped_and_budgeted(
         internet_access=internet_access,
         denied_domains=denied_domains,
     )
+    habitat = manager.residence(scope).habitat
+    assert isinstance(habitat, SbxHabitat)
+    habitat.config = manager.config
+    habitat.mounts["home"] = PurePosixPath(home)
     async with (
         manager.nerve.subscribe(UserTopic(scope.user_id)) as events,
         manager.nerve.subscribe(HabitatTopic(scope.user_id)) as lifecycle,
@@ -224,13 +233,15 @@ async def test_create_mounts_only_the_owners_root_scoped_and_budgeted(
     assert create.args[0] == "create"
     assert (Path(create.args[1]) / "spec.yaml").is_file()
     root = manager.workspaces.root(scope.user_id)
-    # The owner's root is the one host path given, and it exists by then.
-    assert create.args[2:] == (str(root),)
+    assert create.args[2:] == ()
     assert root.is_dir()
+    assert create.kwargs["mount"] == [f"{root}:/volumes"]
+    assert not any(call.args[0] == "mount" for call in command.await_args_list)
     assert create.kwargs["kit_arg"] == [
         f"user_id={scope.user_id}",
-        f"root={root}",
-        f"home={root / 'home'}",
+        f"storage_id={hashlib.sha256(str(root).encode()).hexdigest()}",
+        "mount_path=/volumes",
+        f"home={home}",
         f"image={IMAGE}",
         "cpus=2",
         "memory_mib=2048",
@@ -242,7 +253,7 @@ async def test_create_mounts_only_the_owners_root_scoped_and_budgeted(
     )
     assert create.kwargs["skills"] == "off"
     assert not {"template", "cpus", "memory", "env", "kit"}.intersection(create.kwargs)
-    assert not {"mount", "volume", "workspace"}.intersection(create.kwargs)
+    assert not {"volume", "workspace"}.intersection(create.kwargs)
     assert not {"rm", "prune", "reset"}.intersection(
         c.args[0] for c in command.await_args_list
     )
@@ -256,7 +267,7 @@ async def test_manager_uses_the_habitat_base_class(
     class OtherHabitat(ManagedHabitat):
         def __init__(self) -> None:
             super().__init__(
-                config=manager.config, user_id=scope.user_id, root=tmp_path
+                config=manager.config, user_id=scope.user_id, host_path=tmp_path
             )
 
         @property
@@ -274,11 +285,18 @@ async def test_manager_uses_the_habitat_base_class(
         def idle_timeout(self) -> float:
             return 0.01
 
-        async def start(self) -> None:
+        async def start_runtime(self) -> None:
             calls.append("start")
 
+        @property
+        def reh_directory(self) -> PurePosixPath:
+            return PurePosixPath("/runtime")
+
+        async def prepare_reh(self) -> RehPaths:
+            pytest.fail("acquisition must not start REH")
+
         @asynccontextmanager
-        async def resident(
+        async def bootstrap(
             self, *command: str, workdir: str, env: dict[str, str] | None = None
         ) -> AsyncGenerator[ByteStream]:
             pytest.fail("acquisition must not launch an agent")
@@ -305,7 +323,9 @@ async def test_reuse_does_not_create_or_replace_a_habitat(
     command = SbxHabitat.control
     assert isinstance(command, AsyncMock)
     await manager.residence(scope).habitat.prepare()
-    assert "exec" not in [c.args[0] for c in command.await_args_list]
+    assert not any(
+        c.args[0] == "exec" and c.args[2] == "python" for c in command.await_args_list
+    )
     command.reset_mock()
     async with manager.enter(scope, uuid7()):
         pass
@@ -489,11 +509,11 @@ def sbx_replies(version: str, forwarding: str = "false") -> AsyncMock:
 @pytest.mark.parametrize(
     ("system", "machine", "version", "forwarding", "error"),
     [
-        ("Darwin", "arm64", "0.48.0", "false", None),
-        ("Darwin", "x86_64", "0.48.0", "false", "Apple Silicon"),
-        ("Windows", "AMD64", "0.48.0", "false", "macOS and Linux"),
+        ("Darwin", "arm64", "0.51.0", "false", None),
+        ("Darwin", "x86_64", "0.51.0", "false", "Apple Silicon"),
+        ("Windows", "AMD64", "0.51.0", "false", "macOS and Linux"),
         ("Darwin", "arm64", "0.49.0", "false", "pinned sbx release"),
-        ("Darwin", "arm64", "0.48.0", "true", "SSH agent forwarding"),
+        ("Darwin", "arm64", "0.51.0", "true", "SSH agent forwarding"),
     ],
 )
 @pytest.mark.parametrize("prefix", ["Client Version: v", "sbx version v"])
@@ -567,7 +587,7 @@ async def test_linux_preflight_requires_supported_host_and_accessible_kvm(
     )
     monkeypatch.setattr(sbx_module.os, "access", lambda path, mode: kvm)
     monkeypatch.setattr(
-        habitat, "control", sbx_replies("Client Version: v0.48.0 build\n")
+        habitat, "control", sbx_replies("Client Version: v0.51.0 build\n")
     )
     if error is None:
         await habitat.preflight()
@@ -582,10 +602,10 @@ async def test_prepare_includes_new_volumes_when_reusing_a_habitat(
     residence = manager.residence(scope)
     habitat = residence.habitat
     first = Volume(
-        owner_id=scope.user_id, storage=HostDirectory(habitat.root / "first")
+        owner_id=scope.user_id, storage=HostDirectory(habitat.host_path / "first")
     )
     second = Volume(
-        owner_id=scope.user_id, storage=HostDirectory(habitat.root / "second")
+        owner_id=scope.user_id, storage=HostDirectory(habitat.host_path / "second")
     )
     prepare = AsyncMock(wraps=habitat.prepare)
     run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
@@ -613,7 +633,7 @@ async def test_reused_habitat_preparation_failure_keeps_peer_invocations(
     residence = manager.residence(scope)
     volume = Volume(
         owner_id=scope.user_id,
-        storage=HostDirectory(residence.habitat.root / "blocked"),
+        storage=HostDirectory(residence.habitat.host_path / "blocked"),
     )
     monkeypatch.setattr(
         residence.habitat,

@@ -161,7 +161,6 @@ def test_the_instruction_names_the_tools_by_their_served_names() -> None:
         "gateway_teleport",
         "gateway_scheme",
         "gateway_send",
-        "gateway_dismiss",
         "gateway_commission",
         "gateway_whisper",
         "history_search",

@@ -37,14 +37,13 @@ async def inkling_habitat(
     assert len(scopes) == 2
     assert scopes[0] is not scopes[1]
     for scoped in scopes:
-        assert scoped.root == (tmp_path / "guest").resolve()
+        assert scoped.host_path == (tmp_path / "guest").resolve()
         assert not scoped.processes
-        assert scoped.executor is not None
-        assert scoped.executor.closed
+        assert scoped.reh.closed
         assert scoped.scratch is not None
         assert not scoped.scratch.exists()
-    assert habitat.executor is not None
-    assert not habitat.executor.closed
+    assert habitat.reh.client is not None
+    assert habitat.reh.client.connected
 
 
 @pytest.mark.parametrize("read_only", [False, True])

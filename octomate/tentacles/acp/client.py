@@ -25,7 +25,8 @@ from acp.utils import request_model
 from pydantic import JsonValue
 
 from octomate.config.acp import AcpProvider
-from octomate.habitat import Habitat, HostedHabitat
+from octomate.habitat import HostedHabitat
+from octomate.habitat.base import Habitat
 from octomate.tentacles.acp.transport import stdio_connection
 from octomate.types.permissions import PermissionMode
 

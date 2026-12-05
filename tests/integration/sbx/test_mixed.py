@@ -17,7 +17,7 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.nerve import HabitatTopic
 from octomate.schemas.habitat import InvocationScope
-from tests.integration.sbx import remove_sandbox
+from tests.integration.sbx import a_home_volume, remove_sandbox
 
 
 @pytest.mark.timeout(600)
@@ -72,14 +72,23 @@ async def test_named_habitats_share_isolate_and_expire(
         app.nerves.events.subscribe(HabitatTopic(other.user_id)) as other_events,
     ):
         async with (
-            codex.habitats.enter(owner, uuid7()) as first,
-            dsh.habitats.enter(sibling, uuid7()) as shared,
-            dsh.habitats.enter(other, uuid7()) as separate,
-            claude.habitats.enter(owner, uuid7()) as srt,
+            codex.habitats.enter(
+                owner, uuid7(), a_home_volume(codex.habitats, owner)
+            ) as first,
+            dsh.habitats.enter(
+                sibling, uuid7(), a_home_volume(dsh.habitats, sibling)
+            ) as shared,
+            dsh.habitats.enter(
+                other, uuid7(), a_home_volume(dsh.habitats, other)
+            ) as separate,
+            claude.habitats.enter(
+                owner, uuid7(), a_home_volume(claude.habitats, owner)
+            ) as srt,
         ):
             assert first is shared
             assert len(first.invocations) == 2
             assert isinstance(srt.habitat, SrtHabitat)
+            assert isinstance(first.habitat, SbxHabitat)
             assert len({first.habitat.id, separate.habitat.id, srt.habitat.id}) == 3
             await asyncio.sleep(0.2)
             assert all(
@@ -87,8 +96,10 @@ async def test_named_habitats_share_isolate_and_expire(
             )
             assert all(state.idle is None for state in (first, separate, srt))
             linux, macos = await asyncio.gather(
-                first.habitat.run(["uname", "-s"], workdir=str(first.habitat.root)),
-                srt.habitat.run(["uname", "-s"], workdir=str(srt.habitat.root)),
+                first.habitat.run(
+                    ["uname", "-s"], workdir=str(first.habitat.mount_path)
+                ),
+                srt.habitat.run(["uname", "-s"], workdir=str(srt.habitat.host_path)),
             )
             assert linux.exit_code == macos.exit_code == 0, (linux.stderr, macos.stderr)
             assert linux.stdout.strip() == "Linux"

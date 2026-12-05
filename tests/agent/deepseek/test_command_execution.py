@@ -504,7 +504,7 @@ async def test_command_run_applies_selected_model_and_permissions(
         ),
     )
     FakeDeepseekApi.turn_script = turn_events("Plan")
-    await asyncio.wait_for(kick_and_wait(app, signal), 3)
+    await kick_and_wait(app, signal)
     assert calls_of("session/selectModel") == [
         {
             "sessionId": "sess-1",

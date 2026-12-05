@@ -206,9 +206,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "claude"
-    id: ClassVar[str] = type
-    config: ClaudeCodeConfig = field(init=False)
-    ink: ClaudeInk = field(init=False, repr=False)
+    id: str = field(default=type, init=False)
+    config: ClaudeCodeConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
+    ink: ClaudeInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]
     server_info: ClaudeServerInfo | None = field(default=None, init=False, repr=False)
     inspection_lock: asyncio.Lock = field(init=False, repr=False)
     conversations: ConversationManager = field(init=False, repr=False)
@@ -1241,7 +1241,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 interjections.interject(activity)
             return {}
 
-        project = invocation.project
         managed = isinstance(invocation.habitat, ManagedHabitat)
         home_volume = invocation.workspace.home
         memory_dir = (
@@ -1329,14 +1328,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         options = ClaudeAgentOptions(
             cwd=run_cwd,
             settings=settings,
-            add_dirs=[
-                *map(str, invocation.additional_dirs),
-                *(
-                    [str(root) for root in project.extra_roots]
-                    if project and not managed
-                    else []
-                ),
-            ],
+            add_dirs=list(map(str, invocation.additional_dirs)),
             model=cli_model,
             effort=claude_effort_adapter.validate_python(effort)
             if effort is not None
@@ -1714,7 +1706,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         # str for the stream; restore the declared output type here.
         if output_type is not None:
             return cast("AgentRunResult[RunOutputDataT]", result)
-        return result
+        # ty loses the stream's output type when narrowing with isinstance.
+        return result  # ty: ignore[unsound-return]
 
     @overload
     def run_stream_events(

@@ -95,12 +95,13 @@ async def test_served_endpoint_uses_authenticated_owner_and_sees_new_installs(
                 result = await alice_client.call_tool("personal-research_answer", {})
                 assert isinstance(result.content[0], TextContent)
                 assert result.content[0].text == "answered"
-                assert host.mcp.clients == {}
+                assert {key.user_id for key in host.mcp.clients} == {alice.id}
                 for tool in (ENABLE_MCP, DISABLE_MCP, UNINSTALL_MCP):
                     with pytest.raises(ToolError, match="unavailable"):
                         await bob_client.call_tool(tool, {"mcp_id": str(instance.id)})
-                assert host.mcp.clients == {}
+                assert {key.user_id for key in host.mcp.clients} == {alice.id}
                 await alice_client.call_tool(DISABLE_MCP, {"mcp_id": str(instance.id)})
+                assert not host.mcp.clients
                 listed = await alice_client.call_tool(LIST_MCPS, {})
                 assert listed.structured_content is not None
                 [disabled] = TypeAdapter(list[McpServerSummary]).validate_python(

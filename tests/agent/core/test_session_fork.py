@@ -110,7 +110,9 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         async with app.workspaces.open(
             source_thread.id, projects[0], owner.id, additional_projects=projects[1:]
         ) as workspace:
-            for project, tree in zip(projects, workspace.project_trees, strict=True):
+            for project, tree in zip(
+                projects, [workspace.volume, *workspace.additional_volumes], strict=True
+            ):
                 (tree.path / "work.txt").write_text(project.name)
     await app.threads.record_inbound(
         MessageEvent(
@@ -175,8 +177,6 @@ async def test_shared_fork_can_share_history_without_an_external_session(
         project.id for project in projects[1:]
     ]
     for project in projects:
-        carried = await app.workspaces.volumes.find(
-            owner.id, target_thread.id, project.id
-        )
+        carried = await project.volume
         assert carried is not None
         assert (carried.path / "work.txt").read_text() == project.name

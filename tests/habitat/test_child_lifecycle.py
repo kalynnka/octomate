@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
 import anyio
@@ -46,6 +46,9 @@ def commission_config(
     if request.param == "native":
         return NativeHabitatConfig()
     monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
+    monkeypatch.setattr(
+        SbxHabitat, "path", lambda habitat, volume: PurePosixPath(volume.path)
+    )
     monkeypatch.setattr(SbxHabitat, "control", AsyncMock(return_value=b""))
     return SbxHabitatConfig(image=IMAGE, executable=str(executable))
 

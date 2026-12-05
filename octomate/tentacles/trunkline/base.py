@@ -82,6 +82,7 @@ class TrunklineDirective(BaseModel):
     reply: ReplyData | None = None
     model: str | None = None
     projects: list[UUID7] = Field(default_factory=list)
+    worktree: bool | None = None
     permission_mode: AgentPermissionMode | None = None
     effort: str | None = Field(
         default=None, description="The model's effort selection, stored before the run."
@@ -278,8 +279,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
 
     thread_strategy: ClassVar[ThreadStrategy] = "flat_thread"
 
-    config: TrunklineChannelConfig
-    siphon: TrunklineSiphon
+    config: TrunklineChannelConfig  # ty: ignore[incompatible-mutable-override]
 
     def __init__(
         self, id: str, octomate: Octomate, *, config: TrunklineChannelConfig
@@ -477,6 +477,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
             address,
             project=projects[0] if projects else None,
             additional_projects=projects[1:],
+            worktree=directive.worktree,
             owner_id=directive.user.id,
         )
         await self.claim_route(thread, directive.model)

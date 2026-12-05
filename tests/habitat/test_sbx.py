@@ -19,11 +19,17 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from pydantic import BaseModel, HttpUrl
 from uuid_utils.compat import uuid7
 
-import octomate.habitat.sbx as sbx_module
+import octomate.habitat.sbx.base as sbx_module
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat import HabitatError
 from octomate.habitat.sbx import SbxHabitat
+from octomate.managers.habitat import Invocation
+from octomate.schemas.conversation import Conversation
+from octomate.schemas.volumes import Volume
+from octomate.schemas.volumes.storage import HostDirectory
+from octomate.schemas.workspaces import Workspace
 from tests.habitat.test_contracts import IMAGE
+from tests.support.managers import a_project
 
 
 class ProcessInfo(BaseModel):
@@ -31,6 +37,86 @@ class ProcessInfo(BaseModel):
     argv: list[str]
     environment: dict[str, str]
     tty: list[bool]
+
+
+@pytest.mark.parametrize("home_path", ["home", "profiles/agent"])
+def test_volume_paths_and_invocation_context_are_guest_local(
+    tmp_path: Path, home_path: str
+) -> None:
+    owner = uuid7()
+    thread = uuid7()
+    root = tmp_path / "Users" / "operator" / "private-repository" / str(owner)
+    habitat = SbxHabitat(SbxHabitatConfig(image=IMAGE), owner, root)
+    trees = [
+        Volume(
+            owner_id=owner,
+            thread_id=thread,
+            usage="tree",
+            storage=HostDirectory(root / "tree" / str(uuid7())),
+        )
+        for _ in range(2)
+    ]
+    home = Volume(owner_id=owner, usage="home", storage=HostDirectory(root / home_path))
+    cache = Volume(owner_id=owner, usage="cache", storage=HostDirectory(root / "cache"))
+    projects = [a_project(tmp_path / name) for name in ("primary", "additional")]
+    invocation = Invocation(
+        id=uuid7(),
+        conversation=Conversation(thread_id=thread, agent_tentacle_id="codex"),
+        habitat=habitat,
+        workspace=Workspace(
+            thread_id=thread,
+            volume=trees[0],
+            additional_volumes=trees[1:],
+            project=projects[0],
+            additional_projects=projects[1:],
+            home=home,
+            cache=cache,
+        ),
+    )
+    assert invocation.cwd == PurePosixPath("/volumes/tree") / trees[0].path.name
+    assert invocation.additional_dirs == [
+        PurePosixPath("/volumes/tree") / trees[1].path.name
+    ]
+    assert invocation.home == PurePosixPath("/volumes") / home_path
+    assert invocation.environment == {
+        "HOME": f"/volumes/{home_path}",
+        "UV_CACHE_DIR": "/volumes/cache/uv",
+        "npm_config_cache": "/volumes/cache/npm",
+        "npm_config_store_dir": "/volumes/cache/pnpm",
+    }
+    assert json.loads(invocation.project_context.split("\n", 1)[1]) == [
+        {"name": project.name, "path": str(habitat.path(tree))}
+        for project, tree in zip(projects, trees, strict=True)
+    ]
+    assert str(root) not in invocation.project_context
+    assert invocation.workspace.path == trees[0].path
+
+
+async def test_start_requires_the_owner_home_volume(tmp_path: Path) -> None:
+    habitat = SbxHabitat(SbxHabitatConfig(image=IMAGE), uuid7(), tmp_path)
+    with pytest.raises(HabitatError, match="owner home volume"):
+        await habitat.start()
+
+
+@pytest.mark.parametrize("escape", ["owner", "outside", "symlink"])
+def test_volume_mapping_rejects_other_owners_and_storage_escapes(
+    tmp_path: Path, escape: str
+) -> None:
+    owner = uuid7()
+    root = tmp_path / "owner"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "link").symlink_to(outside, target_is_directory=True)
+    path = {"owner": root / "tree", "outside": outside, "symlink": root / "link"}[
+        escape
+    ]
+    volume = Volume(
+        owner_id=uuid7() if escape == "owner" else owner, storage=HostDirectory(path)
+    )
+    habitat = SbxHabitat(SbxHabitatConfig(image=IMAGE), owner, root)
+    with pytest.raises(HabitatError, match="owner's own volumes"):
+        habitat.path(volume)
 
 
 @pytest.mark.parametrize("mode", ["oauth", "apikey", "none", None, "invalid"])
@@ -58,9 +144,16 @@ def test_kit_initializes_codex_auth_and_clears_previous_mode_settings(
     }
     if mode is not None:
         environment["SBX_CRED_OPENAI_MODE"] = mode
-    for hook in kit["setup"]["install"]:
+    lifecycle = next(
+        capability["config"]
+        for capability in kit["capabilities"]
+        if capability["type"] == "com.docker.sandbox/lifecycle@1"
+    )
+    for hook in lifecycle["install"]:
+        assert hook["command"] == ["sh", "/usr/local/lib/octomate/setup-codex.sh"]
+        assert "OCTOMATE_HABITAT_HOME" in hook["env"]
         result = subprocess.run(
-            ["sh", "-c", hook["command"]],
+            ["sh", str(home / "setup-codex.sh")],
             env=environment,
             capture_output=True,
             text=True,
@@ -130,7 +223,7 @@ def sandbox(tmp_path: Path) -> SbxHabitat:
     return SbxHabitat(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
-        root=tmp_path / "root",
+        host_path=tmp_path / "root",
         mounts={
             "home": PurePosixPath(tmp_path / "root" / "home"),
             "cache": None,
@@ -200,7 +293,7 @@ async def test_sh_attachment_preserves_duplex_bytes_and_eof(
     sandbox: SbxHabitat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-secret")
-    async with sandbox.resident(
+    async with sandbox.bootstrap(
         "python",
         "-c",
         "literal spaces; $(false)",
@@ -257,7 +350,7 @@ async def test_attachment_delivers_stderr_and_reports_nonzero_exit(
 ) -> None:
     lines: list[str] = []
     with pytest.raises(HabitatError, match=r"failed \(exit 7\)") as failure:
-        async with sandbox.resident("fail", workdir="/workspace", stderr=lines.append):
+        async with sandbox.bootstrap("fail", workdir="/workspace", stderr=lines.append):
             pass
     assert lines == ["x" * 70000, "synthetic-secret"]
     assert "synthetic-secret" not in str(failure.value)
@@ -270,7 +363,7 @@ async def test_attachment_logs_stderr_without_replacing_the_callers_error(
     error = RuntimeError("SDK initialization failed")
     # The caller must fail inside the live transport to exercise its cleanup.
     with pytest.raises(RuntimeError, match="SDK initialization failed") as failure:  # noqa: PT012
-        async with sandbox.resident("fail", workdir="/workspace") as stream:
+        async with sandbox.bootstrap("fail", workdir="/workspace") as stream:
             with pytest.raises(anyio.EndOfStream):
                 await stream.receive()
             raise error
@@ -285,7 +378,7 @@ async def test_command_context_reaps_its_child_without_stopping_the_vm(
     started: asyncio.Future[ProcessInfo] = asyncio.Future()
 
     async def run() -> None:
-        async with sandbox.resident("cat", workdir="/workspace") as stream:
+        async with sandbox.bootstrap("cat", workdir="/workspace") as stream:
             receive = BufferedByteReceiveStream(stream)
             started.set_result(
                 ProcessInfo.model_validate_json(
@@ -310,7 +403,7 @@ async def test_command_context_reaps_its_child_without_stopping_the_vm(
 async def test_stream_close_with_cancelled_receive_reaps_child(
     sandbox: SbxHabitat,
 ) -> None:
-    async with sandbox.resident("cat", workdir="/workspace") as stream:
+    async with sandbox.bootstrap("cat", workdir="/workspace") as stream:
         receive = BufferedByteReceiveStream(stream)
         info = ProcessInfo.model_validate_json(
             await receive.receive_until(b"\n", 65536)
@@ -332,12 +425,12 @@ async def test_stream_close_with_cancelled_receive_reaps_child(
 async def test_concurrent_commands_have_independent_lifetimes(
     sandbox: SbxHabitat,
 ) -> None:
-    async with sandbox.resident("cat", workdir="/workspace") as first:
+    async with sandbox.bootstrap("cat", workdir="/workspace") as first:
         receive = BufferedByteReceiveStream(first)
         first_info = ProcessInfo.model_validate_json(
             await receive.receive_until(b"\n", 65536)
         )
-        async with sandbox.resident("cat", workdir="/workspace") as second:
+        async with sandbox.bootstrap("cat", workdir="/workspace") as second:
             second_info = ProcessInfo.model_validate_json(
                 await BufferedByteReceiveStream(second).receive_until(b"\n", 65536)
             )
@@ -391,7 +484,7 @@ async def test_missing_sbx_has_an_actionable_error(
     sandbox = SbxHabitat(
         config=SbxHabitatConfig(image=IMAGE, executable=str(tmp_path / "missing")),
         user_id=uuid7(),
-        root=tmp_path / "root",
+        host_path=tmp_path / "root",
         mounts={
             "home": PurePosixPath(tmp_path / "root" / "home"),
             "cache": None,
@@ -400,7 +493,7 @@ async def test_missing_sbx_has_an_actionable_error(
     )
     if attach:
         with pytest.raises(HabitatError, match="configured executable"):
-            async with sandbox.resident("cat", workdir="/workspace"):
+            async with sandbox.bootstrap("cat", workdir="/workspace"):
                 pytest.fail("missing executable launched")
     else:
         with pytest.raises(HabitatError, match="configured executable"):
@@ -417,7 +510,7 @@ async def test_published_service_uses_assigned_loopback_port_and_unpublishes(
     habitat = SbxHabitat(
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
-        root=tmp_path,
+        host_path=tmp_path,
         mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
     )
 

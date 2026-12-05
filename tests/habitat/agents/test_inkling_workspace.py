@@ -4,7 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path, PurePosixPath
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import anyio
 import pytest
@@ -20,6 +20,7 @@ from pydantic_ai.workspaces.conformance import WorkspaceBackendSuite
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
+from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import Conversation
@@ -41,7 +42,7 @@ async def invocation(executable: Path, tmp_path: Path) -> AsyncGenerator[Invocat
         habitat=SbxHabitat(
             config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
             user_id=owner,
-            root=tmp_path,
+            host_path=tmp_path,
             mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
         ),
         workspace=VolumeWorkspace(thread_id=thread, volume=volume),
@@ -150,15 +151,14 @@ async def test_output_limit_preserves_partial_output(
     assert failure.value.stdout.startswith("x")
 
 
-async def test_transport_failure_keeps_diagnostics(
-    backend: HabitatWorkspaceBackend, executable: Path, caplog: pytest.LogCaptureFixture
+async def test_rpc_failure_keeps_its_cause(
+    backend: HabitatWorkspaceBackend, command_client: RehClient
 ) -> None:
-    await anyio.Path(executable).write_text(
-        "#!/bin/sh\nprintf 'guest startup failed\\n' >&2\nexit 7\n"
-    )
-    with pytest.raises(WorkspaceUnavailableError):
-        await backend.working_dir()
-    assert "guest startup failed" in caplog.text
+    failure = RehError("remote connection failed")
+    command_client.call = AsyncMock(side_effect=failure)
+    with pytest.raises(WorkspaceUnavailableError) as caught:
+        await backend.run(["pwd"])
+    assert caught.value.__cause__ is failure
 
 
 async def test_environment_is_scoped_and_overridable(

@@ -128,7 +128,6 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     ctx.state.execution_thread.id,
                     project,
                     ctx.state.owner_id,
-                    signal.ref,
                 )
                 ctx.state.thread = await ctx.deps.thread_manager.bind(
                     ctx.state.execution_thread.id, project
@@ -261,7 +260,6 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     destination=decision.destination,
                     new_thread=decision.new_thread,
                     project=decision.project,
-                    ref=decision.ref,
                     resume=decision.resume,
                     prompt=decision.prompt,
                 ),

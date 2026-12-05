@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import asyncio
 from base64 import urlsafe_b64encode
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, assert_type
 
 import httpx2
 import pytest
 from arcanus import Relation
 from cryptography.exceptions import InvalidTag
-from fastmcp import FastMCP
+from fastmcp import Client, FastMCP
+from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
@@ -29,6 +30,7 @@ from octomate.schemas.mcp import (
     Mcp,
     McpInstallRequest,
     McpVariant,
+    NoAuthMcp,
     OAuthMcp,
 )
 from octomate.schemas.oauth import OAuthCipher, OAuthConnection, OAuthOperation
@@ -53,6 +55,36 @@ def manager() -> McpManager:
         UserManager(),
         OAuthCipher(SecretStr(urlsafe_b64encode(bytes(range(32))).decode())),
     )
+
+
+async def test_list_preserves_default_and_selected_installation_types(
+    manager: McpManager,
+) -> None:
+    user = await a_user()
+    public = NoAuthMcp(
+        user_id=user.id, name="Public", namespace="public", url="https://public.example"
+    )
+    oauth = OAuthMcp(
+        user_id=user.id, name="OAuth", namespace="oauth", url="https://oauth.example"
+    )
+    async with async_session() as session:
+        session.add(public)
+        session.add(oauth)
+        await session.commit()
+
+    instances = assert_type(await manager.list(user.id), list[Mcp])
+    assert {instance.id for instance in instances} == {public.id, oauth.id}
+    selected = assert_type(
+        await manager.list(user.id, mcp_type=OAuthMcp), list[OAuthMcp]
+    )
+    assert [instance.id for instance in selected] == [oauth.id]
+    assert isinstance(selected[0], OAuthMcp)
+
+    await manager.disable(user.id, oauth.id)
+    assert await manager.list(user.id, enabled=True, mcp_type=OAuthMcp) == []
+    assert [instance.id for instance in await manager.list(user.id, enabled=True)] == [
+        public.id
+    ]
 
 
 @pytest.mark.parametrize(
@@ -154,7 +186,7 @@ class Requests(httpx2.AsyncBaseTransport):
 
 
 @asynccontextmanager
-async def connected(manager: McpManager, upstream: FastMCP) -> AsyncIterator[Requests]:
+async def connected(manager: McpManager, upstream: FastMCP) -> AsyncGenerator[Requests]:
     async with upstream_of(upstream) as transport:
         requests = Requests(transport)
         manager.httpx_client_factory = into(requests)
@@ -425,6 +457,7 @@ async def test_private_discovery_and_cached_calls_recheck_access(
         await cached.handler(args)
         key = McpClientKey(user_id=alice.id, mcp_id=installed.id)
         async with manager.acquire(alice_scope, mcp_id=installed.id) as retained:
+            assert_type(retained, Client[StreamableHttpTransport])
             assert manager.clients[key] is retained
         closed = requests.closed
         enabled = await manager.enable(user_id=alice.id, mcp_id=installed.id)
@@ -432,7 +465,8 @@ async def test_private_discovery_and_cached_calls_recheck_access(
         assert manager.clients[key] is retained
         assert requests.closed == closed
         await manager.disable(user_id=alice.id, mcp_id=installed.id)
-        assert requests.closed == closed + 1
+        assert requests.closed == closed + 2
+        assert not manager.clients
         assert (await cached.handler(args))["is_error"] is True
         await manager.enable(user_id=alice.id, mcp_id=installed.id)
         await cached.handler(args)
@@ -465,9 +499,10 @@ async def test_concurrent_users_never_share_credentials(manager: McpManager) -> 
                 for _ in range(2)
             )
         )
-        assert manager.clients == {}
-        assert requests.closed == 8
-    assert requests.closed == 8
+        assert {key.user_id for key in manager.clients} == {alice.id, bob.id}
+        assert len({id(client) for client in manager.clients.values()}) == 2
+        assert requests.closed == 4
+    assert requests.closed == 6
     assert sorted(calls) == ["Bearer alice", "Bearer alice", "Bearer bob", "Bearer bob"]
 
 
