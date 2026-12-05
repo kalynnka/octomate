@@ -895,8 +895,8 @@ async def test_provider_failure_preserves_partial_run_and_reusable_key(
     source = await executable.read_text()
     await executable.write_text(
         source.replace(
-            'send({"id": pending, "result": result})',
-            'send({"id": pending, "error": {"code": -32603, "message": "provider failed"}})',
+            'send({"id": pending[0], "result": result})',
+            'send({"id": pending[0], "error": {"code": -32603, "message": "provider failed"}})',
         )
     )
     with pytest.raises(acp.RequestError, match="provider failed"):

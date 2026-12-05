@@ -34,7 +34,7 @@ def effort_options(model: str) -> list[dict[str, JsonValue]]:
 
 
 def main() -> None:
-    pending: str | int | None = None
+    pending: tuple[str | int, str] | None = None
     stored = Path(os.environ["ACP_TEST_LOG"]).with_suffix(".sessions.json")
     sessions: dict[str, str] = json.loads(stored.read_text()) if stored.exists() else {}
     session_count = len(sessions)
@@ -159,19 +159,16 @@ def main() -> None:
                         *model_options,
                         *effort_options("fast"),
                         mode_option,
-                        *(
-                            [
-                                {
-                                    "id": "verbose",
-                                    "name": "Verbose",
-                                    "type": "boolean",
-                                    "currentValue": False,
-                                }
-                            ]
-                            if boolean_options
-                            else []
-                        ),
                     ]
+                    if boolean_options:
+                        configurations[session_id].append(
+                            {
+                                "id": "verbose",
+                                "name": "Verbose",
+                                "type": "boolean",
+                                "currentValue": False,
+                            }
+                        )
                     send(
                         {
                             "id": message["id"],
@@ -317,8 +314,8 @@ def main() -> None:
                         }
                     )
                 case "session/prompt":
-                    pending = message["id"]
                     session_id = message["params"]["sessionId"]
+                    pending = message["id"], session_id
                     callback_method = os.getenv("ACP_TEST_CALLBACK") or message[
                         "params"
                     ].get("_meta", {}).get(
@@ -341,69 +338,69 @@ def main() -> None:
                             },
                         }
                     )
+                    callback_params: dict[str, dict[str, JsonValue]] = {
+                        "session/request_permission": {
+                            "sessionId": session_id,
+                            "toolCall": {"toolCallId": "edit", "title": "Edit"},
+                            "options": json.loads(os.environ["ACP_TEST_OPTIONS"])
+                            if os.getenv("ACP_TEST_OPTIONS")
+                            else [
+                                {
+                                    "optionId": "yes",
+                                    "name": "Allow",
+                                    "kind": "allow_once",
+                                }
+                            ],
+                        },
+                        "elicitation/create": {
+                            **json.loads(os.getenv("ACP_TEST_FORM", "{}")),
+                            "sessionId": session_id,
+                        },
+                        "fs/read_text_file": {
+                            "sessionId": session_id,
+                            "path": os.getenv("ACP_TEST_PATH", "/project/file.txt"),
+                        },
+                        "fs/write_text_file": {
+                            "sessionId": session_id,
+                            "path": os.getenv("ACP_TEST_PATH", "/project/file.txt"),
+                            "content": "client file",
+                        },
+                        "terminal/create": {
+                            "sessionId": session_id,
+                            "command": "echo",
+                            "args": ["hello"],
+                        },
+                        "terminal/output": {
+                            "sessionId": session_id,
+                            "terminalId": "client-terminal",
+                        },
+                        "terminal/wait_for_exit": {
+                            "sessionId": session_id,
+                            "terminalId": "client-terminal",
+                        },
+                        "terminal/kill": {
+                            "sessionId": session_id,
+                            "terminalId": "client-terminal",
+                        },
+                        "terminal/release": {
+                            "sessionId": session_id,
+                            "terminalId": "client-terminal",
+                        },
+                    }
                     send(
                         {
                             "id": "permission",
                             "method": callback_method,
-                            "params": {
-                                "session/request_permission": {
-                                    "sessionId": session_id,
-                                    "toolCall": {"toolCallId": "edit", "title": "Edit"},
-                                    "options": json.loads(
-                                        os.environ["ACP_TEST_OPTIONS"]
-                                    )
-                                    if os.getenv("ACP_TEST_OPTIONS")
-                                    else [
-                                        {
-                                            "optionId": "yes",
-                                            "name": "Allow",
-                                            "kind": "allow_once",
-                                        }
-                                    ],
-                                },
-                                "elicitation/create": {
-                                    **json.loads(os.getenv("ACP_TEST_FORM", "{}")),
-                                    "sessionId": session_id,
-                                },
-                                "fs/read_text_file": {
-                                    "sessionId": session_id,
-                                    "path": os.getenv(
-                                        "ACP_TEST_PATH", "/project/file.txt"
-                                    ),
-                                },
-                                "fs/write_text_file": {
-                                    "sessionId": session_id,
-                                    "path": os.getenv(
-                                        "ACP_TEST_PATH", "/project/file.txt"
-                                    ),
-                                    "content": "client file",
-                                },
-                                "terminal/create": {
-                                    "sessionId": session_id,
-                                    "command": "echo",
-                                    "args": ["hello"],
-                                },
-                                "terminal/output": {
-                                    "sessionId": session_id,
-                                    "terminalId": "client-terminal",
-                                },
-                                "terminal/wait_for_exit": {
-                                    "sessionId": session_id,
-                                    "terminalId": "client-terminal",
-                                },
-                                "terminal/kill": {
-                                    "sessionId": session_id,
-                                    "terminalId": "client-terminal",
-                                },
-                                "terminal/release": {
-                                    "sessionId": session_id,
-                                    "terminalId": "client-terminal",
-                                },
-                            }[callback_method],
+                            "params": callback_params[callback_method],
                         }
                     )
                 case "session/cancel":
-                    send({"id": pending, "result": {"stopReason": "cancelled"}})
+                    send(
+                        {
+                            "id": pending[0] if pending is not None else None,
+                            "result": {"stopReason": "cancelled"},
+                        }
+                    )
                     pending = None
                 case "_fail":
                     send(
@@ -419,7 +416,7 @@ def main() -> None:
                             {
                                 "method": "session/update",
                                 "params": {
-                                    "sessionId": session_id,
+                                    "sessionId": pending[1],
                                     "update": {
                                         "sessionUpdate": "usage_update",
                                         "used": 32000,
@@ -433,7 +430,7 @@ def main() -> None:
                             "outputTokens": 1,
                             "totalTokens": 10000,
                         }
-                    send({"id": pending, "result": result})
+                    send({"id": pending[0], "result": result})
                     pending = None
                 case _:
                     send(
