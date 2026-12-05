@@ -30,6 +30,7 @@ from octomate.config.habitat import NativeHabitatConfig
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.project import ProjectManager
@@ -49,6 +50,7 @@ from octomate.schemas.deferred import (
     DeferredApproval,
     DeferredQuestion,
 )
+from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun
@@ -180,7 +182,9 @@ async def a_thread(chat_id: str = "chat") -> UUID7:
         if await session.get(User, THREAD_OWNER_ID) is None:
             session.add(User(id=THREAD_OWNER_ID, username="thread-owner"))
             await session.commit()
-    thread = await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(
+    thread = await ThreadManager(
+        files=FileManager(), nerve=Nerve(), users=UserManager()
+    ).ensure(
         ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id=chat_id),
         owner_id=THREAD_OWNER_ID,
     )
@@ -485,6 +489,7 @@ class FakeUserManager(UserManager):
 
 @dataclass
 class FakeThreadManager(ThreadManager):
+    files: FileManager = field(default_factory=FileManager)
     users: UserManager = field(default_factory=FakeUserManager)
     nerve: Nerve = field(default_factory=Nerve)
     threads_by_key: dict[ThreadKey, Thread] = field(default_factory=dict)
@@ -627,6 +632,103 @@ class FakeThreadManager(ThreadManager):
         thread.handoffs.append(handoff)
         self.handoffs.append(handoff)
         return handoff
+
+    async def record_inbounds(
+        self,
+        events: list[MessageEvent],
+        *,
+        actor_kind: ChannelActorKind = "human",
+        agent_tentacle_id: str | None = None,
+        happened_at: datetime | None = None,
+    ) -> list[ThreadMessage]:
+        result: list[ThreadMessage] = []
+        for event in events:
+            thread = await self.ensure(
+                ThreadKey(
+                    channel_tentacle_id=event.tentacle_id,
+                    chat_type=event.chat_type,
+                    chat_id=event.chat_id,
+                    channel_thread_id=event.channel_thread_id,
+                ),
+                owner_id=event.sender.user_id if event.chat_type == "dm" else None,
+            )
+            messages: list[ThreadMessage] = list(thread.messages)
+            existing = next(
+                (
+                    message
+                    for message in messages
+                    if event.message_id
+                    and message.platform_message_id == event.message_id
+                    and message.direction == "inbound"
+                ),
+                None,
+            )
+            if existing is not None:
+                result.append(existing)
+                continue
+            message = ThreadMessage(
+                thread_id=thread.id,
+                platform_message_id=event.message_id or None,
+                reply_id=event.reply_id,
+                direction="inbound",
+                actor_kind=actor_kind,
+                agent_tentacle_id=agent_tentacle_id,
+                user_id=event.user_id,
+                sender_id=event.sender.id,
+                sender=Relation(event.sender),
+                segments=event.segments,
+                raw=event.raw,
+                message_text=message_text_from_segments(event.segments),
+                happened_at=happened_at or datetime.now(UTC),
+            )
+            thread.messages.extend([message])
+            result.append(message)
+        return result
+
+    async def pending_prompt_messages(
+        self,
+        thread: Thread,
+        trigger_message_id: UUID7,
+        active_agent_id: str,
+        *,
+        trigger_only: bool = False,
+    ) -> list[ThreadMessage]:
+        fresh = await self.ensure(thread.key)
+        return [
+            message
+            for message in fresh.messages
+            if message.kind == "message"
+            and message.id <= trigger_message_id
+            and (not trigger_only or message.id == trigger_message_id)
+            and (
+                trigger_only
+                or fresh.source_cursor_message_id is None
+                or message.id > fresh.source_cursor_message_id
+            )
+            and (
+                message.actor_kind != "agent"
+                or message.agent_tentacle_id != active_agent_id
+            )
+        ]
+
+    async def chat_messages_before(
+        self,
+        thread_id: UUID7,
+        anchor_id: UUID7,
+        *,
+        limit: int = 5,
+        actor_kind: ChannelActorKind | None = None,
+    ) -> list[ThreadMessage]:
+        thread = await self.get(thread_id)
+        if thread is None:
+            raise ValueError("Unknown thread")
+        messages: list[ThreadMessage] = [
+            message
+            for message in thread.messages
+            if message.id < anchor_id
+            and (actor_kind is None or message.actor_kind == actor_kind)
+        ]
+        return messages[-limit:] if limit else []
 
     async def record_outbound(
         self,

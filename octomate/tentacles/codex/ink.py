@@ -8,7 +8,7 @@ import logging
 import os
 import uuid
 from base64 import b64decode, b64encode
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
@@ -18,7 +18,7 @@ import anyio
 from fastmcp.apps.config import UI_MIME_TYPE
 from httpx2 import URL
 from octomate_protocol.gateway import GatewayTool, gateway_tool
-from openai_codex import AsyncThread, AsyncTurnHandle, InputItem
+from openai_codex import AsyncThread, AsyncTurnHandle, ImageInput, InputItem, TextInput
 from openai_codex._approval_mode import _approval_mode_settings
 from openai_codex._inputs import _normalize_run_input, _to_wire_input
 from openai_codex.api import ApprovalMode, Sandbox
@@ -67,6 +67,7 @@ from openai_codex.generated.v2_all import (
 )
 from pydantic import UUID7, AnyUrl, SecretStr, TypeAdapter, ValidationError
 from pydantic.alias_generators import to_snake
+from pydantic_ai.messages import BinaryContent, TextContent, UserContent
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
@@ -152,6 +153,21 @@ class CodexInk(AgentInk):
     thread_bindings: dict[
         str, tuple[uuid.UUID, uuid.UUID | None]
     ]  # Conversation/key IDs.
+
+    @staticmethod
+    def prepare_prompt(prompt: Sequence[UserContent]) -> list[InputItem]:
+        """Encode images as data URIs for Codex's native turn input."""
+        inputs: list[InputItem] = []
+        for part in prompt:
+            if isinstance(part, str | TextContent):
+                inputs.append(
+                    TextInput(part.content if isinstance(part, TextContent) else part)
+                )
+            elif isinstance(part, BinaryContent) and part.is_image:
+                inputs.append(ImageInput(part.data_uri))
+            else:
+                raise ValueError("Codex accepts text and inline images")
+        return inputs
 
     def __init__(
         self,

@@ -167,15 +167,17 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
         ),
         native=True,
     )
-    await core.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="claude",
-            chat_type="thread",
-            chat_id="lu",
-            channel_thread_id="source",
-            user_id=sender.channel_user_id,
-            sender=sender,
-        )
+    await core.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="claude",
+                chat_type="thread",
+                chat_id="lu",
+                channel_thread_id="source",
+                user_id=sender.channel_user_id,
+                sender=sender,
+            )
+        ]
     )
     source = await core.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     session = str(uuid7())

@@ -13,8 +13,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import (
     AtData,
     AtSegment,
-    ImageData,
-    ImageSegment,
+    FileSegment,
     MessageSegment,
     ReplySegment,
     TextSegment,
@@ -23,6 +22,7 @@ from octomate.tentacles.channel import Chromo
 from octomate.tentacles.lark.schema import (
     LarkCard,
     LarkCardReference,
+    LarkImageResource,
     LarkOutboundMessage,
 )
 from octomate.types.conversations import ChatType
@@ -85,7 +85,7 @@ class LarkChromo(Chromo[P2ImMessageReceiveV1, LarkOutboundMessage]):
                 message_id=message.message_id or "",
                 channel_thread_id=thread_id,
                 reply_id=reply_id,
-                # Lark dates the message in milliseconds; 0.0 leaves `record_inbound`
+                # Lark dates the message in milliseconds; 0.0 leaves `record_inbounds`
                 # to fall back to the moment it arrived.
                 timestamp=int(message.create_time) / 1000
                 if message.create_time
@@ -215,7 +215,7 @@ class LarkChromo(Chromo[P2ImMessageReceiveV1, LarkOutboundMessage]):
             raw_image_key = content.get("image_key", "")
             image_key = raw_image_key if isinstance(raw_image_key, str) else ""
             segments.append(
-                ImageSegment(data=ImageData(file=image_key, name=image_key))
+                FileSegment(data=LarkImageResource(file=image_key, name=image_key))
             )
         elif msg_type == "post":
             raw_title = content.get("title", "")
@@ -269,8 +269,10 @@ class LarkChromo(Chromo[P2ImMessageReceiveV1, LarkOutboundMessage]):
                                 raw_image_key if isinstance(raw_image_key, str) else ""
                             )
                             segments.append(
-                                ImageSegment(
-                                    data=ImageData(file=image_key, name=image_key)
+                                FileSegment(
+                                    data=LarkImageResource(
+                                        file=image_key, name=image_key
+                                    )
                                 )
                             )
                 break

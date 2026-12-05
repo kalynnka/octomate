@@ -10,7 +10,8 @@ from pydantic import TypeAdapter
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
     AtSegment,
-    ImageSegment,
+    FileData,
+    FileSegment,
     ReplySegment,
     TextSegment,
 )
@@ -18,7 +19,7 @@ from octomate.tentacles.lark import LarkChromo
 from octomate.types.json import JsonObject
 from tests.channels.lark.fakes import FakeLarkInk, lark_channel
 
-JsonObjectAdapter = TypeAdapter(JsonObject)
+JsonObjectAdapter = TypeAdapter[JsonObject](JsonObject)
 
 
 def _loaded_json_object(value: str) -> JsonObject:
@@ -228,9 +229,10 @@ async def test_lark_chromo_decodes_private_images() -> None:
     assert event is not None
     assert event.chat_type == "dm"
     assert event.chat_id == "ou_private"
-    assert [type(seg) for seg in event.segments] == [ImageSegment]
+    assert [type(seg) for seg in event.segments] == [FileSegment]
     image_seg = event.segments[0]
-    assert isinstance(image_seg, ImageSegment)
+    assert isinstance(image_seg, FileSegment)
+    assert isinstance(image_seg.data, FileData)
     assert image_seg.data.file == "img_key"
 
 
@@ -265,13 +267,14 @@ async def test_lark_chromo_decodes_post_content() -> None:
         TextSegment,
         TextSegment,
         AtSegment,
-        ImageSegment,
+        FileSegment,
     ]
     assert event.text_parts() == ["[Release]\n", "ready ", "https://example.com"]
     at_seg = event.segments[3]
     image_seg = event.segments[4]
     assert isinstance(at_seg, AtSegment)
-    assert isinstance(image_seg, ImageSegment)
+    assert isinstance(image_seg, FileSegment)
+    assert isinstance(image_seg.data, FileData)
     assert at_seg.data.user_id == "ou_reviewer"
     assert image_seg.data.file == "img_post"
 

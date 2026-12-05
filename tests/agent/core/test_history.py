@@ -28,6 +28,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.capabilities.history import HistoryCapability
 from octomate.managers import ConversationManager, ThreadManager, UserManager
+from octomate.managers.files import FileManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
@@ -296,11 +297,13 @@ async def _bound(thread_manager: ThreadManager, user_id: str) -> HistoryCapabili
 
 
 async def test_the_thread_tools_read_what_the_user_spoke_in() -> None:
-    thread_manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    first = await thread_manager.record_inbound(
-        _event("m1", "alice", "stored while asleep")
+    thread_manager = ThreadManager(
+        files=FileManager(), nerve=Nerve(), users=UserManager()
     )
-    await thread_manager.record_inbound(_event("m2", "bob", "wake now"))
+    [first] = await thread_manager.record_inbounds(
+        [_event("m1", "alice", "stored while asleep")]
+    )
+    await thread_manager.record_inbounds([_event("m2", "bob", "wake now")])
     capability = await _bound(thread_manager, "alice")
     assert capability.toolset is not None
     ctx = _ctx(uuid7())
@@ -328,20 +331,22 @@ async def test_a_receiver_reads_every_thread_its_user_spoke_in() -> None:
     anywhere, the receiver searches the chat she spoke in — bob's replies there
     included — while bob's own direct messages, where she never spoke, are not
     hers; read as bob, they are, and so is the chat he replied in."""
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     await a_user("bob", profiles={"dev_ui": "bob"})
-    await threads.record_inbound(_event("m1", "alice", "find the auth bug"))
-    await threads.record_inbound(_event("m2", "bob", "the bug is in login"))
-    own = await threads.record_inbound(
-        MessageEvent(
-            tentacle_id="dev_ui",
-            message_id="b1",
-            chat_type="dm",
-            chat_id="bob",
-            user_id="bob",
-            sender=UserProfile(channel_user_id="bob", name="Bob"),
-            segments=[TextSegment(data={"text": "a bug of my own"})],
-        )
+    await threads.record_inbounds([_event("m1", "alice", "find the auth bug")])
+    await threads.record_inbounds([_event("m2", "bob", "the bug is in login")])
+    [own] = await threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="dev_ui",
+                message_id="b1",
+                chat_type="dm",
+                chat_id="bob",
+                user_id="bob",
+                sender=UserProfile(channel_user_id="bob", name="Bob"),
+                segments=[TextSegment(data={"text": "a bug of my own"})],
+            )
+        ]
     )
     ctx = _ctx(uuid7())
 
@@ -383,8 +388,8 @@ async def test_a_receiver_reads_every_thread_its_user_spoke_in() -> None:
 
 
 async def test_history_capability_retries_a_blank_search() -> None:
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
-    await threads.record_inbound(_event("m1", "alice", "something searchable"))
+    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    await threads.record_inbounds([_event("m1", "alice", "something searchable")])
     capability = await _bound(threads, "alice")
 
     with pytest.raises(ModelRetry, match="at least one word"):
@@ -394,7 +399,9 @@ async def test_history_capability_retries_a_blank_search() -> None:
 async def test_the_template_serves_no_run_itself() -> None:
     """The mounted capability is bound per run by `for_profile`; the template's
     own tools have nobody to read for and say so rather than reading nothing."""
-    capability = HistoryCapability(ThreadManager(nerve=Nerve(), users=UserManager()))
+    capability = HistoryCapability(
+        ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    )
 
     with pytest.raises(RuntimeError, match="mount the copy `for_profile` gives"):
         await capability.search_thread_history("anything")

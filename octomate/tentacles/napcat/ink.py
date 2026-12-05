@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
+from io import BytesIO
 
 import httpx2
+from fastapi import UploadFile
 from pydantic import JsonValue, SecretStr
+from starlette.datastructures import Headers
 
-from octomate.schemas.segments import ImageSegment
-from octomate.tentacles.channel import ChannelInk, DownloadedImage
+from octomate.schemas.segments import FileData
+from octomate.tentacles.channel import ChannelInk
 from octomate.tentacles.feelers.output import IMMessageID
 from octomate.tentacles.napcat.schema import (
     ActionResponse,
     GroupInfo,
     ImageInfo,
+    NapcatImageResource,
     NapcatOutboundMessage,
     NapcatUserProfile,
     SentMessage,
@@ -97,25 +102,26 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
         resp.raise_for_status()
         return resp
 
-    async def download_image(
-        self,
-        seg: ImageSegment,
-        message_id: str,
-    ) -> DownloadedImage | None:
-        try:
-            url = seg.data.url or await self.get_image_url(str(seg.data.file))
-            if not url:
-                return None
-            resp = await self.download(url)
-            return DownloadedImage(
-                data=resp.content,
-                file_name=url.rsplit("/", 1)[-1] or str(seg.data.file),
-                content_type=resp.headers.get("content-type", ""),
-                url=url,
-            )
-        except Exception:
-            logger.warning("NapcatInk: download_image failed", exc_info=True)
-            return None
+    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
+        if not isinstance(file, NapcatImageResource):
+            raise NotImplementedError("NapCat file downloads are not implemented")
+        url = file.url or await self.get_image_url(file.file)
+        if not url:
+            raise ValueError("NapCat could not resolve the attached image")
+        response = await self.download(url)
+        name = file.name or url.rsplit("/", 1)[-1] or file.file
+        return UploadFile(
+            BytesIO(response.content),
+            filename=name,
+            headers=Headers(
+                {
+                    "content-type": file.media_type
+                    or response.headers.get("content-type")
+                    or mimetypes.guess_type(name)[0]
+                    or "application/octet-stream"
+                }
+            ),
+        )
 
     async def open_dm(self, user_id: str, opener: str | None = None) -> str | None:
         """A QQ user's own id is their private chat id, so nothing has to be opened."""

@@ -7,7 +7,14 @@ import mimetypes
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired
 
-from pydantic import BaseModel, Discriminator, field_validator
+from pydantic import (
+    UUID7,
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    field_validator,
+)
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import UserContent
 from typing_extensions import TypedDict
@@ -30,31 +37,6 @@ class AtData(BaseModel):
     name: str | None = None
 
 
-class ImageData(BaseModel):
-    """Image payload. `file` is always a local file path (str).
-
-    Inbound images are downloaded to local storage by the tentacle layer.
-    Outbound images are read from local files and uploaded by the tentacle.
-    Use the `path` property to get it as a `Path` object.
-    """
-
-    file: str
-    url: str | None = None
-    name: str | None = None
-    summary: str | None = None
-
-    @field_validator("file", mode="before")
-    @classmethod
-    def _coerce_path(cls, value: str | Path) -> str:
-        if isinstance(value, Path):
-            return str(value.resolve())
-        return value
-
-    @property
-    def path(self) -> Path:
-        return Path(self.file)
-
-
 class MarkdownData(TypedDict):
     """The markdown of a markdown segment."""
 
@@ -73,11 +55,44 @@ class ReplyData(TypedDict):
 
 
 class FileData(BaseModel):
-    """A local file path, the name it is shown as, and its size in bytes."""
+    """A platform resource on ingress or local file for outbound uploads."""
+
+    model_config = ConfigDict(extra="forbid")
 
     file: str
-    name: str = ""
+    name: str | None = None
     size: int = 0
+    url: str | None = None
+    summary: str | None = None
+    media_type: str | None = Field(
+        default=None, description="MIME type supplied by the platform, when known."
+    )
+
+    @field_validator("file", mode="before")
+    @classmethod
+    def coerce_path(cls, value: str | Path) -> str:
+        return str(value.resolve()) if isinstance(value, Path) else value
+
+    @property
+    def path(self) -> Path:
+        return Path(self.file)
+
+    @property
+    def is_image(self) -> bool:
+        media_type = (
+            self.media_type
+            or mimetypes.guess_type(self.file)[0]
+            or mimetypes.guess_type(self.name or "")[0]
+        )
+        return bool(media_type and media_type.startswith("image/"))
+
+
+class StoredFileData(BaseModel):
+    """An owner-scoped reference to a file in durable storage."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: UUID7
 
 
 class CardData(BaseModel):
@@ -92,7 +107,8 @@ class Segment(BaseModel):
     def __str__(self) -> str:
         return f"[{getattr(self, 'type', 'unknown')}]"
 
-    def to_content(self) -> UserContent:
+    @property
+    def content(self) -> UserContent:
         return str(self)
 
 
@@ -116,29 +132,10 @@ class AtSegment(Segment):
         return f"@{self.data.name or self.data.user_id}"
 
 
-class ImageSegment(Segment):
-    """Send an image. Set data.file to a local file path.
-    Never use http/https URLs — the system manages file storage automatically."""
-
-    type: Literal["image"] = "image"
-    data: ImageData
-
-    def __str__(self) -> str:
-        label = self.data.summary or self.data.name or "image"
-        return f"[image: {label} | {self.data.file}]"
-
-    def to_content(self) -> UserContent:
-        path = self.data.path
-        if path.exists():
-            media_type = mimetypes.guess_type(path.name)[0] or "image/png"
-            return BinaryContent(data=path.read_bytes(), media_type=media_type)
-        return str(self)
-
-
 class MarkdownSegment(Segment):
     """Markdown-formatted text. Set data.text to the markdown content.
     Platforms that support markdown render it natively; others strip it to plain text.
-    Images can be embedded inline with `![alt](image_key)`; no separate ImageSegment is needed."""
+    Images can be embedded inline with `![alt](image_key)`; no separate file segment is needed."""
 
     type: Literal["markdown"] = "markdown"
     data: MarkdownData
@@ -163,16 +160,33 @@ class ReplySegment(Segment):
 
 
 class FileSegment(Segment):
-    """Send a file. Set data.file to a local file path and data.name to the name it
-    is shown as."""
+    """An image or ordinary file, referenced by resource location or stored ID."""
 
     type: Literal["file"] = "file"
-    data: FileData
+    data: FileData | StoredFileData
 
     def __str__(self) -> str:
-        # The path as well as the name, as an image gives: a reader that wants to
-        # open the thing needs where it is, and a named file used to hide it.
-        return f"[file: {self.data.name or 'file'} | {self.data.file}]"
+        if isinstance(self.data, StoredFileData):
+            return f"[file: {self.data.file_id}]"
+        return f"[file: {self.data.summary or self.data.name or 'file'} | {self.data.file}]"
+
+    @property
+    def content(self) -> UserContent:
+        if (
+            isinstance(self.data, FileData)
+            and self.data.is_image
+            and self.data.path.is_file()
+        ):
+            media_type = (
+                self.data.media_type
+                or mimetypes.guess_type(self.data.file)[0]
+                or mimetypes.guess_type(self.data.name or "")[0]
+                or "image/png"
+            )
+            return BinaryContent(
+                data=self.data.path.read_bytes(), media_type=media_type
+            )
+        return str(self)
 
 
 # Where a card keeps the words it shows. Slack hangs them off `text`, Lark off
@@ -215,7 +229,6 @@ class CardSegment(Segment):
 MessageSegment = Annotated[
     TextSegment
     | AtSegment
-    | ImageSegment
     | MarkdownSegment
     | ReplySegment
     | FileSegment

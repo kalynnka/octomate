@@ -64,10 +64,12 @@ from tests.support.invocations import invocation_for
 from tests.support.nerve import interrupt_and_wait, kick_and_wait
 from tests.support.users import a_user
 
+json_object_adapter = TypeAdapter[JsonObject](JsonObject)
+
 
 @pytest.fixture
 def fixture() -> JsonObject:
-    return TypeAdapter(JsonObject).validate_json(
+    return json_object_adapter.validate_json(
         (Path(__file__).parent / "fixtures/claude_command_results.json").read_text()
     )
 
@@ -396,14 +398,16 @@ async def execution(
     captured_options.clear()
     user = await a_user("alice")
     thread = await app.threads.ensure(KEY, owner_id=user.id)
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=KEY.channel_tentacle_id,
-            chat_type=KEY.chat_type,
-            chat_id=KEY.chat_id,
-            user_id=KEY.user_id,
-            sender=UserProfile(channel_user_id=KEY.user_id, user_id=user.id),
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=KEY.channel_tentacle_id,
+                chat_type=KEY.chat_type,
+                chat_id=KEY.chat_id,
+                user_id=KEY.user_id,
+                sender=UserProfile(channel_user_id=KEY.user_id, user_id=user.id),
+            )
+        ]
     )
     await app.threads.record_handoff(thread, to_agent_tentacle_id=agent.id)
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)

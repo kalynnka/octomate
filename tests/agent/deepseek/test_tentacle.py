@@ -25,7 +25,7 @@ from octomate_protocol.deepseek import (
 )
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, use_span
 from pydantic import UUID7, HttpUrl, SecretStr, ValidationError
-from pydantic_ai import AgentRunResultEvent
+from pydantic_ai import AgentRunResultEvent, BinaryContent
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import ModelMessage, PartStartEvent, TextPart, ToolCallPart
 from pydantic_ai.tools import DeferredToolRequests
@@ -1582,7 +1582,7 @@ async def test_a_multi_select_answer_comes_back_as_its_picks() -> None:
     await task
 
     [paused] = suspender.paused
-    [asked] = cast(DeferredToolRequests, paused).calls[0].args_as_dict()["questions"]
+    [asked] = paused.calls[0].args_as_dict()["questions"]
     assert asked["multi_select"] is True
     [(_rpc, response)] = FakeDeepseekApi.responds
     assert isinstance(response, OkResult)
@@ -2106,3 +2106,34 @@ async def test_signal_interrupts_the_native_turn(
         assert len(resumed.runs) == 2
         assert resumed.external_id == saved.external_id
         assert len(calls_of("session/create")) == 1
+
+
+async def test_uploaded_image_receipt_reaches_dsh_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_gateway(monkeypatch)
+    FakeDeepseekApi.reset(turn_events("done"))
+    tentacle = _tentacle(FakeConversationManager())
+    image = BinaryContent(data=b"image", media_type="image/png")
+    prepare = AsyncMock(
+        return_value=[
+            {"type": "text", "text": "describe"},
+            {"type": "file", "receiptId": "receipt"},
+        ]
+    )
+    monkeypatch.setattr(tentacle.ink, "prepare_prompt", prepare)
+    async with (
+        tentacle,
+        invocation_for(
+            tentacle, conversation_address=KEY, thread_id=_THREAD
+        ) as invocation,
+    ):
+        result = await tentacle.run(
+            ["describe", image], conversation_address=KEY, invocation=invocation
+        )
+    assert result.output == "done"
+    prepare.assert_awaited_once()
+    assert prepare.call_args.args[1:] == ("sess-1", "describe", [image])
+    [payload] = calls_of("session/prompt")
+    assert isinstance(payload, dict)
+    assert payload["content"] == prepare.return_value

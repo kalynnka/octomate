@@ -117,7 +117,8 @@ class ResumeDeferred(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 "which does not exist"
             )
         state.thread = thread
-        state.user_prompt = None
+        state.user_messages = []
+        state.continuation_prompt = None
         state.run_name = "resume"
         reflex_logfire.info("resume routes to React", batch_id=str(batch.id))
         return React(resume_batch_id=batch.id)

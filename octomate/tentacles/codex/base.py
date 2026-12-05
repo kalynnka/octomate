@@ -53,7 +53,13 @@ from octomate_protocol.stream import (
     client_message_adapter,
 )
 from octomate_protocol.visualizations import VISUALIZATION_REFERENCE, HtmlReference
-from openai_codex import AsyncThread, AsyncTurnHandle, InputItem, SkillInput, TextInput
+from openai_codex import (
+    AsyncThread,
+    AsyncTurnHandle,
+    InputItem,
+    SkillInput,
+    TextInput,
+)
 from openai_codex.api import ApprovalMode, Sandbox
 from openai_codex.errors import InvalidRequestError, MethodNotFoundError
 from openai_codex.generated.v2_all import (
@@ -1788,8 +1794,10 @@ class CodexTentacle(AgentTentacle[str, None]):
             )
         else:
             prompt_text = ""
-        if not prompt_text:
-            raise ValueError("CodexTentacle requires a non-empty text prompt")
+        if native_input is None and user_prompt and not isinstance(user_prompt, str):
+            native_input = self.ink.prepare_prompt(user_prompt)
+        if not prompt_text and not native_input:
+            raise ValueError("CodexTentacle requires a non-empty prompt")
         # Run-level instructions are real instructions, not prompt text: they
         # join the thread's developer instructions (an accomplice's framing
         # included), which start/resume carry to the SDK.

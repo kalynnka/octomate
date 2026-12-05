@@ -1835,17 +1835,19 @@ async def test_threads_and_detail_endpoints(
         ),
         owner_id=CONSOLE_USER_ID,
     )
-    await octomate.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="slack",
-            message_id="slack-1",
-            chat_type="thread",
-            chat_id="C123",
-            user_id="U1",
-            channel_thread_id="171234.5678",
-            sender=UserProfile(channel_user_id="U1", user_id=CONSOLE_USER_ID),
-            segments=[TextSegment(data={"text": "A linked channel message"})],
-        )
+    await octomate.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="slack",
+                message_id="slack-1",
+                chat_type="thread",
+                chat_id="C123",
+                user_id="U1",
+                channel_thread_id="171234.5678",
+                sender=UserProfile(channel_user_id="U1", user_id=CONSOLE_USER_ID),
+                segments=[TextSegment(data={"text": "A linked channel message"})],
+            )
+        ]
     )
 
     transport = httpx2.ASGITransport(app=octomate)
@@ -2134,18 +2136,20 @@ async def test_a_native_thread_reads_back_with_its_project_and_run_directory(
         native=True,
         owner_id=CONSOLE_USER_ID,
     )
-    await octomate.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="claude",
-            message_id="turn-1",
-            chat_id="session-1",
-            chat_type="thread",
-            user_id="native",
-            sender=UserProfile(
-                channel_user_id="native", name="native", user_id=CONSOLE_USER_ID
-            ),
-            segments=[TextSegment(data={"text": "read the migration"})],
-        )
+    await octomate.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="claude",
+                message_id="turn-1",
+                chat_id="session-1",
+                chat_type="thread",
+                user_id="native",
+                sender=UserProfile(
+                    channel_user_id="native", name="native", user_id=CONSOLE_USER_ID
+                ),
+                segments=[TextSegment(data={"text": "read the migration"})],
+            )
+        ]
     )
     conversation = await octomate.conversations.ensure(
         thread.id, agent_tentacle_id="claude"
@@ -2448,16 +2452,20 @@ async def test_native_history_endpoints_page_by_message_id() -> None:
     )
     for index, (run_id, minute) in enumerate((("first", 2), ("second", 1))):
         at = datetime(2026, 10, 14, 9, minute, tzinfo=UTC)
-        await octomate.threads.record_inbound(
-            MessageEvent(
-                tentacle_id="claude",
-                chat_type="thread",
-                chat_id=key.chat_id,
-                message_id=run_id,
-                timestamp=at.timestamp(),
-                sender=UserProfile(channel_user_id="operator", user_id=CONSOLE_USER_ID),
-                segments=[TextSegment(data={"text": run_id})],
-            )
+        await octomate.threads.record_inbounds(
+            [
+                MessageEvent(
+                    tentacle_id="claude",
+                    chat_type="thread",
+                    chat_id=key.chat_id,
+                    message_id=run_id,
+                    timestamp=at.timestamp(),
+                    sender=UserProfile(
+                        channel_user_id="operator", user_id=CONSOLE_USER_ID
+                    ),
+                    segments=[TextSegment(data={"text": run_id})],
+                )
+            ]
         )
         await octomate.conversations.record_external_run(
             conversation,

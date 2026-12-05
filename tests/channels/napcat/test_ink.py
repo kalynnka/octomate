@@ -6,6 +6,7 @@ import json
 from collections.abc import AsyncIterator
 from types import SimpleNamespace, TracebackType
 from typing import cast
+from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
@@ -14,7 +15,7 @@ from websockets.asyncio.client import ClientConnection
 
 from octomate.managers.deferred import DeferredActionManager
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import ImageData, ImageSegment, TextSegment
+from octomate.schemas.segments import FileData, FileSegment, TextSegment
 from octomate.tentacles.feelers.artifacts import PlainTextArtifactFeeler
 from octomate.tentacles.feelers.base import Feelers
 from octomate.tentacles.feelers.deferred import (
@@ -29,12 +30,37 @@ from octomate.tentacles.feelers.output import (
 )
 from octomate.tentacles.feelers.status import PlainTextStatusFeeler
 from octomate.tentacles.napcat import NapcatChromo, NapcatInk, NapcatTentacle
-from octomate.tentacles.napcat.schema import NapcatOutboundMessage
+from octomate.tentacles.napcat.schema import NapcatImageResource, NapcatOutboundMessage
 from octomate.tentacles.siphon import Siphon
 from octomate.types.json import JsonObject
 from tests.channels.napcat.fakes import FakeNapcatHTTP
 from tests.support.channels import FakeChannelTentacle, FakeOctomate, drive
 from tests.support.scenarios import plain_answer, play
+
+
+async def test_native_image_download_preserves_content_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ink = NapcatInk("http://napcat.test")
+    lookup = AsyncMock(return_value="https://image.test/opaque")
+    download = AsyncMock(
+        return_value=httpx2.Response(
+            200, content=b"image", headers={"content-type": "image/jpeg"}
+        )
+    )
+    monkeypatch.setattr(ink, "get_image_url", lookup)
+    monkeypatch.setattr(ink, "download", download)
+    try:
+        upload = await ink.download_file(NapcatImageResource(file="image-key"), "1")
+        try:
+            assert await upload.read() == b"image"
+            assert upload.content_type == "image/jpeg"
+            lookup.assert_awaited_once_with("image-key")
+            download.assert_awaited_once_with("https://image.test/opaque")
+        finally:
+            await upload.close()
+    finally:
+        await ink.httpx.aclose()
 
 
 @pytest.mark.parametrize("chat_type", ["group", "dm"])
@@ -209,7 +235,7 @@ async def test_napcat_segments_feeler_delivers_native_media(tmp_path) -> None:
         address,
         [
             TextSegment(data={"text": "look:"}),
-            ImageSegment(data=ImageData(file=str(image))),
+            FileSegment(data=FileData(file=str(image))),
         ],
     )
 

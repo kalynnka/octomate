@@ -32,7 +32,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import Message
 from pydantic import SecretStr, TypeAdapter
-from pydantic_ai import AgentRunResultEvent, ToolDenied
+from pydantic_ai import AgentRunResultEvent, BinaryContent, ToolDenied
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -504,8 +504,7 @@ async def test_a_driven_subagent_left_open_settles_with_its_run(
             # no SubagentStop.
             yield UserMessage(
                 content=[ToolResultBlock(tool_use_id="call", content="refused")],
-                # The CLI sends text here; that mismatch is the input under test.
-                tool_use_result="User rejected tool use",  # pyright: ignore[reportArgumentType]
+                tool_use_result="User rejected tool use",  # type: ignore[ty:invalid-argument-type]
             )
             yield ResultMessage(
                 subtype="error_during_execution",
@@ -1573,3 +1572,44 @@ async def test_ink_import_cleans_staging_after_success_or_failure(
         assert forked != session_id
     assert not (transcripts_dir(tmp_path) / f"{session_id}.jsonl").exists()
     assert source.external_id == session_id
+
+
+async def test_inline_image_reaches_claude_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    messages: list[JsonObject] = []
+
+    async def query(
+        client: FakeClaudeClient, prompt: str | AsyncIterator[JsonObject]
+    ) -> None:
+        assert not isinstance(prompt, str)
+        messages.extend([message async for message in prompt])
+
+    monkeypatch.setattr(FakeClaudeClient, "query", query)
+    monkeypatch.setattr(claude_ink, "ClaudeSDKClient", FakeClaudeClient)
+    tentacle = _tentacle(FakeConversationManager())
+    image = BinaryContent(data=b"image", media_type="image/png")
+    async with invocation_for(
+        tentacle, conversation_address=KEY, thread_id=_THREAD
+    ) as invocation:
+        result = await tentacle.run(
+            ["describe", image], conversation_address=KEY, invocation=invocation
+        )
+    assert result.output == "done"
+    assert messages == [
+        {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "describe"},
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/png",
+                            "data": image.base64,
+                        },
+                    },
+                ],
+            },
+        }
+    ]

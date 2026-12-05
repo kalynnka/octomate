@@ -38,7 +38,7 @@ from pydantic_ai.agent.abstract import (
     EventStreamHandler,
     RunOutputDataT,
 )
-from pydantic_ai.messages import TextContent, ToolCallPart, UserContent
+from pydantic_ai.messages import ToolCallPart, UserContent
 from pydantic_ai.models import KnownModelName, Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
@@ -347,19 +347,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         provider = self.config.provider
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
-        if isinstance(user_prompt, str):
-            text = user_prompt
-        else:
-            parts: list[str] = []
-            for part in user_prompt or []:
-                if not isinstance(part, str | TextContent):
-                    raise ValueError("Outbound ACP currently accepts only text")
-                parts.append(part.content if isinstance(part, TextContent) else part)
-            text = "\n".join(parts)
-        if not text.strip():
-            raise ValueError("ACP requires a non-empty text prompt")
-        if invocation.project_context:
-            text = f"{invocation.project_context}\n\n{text}"
         effort = await self.resolve_effort(conversation, model=model, effort=effort)
         sender = await self.octomate.users.profile(
             address.channel_tentacle_id, address.user_id
@@ -514,7 +501,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 conversation.permission_mode or self.config.permission_mode,
             )
             request = schema.PromptRequest(
-                session_id=session_id, prompt=[acp.text_block(text)]
+                session_id=session_id,
+                prompt=self.ink.prepare_prompt(
+                    user_prompt,
+                    client.initialization.agent_capabilities,
+                    context=invocation.project_context,
+                ),
             )
             async with (
                 self.driving(session_id),

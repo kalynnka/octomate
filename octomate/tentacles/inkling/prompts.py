@@ -49,9 +49,9 @@ Output format:
 - When the response needs a quoted reply, a mention, media, a platform card, or
   intentionally separated message parts, call the final_result output tool with
   a list of message segments. Never write segment JSON into a plain-text reply.
-- Available outbound segment kinds are text, markdown, reply, at, image, file,
+- Available outbound segment kinds are text, markdown, reply, at, file,
   and card. Put a reply segment first to quote a message, and use an at segment
-  to mention someone. Image and file segments use local paths in data.file;
+  to mention someone. File segments cover images and documents, using local paths in data.file;
   card segments carry a platform card payload.
 - Keep responses concise. Prefer a plain string with short paragraphs or bullets
   over structured segments when text is enough.

@@ -12,8 +12,6 @@ from octomate.schemas.segments import (
     CardSegment,
     FileData,
     FileSegment,
-    ImageData,
-    ImageSegment,
     MarkdownSegment,
     MessageSegment,
     ReplySegment,
@@ -67,12 +65,13 @@ async def test_napcat_chromo_decodes_group_message_segments() -> None:
         ReplySegment,
         TextSegment,
         AtSegment,
-        ImageSegment,
+        FileSegment,
     ]
     at_seg = event.segments[2]
     image_seg = event.segments[3]
     assert isinstance(at_seg, AtSegment)
-    assert isinstance(image_seg, ImageSegment)
+    assert isinstance(image_seg, FileSegment)
+    assert isinstance(image_seg.data, FileData)
     assert at_seg.data.user_id == "42"
     assert image_seg.data.file == "image-address"
 
@@ -188,7 +187,7 @@ async def test_napcat_chromo_outbound_segments_native_media(tmp_path: Path) -> N
     segments: list[MessageSegment] = [
         TextSegment(data={"text": "before"}),
         MarkdownSegment(data={"text": "and **after**"}),
-        ImageSegment(data=ImageData(file=str(image))),
+        FileSegment(data=FileData(file=str(image))),
         FileSegment(data=FileData(file=str(doc), name="report.pdf")),
         CardSegment(data=CardData(payload={})),
     ]
@@ -227,6 +226,6 @@ async def test_napcat_chromo_outbound_segments_missing_file_raises(
     chromo = NapcatChromo()
     missing = tmp_path / "gone.png"
 
-    segments: list[MessageSegment] = [ImageSegment(data=ImageData(file=str(missing)))]
+    segments: list[MessageSegment] = [FileSegment(data=FileData(file=str(missing)))]
     with pytest.raises(FileNotFoundError):
         await chromo.outbound_segments(segments)

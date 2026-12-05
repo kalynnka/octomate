@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
+from octomate.managers.files import FileManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
@@ -34,7 +35,9 @@ async def project_thread(
             root=tmp_path / "primary",
         )
     await a_registry(*projects)
-    thread = await ThreadManager(users=UserManager(), nerve=Nerve()).ensure(
+    thread = await ThreadManager(
+        files=FileManager(), users=UserManager(), nerve=Nerve()
+    ).ensure(
         ThreadKey(
             channel_tentacle_id="test",
             chat_type="thread",

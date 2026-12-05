@@ -790,7 +790,7 @@ async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
     spoke in, bob's replies there included; bob's own direct messages are not."""
     await a_user("alice", profiles={"im": "alice"})
     await a_user("bob", profiles={"im": "bob"})
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
 
     def said(
         message_id: str,
@@ -811,12 +811,12 @@ async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
             segments=[TextSegment(data={"text": text})],
         )
 
-    await threads.record_inbound(said("m1", "room", "alice", "find the auth bug"))
-    await threads.record_inbound(
-        said("m2", "room", "bob", "the bug is in login, " + "x" * 500)
+    await threads.record_inbounds([said("m1", "room", "alice", "find the auth bug")])
+    await threads.record_inbounds(
+        [said("m2", "room", "bob", "the bug is in login, " + "x" * 500)]
     )
-    await threads.record_inbound(
-        said("b1", "bob", "bob", "a bug of my own", chat_type="dm")
+    await threads.record_inbounds(
+        [said("b1", "bob", "bob", "a bug of my own", chat_type="dm")]
     )
     alice = await threads.users.profile("im", "alice")
     assert alice is not None
@@ -879,17 +879,19 @@ async def test_a_native_session_reads_its_users_history(
     any turn."""
     await a_user("luhui", profiles={"im": "alice"})
     users = UserManager()
-    threads = ThreadManager(nerve=Nerve(), users=users)
-    await threads.record_inbound(
-        MessageEvent(
-            tentacle_id="im",
-            message_id="m1",
-            chat_type="dm",
-            chat_id="alice",
-            user_id="alice",
-            sender=UserProfile(channel_user_id="alice", name="Alice"),
-            segments=[TextSegment(data={"text": "remember the auth bug"})],
-        )
+    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=users)
+    await threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="im",
+                message_id="m1",
+                chat_type="dm",
+                chat_id="alice",
+                user_id="alice",
+                sender=UserProfile(channel_user_id="alice", name="Alice"),
+                segments=[TextSegment(data={"text": "remember the auth bug"})],
+            )
+        ]
     )
     profile = await users.native_profile("coding", "luhui")
     assert profile is not None

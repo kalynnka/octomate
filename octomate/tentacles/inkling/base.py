@@ -90,6 +90,7 @@ from octomate.tentacles.inkling.deferred import (
     DeferredResolver,
     PostureResolver,
 )
+from octomate.tentacles.inkling.ink import InklingUploads
 from octomate.tentacles.inkling.mcp import OctomateTools
 from octomate.tentacles.inkling.memory import HabitatMemoryStore
 from octomate.tentacles.inkling.naming import generate_name
@@ -984,7 +985,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             else output_type
         )
 
-        capabilities = list(capabilities or [])
+        capabilities = [*(capabilities or []), InklingUploads()]
         home = invocation.workspace.home
         if home is None and isinstance(invocation.habitat, ManagedHabitat):
             raise ValueError("Managed memory requires a home volume")

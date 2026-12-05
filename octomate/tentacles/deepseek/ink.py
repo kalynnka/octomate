@@ -12,8 +12,9 @@ from typing import Self
 import anyio
 import httpx2
 from octomate_protocol.deepseek import ErrResult, RpcError, RpcResult
-from pydantic import UUID7
+from pydantic import UUID7, JsonValue, TypeAdapter
 from pydantic_ai.exceptions import AgentRunError
+from pydantic_ai.messages import BinaryContent
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 
@@ -40,10 +41,12 @@ from octomate.tentacles.deepseek.wire import (
     SessionAssistantFrame,
     SessionEventFrame,
     StreamErrorFrame,
+    UploadReceipt,
 )
 from octomate.types.json import JsonObject
 
 logger = logging.getLogger(__name__)
+upload_result_adapter = TypeAdapter(RpcResult)
 
 type TurnFrame = (
     SessionEventFrame
@@ -317,6 +320,43 @@ class DeepseekInk(AgentInk):
     native: bool = True
     started: bool = field(default=False, init=False)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
+
+    @staticmethod
+    async def prepare_prompt(
+        client: DeepseekApiClient,
+        session_id: str,
+        text: str,
+        images: list[BinaryContent],
+    ) -> list[JsonValue]:
+        """Upload images to the session; older servers accept inline base64 instead."""
+        content: list[JsonValue] = [{"type": "text", "text": text}] if text else []
+        for image in images:
+            if not image.is_image:
+                raise ValueError("DSH inline attachments must be images")
+            response = await client.http_client.post(
+                "/api/session/uploadFileBinary",
+                params={"sessionId": session_id, "mediaType": image.media_type},
+                content=image.data,
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            if response.status_code == 404:
+                content.append(
+                    {
+                        "type": "image",
+                        "mediaType": image.media_type,
+                        "data": image.base64,
+                    }
+                )
+                continue
+            response.raise_for_status()
+            result = upload_result_adapter.validate_json(response.content)
+            if isinstance(result, ErrResult):
+                raise AgentRunError(
+                    f"DSH attachment upload failed: {result.error.code}: {result.error.message}"
+                )
+            receipt = UploadReceipt.model_validate(result.value)
+            content.append({"type": "file", "receiptId": receipt.receipt_id})
+        return content
 
     async def __aenter__(self) -> Self:
         self.started = True

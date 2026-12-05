@@ -1379,16 +1379,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 "session %s: claude stderr: %s", session_id, line.rstrip()
             ),
         )
-        if isinstance(user_prompt, str):
-            prompt_text = user_prompt
-        elif user_prompt:
-            prompt_text = "\n".join(
-                part for part in user_prompt if isinstance(part, str)
-            )
-        else:
-            prompt_text = ""
-        if not prompt_text:
-            raise ValueError("ClaudeTentacle requires a non-empty text prompt")
+        if not user_prompt:
+            raise ValueError("ClaudeTentacle requires a non-empty prompt")
 
         with claude_logfire.span(
             "ClaudeTentacle {agent_id} {run_name} [{conversation_address}]",
@@ -1407,7 +1399,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 contextlib.AsyncExitStack() as after_stream,
                 contextlib.aclosing(
                     self.ink.stream(
-                        prompt_text,
+                        user_prompt,
                         options=options,
                         habitat=invocation.habitat,
                         memory_dir=memory_dir,

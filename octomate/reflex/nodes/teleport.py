@@ -243,25 +243,31 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             raise ValueError("Teleport carries on only where the move landed")
         prompt = self.request.prompt
         if prompt is None:
+            state.user_messages = []
+            state.continuation_prompt = None
             # The pending call resolves into the resumed run, whichever runtime cast it.
             if self.request.tool_call_id is None:
-                state.user_prompt = f"{sentence}\nCurrent channel address: {address}"
+                state.continuation_prompt = (
+                    f"{sentence}\nCurrent channel address: {address}"
+                )
                 return React()
             return React(tool_results={self.request.tool_call_id: sentence})
         channel = ctx.deps.channel(address.channel_tentacle_id)
-        message = await ctx.deps.thread_manager.record_inbound(
-            MessageEvent(
-                tentacle_id=channel.id,
-                chat_type=address.chat_type,
-                chat_id=address.chat_id,
-                user_id=address.user_id,
-                channel_thread_id=address.channel_thread_id,
-                shared=address.shared,
-                self_id=channel.self_profile.channel_user_id,
-                sender=state.user_profile,
-                segments=[TextSegment(data={"text": prompt})],
-                raw=prompt,
-            )
+        [message] = await ctx.deps.thread_manager.record_inbounds(
+            [
+                MessageEvent(
+                    tentacle_id=channel.id,
+                    chat_type=address.chat_type,
+                    chat_id=address.chat_id,
+                    user_id=address.user_id,
+                    channel_thread_id=address.channel_thread_id,
+                    shared=address.shared,
+                    self_id=channel.self_profile.channel_user_id,
+                    sender=state.user_profile,
+                    segments=[TextSegment(data={"text": prompt})],
+                    raw=prompt,
+                )
+            ]
         )
         state.source_target = state.target
         state.trigger_message = message

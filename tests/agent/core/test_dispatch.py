@@ -665,7 +665,7 @@ async def test_kick_builds_prompt_from_pending_thread_messages() -> None:
         _event(message_id="m2", user_id="bob", text="second detail"),
         _event(message_id="m3", text="wake now"),
     ]
-    stored = [await octomate.threads.record_inbound(event) for event in events]
+    stored = await octomate.threads.record_inbounds(events)
 
     await kicked(
         octomate,
@@ -707,7 +707,7 @@ async def test_owner_call_includes_all_participants_pending_messages(
         )
         event.sender.user_id = user.id
         events.append(event)
-    stored = [await app.threads.record_inbound(event) for event in events]
+    stored = await app.threads.record_inbounds(events)
     signal = (
         UserMessageSignal([events[-1]], trigger_message=stored[-1])
         if from_ledger
@@ -763,7 +763,7 @@ async def test_task_main_uses_a_window_without_discarding_ledger_messages(
         )
         event.sender.user_id = user.id
         events.append(event)
-    stored = [await app.threads.record_inbound(event) for event in events]
+    stored = await app.threads.record_inbounds(events)
 
     await kicked(
         app,
@@ -796,7 +796,7 @@ async def test_group_context_excludes_nonhuman_messages_and_model_bindings() -> 
         )
     )
     first = _event(message_id="context", text="human context", chat_type="group")
-    main_message = await app.threads.record_inbound(first)
+    [main_message] = await app.threads.record_inbounds([first])
     actors: list[ChannelActorKind] = ["agent", "bot", "system"]
     for actor in actors:
         await app.threads.record_outbound(
@@ -807,7 +807,7 @@ async def test_group_context_excludes_nonhuman_messages_and_model_bindings() -> 
             segments=[TextSegment(data={"text": "not human context"})],
         )
     request = _event(message_id="trigger", text="start task", chat_type="group")
-    trigger = await app.threads.record_inbound(request)
+    [trigger] = await app.threads.record_inbounds([request])
     requests: list[list[ModelMessage]] = []
 
     async def stream(
@@ -881,7 +881,7 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
             message_id=user.username, user_id=user.username, chat_type="group"
         )
         event.sender.user_id = user.id
-        stored = await app.threads.record_inbound(event)
+        [stored] = await app.threads.record_inbounds([event])
         await kicked(app, UserMessageSignal([event], trigger_message=stored))
     alice_turn, bob_turn = agent.turns
     assert alice_turn.thread_id != bob_turn.thread_id
@@ -923,7 +923,7 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
         thread_id=task_address.channel_thread_id or "",
     )
     followup.sender.user_id = alice.id
-    stored = await app.threads.record_inbound(followup)
+    [stored] = await app.threads.record_inbounds([followup])
     match transition:
         case "summon":
             agent.reception_summon = SummonDecision(
@@ -985,7 +985,7 @@ async def test_flat_group_tasks_use_an_internal_conversation() -> None:
     agent = app.connect(FakeAgent())
     channel = app.connect(MainOnlyChannelTentacle(config=_entry_config(stream=False)))
     event = _event(chat_type="group")
-    trigger = await app.threads.record_inbound(event)
+    [trigger] = await app.threads.record_inbounds([event])
     await kicked(app, UserMessageSignal([event], trigger_message=trigger))
     main = await app.threads.get(trigger.thread_id)
     assert main is not None
@@ -1032,7 +1032,7 @@ async def test_group_quotes_continue_or_fork_only_the_callers_history(
     with agent.agent.override(model=FunctionModel(stream_function=stream)):
         entry = _event(message_id="entry", text="public request", chat_type="group")
         entry.sender.user_id = alice.id
-        stored = await app.threads.record_inbound(entry)
+        [stored] = await app.threads.record_inbounds([entry])
         await kicked(app, UserMessageSignal([entry], trigger_message=stored))
         main = await app.threads.get(stored.thread_id)
         assert main is not None
@@ -1055,7 +1055,7 @@ async def test_group_quotes_continue_or_fork_only_the_callers_history(
             )
             assert reply.platform_message_id is not None
             followup.reply_id = reply.platform_message_id
-        stored = await app.threads.record_inbound(followup)
+        [stored] = await app.threads.record_inbounds([followup])
         await kicked(app, UserMessageSignal([followup], trigger_message=stored))
         assert "private-result-1" in inputs[1]
 
@@ -1072,7 +1072,7 @@ async def test_group_quotes_continue_or_fork_only_the_callers_history(
             if quote_content:
                 reference["content"] = "public request"
             quote.segments.insert(0, ReplySegment(data=reference))
-            stored = await app.threads.record_inbound(quote)
+            [stored] = await app.threads.record_inbounds([quote])
             await kicked(app, UserMessageSignal([quote], trigger_message=stored))
 
     assert len(inputs) == 4
@@ -1122,7 +1122,7 @@ async def _kicked_twice(
         thread_id=thread_id,
         chat_type=chat_type,
     )
-    first = await octomate.threads.record_inbound(settled)
+    [first] = await octomate.threads.record_inbounds([settled])
     await kicked(octomate, UserMessageSignal([settled], trigger_message=first))
     thread = await octomate.threads.get(first.thread_id, with_messages=False)
     assert thread is not None
@@ -1134,7 +1134,7 @@ async def _kicked_twice(
         thread_id=thread_id,
         chat_type=chat_type,
     )
-    second = await octomate.threads.record_inbound(asking)
+    [second] = await octomate.threads.record_inbounds([asking])
     await kicked(octomate, UserMessageSignal([asking], trigger_message=second))
     return entry
 
@@ -1283,7 +1283,7 @@ async def test_group_task_memory_is_shared_only_with_the_same_owner() -> None:
                 chat_type="group",
             )
             event.sender.user_id = owner.id
-            trigger = await app.threads.record_inbound(event)
+            [trigger] = await app.threads.record_inbounds([event])
             await kicked(app, UserMessageSignal([event], trigger_message=trigger))
             assert len(captures) > calls_before
             async with async_session() as session:
@@ -1351,7 +1351,7 @@ async def test_dm_model_receives_previous_turn_once() -> None:
             ("m2", "continue"),
         ):
             message = _event(message_id=message_id, text=prompt)
-            stored = await app.threads.record_inbound(message)
+            [stored] = await app.threads.record_inbounds([message])
             await kicked(app, UserMessageSignal([message], trigger_message=stored))
             thread = await app.threads.ensure(_key())
             conversation = await app.conversations.ensure(
@@ -1421,7 +1421,7 @@ async def test_slack_dm_main_starts_tasks_and_thread_replies_continue_them() -> 
             event.sender = UserProfile(
                 channel_tentacle_id=channel.id, channel_user_id="U1", user_id=owner.id
             )
-            stored = await app.threads.record_inbound(event)
+            [stored] = await app.threads.record_inbounds([event])
             if not thread_id:
                 entries.append(stored)
             result = await kicked(

@@ -29,8 +29,6 @@ from octomate.schemas.segments import (
     AtSegment,
     FileData,
     FileSegment,
-    ImageData,
-    ImageSegment,
     MarkdownSegment,
     MessageSegment,
     ReplySegment,
@@ -178,7 +176,7 @@ async def test_napcat_renders_native_segments(
         AtSegment(data=AtData(user_id=address.user_id)),
         TextSegment(data={"text": "Native segment replay: "}),
         MarkdownSegment(data={"text": "**mention, image, and file**"}),
-        ImageSegment(data=ImageData(file=scenario_image)),
+        FileSegment(data=FileData(file=scenario_image)),
         FileSegment(data=FileData(file=str(document), name=document.name)),
     ]
     events = segment_result_events(segments) if streamed else []

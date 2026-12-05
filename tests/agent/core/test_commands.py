@@ -36,6 +36,16 @@ class DeepseekCommandDescriptor(CommandDescriptor, frozen=True):
     definition_id: str = Field(description="The registered DSH definition identity.")
 
 
+def test_command_attachments_require_the_current_file_schema() -> None:
+    with pytest.raises(ValidationError):
+        CommandIntent.model_validate(
+            {
+                "command_id": "review",
+                "attachments": [{"type": "image", "data": {"file": "/tmp/image.png"}}],
+            }
+        )
+
+
 @pytest.fixture
 def context(tmp_path: Path) -> CommandContext:
     return CommandContext(
@@ -235,8 +245,7 @@ def test_runtime_extensions_survive_catalog_serialization(
     catalog = CommandCatalog(context=context, status="ready", descriptors={entry})
     assert hash(entry) == hash(type(entry).model_validate(entry.model_dump()))
     with pytest.raises(ValidationError, match="frozen_instance"):
-        # The rejected assignment is the input under test: descriptors are frozen.
-        entry.description = "Changed after hashing"  # pyright: ignore[reportAttributeAccessIssue]
+        entry.description = "Changed after hashing"  # type: ignore[ty:invalid-assignment]
     assert next(iter(catalog.descriptors)) is entry
     wire = catalog.model_dump(mode="json")
     assert wire["descriptors"][0] == entry.model_dump(mode="json")
@@ -322,6 +331,7 @@ def test_invocation_preserves_arguments_and_resolved_attachments() -> None:
 
     assert restored.arguments == arguments
     assert isinstance(restored.attachments[0], FileSegment)
+    assert isinstance(restored.attachments[0].data, FileData)
     assert restored.attachments[0].data.file == "/resolved/input.txt"
 
 

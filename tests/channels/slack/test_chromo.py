@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import AtSegment, ImageSegment, TextSegment
+from octomate.schemas.segments import AtSegment, FileData, FileSegment, TextSegment
 from octomate.tentacles.slack import SlackChromo
 from octomate.tentacles.slack.schema import SlackMessageEvent
 from octomate.types.conversations import ChatType
@@ -26,7 +26,12 @@ async def test_slack_chromo_decodes_mentions_and_images() -> None:
                     "mimetype": "image/png",
                     "url_private": "https://files/image.png",
                     "name": "image.png",
-                }
+                },
+                {
+                    "mimetype": "application/pdf",
+                    "url_private": "https://files/report",
+                    "name": "report.pdf",
+                },
             ],
         }
     )
@@ -36,8 +41,14 @@ async def test_slack_chromo_decodes_mentions_and_images() -> None:
     assert [type(seg) for seg in event.segments] == [
         TextSegment,
         AtSegment,
-        ImageSegment,
+        FileSegment,
+        FileSegment,
     ]
+    document = event.segments[-1]
+    assert isinstance(document, FileSegment)
+    assert isinstance(document.data, FileData)
+    assert document.data.name == "report.pdf"
+    assert document.data.media_type == "application/pdf"
 
 
 @pytest.mark.parametrize(

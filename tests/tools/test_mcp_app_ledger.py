@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
 from octomate.managers import ThreadManager, UserManager
+from octomate.managers.files import FileManager
 from octomate.nerve import Nerve
 from octomate.schemas.artifacts import Artifact, InstalledMcpAppSource, McpAppArtifact
 from octomate.schemas.events import MessageEvent
@@ -79,16 +80,20 @@ async def app_artifact(in_memory_engine: AsyncEngine) -> McpAppArtifact:
 
 @pytest.fixture
 async def app_entry(app_artifact: McpAppArtifact) -> ThreadArtifact:
-    opening = await ThreadManager(nerve=Nerve(), users=UserManager()).record_inbound(
-        MessageEvent(
-            tentacle_id="im",
-            chat_type="group",
-            chat_id="chat",
-            user_id="alice",
-            message_id="opening",
-            sender=UserProfile(channel_user_id="alice"),
-            segments=[TextSegment(data={"text": "Draw a diagram"})],
-        )
+    [opening] = await ThreadManager(
+        files=FileManager(), nerve=Nerve(), users=UserManager()
+    ).record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="im",
+                chat_type="group",
+                chat_id="chat",
+                user_id="alice",
+                message_id="opening",
+                sender=UserProfile(channel_user_id="alice"),
+                segments=[TextSegment(data={"text": "Draw a diagram"})],
+            )
+        ]
     )
     return ThreadArtifact(
         thread_id=opening.thread_id,
@@ -129,9 +134,9 @@ async def test_generic_ledger_serialization_exposes_only_the_artifact_id(
     async with async_session() as session:
         session.add(app_entry)
         await session.commit()
-    thread = await ThreadManager(nerve=Nerve(), users=UserManager()).get(
-        app_entry.thread_id
-    )
+    thread = await ThreadManager(
+        files=FileManager(), nerve=Nerve(), users=UserManager()
+    ).get(app_entry.thread_id)
     assert thread is not None
     stored = thread.messages[-1]
     assert isinstance(stored, ThreadArtifact)
@@ -251,7 +256,7 @@ async def test_distinct_artifact_entries_follow_ledger_paging_and_fork_cuts(
             )
         )
         await session.commit()
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     newest = await threads.messages_page(app_entry.thread_id, limit=1, unbound=True)
     assert [row.id for row in newest.items] == [second.id]
     assert newest.has_more

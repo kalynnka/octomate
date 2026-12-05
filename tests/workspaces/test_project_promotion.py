@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import AsyncSession, async_session
+from octomate.managers.files import FileManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
@@ -36,7 +37,7 @@ async def test_promotion_preserves_the_active_directory_and_resumes_after_restar
     outcome: Literal["normal", "failure", "cancel"],
 ) -> None:
     owner = await a_user()
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await threads.ensure(
         ThreadKey(channel_tentacle_id="test", chat_type="thread", chat_id="task"),
         owner_id=owner.id,

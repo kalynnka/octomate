@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import AsyncMock
 
-import anyio
+import opendal
 import pytest
+from fastapi import UploadFile
+from pydantic import UUID7
 from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -20,6 +25,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.result import FinalResult
 from pydantic_ai.tools import DeferredToolRequests
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
 from octomate.events import (
@@ -27,18 +33,22 @@ from octomate.events import (
     StreamEvents,
     TodoCompletedEvent,
 )
+from octomate.managers.files import FileManager
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.deferred import (
     ApprovalRequest,
     DeferredApproval,
     DeferredQuestion,
 )
+from octomate.schemas.events import MessageEvent
+from octomate.schemas.files import FileVariant
 from octomate.schemas.segments import (
     AtData,
     AtSegment,
-    ImageData,
-    ImageSegment,
+    FileData,
+    FileSegment,
     ReplySegment,
+    StoredFileData,
     TextSegment,
 )
 from octomate.schemas.thread import ThreadMessage
@@ -48,7 +58,6 @@ from octomate.signals import UserMessageSignal
 from octomate.tentacles.channel import (
     ChannelOutput,
     ChannelTentacle,
-    DownloadedImage,
 )
 from tests.support.channels import (
     FakeChannelTentacle,
@@ -564,28 +573,35 @@ async def test_group_trigger_leaves_earlier_messages_for_the_recap(
     assert [message.message_text for message in recap] == ["quiet context"]
 
 
-async def test_submerge_downloads_images_and_rewrites_file(
+@pytest.mark.parametrize("kind", ["image", "file"])
+async def test_submerge_stores_images_and_dispatches_durable_references(
     channel: FakeChannelTentacle,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
     in_memory_engine: AsyncEngine,
 ) -> None:
-    await a_user("alice", profiles={channel.id: "alice"})
-    monkeypatch.setattr(FakeChannelTentacle, "FILES_ROOT", tmp_path)
-    channel.recording_ink.downloads["remote-image-address"] = DownloadedImage(
-        data=b"png-bytes",
-        file_name="pic.png",
-        content_type="image/png",
-        url="https://files.example/pic.png",
+    user = await a_user("alice", profiles={channel.id: "alice"})
+    channel.octomate.files = FileManager(
+        storage=opendal.AsyncOperator("fs", root=str(tmp_path))
     )
-
+    upload = UploadFile(
+        BytesIO(b"png-bytes"),
+        filename="pic.png",
+        headers=Headers({"content-type": "image/png"}),
+    )
+    monkeypatch.setattr(channel.ink, "download_file", AsyncMock(return_value=upload))
     await channel.ingest(
         {
             "message_id": "m7",
             "user_id": "alice",
             "chat_id": "alice",
             "chat_type": "dm",
-            "segments": [ImageSegment(data=ImageData(file="remote-image-address"))],
+            "segments": [
+                FileSegment(data=FileData(file="remote-image-address"))
+                if kind == "image"
+                else FileSegment(data=FileData(file="remote-file-address"))
+            ],
         }
     )
 
@@ -594,11 +610,32 @@ async def test_submerge_downloads_images_and_rewrites_file(
     signal = octomate.kicks[0]
     assert isinstance(signal, UserMessageSignal)
     segment = signal.messages[0].segments[0]
-    assert isinstance(segment, ImageSegment)
-    saved = Path(segment.data.file)
-    assert saved.is_relative_to(tmp_path)
-    assert await anyio.Path(saved).read_bytes() == b"png-bytes"
-    assert segment.data.url == "https://files.example/pic.png"
+    assert isinstance(segment, FileSegment)
+    assert isinstance(segment.data, StoredFileData)
+    stored = await octomate.files.get(segment.data.file_id, owner_id=user.id)
+    assert stored.name == "pic.png"
+    assert stored.media_type == "image/png"
+    assert await octomate.files.read(stored.id, owner_id=user.id) == b"png-bytes"
+    assert signal.trigger_message is not None
+    assert signal.trigger_message.segments == [segment]
+    reloaded = await octomate.threads.find_message(
+        signal.trigger_message.thread_id, "m7", "inbound"
+    )
+    assert reloaded is not None
+    assert reloaded.segments == [segment]
+    assert upload.file.closed
+    with pytest.raises(FileNotFoundError):
+        await octomate.files.read(stored.id)
+    await channel.ingest(
+        {
+            "message_id": "m7",
+            "user_id": "alice",
+            "chat_id": "alice",
+            "chat_type": "dm",
+            "segments": [FileSegment(data=FileData(file="missing"))],
+        }
+    )
+    assert len(octomate.kicks) == 1
 
 
 async def test_markdown_feeler_encodes_final_agent_result_and_sends_native_messages(
@@ -1011,3 +1048,126 @@ async def test_consume_says_nothing_for_a_run_that_parked(
     await drive(channel, _key(), events())
 
     assert channel.sent == []
+
+
+async def test_attachments_download_and_store_concurrently_without_reordering(
+    channel: FakeChannelTentacle,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_memory_engine: AsyncEngine,
+) -> None:
+    user = await a_user("alice", profiles={channel.id: "alice"})
+    files = FileManager(storage=opendal.AsyncOperator("fs", root=str(tmp_path)))
+    channel.octomate.files = files
+    uploads = {
+        name: UploadFile(BytesIO(name.encode()), filename=name)
+        for name in ("first.txt", "second.txt")
+    }
+    started: set[str] = set()
+    downloads_ready = asyncio.Event()
+    second_stored = asyncio.Event()
+    write = files.write
+
+    async def download(resource: FileData, message_id: str) -> UploadFile:
+        started.add(resource.file)
+        if len(started) == 2:
+            downloads_ready.set()
+        await downloads_ready.wait()
+        return uploads[resource.file]
+
+    async def store(
+        upload: UploadFile, *, owner_id: UUID7 | None = None
+    ) -> FileVariant:
+        if upload.filename == "first.txt":
+            await second_stored.wait()
+        stored = await write(upload, owner_id=owner_id)
+        if upload.filename == "second.txt":
+            second_stored.set()
+        return stored
+
+    monkeypatch.setattr(channel.ink, "download_file", download)
+    monkeypatch.setattr(files, "write", store)
+    segments = [FileSegment(data=FileData(file=name)) for name in uploads]
+    event = MessageEvent(
+        message_id="concurrent",
+        user_id="alice",
+        sender=UserProfile(channel_user_id="alice"),
+        segments=[*segments],
+    )
+    async with asyncio.timeout(2):
+        await channel.submerge(event)
+    assert event.segments == segments
+    for segment, name in zip(segments, uploads, strict=True):
+        assert isinstance(segment.data, StoredFileData)
+        assert await files.read(segment.data.file_id, owner_id=user.id) == name.encode()
+    assert all(upload.file.closed for upload in uploads.values())
+
+
+async def test_attachment_failure_cancels_other_writes_and_closes_uploads(
+    channel: FakeChannelTentacle,
+    monkeypatch: pytest.MonkeyPatch,
+    in_memory_engine: AsyncEngine,
+) -> None:
+    await a_user("alice", profiles={channel.id: "alice"})
+    uploads = {
+        name: UploadFile(BytesIO(b"content"), filename=name)
+        for name in ("pending.txt", "failed.txt")
+    }
+    pending = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def download(resource: FileData, message_id: str) -> UploadFile:
+        return uploads[resource.file]
+
+    async def store(
+        upload: UploadFile, *, owner_id: UUID7 | None = None
+    ) -> FileVariant:
+        if upload.filename == "failed.txt":
+            await pending.wait()
+            raise RuntimeError("storage failed")
+        pending.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        raise AssertionError("The pending write should have been cancelled")
+
+    monkeypatch.setattr(channel.ink, "download_file", download)
+    monkeypatch.setattr(channel.octomate.files, "write", store)
+    event = MessageEvent(
+        sender=UserProfile(channel_user_id="alice"),
+        segments=[FileSegment(data=FileData(file=name)) for name in uploads],
+    )
+    async with asyncio.timeout(2):
+        with pytest.raises(ExceptionGroup) as caught:
+            await channel.submerge(event)
+    assert len(caught.value.exceptions) == 1
+    assert str(caught.value.exceptions[0]) == "storage failed"
+    assert cancelled.is_set()
+    assert all(upload.file.closed for upload in uploads.values())
+
+
+async def test_failed_attachment_download_does_not_dispatch_an_incomplete_prompt(
+    channel: FakeChannelTentacle,
+    in_memory_engine: AsyncEngine,
+) -> None:
+    await a_user("alice", profiles={channel.id: "alice"})
+    await channel.ingest(
+        {
+            "message_id": "failed-download",
+            "user_id": "alice",
+            "chat_id": "alice",
+            "chat_type": "dm",
+            "segments": [
+                TextSegment(data={"text": "read this"}),
+                FileSegment(data=FileData(file="missing")),
+            ],
+        }
+    )
+    host = channel.octomate
+    assert isinstance(host, FakeOctomate)
+    assert not host.kicks
+    thread = await host.threads.ensure(_key(channel_id=channel.id))
+    assert (
+        await host.threads.find_message(thread.id, "failed-download", "inbound") is None
+    )

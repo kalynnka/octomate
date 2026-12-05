@@ -12,9 +12,8 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import (
     AtData,
     AtSegment,
+    FileData,
     FileSegment,
-    ImageData,
-    ImageSegment,
     MarkdownSegment,
     MessageSegment,
     ReplyData,
@@ -93,14 +92,14 @@ class DiscordChromo(Chromo[discord.Message, DiscordOutboundMessage]):
                 segments.append(TextSegment(data={"text": raw.content[cursor:]}))
 
             for attachment in raw.attachments:
-                if not (attachment.content_type or "").startswith("image/"):
-                    continue
                 segments.append(
-                    ImageSegment(
-                        data=ImageData(
+                    FileSegment(
+                        data=FileData(
                             file=attachment.url,
                             url=attachment.url,
                             name=attachment.filename,
+                            size=attachment.size,
+                            media_type=attachment.content_type,
                             summary=attachment.description,
                         )
                     )
@@ -187,11 +186,8 @@ class DiscordChromo(Chromo[discord.Message, DiscordOutboundMessage]):
                 case TextSegment() | MarkdownSegment():
                     rendered = segment.data["text"]
                     user_id = None
-                case ImageSegment():
-                    attachment_paths.append(segment.data.path)
-                    continue
-                case FileSegment():
-                    attachment_paths.append(Path(segment.data.file))
+                case FileSegment(data=FileData() as file):
+                    attachment_paths.append(file.path)
                     continue
                 case _:
                     rendered = str(segment)

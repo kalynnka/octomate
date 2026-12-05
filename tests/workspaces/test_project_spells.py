@@ -97,7 +97,7 @@ async def a_harness(
         ),
         root=tmp_path,
     )
-    threads = ThreadManager(nerve=Nerve(), users=users)
+    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=users)
     thread = await threads.ensure(key, owner_id=profile.user_id)
     session = OctomateSession(
         nerves=Nerves(),

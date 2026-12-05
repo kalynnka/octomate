@@ -7,7 +7,7 @@ import os
 import sys
 import uuid
 import weakref
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory, gettempdir
 
@@ -21,6 +21,8 @@ from claude_agent_sdk import (
     get_session_messages,
 )
 from claude_agent_sdk.types import Message
+from pydantic import JsonValue
+from pydantic_ai.messages import BinaryContent, TextContent, UserContent
 
 from octomate.habitat import (
     HabitatError,
@@ -46,6 +48,7 @@ from octomate.tentacles.claude.transcript import (
     relocate_session as relocate_session_files,
 )
 from octomate.tentacles.claude.transport import HabitatTransport, workspace
+from octomate.types.json import JsonObject
 
 
 class ClaudeInk(AgentInk):
@@ -192,9 +195,38 @@ class ClaudeInk(AgentInk):
         message = TranscriptUserMessage.model_validate(summary.message)
         return [message.compaction_message(summary.uuid, boundary.timestamp)]
 
+    @staticmethod
+    async def prompt_messages(
+        prompt: Sequence[UserContent],
+    ) -> AsyncGenerator[JsonObject]:
+        """Supply multimodal user blocks through the SDK's streaming input."""
+        content: list[JsonValue] = []
+        for part in prompt:
+            if isinstance(part, str | TextContent):
+                content.append(
+                    {
+                        "type": "text",
+                        "text": part.content if isinstance(part, TextContent) else part,
+                    }
+                )
+            elif isinstance(part, BinaryContent) and part.is_image:
+                content.append(
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": part.media_type,
+                            "data": part.base64,
+                        },
+                    }
+                )
+            else:
+                raise ValueError("Claude accepts text and inline images")
+        yield {"type": "user", "message": {"role": "user", "content": content}}
+
     async def stream(
         self,
-        prompt: str,
+        prompt: str | Sequence[UserContent],
         *,
         options: ClaudeAgentOptions,
         habitat: Habitat,
@@ -296,7 +328,9 @@ class ClaudeInk(AgentInk):
             if previous is not None and previous is not client:
                 with contextlib.suppress(Exception):
                     await previous.interrupt()
-            await client.query(prompt)
+            await client.query(
+                prompt if isinstance(prompt, str) else self.prompt_messages(prompt)
+            )
             if interruption is not None:
                 await resources.enter_async_context(
                     interruption.handling(client.interrupt)

@@ -70,17 +70,19 @@ async def app_turn(in_memory_engine: AsyncEngine) -> AppTurn:
     )
     host.connect(channel)
     await channel.probe()
-    opening = await host.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=channel.id,
-            chat_type="thread",
-            chat_id="alice",
-            channel_thread_id="diagram",
-            user_id="alice",
-            message_id="opening",
-            sender=profile,
-            segments=[TextSegment(data={"text": "Draw a diagram"})],
-        )
+    [opening] = await host.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=channel.id,
+                chat_type="thread",
+                chat_id="alice",
+                channel_thread_id="diagram",
+                user_id="alice",
+                message_id="opening",
+                sender=profile,
+                segments=[TextSegment(data={"text": "Draw a diagram"})],
+            )
+        ]
     )
     thread = await host.threads.get(opening.thread_id)
     assert thread is not None

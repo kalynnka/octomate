@@ -11,11 +11,11 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic_ai import AgentRunResultEvent
 from pydantic_ai.messages import (
+    ERROR_OUTCOMES,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
     OutputToolCallEvent,
     OutputToolResultEvent,
-    RetryPromptPart,
     ToolReturnPart,
 )
 from pydantic_ai.tools import DeferredToolRequests
@@ -31,7 +31,8 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
     AtSegment,
     CardSegment,
-    ImageSegment,
+    FileData,
+    FileSegment,
     MessageSegment,
 )
 from octomate.schemas.todos import Todo
@@ -92,9 +93,9 @@ def format_tool_arguments(_tool_name: str, args: dict[str, Any]) -> str:
     return format_fields(args, bold="**")
 
 
-def format_tool_result(part: ToolReturnPart | RetryPromptPart) -> str:
-    if isinstance(part, RetryPromptPart):
-        return truncate_task_detail(part.model_response())
+def format_tool_result(part: ToolReturnPart) -> str:
+    if part.outcome in ERROR_OUTCOMES:
+        return truncate_task_detail(part.model_response_str(wrap_if_error=False))
     value = part.model_response_object()
     if not value:
         return "_No result_"
@@ -182,7 +183,7 @@ class LarkRunStateCards(TimelineState):
     answer_batcher: TextStreamBatcher
     ask_questions: QuestionFeeler
     approvals: ApprovalFeeler
-    oauth: OAuthFeeler
+    oauth: OAuthFeeler[LarkOutboundMessage]
     deferred_actions: DeferredActionManager
 
     message_id: IMMessageID | None = None
@@ -375,7 +376,7 @@ class LarkRunStateCards(TimelineState):
         message_id, title, args_text = (
             entry if entry is not None else (None, humanize_tool_name(tool_name), "")
         )
-        error = isinstance(part, RetryPromptPart)
+        error = part.outcome in ERROR_OUTCOMES
         sections: list[str] = [f"**Tool**\n`{tool_name}`"]
         if args_text:
             sections.append(f"**Arguments**\n{args_text}")
@@ -436,9 +437,9 @@ class LarkRunStateCards(TimelineState):
         match segment:
             case AtSegment():
                 await self.answer_delta(f"<at id={segment.data.user_id}></at>")
-            case ImageSegment():
+            case FileSegment(data=FileData() as file) if file.is_image:
                 await self.fold_thinking()
-                image_key = await self.ink.upload_media(segment.data.path.read_bytes())
+                image_key = await self.ink.upload_media(file.path.read_bytes())
                 if image_key is None:
                     raise RuntimeError("failed to upload Lark image")
                 await self.ink.send_message(
@@ -544,7 +545,7 @@ class LarkTimelineFeeler(TimelineFeeler):
         stream_config: ChannelStreamConfig,
         ask_questions: QuestionFeeler,
         approvals: ApprovalFeeler,
-        oauth: OAuthFeeler,
+        oauth: OAuthFeeler[LarkOutboundMessage],
         deferred_actions: DeferredActionManager,
     ) -> None:
         self.ink = ink

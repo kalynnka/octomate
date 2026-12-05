@@ -381,15 +381,17 @@ async def test_session_access_matches_browser_for_shared_and_private_threads(
     shared = await server.threads.ensure(shared_key)
     user = await server.users.get(connected.user_id)
     assert user is not None
-    await server.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="slack",
-            chat_type="group",
-            chat_id="shared",
-            user_id="alice",
-            sender=an_owned_profile("slack", "alice", user=user),
-            segments=[TextSegment(data={"text": "Hello"})],
-        )
+    await server.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="slack",
+                chat_type="group",
+                chat_id="shared",
+                user_id="alice",
+                sender=an_owned_profile("slack", "alice", user=user),
+                segments=[TextSegment(data={"text": "Hello"})],
+            )
+        ]
     )
     for reader in (connected.browser, client):
         listing = await reader.get("/api/trunkline/threads")
@@ -452,16 +454,18 @@ async def pending_batch(connected: NativeConnection) -> DeferredActionBatch:
         ),
         owner_id=user.id,
     )
-    await server.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="trunkline",
-            chat_type="thread",
-            chat_id=str(user.id),
-            channel_thread_id="task",
-            user_id=str(user.id),
-            sender=an_owned_profile("trunkline", str(user.id), user=user),
-            segments=[TextSegment(data={"text": "A task"})],
-        )
+    await server.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="trunkline",
+                chat_type="thread",
+                chat_id=str(user.id),
+                channel_thread_id="task",
+                user_id=str(user.id),
+                sender=an_owned_profile("trunkline", str(user.id), user=user),
+                segments=[TextSegment(data={"text": "A task"})],
+            )
+        ]
     )
     conversation = Conversation(thread_id=thread.id, agent_tentacle_id="codex")
     batch = DeferredActionBatch(

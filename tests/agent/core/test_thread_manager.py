@@ -10,11 +10,12 @@ from pydantic_ai.messages import ModelRequest as RawModelRequest
 from pydantic_ai.messages import ModelResponse as RawModelResponse
 from pydantic_ai.messages import TextPart, UserPromptPart
 from sqlalchemy import event as sqlalchemy_event
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
 from octomate.managers import ConversationManager, ThreadManager, UserManager
+from octomate.managers.files import FileManager
 from octomate.managers.thread import history_match_query
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import ChannelAddress, ChatType
@@ -64,15 +65,15 @@ def event(message_id: str, user_id: str, text: str) -> MessageEvent:
 
 
 async def test_ensure_thread_ignores_sender_user_id() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
 
     alice_thread = await manager.ensure(address("alice"))
     bob_thread = await manager.ensure(address("bob"))
-    await manager.record_inbound(event("m1", "alice", "alpha"))
-    await manager.record_inbound(event("m2", "bob", "beta"))
+    await manager.record_inbounds([event("m1", "alice", "alpha")])
+    await manager.record_inbounds([event("m2", "bob", "beta")])
 
     fresh_thread = await a_loaded_thread(
-        ThreadManager(nerve=Nerve(), users=UserManager()),
+        ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager()),
         address("charlie"),
     )
 
@@ -85,18 +86,19 @@ async def test_driven_thread_requires_its_owner_but_retains_participant_history(
 ):
     alice = await a_user("alice", profiles={"slack": "alice"})
     bob = await a_user("bob", profiles={"slack": "bob"})
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    first = await manager.record_inbound(event("m1", "alice", "alpha"))
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    [first] = await manager.record_inbounds([event("m1", "alice", "alpha")])
     unclaimed = await manager.get(first.thread_id, with_messages=False)
     assert unclaimed is not None
     assert unclaimed.owner_id is None
     shared = await manager.enter(address("bob"), owner_id=bob.id)
-    second = await manager.record_inbound(event("m2", "bob", "beta"))
+    [second] = await manager.record_inbounds([event("m2", "bob", "beta")])
     with pytest.raises(PermissionError, match="Only the thread owner"):
         await manager.enter(address("alice"), owner_id=alice.id)
     continued = await manager.enter(address("bob"), owner_id=bob.id)
     reloaded = await a_loaded_thread(
-        ThreadManager(nerve=Nerve(), users=UserManager()), address("bob")
+        ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager()),
+        address("bob"),
     )
 
     assert (
@@ -110,7 +112,7 @@ async def test_driven_thread_requires_its_owner_but_retains_participant_history(
 
 async def test_group_admission_keeps_the_main_ledger_for_each_caller() -> None:
     alice, bob = await a_user("alice"), await a_user("bob")
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     room = ChannelAddress(
         channel_tentacle_id="slack", chat_type="group", chat_id="room", user_id="alice"
     )
@@ -126,12 +128,12 @@ async def test_group_admission_keeps_the_main_ledger_for_each_caller() -> None:
 async def test_group_titles_come_from_channel_but_subthreads_can_name(
     chat_type: ChatType,
 ) -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     await a_user("alice", profiles={"slack": "alice"})
     opening = event("group-message", "alice", "An opening line")
     opening.chat_type = chat_type
     opening.channel_thread_id = None
-    message = await manager.record_inbound(opening)
+    [message] = await manager.record_inbounds([opening])
     group = await manager.get(message.thread_id)
     assert group is not None
     assert group.title is None
@@ -158,7 +160,7 @@ async def test_concurrent_first_sightings_of_one_key_insert_once() -> None:
     which escapes into `follow`'s handler and strands the rest of the session.
     A session's follow task preparing while a hook pokes it does exactly this,
     and so do two people replying at once in a chat with no thread row yet."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     key = ThreadKey(
         channel_tentacle_id="slack",
         chat_type="thread",
@@ -174,7 +176,7 @@ async def test_concurrent_first_sightings_of_one_key_insert_once() -> None:
 
 
 async def test_ensure_locks_only_the_matching_thread() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     key = ThreadKey.model_validate(address())
     other_key = ThreadKey(
         channel_tentacle_id="slack",
@@ -196,11 +198,11 @@ async def test_a_re_delivered_message_is_recorded_once() -> None:
     """A platform re-sends when it misses an ack, and the second send is the same
     message. Recording is idempotent: asking again is answered with the row that
     already exists, not with a second one."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await manager.ensure(address())
-    first = await manager.record_inbound(event("m1", "alice", "hello"))
+    [first] = await manager.record_inbounds([event("m1", "alice", "hello")])
 
-    again = await manager.record_inbound(event("m1", "alice", "hello"))
+    [again] = await manager.record_inbounds([event("m1", "alice", "hello")])
 
     assert again.id == first.id
     loaded = await manager.get(thread.id)
@@ -208,14 +210,135 @@ async def test_a_re_delivered_message_is_recorded_once() -> None:
     assert [message.id for message in loaded.messages] == [first.id]
 
 
+@pytest.mark.parametrize("override_time", [None, datetime(2026, 1, 1, tzinfo=UTC)])
+async def test_inbound_batch_preserves_order_and_reuses_deliveries(
+    override_time: datetime | None,
+) -> None:
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    [existing] = await manager.record_inbounds([event("old", "alice", "original")])
+    inputs = [
+        event("new-1", "alice", "first"),
+        event("old", "alice", "redelivery"),
+        event("new-2", "alice", "second"),
+        event("new-1", "alice", "duplicate in batch"),
+        event("", "alice", "unnamed first"),
+        event("", "alice", "unnamed second"),
+    ]
+    messages = await manager.record_inbounds(inputs, happened_at=override_time)
+    assert [message.platform_message_id for message in messages] == [
+        "new-1",
+        "old",
+        "new-2",
+        "new-1",
+        None,
+        None,
+    ]
+    assert messages[1].id == existing.id
+    assert messages[3].id == messages[0].id
+    assert messages[1].message_text == "original"
+    assert messages[3].message_text == "first"
+    assert messages[0].id < messages[2].id < messages[4].id < messages[5].id
+    assert all(
+        message.happened_at
+        == (override_time or datetime.fromtimestamp(inputs[index].timestamp, UTC))
+        for index, message in enumerate(messages)
+        if index != 1
+    )
+    assert all(
+        item.sender.id == messages[index].sender_id for index, item in enumerate(inputs)
+    )
+    thread = await manager.get(existing.thread_id)
+    assert thread is not None
+    assert len(thread.messages) == 5
+    assert await manager.record_inbounds([]) == []
+
+
+async def test_inbound_profiles_progress_independently_and_keep_sender_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    users = UserManager()
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=users)
+    ensure_profile = users.ensure_profile
+    bob_ready = asyncio.Event()
+
+    async def observe(channel: str, observed: UserProfile) -> UserProfile:
+        profile = await ensure_profile(channel, observed)
+        if observed.channel_user_id == "bob":
+            bob_ready.set()
+        return profile
+
+    monkeypatch.setattr(users, "ensure_profile", observe)
+    inputs = [
+        event("one", "alice", "first"),
+        event("two", "bob", "second"),
+        event("three", "alice", "third"),
+    ]
+    inputs[2].sender.name = "Updated Alice"
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        async with users.lock(("slack", "alice")):
+            batch = tasks.create_task(manager.record_inbounds(inputs))
+            await bob_ready.wait()
+            assert not batch.done()
+
+    messages = batch.result()
+    assert [message.user_id for message in messages] == ["alice", "bob", "alice"]
+    assert [message.sender_id for message in messages] == [
+        item.sender.id for item in inputs
+    ]
+    assert messages[0].sender_id == messages[2].sender_id != messages[1].sender_id
+    assert messages[0].id < messages[1].id < messages[2].id
+    alice = await users.profile("slack", "alice")
+    assert alice is not None
+    assert alice.name == "Updated Alice"
+    async with async_session() as session:
+        assert await session.count(UserProfile) == 2
+
+
+async def test_inbound_batch_rejects_different_ledgers_before_writing() -> None:
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    first = event("one", "alice", "first")
+    second = event("two", "alice", "second")
+    second.chat_id = "another-chat"
+    with pytest.raises(ValueError, match="one thread"):
+        await manager.record_inbounds([first, second])
+    async with async_session() as session:
+        assert await session.list(ThreadMessage) == []
+        assert await session.list(UserProfile) == []
+
+
+async def test_inbound_batch_rolls_back_all_rows_when_a_later_insert_fails(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    thread = await manager.ensure(address())
+    async with in_memory_engine.begin() as connection:
+        await connection.exec_driver_sql(
+            "CREATE TRIGGER reject_second BEFORE INSERT ON thread_messages "
+            "WHEN NEW.platform_message_id = 'reject' "
+            "BEGIN SELECT RAISE(ABORT, 'rejected second message'); END"
+        )
+    with pytest.raises(IntegrityError, match="rejected second message"):
+        await manager.record_inbounds(
+            [
+                event("first", "alice", "must roll back"),
+                event("reject", "alice", "rejected"),
+            ]
+        )
+    assert await manager.find_message(thread.id, "first", "inbound") is None
+    assert await manager.find_message(thread.id, "reject", "inbound") is None
+    stored = await manager.get(thread.id, with_messages=False)
+    assert stored is not None
+    assert stored.title == thread.title
+
+
 async def test_a_message_the_platform_never_named_is_always_recorded() -> None:
     """There is nothing to recognise it by, so refusing one would drop real
     messages rather than duplicates."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await manager.ensure(address())
 
-    first = await manager.record_inbound(event("", "alice", "hello"))
-    second = await manager.record_inbound(event("", "alice", "hello"))
+    [first] = await manager.record_inbounds([event("", "alice", "hello")])
+    [second] = await manager.record_inbounds([event("", "alice", "hello")])
 
     assert first.id != second.id
     loaded = await manager.get(thread.id)
@@ -226,10 +349,10 @@ async def test_a_message_the_platform_never_named_is_always_recorded() -> None:
 async def test_a_reply_may_share_the_id_of_the_message_it_answers() -> None:
     """A native runtime files a turn's prompt and its answer under one id — the
     pair is what its transcript names — so direction is part of the key."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await manager.ensure(address())
 
-    inbound = await manager.record_inbound(event("m1", "alice", "asked"))
+    [inbound] = await manager.record_inbounds([event("m1", "alice", "asked")])
     outbound = await manager.record_outbound(
         thread,
         agent_tentacle_id="inkling",
@@ -242,19 +365,21 @@ async def test_a_reply_may_share_the_id_of_the_message_it_answers() -> None:
 
 
 async def test_pending_prompt_messages_and_cursor_skip_active_agent_output() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user("alice", profiles={"slack": "alice"})
     thread = await manager.enter(address(), owner_id=owner.id)
-    human_message = await manager.record_inbound(event("m1", "alice", "human asks"))
+    [human_message] = await manager.record_inbounds(
+        [event("m1", "alice", "human asks")]
+    )
     await a_user("bob", profiles={"slack": "bob"})
-    participant_message = await manager.record_inbound(
-        event("observer", "bob", "do something else")
+    [participant_message] = await manager.record_inbounds(
+        [event("observer", "bob", "do something else")]
     )
-    unlinked_message = await manager.record_inbound(
-        event("anonymous", "charlie", "unlinked input")
+    [unlinked_message] = await manager.record_inbounds(
+        [event("anonymous", "charlie", "unlinked input")]
     )
-    bot_message = await manager.record_inbound(
-        event("m2", "bot", "bot adds detail"),
+    [bot_message] = await manager.record_inbounds(
+        [event("m2", "bot", "bot adds detail")],
         actor_kind="bot",
     )
     own_output = await manager.record_outbound(
@@ -269,7 +394,7 @@ async def test_pending_prompt_messages_and_cursor_skip_active_agent_output() -> 
         segments=[TextSegment(data={"text": "claude added context"})],
         sender=UserProfile(channel_user_id="bot", name="Bot"),
     )
-    trigger = await manager.record_inbound(event("m3", "alice", "wake now"))
+    [trigger] = await manager.record_inbounds([event("m3", "alice", "wake now")])
 
     pending = await manager.pending_prompt_messages(
         thread,
@@ -314,13 +439,13 @@ async def test_pending_prompt_messages_and_cursor_skip_active_agent_output() -> 
 
 
 async def test_pending_prompt_messages_ensures_thread() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user("alice", profiles={"slack": "alice"})
     thread = await manager.enter(address(), owner_id=owner.id)
-    trigger = await manager.record_inbound(event("m1", "alice", "wake now"))
+    [trigger] = await manager.record_inbounds([event("m1", "alice", "wake now")])
 
     pending = await ThreadManager(
-        nerve=Nerve(), users=UserManager()
+        files=FileManager(), nerve=Nerve(), users=UserManager()
     ).pending_prompt_messages(
         thread,
         trigger.id,
@@ -333,10 +458,10 @@ async def test_pending_prompt_messages_ensures_thread() -> None:
 async def test_record_inbound_stamps_linked_identity_on_the_event() -> None:
     await a_user("luhui", name="Lu Hui", profiles={"slack": "U1", "lark": "ou_1"})
     users = UserManager()
-    manager = ThreadManager(nerve=Nerve(), users=users)
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=users)
 
     slack = event("m1", "U1", "hello from slack")
-    await manager.record_inbound(slack)
+    await manager.record_inbounds([slack])
     lark = MessageEvent(
         tentacle_id="lark",
         message_id="m2",
@@ -349,7 +474,7 @@ async def test_record_inbound_stamps_linked_identity_on_the_event() -> None:
         segments=[TextSegment(data={"text": "hello from lark"})],
         raw="hello from lark",
     )
-    await manager.record_inbound(lark)
+    await manager.record_inbounds([lark])
 
     # One human, two channels, one stable marker in both prompts — resolved
     # through event.sender.user, not a stamped field.
@@ -361,10 +486,10 @@ async def test_record_inbound_stamps_linked_identity_on_the_event() -> None:
 
 
 async def test_sender_line_leaves_an_undeclared_sender_as_a_visitor() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
 
     stranger = event("m1", "alice", "plain")
-    await manager.record_inbound(stranger)
+    await manager.record_inbounds([stranger])
 
     assert stranger.sender.user.peek() is None
     assert stranger.sender.user_id is None
@@ -373,7 +498,7 @@ async def test_sender_line_leaves_an_undeclared_sender_as_a_visitor() -> None:
 
 
 async def test_record_handoff_updates_the_active_owner() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await manager.ensure(address())
 
     await manager.record_handoff(
@@ -401,11 +526,11 @@ async def test_record_handoff_updates_the_active_owner() -> None:
 
 
 async def test_chat_history_search_paging_and_message_bindings() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await manager.ensure(address())
-    first = await manager.record_inbound(event("m1", "alice", "alpha first"))
-    second = await manager.record_inbound(event("m2", "bob", "beta second"))
-    third = await manager.record_inbound(event("m3", "alice", "alpha third"))
+    [first] = await manager.record_inbounds([event("m1", "alice", "alpha first")])
+    [second] = await manager.record_inbounds([event("m2", "bob", "beta second")])
+    [third] = await manager.record_inbounds([event("m3", "alice", "alpha third")])
     alice = await manager.users.profile("slack", "alice")
     assert alice is not None
 
@@ -459,21 +584,23 @@ async def test_chat_history_search_paging_and_message_bindings() -> None:
 
 
 async def test_chat_history_search_ranks_bm25_then_newest() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     moment = datetime(2026, 1, 1, tzinfo=UTC)
-    older = await manager.record_inbound(
-        event("m1", "alice", "authentication bug"), happened_at=moment
+    [older] = await manager.record_inbounds(
+        [event("m1", "alice", "authentication bug")], happened_at=moment
     )
-    verbose = await manager.record_inbound(
-        event(
-            "m2",
-            "alice",
-            "authentication bug " + "background detail " * 40,
-        ),
+    [verbose] = await manager.record_inbounds(
+        [
+            event(
+                "m2",
+                "alice",
+                "authentication bug " + "background detail " * 40,
+            )
+        ],
         happened_at=moment.replace(hour=2),
     )
-    newer = await manager.record_inbound(
-        event("m3", "alice", "authentication bug"),
+    [newer] = await manager.record_inbounds(
+        [event("m3", "alice", "authentication bug")],
         happened_at=moment.replace(hour=1),
     )
     alice = await manager.users.profile("slack", "alice")
@@ -485,14 +612,14 @@ async def test_chat_history_search_ranks_bm25_then_newest() -> None:
 
 
 async def test_chat_history_search_stems_and_requires_every_literal_term() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    matching = await manager.record_inbound(
-        event("m1", "alice", "The corrected authentication settings are stable.")
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    [matching] = await manager.record_inbounds(
+        [event("m1", "alice", "The corrected authentication settings are stable.")]
     )
-    await manager.record_inbound(
-        event("m2", "alice", "The corrected deployment is stable.")
+    await manager.record_inbounds(
+        [event("m2", "alice", "The corrected deployment is stable.")]
     )
-    literal = await manager.record_inbound(event("m3", "alice", "auth OR C++"))
+    [literal] = await manager.record_inbounds([event("m3", "alice", "auth OR C++")])
     alice = await manager.users.profile("slack", "alice")
     assert alice is not None
 
@@ -507,8 +634,8 @@ async def test_chat_history_search_stems_and_requires_every_literal_term() -> No
 
 
 async def test_chat_history_actor_filter_is_applied_before_limit() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    human = await manager.record_inbound(event("m1", "alice", "alpha"))
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    [human] = await manager.record_inbounds([event("m1", "alice", "alpha")])
     await manager.record_outbound(
         address(),
         agent_tentacle_id="inkling",
@@ -528,13 +655,13 @@ async def test_chat_history_actor_filter_is_applied_before_limit() -> None:
 async def test_message_and_fts_index_write_share_a_transaction(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await manager.ensure(address())
     async with in_memory_engine.begin() as connection:
         await connection.exec_driver_sql("DROP TABLE thread_messages_fts")
 
     with pytest.raises(OperationalError, match="thread_messages_fts"):
-        await manager.record_inbound(event("m1", "alice", "never half stored"))
+        await manager.record_inbounds([event("m1", "alice", "never half stored")])
 
     assert await manager.find_message(thread.id, "m1", "inbound") is None
 
@@ -543,7 +670,7 @@ async def test_message_and_fts_index_write_share_a_transaction(
 async def test_history_index_follows_arcanus_message_writes(
     initial_text: str | None, in_memory_engine: AsyncEngine
 ) -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await manager.ensure(address())
     sender = await manager.users.ensure_profile(
         "slack", UserProfile(channel_user_id="alice", name="Alice")
@@ -557,7 +684,7 @@ async def test_history_index_follows_arcanus_message_writes(
         segments=[],
         message_text=initial_text,
     )
-    # These writes bypass ThreadManager.store_message entirely.
+    # These writes bypass ThreadManager.store_messages entirely.
     async with async_session() as session:
         session.add(message)
         await session.commit()
@@ -591,8 +718,8 @@ async def test_history_index_follows_arcanus_message_writes(
 
 
 async def test_history_index_is_mapped_through_arcanus() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    message = await manager.record_inbound(event("m1", "alice", "mapped marker"))
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    [message] = await manager.record_inbounds([event("m1", "alice", "mapped marker")])
     async with async_session() as session:
         hit = await session.one(
             ThreadMessageFTS,
@@ -607,8 +734,8 @@ async def test_history_index_is_mapped_through_arcanus() -> None:
 
 
 async def test_history_index_rolls_back_with_message_changes() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    message = await manager.record_inbound(event("m1", "alice", "original marker"))
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    [message] = await manager.record_inbounds([event("m1", "alice", "original marker")])
     sender = await manager.users.profile("slack", "alice")
     assert sender is not None
     async with async_session() as session:
@@ -626,8 +753,8 @@ async def test_history_index_rolls_back_with_message_changes() -> None:
 async def test_history_index_follows_database_cascade(
     in_memory_engine: AsyncEngine,
 ) -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    message = await manager.record_inbound(event("m1", "alice", "cascade marker"))
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    [message] = await manager.record_inbounds([event("m1", "alice", "cascade marker")])
     # Delete the parent in SQL so only the database can maintain the index.
     async with in_memory_engine.begin() as connection:
         await connection.exec_driver_sql(
@@ -639,7 +766,7 @@ async def test_history_index_follows_database_cascade(
 
 
 async def test_assistant_reply_binding_uses_persisted_response() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await manager.ensure(address())
     reply = await manager.record_outbound(
         thread,
@@ -711,17 +838,17 @@ async def test_history_written_late_still_sorts_where_it_happened() -> None:
     written last are the ones that happened first. The uuid7 `id` carries the moment of
     writing, so ordering on it puts a newcomer at the head of its own history.
     """
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     earlier = datetime(2026, 7, 9, 10, 0, tzinfo=UTC)
     later = datetime(2026, 7, 9, 11, 0, tzinfo=UTC)
 
     # The live turn lands first...
-    live = await manager.record_inbound(
-        event("m-live", "alice", "and now this"), happened_at=later
+    [live] = await manager.record_inbounds(
+        [event("m-live", "alice", "and now this")], happened_at=later
     )
     # ...and only then is the history that precedes it replayed off a transcript.
-    replayed = await manager.record_inbound(
-        event("m-old", "alice", "this came first"), happened_at=earlier
+    [replayed] = await manager.record_inbounds(
+        [event("m-old", "alice", "this came first")], happened_at=earlier
     )
 
     thread = await a_loaded_thread(manager, ThreadKey.model_validate(address()))
@@ -737,14 +864,14 @@ async def test_one_instant_keeps_the_order_it_was_written_in() -> None:
     """`happened_at` alone is not a total order: a transcript line can produce several
     messages at one instant, and a clock has finite resolution. `id` breaks the tie, so
     rows sharing an instant stay in the order they were written rather than shuffling."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     same = datetime(2026, 7, 9, 10, 0, tzinfo=UTC)
 
-    first = await manager.record_inbound(
-        event("m-1", "alice", "first"), happened_at=same
+    [first] = await manager.record_inbounds(
+        [event("m-1", "alice", "first")], happened_at=same
     )
-    second = await manager.record_inbound(
-        event("m-2", "alice", "second"), happened_at=same
+    [second] = await manager.record_inbounds(
+        [event("m-2", "alice", "second")], happened_at=same
     )
 
     thread = await a_loaded_thread(manager, ThreadKey.model_validate(address()))
@@ -764,9 +891,9 @@ async def test_a_kick_never_reads_the_rooms_whole_ledger(
     `selectinload` creeping back onto either, which reads the whole room to answer
     a question about one row.
     """
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     for index in range(12):
-        await manager.record_inbound(event(f"m-{index}", "alice", f"line {index}"))
+        await manager.record_inbounds([event(f"m-{index}", "alice", f"line {index}")])
 
     rows_read: list[str] = []
 
@@ -800,11 +927,11 @@ async def test_a_kick_never_reads_the_rooms_whole_ledger(
 async def test_unbound_chat_is_what_no_model_message_of_the_thread_carries() -> None:
     """A prompt is read through the request it was bound into; a notice nothing
     was built from stays on the thread's own ledger, a page at a time."""
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     conversations = ConversationManager()
-    asked = await threads.record_inbound(event("m-1", "alice", "fix the build"))
-    notice = await threads.record_inbound(
-        event("m-2", "alice", "forked from elsewhere")
+    [asked] = await threads.record_inbounds([event("m-1", "alice", "fix the build")])
+    [notice] = await threads.record_inbounds(
+        [event("m-2", "alice", "forked from elsewhere")]
     )
     thread = await threads.ensure(address())
     own = await conversations.ensure(thread.id, agent_tentacle_id="claude")
@@ -836,15 +963,17 @@ async def test_a_row_is_never_undated() -> None:
     """The order is only total if every row carries a `happened_at` — and every outbound
     caller but the tailers passes none, so the manager owns the answer rather than the
     call sites."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
 
-    inbound = await manager.record_inbound(
-        MessageEvent(
-            tentacle_id="slack",
-            chat_id="C123",
-            chat_type="group",
-            segments=[TextSegment(data={"text": "no clock on this event"})],
-        )
+    [inbound] = await manager.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="slack",
+                chat_id="C123",
+                chat_type="group",
+                segments=[TextSegment(data={"text": "no clock on this event"})],
+            )
+        ]
     )
     outbound = await manager.record_outbound(
         ThreadKey.model_validate(address()),
@@ -880,13 +1009,13 @@ async def test_a_persons_history_is_every_thread_their_accounts_spoke_in() -> No
     await a_user("alice", profiles={"slack": "alice", "lark": "ou_alice"})
     await a_user("bob", profiles={"slack": "bob"})
     users = UserManager()
-    manager = ThreadManager(nerve=Nerve(), users=users)
-    await manager.record_inbound(event("m1", "alice", "alpha on slack"))
-    await manager.record_inbound(
-        said("lark", "l1", "ou_alice", "alpha on lark", 1710000001.0)
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=users)
+    await manager.record_inbounds([event("m1", "alice", "alpha on slack")])
+    await manager.record_inbounds(
+        [said("lark", "l1", "ou_alice", "alpha on lark", 1710000001.0)]
     )
-    await manager.record_inbound(
-        said("slack", "b1", "bob", "alpha, bob alone", 1710000002.0)
+    await manager.record_inbounds(
+        [said("slack", "b1", "bob", "alpha, bob alone", 1710000002.0)]
     )
     alice = await users.profile("lark", "ou_alice")
     bob = await users.profile("slack", "bob")
@@ -905,9 +1034,13 @@ async def test_a_persons_history_is_every_thread_their_accounts_spoke_in() -> No
 
 async def test_chat_message_resolves_a_handle_within_a_persons_history() -> None:
     await a_user("bob", profiles={"slack": "bob"})
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    first = await manager.record_inbound(event("1710000000.000002", "alice", "first"))
-    await manager.record_inbound(said("slack", "b1", "bob", "bob alone", 1710000001.0))
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    [first] = await manager.record_inbounds(
+        [event("1710000000.000002", "alice", "first")]
+    )
+    await manager.record_inbounds(
+        [said("slack", "b1", "bob", "bob alone", 1710000001.0)]
+    )
     alice = await manager.users.profile("slack", "alice")
     bob = await manager.users.profile("slack", "bob")
     assert alice is not None
@@ -929,7 +1062,7 @@ def chat_room() -> ThreadKey:
 async def test_a_chat_room_can_hold_more_than_one_sub_thread() -> None:
     """The key that pins one row per chat would otherwise refuse the second: a
     sub-thread shares its chat room's address, having none of its own."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user()
     parent = await manager.ensure(chat_room(), owner_id=owner.id)
 
@@ -947,7 +1080,7 @@ async def test_a_sub_thread_shares_its_chat_rooms_address() -> None:
     """Nothing is invented here. A channel sends a reply to whatever
     `channel_thread_id` holds, so a made-up one would be posted at the platform —
     and sharing the chat room's is what makes a sub-thread's key resolve to it."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user()
     parent = await manager.ensure(chat_room(), owner_id=owner.id)
 
@@ -966,7 +1099,7 @@ async def test_a_chat_room_is_one_row_however_its_address_is_spelled() -> None:
     """A channel reporting no thread writes `""` where another writes NULL. They
     name the same chat, and a key that kept both spellings would file it twice —
     under different unique indexes, so neither would catch the other."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     blank = ThreadKey(
         channel_tentacle_id="slack",
         chat_type="dm",
@@ -982,7 +1115,7 @@ async def test_a_chat_room_is_one_row_however_its_address_is_spelled() -> None:
 
 
 async def test_entering_a_group_keeps_the_main_until_routing() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     group = ThreadKey(channel_tentacle_id="slack", chat_type="group", chat_id="C9")
 
     entered = await manager.enter(group)
@@ -994,7 +1127,7 @@ async def test_entering_a_group_keeps_the_main_until_routing() -> None:
 async def test_entering_a_thread_is_the_thread_itself() -> None:
     """A thread is a piece of work already, so nothing is opened inside it and the
     turn runs where it always did."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user()
 
     entered = await manager.enter(address(), owner_id=owner.id)
@@ -1004,19 +1137,19 @@ async def test_entering_a_thread_is_the_thread_itself() -> None:
 
 
 async def test_unregistered_caller_cannot_start_a_platform_task() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     with pytest.raises(PermissionError, match="Only the thread owner"):
         await manager.enter(address())
 
 
 async def test_dm_conversation_and_owner_survive_manager_restart() -> None:
     owner = await a_user("alice")
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     conversations = ConversationManager()
     first = await manager.enter(chat_room(), owner_id=owner.id)
     conversation = await conversations.ensure(first.id, agent_tentacle_id="claude")
 
-    restarted = ThreadManager(nerve=Nerve(), users=UserManager())
+    restarted = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     stored = await restarted.get(first.id, with_messages=False)
     assert stored is not None
     assert stored.owner_id == owner.id
@@ -1036,14 +1169,14 @@ async def test_owned_task_rejects_a_changed_caller(
 ) -> None:
     owner = await a_user("alice")
     caller = await a_user("bob") if registered else None
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     key = chat_room() if chat_type == "dm" else address()
     thread = await manager.ensure(
         key, owner_id=owner.id, native=chat_type == "native_thread"
     )
     await ConversationManager().ensure(thread.id, agent_tentacle_id="claude")
 
-    restarted = ThreadManager(nerve=Nerve(), users=UserManager())
+    restarted = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     with pytest.raises(PermissionError, match="Only the thread owner"):
         await restarted.enter(key, owner_id=caller.id if caller else None)
 
@@ -1054,7 +1187,7 @@ async def test_owned_task_rejects_a_changed_caller(
 
 
 async def test_manager_refuses_to_create_an_ownerless_dm() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     with pytest.raises(ValueError, match="DM threads require a registered owner"):
         await manager.ensure(chat_room())
     assert await manager.get(chat_room(), with_messages=False) is None
@@ -1069,7 +1202,7 @@ async def test_manager_does_not_claim_ownerless_dm_history(registered: bool) -> 
     async with async_session() as session:
         session.add(thread)
         await session.commit()
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     with pytest.raises(ValueError, match="DM threads require a registered owner"):
         await manager.ensure(thread.key, owner_id=caller.id if caller else None)
     async with async_session() as session:
@@ -1086,7 +1219,7 @@ async def test_manager_refuses_a_child_of_an_ownerless_dm() -> None:
     async with async_session() as session:
         session.add(parent)
         await session.commit()
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     with pytest.raises(ValueError, match="DM threads require a registered owner"):
         await manager.open_sub_thread(parent, owner_id=owner.id)
     async with async_session() as session:
@@ -1097,7 +1230,7 @@ async def test_manager_refuses_a_child_of_an_ownerless_dm() -> None:
 
 
 async def test_dm_handoff_keeps_a_legacy_sub_thread() -> None:
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user("alice")
     parent = await manager.ensure(chat_room(), owner_id=owner.id)
     entered = await manager.open_sub_thread(parent, owner_id=owner.id)
@@ -1111,7 +1244,7 @@ async def test_dm_handoff_keeps_a_legacy_sub_thread() -> None:
 
 async def test_a_chat_room_nests_one_level() -> None:
     """The rule that keeps `surface` a single hop rather than a walk."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user()
     parent = await manager.ensure(chat_room(), owner_id=owner.id)
     child = await manager.open_sub_thread(parent)
@@ -1123,7 +1256,7 @@ async def test_a_chat_room_nests_one_level() -> None:
 async def test_a_sub_threads_surface_is_its_chat_room() -> None:
     """The split this whole shape rests on: the work is the sub-thread's, the
     surface is the chat room, and one call says which is which."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user()
     parent = await manager.ensure(chat_room(), owner_id=owner.id)
     child = await manager.open_sub_thread(parent)
@@ -1136,7 +1269,7 @@ async def test_a_sub_threads_surface_is_its_chat_room() -> None:
 async def test_a_listing_names_chat_rooms_and_not_their_sub_threads() -> None:
     """A listing names the surfaces a person can open. A chat room's sub-threads
     are reached through it, and a busy one would otherwise bury every other."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user()
     parent = await manager.ensure(chat_room(), owner_id=owner.id)
     await manager.open_sub_thread(parent)
@@ -1152,7 +1285,7 @@ async def test_the_parent_relation_loads_the_chat_room_when_asked() -> None:
     """`remote_side` points the self-reference at the parent rather than at the
     children, and `raise_on_sql` keeps it off every read that did not ask: a listing
     that fetched each row's parent would read the same chat rooms over again."""
-    manager = ThreadManager(nerve=Nerve(), users=UserManager())
+    manager = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user()
     parent = await manager.ensure(chat_room(), owner_id=owner.id)
     child = await manager.open_sub_thread(parent)
@@ -1171,11 +1304,11 @@ async def test_the_parent_relation_loads_the_chat_room_when_asked() -> None:
 
 
 async def test_ledger_pages_preserve_append_order_despite_source_clocks() -> None:
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
     for message_id, second in (("new", 3), ("old", 1), ("middle", 2), ("same-time", 2)):
         incoming = event(message_id, "alice", message_id)
         incoming.timestamp += second
-        await threads.record_inbound(incoming)
+        await threads.record_inbounds([incoming])
     thread = await threads.ensure(address())
     page = await threads.messages_page(thread.id, limit=1)
     found = list(page.items)

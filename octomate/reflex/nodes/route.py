@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, replace
 
-from pydantic_graph import BaseNode, GraphRunContext
+from pydantic_graph import BaseNode, End, GraphRunContext
 
 from octomate.events import ReflexPhaseChangedEvent
 from octomate.nerve import Impulse
@@ -14,6 +14,7 @@ from octomate.reflex.state import (
     PendingHandoff,
     ReflexDeps,
     ReflexGraphResult,
+    ReflexResult,
     ReflexState,
 )
 from octomate.schemas.thread import ThreadKey
@@ -35,7 +36,7 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
     async def run(
         self,
         ctx: GraphRunContext[ReflexState, ReflexDeps],
-    ) -> React:
+    ) -> React | End[ReflexGraphResult]:
         state = ctx.state
         source_target = state.source_target
         if source_target is None or source_target.address is None:
@@ -88,6 +89,8 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         await ctx.deps.load_pending_prompt(
             state, resolved.agent, include_recap=previous is None
         )
+        if not state.user_prompt:
+            return End(ReflexResult(decision=None, target=source_target))
         state.decision = SummonDecision(
             action="summon",
             agent_id=resolved.agent,

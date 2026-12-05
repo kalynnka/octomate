@@ -22,7 +22,8 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import (
     AtData,
     AtSegment,
-    ImageSegment,
+    FileData,
+    FileSegment,
     MessageSegment,
     ReplySegment,
     Segment,
@@ -167,6 +168,19 @@ class VideoData(TypedDict):
     url: NotRequired[str | None]
 
 
+class NapcatImageResource(FileData):
+    """A QQ image identifier, resolved through the image API."""
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class NapcatImageSegment(Segment):
+    """The native OneBot image segment before normalization."""
+
+    type: Literal["image"] = "image"
+    data: NapcatImageResource
+
+
 class GenericSegment(Segment):
     """Any segment type this channel does not model."""
 
@@ -200,7 +214,15 @@ def segment_discriminator(raw: JsonObject | Segment) -> str:
         segment_type = raw.get("type", "")
     else:
         segment_type = getattr(raw, "type", "")
-    if segment_type in {"text", "at", "image", "reply", "face", "record", "video"}:
+    if isinstance(segment_type, str) and segment_type in {
+        "text",
+        "at",
+        "image",
+        "reply",
+        "face",
+        "record",
+        "video",
+    }:
         return segment_type
     return "__generic__"
 
@@ -208,7 +230,7 @@ def segment_discriminator(raw: JsonObject | Segment) -> str:
 NapcatMessageSegment = Annotated[
     Annotated[TextSegment, Tag("text")]
     | Annotated[NapcatAtSegment, Tag("at")]
-    | Annotated[ImageSegment, Tag("image")]
+    | Annotated[NapcatImageSegment, Tag("image")]
     | Annotated[ReplySegment, Tag("reply")]
     | Annotated[FaceSegment, Tag("face")]
     | Annotated[RecordSegment, Tag("record")]
@@ -267,7 +289,7 @@ InboundFrame = Annotated[
 
 inbound_adapter = TypeAdapter(InboundFrame)
 
-COMPATIBLE_SEGMENTS = (TextSegment, AtSegment, ImageSegment, ReplySegment)
+COMPATIBLE_SEGMENTS = (TextSegment, AtSegment, ReplySegment)
 
 
 def to_message_event(event: NapcatMessageEvent) -> MessageEvent:
@@ -277,6 +299,8 @@ def to_message_event(event: NapcatMessageEvent) -> MessageEvent:
             segments.append(
                 AtSegment(data=AtData(user_id=seg.data.user_id, name=seg.data.name))
             )
+        elif isinstance(seg, NapcatImageSegment):
+            segments.append(FileSegment(data=seg.data))
         elif isinstance(seg, COMPATIBLE_SEGMENTS):
             segments.append(seg)
     reply_id = next(

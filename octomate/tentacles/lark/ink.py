@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import mimetypes
 from contextlib import suppress
 from dataclasses import replace
 from typing import Self
 
 import httpx2
 import lark_oapi as lark
+from fastapi import UploadFile
 from lark_oapi.api.cardkit.v1 import (
     ContentCardElementRequest,
     ContentCardElementRequestBody,
@@ -44,20 +46,21 @@ from lark_oapi.core.http.transport import _build_header, _build_url
 from lark_oapi.core.json import JSON
 from lark_oapi.core.model import BaseRequest, Config, RawResponse, RequestOption
 from pydantic import SecretStr, TypeAdapter
+from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import ImageSegment
+from octomate.schemas.segments import FileData
 from octomate.telemetry import lark_logfire
 from octomate.tentacles.channel import (
     ChannelInk,
-    DownloadedImage,
 )
 from octomate.tentacles.feelers.output import IMMessageID
 from octomate.tentacles.lark.schema import (
     LarkBotInfoResponse,
     LarkCardReference,
     LarkCardSettings,
+    LarkImageResource,
     LarkOutboundMessage,
     LarkStreamCard,
     LarkTextContent,
@@ -195,7 +198,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
         `lark.Client` makes onto it (see `pooled_aexecute`)."""
         self.http = httpx2.AsyncClient()
         pools[self.config] = self.http
-        Transport.aexecute = staticmethod(pooled_aexecute)
+        Transport.aexecute = staticmethod(pooled_aexecute)  # type: ignore[ty:invalid-assignment]
         return self
 
     async def __aexit__(self, *exc: object) -> None:
@@ -237,7 +240,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
                 .user_id(user_id)
                 .build()
             )
-            resp = await self.client.contact.v3.user.aget(request)  # type: ignore[union-attr]
+            resp = await self.client.contact.v3.user.aget(request)  # type: ignore[ty:missing-union-attribute]
             if resp.success() and resp.data and resp.data.user:
                 # The SDK user's own `user_id` is Lark's third id namespace
                 # (granted by its own scope) — never ours: the registry keys
@@ -274,7 +277,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
             .build()
         )
         try:
-            resp = await self.client.im.v1.image.acreate(request)  # type: ignore[union-attr]
+            resp = await self.client.im.v1.image.acreate(request)  # type: ignore[ty:missing-union-attribute]
             if resp.success() and resp.data and resp.data.image_key:
                 return resp.data.image_key
             logger.warning("LarkInk: image upload failed: %s %s", resp.code, resp.msg)
@@ -282,45 +285,38 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
             logger.warning("LarkInk: image upload failed", exc_info=True)
         return None
 
-    async def download_media(
-        self,
-        message_id: str,
-        *,
-        file_key: str,
-    ) -> tuple[bytes, str] | None:
+    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
         request = (
             GetMessageResourceRequest.builder()
             .message_id(message_id)
-            .file_key(file_key)
-            .type("image")
+            .file_key(file.file)
+            .type("image" if isinstance(file, LarkImageResource) else "file")
             .build()
         )
-        try:
-            resp = await self.client.im.v1.message_resource.aget(request)  # type: ignore[union-attr]
-            if not resp.success():
-                logger.warning(
-                    "LarkInk: download_media failed: %s %s", resp.code, resp.msg
-                )
-                return None
-            file_name: str = resp.file_name or file_key
-            data = resp.file.read() if resp.file else b""
-            return data, file_name
-        except Exception:
-            logger.warning("LarkInk: download_media failed", exc_info=True)
-            return None
-
-    async def download_image(
-        self,
-        seg: ImageSegment,
-        message_id: str,
-    ) -> DownloadedImage | None:
-        if not seg.data.file:
-            return None
-        result = await self.download_media(message_id, file_key=seg.data.file)
-        if result is None:
-            return None
-        data, file_name = result
-        return DownloadedImage(data=data, file_name=file_name)
+        im = self.client.im
+        if im is None:
+            raise RuntimeError("Lark IM API is unavailable")
+        response = await im.v1.message_resource.aget(request)
+        if not response.success() or response.file is None:
+            raise ValueError(
+                f"Lark could not download the attached file: {response.code} {response.msg}"
+            )
+        headers = Headers(response.raw.headers if response.raw else {})
+        name = file.name or response.file_name or file.file
+        with response.file:
+            data = response.file.read()
+        return UploadFile(
+            io.BytesIO(data),
+            filename=name,
+            headers=Headers(
+                {
+                    "content-type": file.media_type
+                    or headers.get("content-type")
+                    or mimetypes.guess_type(response.file_name or name)[0]
+                    or "application/octet-stream"
+                }
+            ),
+        )
 
     async def get_group_name(self, chat_id: str) -> str | None:
         im = self.client.im
@@ -362,7 +358,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
             builder = ListChatRequest.builder().page_size(100)
             if page_token:
                 builder = builder.page_token(page_token)
-            resp = await self.client.im.v1.chat.alist(builder.build())  # type: ignore[union-attr]
+            resp = await self.client.im.v1.chat.alist(builder.build())  # type: ignore[ty:missing-union-attribute]
             if not resp.success() or resp.data is None:
                 raise ValueError(
                     f"Lark refused to list the bot's groups: {resp.code} {resp.msg}"
@@ -404,7 +400,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
             )
             if page_token:
                 builder = builder.page_token(page_token)
-            resp = await self.client.im.v1.chat_members.aget(builder.build())  # type: ignore[union-attr]
+            resp = await self.client.im.v1.chat_members.aget(builder.build())  # type: ignore[ty:missing-union-attribute]
             if not resp.success() or resp.data is None:
                 raise ValueError(
                     f"Lark refused to list that group's members: {resp.code} {resp.msg}"
@@ -529,7 +525,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
         # Let both the SDK exception and the API error reason surface to the
         # caller — swallowing them to None hid the real cause behind a generic
         # "failed to create card" upstream.
-        resp = await self.client.cardkit.v1.card.acreate(request)  # type: ignore[union-attr]
+        resp = await self.client.cardkit.v1.card.acreate(request)  # type: ignore[ty:missing-union-attribute]
         if resp.success() and resp.data and resp.data.card_id:
             return LarkStreamCard(card_id=resp.data.card_id, element_id=element_id)
         raise RuntimeError(f"Lark create stream card failed: {resp.code} {resp.msg}")
@@ -581,7 +577,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
                 .build()
             )
             try:
-                resp = await self.client.cardkit.v1.card_element.acontent(request)  # type: ignore[union-attr]
+                resp = await self.client.cardkit.v1.card_element.acontent(request)  # type: ignore[ty:missing-union-attribute]
                 if resp.success():
                     return True
                 logger.warning(
@@ -617,7 +613,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
             .build()
         )
         try:
-            resp = await self.client.cardkit.v1.card.asettings(request)  # type: ignore[union-attr]
+            resp = await self.client.cardkit.v1.card.asettings(request)  # type: ignore[ty:missing-union-attribute]
             if resp.success():
                 return True
             logger.warning(
@@ -650,7 +646,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
                 .build()
             )
             try:
-                resp = await self.client.im.v1.message.apatch(request)  # type: ignore[union-attr]
+                resp = await self.client.im.v1.message.apatch(request)  # type: ignore[ty:missing-union-attribute]
                 if resp.success():
                     return True
                 logger.warning("LarkInk: patch card failed: %s %s", resp.code, resp.msg)
@@ -677,7 +673,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
             )
             .build()
         )
-        resp = await self.client.im.v1.message.acreate(request)  # type: ignore[union-attr]
+        resp = await self.client.im.v1.message.acreate(request)  # type: ignore[ty:missing-union-attribute]
         if not resp.success():
             logger.warning("LarkInk: create message failed: %s %s", resp.code, resp.msg)
             return None
@@ -703,7 +699,7 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
             )
             .build()
         )
-        resp = await self.client.im.v1.message.areply(request)  # type: ignore[union-attr]
+        resp = await self.client.im.v1.message.areply(request)  # type: ignore[ty:missing-union-attribute]
         if not resp.success():
             logger.warning("LarkInk: reply message failed: %s %s", resp.code, resp.msg)
             return None

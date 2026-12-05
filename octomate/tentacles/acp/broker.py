@@ -525,7 +525,7 @@ class AcpBroker:
         )
         translator = AcpTranslator()
         try:
-            inbound = await app.threads.record_inbound(event)
+            [inbound] = await app.threads.record_inbounds([event])
             signal: UserMessageSignal | DeferredActionBatchResponse = UserMessageSignal(
                 [event],
                 trigger_message=inbound,

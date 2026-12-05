@@ -20,8 +20,8 @@ from octomate.events import (
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
-    ImageData,
-    ImageSegment,
+    FileData,
+    FileSegment,
     ReplySegment,
 )
 from octomate.schemas.todos import Todo
@@ -308,7 +308,7 @@ async def test_todo_and_native_segment_rotate_the_answer_messages(
     events = [
         ResultTextDeltaEvent(delta="status"),
         TodoCreatedEvent(todo=todo),
-        ResultSegmentEvent(segment=ImageSegment(data=ImageData(file=str(image)))),
+        ResultSegmentEvent(segment=FileSegment(data=FileData(file=str(image)))),
         ResultTextDeltaEvent(delta="final"),
     ]
 

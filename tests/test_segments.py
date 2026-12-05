@@ -4,8 +4,12 @@ or a channel with no native form for it."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
+from pydantic_ai import BinaryContent
+from uuid_utils.compat import uuid7
 
 from octomate.schemas.annotations import FileReference, MessageAnnotations
 from octomate.schemas.segments import (
@@ -15,12 +19,11 @@ from octomate.schemas.segments import (
     CardSegment,
     FileData,
     FileSegment,
-    ImageData,
-    ImageSegment,
     MarkdownSegment,
     MessageSegment,
     ReplyData,
     ReplySegment,
+    StoredFileData,
     TextSegment,
 )
 from octomate.types.json import JsonObject
@@ -71,7 +74,7 @@ def test_every_segment_type_says_more_than_its_name() -> None:
         TextSegment(data={"text": "hello"}),
         MarkdownSegment(data={"text": "## hello"}),
         AtSegment(data=AtData(user_id="U1", name="alice")),
-        ImageSegment(data=ImageData(file="/tmp/shot.png", name="shot.png")),
+        FileSegment(data=FileData(file="/tmp/shot.png", name="shot.png")),
         FileSegment(data=FileData(file="/tmp/report.pdf", name="report.pdf")),
         ReplySegment(data=ReplyData(id="m1", content="earlier")),
         CardSegment(data=CardData(payload=SLACK_CARD)),
@@ -141,3 +144,59 @@ def test_a_card_with_nothing_on_it_is_still_marked() -> None:
     segment = CardSegment(data=CardData(payload={}))
 
     assert str(segment) == "[card]"
+
+
+SEGMENT_ADAPTER = TypeAdapter(MessageSegment)
+
+
+@pytest.mark.parametrize("name", [None, "opaque-image-key"])
+def test_file_segments_preserve_image_content(name: str | None, tmp_path: Path) -> None:
+    path = tmp_path / "picture.png"
+    path.write_bytes(b"image")
+    segment = SEGMENT_ADAPTER.validate_python(
+        {"type": "file", "data": {"file": str(path), "name": name, "url": None}}
+    )
+    assert isinstance(segment, FileSegment)
+    assert isinstance(segment.data, FileData)
+    assert segment.data.path == path
+    assert segment.content == BinaryContent(data=b"image", media_type="image/png")
+    assert json.loads(SEGMENT_ADAPTER.dump_json(segment))["type"] == "file"
+
+
+def test_stored_file_reference_round_trips_without_becoming_a_path() -> None:
+    file_id = uuid7()
+    segment = SEGMENT_ADAPTER.validate_json(
+        json.dumps({"type": "file", "data": {"file_id": str(file_id)}})
+    )
+    assert isinstance(segment, FileSegment)
+    assert segment.data == StoredFileData(file_id=file_id)
+    assert segment.content == f"[file: {file_id}]"
+    assert SEGMENT_ADAPTER.validate_json(SEGMENT_ADAPTER.dump_json(segment)) == segment
+
+
+def test_file_location_and_stored_id_are_mutually_exclusive() -> None:
+    with pytest.raises(ValidationError):
+        FileSegment.model_validate(
+            {"data": {"file": "/tmp/picture.png", "file_id": str(uuid7())}}
+        )
+
+
+def test_segment_schema_exposes_only_one_file_kind() -> None:
+    mapping = SEGMENT_ADAPTER.json_schema()["discriminator"]["mapping"]
+    assert "file" in mapping
+    assert "image" not in mapping
+    assert "attachment" not in mapping
+
+
+def test_mime_type_controls_image_delivery_before_filename() -> None:
+    assert FileData(file="opaque", media_type="image/jpeg").is_image
+    assert not FileData(
+        file="picture.png", media_type="application/octet-stream"
+    ).is_image
+
+
+def test_image_segment_requires_migration() -> None:
+    with pytest.raises(ValidationError, match="union_tag_invalid"):
+        SEGMENT_ADAPTER.validate_python(
+            {"type": "image", "data": {"file": "image.png"}}
+        )

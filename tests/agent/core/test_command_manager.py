@@ -12,6 +12,7 @@ from uuid_utils.compat import uuid7
 from octomate.base import Octomate
 from octomate.managers.commands import CommandCatalogKey, CommandManager
 from octomate.managers.conversation import ConversationManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
@@ -72,7 +73,7 @@ def manager() -> CommandManager:
         tentacles={},
         users=users,
         conversations=ConversationManager(),
-        threads=ThreadManager(nerve=Nerve(), users=users),
+        threads=ThreadManager(files=FileManager(), nerve=Nerve(), users=users),
         workspaces=a_workspace_manager(),
         gateway=GatewayManager(),
     )

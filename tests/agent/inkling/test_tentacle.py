@@ -8,17 +8,25 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Literal, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import UUID7
 from pydantic_ai import (
     AgentRunResult,
     AgentRunResultEvent,
+    BinaryContent,
     RunContext,
     ToolDenied,
+    UploadedFile,
 )
 from pydantic_ai.capabilities import AbstractCapability, Toolset
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    ToolCallPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.function import (
     AgentInfo,
@@ -57,6 +65,7 @@ from octomate.tentacles.inkling.agent import Agent
 from octomate.tentacles.inkling.base import InklingDeferrals, InklingOutput
 from octomate.tentacles.inkling.capabilities.ask import AskCapability
 from octomate.tentacles.inkling.deferred import DeclineResolver, PostureResolver
+from octomate.tentacles.inkling.ink import InklingInk
 from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
 from octomate.tentacles.inkling.react import (
     ReactDeps,
@@ -66,7 +75,7 @@ from octomate.tentacles.inkling.react import (
 )
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.deferred import ASK_DEFERR_KIND
-from octomate.types.permissions import AgentPermissionMode, InklingPermissionMode
+from octomate.types.permissions import InklingPermissionMode
 from tests.support.agents import (
     ScriptedOutput,
     ScriptedTurn,
@@ -707,7 +716,7 @@ def test_which_deferrals_inkling_answers_itself(
     conversation = FakeConversation(
         thread_id=_THREAD,
         agent_tentacle_id="inkling",
-        permission_mode=cast("AgentPermissionMode | None", permission_mode),
+        permission_mode=permission_mode,
     )
     deferrals = InklingDeferrals(
         interactive=interactive, configured="default", fallback=None
@@ -1310,3 +1319,47 @@ async def test_signal_interrupts_the_model_stream(
     assert result.output == "Working"
     resumed = await host.conversations.get(saved.id)
     assert len(resumed.runs) == 2
+
+
+async def test_prepared_upload_is_passed_to_inklings_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[ModelMessage] = []
+
+    async def respond(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        sent.extend(messages)
+        yield "done"
+
+    agent, _ = build_scripted_agent(["done"])
+    agent.model = FunctionModel(stream_function=respond, model_name="scripted")
+    conversations = FakeConversationManager()
+    tentacle = _tentacle(agent, conversations)
+    image = BinaryContent(data=b"image", media_type="image/png")
+    uploaded = UploadedFile(
+        file_id="file-image", provider_name="openai", media_type="image/png"
+    )
+    prepare = AsyncMock(return_value=["describe", uploaded])
+    monkeypatch.setattr(InklingInk, "prepare_prompt", prepare)
+    async with invocation_for(
+        tentacle, conversation_address=_test_conversation_address(), thread_id=_THREAD
+    ) as invocation:
+        result = await tentacle.run(
+            ["describe", image],
+            conversation_address=_test_conversation_address(),
+            invocation=invocation,
+            output_type=STR_OUTPUT,
+        )
+    assert result.output == "done"
+    prepare.assert_awaited_once_with(["describe", image], agent.model)
+    assert any(
+        isinstance(part, UserPromptPart) and part.content == ["describe", uploaded]
+        for message in sent
+        for part in message.parts
+    )
+    assert any(
+        isinstance(part, UserPromptPart) and part.content == ["describe", image]
+        for message in result.all_messages()
+        for part in message.parts
+    )

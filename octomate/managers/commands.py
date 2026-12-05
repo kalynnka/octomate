@@ -433,7 +433,7 @@ class CommandManager(Manager):
                 ],
                 message_text=text,
             )
-            await self.threads.store_message(receipt, surface)
+            await self.threads.store_messages([receipt], surface)
         try:
             async with self.dispatch(
                 agent,

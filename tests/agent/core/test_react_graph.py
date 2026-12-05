@@ -30,6 +30,7 @@ from uuid_utils.compat import uuid7
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
 from octomate.managers import ConversationManager, ThreadManager, UserManager
+from octomate.managers.files import FileManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
@@ -514,12 +515,14 @@ async def test_run_agent_binds_request_sources_and_advances_cursor(
 ) -> None:
     await a_thread(chat_id="test")
     address = _key()
-    thread_manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    first = await thread_manager.record_inbound(_event("m1", "first detail"))
-    second = await thread_manager.record_inbound(
-        _event("m2", "second detail", user_id="other")
+    thread_manager = ThreadManager(
+        files=FileManager(), nerve=Nerve(), users=UserManager()
     )
-    trigger = await thread_manager.record_inbound(_event("m3", "wake now"))
+    [first] = await thread_manager.record_inbounds([_event("m1", "first detail")])
+    [second] = await thread_manager.record_inbounds(
+        [_event("m2", "second detail", user_id="other")]
+    )
+    [trigger] = await thread_manager.record_inbounds([_event("m3", "wake now")])
     thread = await thread_manager.ensure(address)
     conversations = ConversationManager()
     agent = build_non_stream_agent()
@@ -568,9 +571,9 @@ async def test_run_agent_binds_request_sources_and_advances_cursor(
         )
         assert stored_first is not None
         await stored_first.model_messages
-    fresh_thread = await ThreadManager(nerve=Nerve(), users=UserManager()).ensure(
-        address
-    )
+    fresh_thread = await ThreadManager(
+        files=FileManager(), nerve=Nerve(), users=UserManager()
+    ).ensure(address)
 
     assert [binding.thread_message_id for binding in bindings] == [
         first.id,
@@ -592,8 +595,10 @@ async def test_deferred_resume_loop_skips_source_binding(
     # the loop-back must skip it, not crash on the missing user ModelRequest.
     await a_thread(chat_id="test")
     address = _key()
-    thread_manager = ThreadManager(nerve=Nerve(), users=UserManager())
-    trigger = await thread_manager.record_inbound(_event("m1", "please ask"))
+    thread_manager = ThreadManager(
+        files=FileManager(), nerve=Nerve(), users=UserManager()
+    )
+    [trigger] = await thread_manager.record_inbounds([_event("m1", "please ask")])
     thread = await thread_manager.ensure(address)
     conversations = ConversationManager()
     agent, _ = build_scripted_agent(

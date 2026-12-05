@@ -53,7 +53,7 @@ from pydantic_ai.agent.abstract import (
     RunOutputDataT,
 )
 from pydantic_ai.exceptions import AgentRunError
-from pydantic_ai.messages import TextContent, ToolCallPart, UserContent
+from pydantic_ai.messages import BinaryContent, TextContent, ToolCallPart, UserContent
 from pydantic_ai.models import KnownModelName, Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
@@ -1046,8 +1046,13 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             )
         else:
             prompt_text = ""
-        if not prompt_text:
-            raise ValueError("DeepseekTentacle requires a non-empty text prompt")
+        images = (
+            [part for part in user_prompt if isinstance(part, BinaryContent)]
+            if user_prompt is not None and not isinstance(user_prompt, str)
+            else []
+        )
+        if not prompt_text and not images:
+            raise ValueError("DeepseekTentacle requires a non-empty prompt")
         # dsh has no instructions channel on session/prompt, so run-level
         # instructions (a spawner's framing, mostly) travel inside the prompt —
         # marked, because everything else in there is what somebody said.
@@ -1139,9 +1144,12 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                                             "sessionId": session_id,
                                             "requestId": str(uuid4()),
                                             "mode": "queue",
-                                            "content": [
-                                                {"type": "text", "text": prompt_text}
-                                            ],
+                                            "content": await self.ink.prepare_prompt(
+                                                client,
+                                                session_id,
+                                                prompt_text,
+                                                images,
+                                            ),
                                         }
                                     },
                                 ),
