@@ -6,4 +6,4 @@
 
 ::: octomate.managers.habitat
 
-::: octomate.habitat.sbx
+::: octomate.habitat.sbx.base

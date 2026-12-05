@@ -228,7 +228,7 @@ def test_srt_selection_accepts_supported_agents(agent: str) -> None:
 
 def test_domains_match_the_shipped_kit() -> None:
     kit = yaml.safe_load(
-        (Path(__file__).parents[2] / "octomate/habitat/spec.yaml").read_text()
+        (Path(__file__).parents[2] / "octomate/habitat/sbx/spec.yaml").read_text()
     )
     expected = {}
     for capability in kit["capabilities"]:

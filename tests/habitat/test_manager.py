@@ -16,10 +16,11 @@ from anyio.lowlevel import checkpoint
 from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
-import octomate.habitat.sbx as sbx_module
+import octomate.habitat.sbx.base as sbx_module
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.events import HabitatFailedEvent, HabitatProgressEvent
 from octomate.habitat import ManagedHabitat
+from octomate.habitat.base import RehPaths
 from octomate.habitat.sbx import SbxHabitat, SbxOptions
 from octomate.managers.habitat import HabitatError, HabitatManager
 from octomate.nerve import HabitatTopic, Nerve, UserTopic
@@ -284,11 +285,18 @@ async def test_manager_uses_the_habitat_base_class(
         def idle_timeout(self) -> float:
             return 0.01
 
-        async def start(self) -> None:
+        async def start_runtime(self) -> None:
             calls.append("start")
 
+        @property
+        def reh_directory(self) -> PurePosixPath:
+            return PurePosixPath("/runtime")
+
+        async def prepare_reh(self) -> RehPaths:
+            pytest.fail("acquisition must not start REH")
+
         @asynccontextmanager
-        async def resident(
+        async def bootstrap(
             self, *command: str, workdir: str, env: dict[str, str] | None = None
         ) -> AsyncGenerator[ByteStream]:
             pytest.fail("acquisition must not launch an agent")

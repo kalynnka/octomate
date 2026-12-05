@@ -8,6 +8,7 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.workspaces import (
     CommandResult,
     FileEntry,
+    LocalWorkspaceBackend,
     SupportsCommands,
     SupportsFilesystem,
     SupportsRealpath,
@@ -17,18 +18,8 @@ from pydantic_ai.workspaces import (
 )
 
 from octomate.habitat import WorkspaceHabitat
-from octomate.habitat.base import Habitat
-from octomate.habitat.executor import (
-    DirectoryRequest,
-    DirectoryResponse,
-    DoneResponse,
-    ExistsResponse,
-    FileRequest,
-    FileResponse,
-    ListResponse,
-    StatResponse,
-    WriteRequest,
-)
+from octomate.habitat.base import Habitat, ManagedHabitat
+from octomate.habitat.reh.workspace import WorkspaceFileSystem
 from octomate.managers.habitat import Invocation
 
 
@@ -49,19 +40,24 @@ class HabitatWorkspaceBackend(
 ):
     """Borrow a prepared habitat; core retains ownership of its lifetime.
 
-    Commands and files use upstream LocalWorkspaceBackend inside the guest.
     A history reference is checked against the authorized invocation, never used
     to select another habitat or working directory.
     """
 
     habitat: Habitat
     cwd: str
+    filesystem: LocalWorkspaceBackend | WorkspaceFileSystem
     env: dict[str, str]
     reference: WorkspaceRef
 
     def __init__(self, invocation: Invocation, *, ref: WorkspaceRef | None = None):
         self.habitat = invocation.habitat
         self.cwd = str(invocation.cwd)
+        self.filesystem = (
+            WorkspaceFileSystem(self.habitat, self.cwd)
+            if isinstance(self.habitat, ManagedHabitat)
+            else LocalWorkspaceBackend(self.cwd)
+        )
         self.env = (
             self.habitat.environment()
             if isinstance(self.habitat, WorkspaceHabitat)
@@ -81,55 +77,31 @@ class HabitatWorkspaceBackend(
         return self.reference
 
     async def working_dir(self) -> str:
-        response = await self.habitat.request(
-            DirectoryRequest(), DirectoryResponse, workdir=self.cwd
-        )
-        return response.path
+        return await self.filesystem.working_dir()
 
     async def read_bytes(self, path: str) -> bytes:
-        response = await self.habitat.request(
-            FileRequest(kind="read", path=path), FileResponse, workdir=self.cwd
-        )
-        return response.data
+        return await self.filesystem.read_bytes(path)
 
     async def write_bytes(self, path: str, data: bytes) -> None:
-        await self.habitat.request(
-            WriteRequest(path=path, data=data), DoneResponse, workdir=self.cwd
-        )
+        await self.filesystem.write_bytes(path, data)
 
     async def stat(self, path: str) -> FileEntry:
-        response = await self.habitat.request(
-            FileRequest(kind="stat", path=path), StatResponse, workdir=self.cwd
-        )
-        return response.entry
+        return await self.filesystem.stat(path)
 
     async def list_dir(self, path: str) -> list[FileEntry]:
-        response = await self.habitat.request(
-            FileRequest(kind="list", path=path), ListResponse, workdir=self.cwd
-        )
-        return response.entries
+        return list(await self.filesystem.list_dir(path))
 
     async def make_dir(self, path: str) -> None:
-        await self.habitat.request(
-            FileRequest(kind="mkdir", path=path), DoneResponse, workdir=self.cwd
-        )
+        await self.filesystem.make_dir(path)
 
     async def remove(self, path: str) -> None:
-        await self.habitat.request(
-            FileRequest(kind="remove", path=path), DoneResponse, workdir=self.cwd
-        )
+        await self.filesystem.remove(path)
 
     async def exists(self, path: str) -> bool:
-        response = await self.habitat.request(
-            FileRequest(kind="exists", path=path), ExistsResponse, workdir=self.cwd
-        )
-        return response.exists
+        return await self.filesystem.exists(path)
 
     async def realpath(self, path: str) -> str:
-        response = await self.habitat.request(
-            FileRequest(kind="realpath", path=path), DirectoryResponse, workdir=self.cwd
-        )
-        return response.path
+        return await self.filesystem.realpath(path)
 
     async def run(
         self,

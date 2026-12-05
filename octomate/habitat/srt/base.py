@@ -13,7 +13,7 @@ import signal
 import socket
 import sys
 from collections import deque
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -22,12 +22,12 @@ from typing import ClassVar
 
 import anyio
 from anyio import to_thread
-from anyio.abc import SocketStream
-from pydantic import UUID7, BaseModel
+from anyio.abc import ByteStream, SocketStream
+from pydantic import UUID7
+from pydantic_ai.workspaces import CommandResult, WorkspaceCommand
 
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.habitat.base import HabitatError, WorkspaceHabitat
-from octomate.habitat.executor import CommandEvent, Request
+from octomate.habitat.base import HabitatError, RehPaths, WorkspaceHabitat
 from octomate.schemas.volumes import Volume
 
 logger = logging.getLogger(__name__)
@@ -174,26 +174,36 @@ class SrtHabitat(WorkspaceHabitat):
             "no_proxy": "",
         }
 
-    async def request[T: BaseModel](
-        self,
-        request: Request,
-        expected: type[T],
-        *,
-        workdir: str,
-        on_event: Callable[[CommandEvent], None] | None = None,
-    ) -> T:
+    async def resolve_workdir(self, workdir: str) -> str:
         cwd = Path(await anyio.Path(workdir).resolve())
         if not any(
-            cwd.is_relative_to(root) for root in (self.host_path, *self.additional_dirs)
+            cwd.is_relative_to(root)
+            for root in (self.host_path, *self.additional_dirs, *self.state_paths)
         ):
             raise HabitatError(
                 "SRT working directory must be inside the owner's storage"
             )
-        return await super().request(
-            request, expected, workdir=str(cwd), on_event=on_event
+        return str(cwd)
+
+    async def run(
+        self,
+        command: WorkspaceCommand,
+        *,
+        workdir: str,
+        shell: bool = False,
+        env: Mapping[str, str] | None = None,
+        # Match the upstream command contract; RemoteCommands owns the deadline.
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> CommandResult:
+        return await super().run(
+            command,
+            workdir=await self.resolve_workdir(workdir),
+            shell=shell,
+            env=self.environment() | dict(env or {}),
+            timeout=timeout,
         )
 
-    async def start(self) -> None:
+    async def start_runtime(self) -> None:
         if self.settings is None:
             if platform.system() != "Darwin":
                 raise HabitatError(
@@ -204,6 +214,20 @@ class SrtHabitat(WorkspaceHabitat):
                 raise HabitatError("Install SRT and configure its executable")
             await to_thread.run_sync(self.configure, executable)
 
+    @property
+    def reh_directory(self) -> PurePosixPath:
+        directory = self.config.reh_dir
+        if directory is None:
+            raise HabitatError("Install VSCodium REH and set reh_dir for SRT RPC")
+        return PurePosixPath(directory.resolve())
+
+    async def prepare_reh(self) -> RehPaths:
+        await self.start_runtime()
+        if self.settings is None:
+            raise HabitatError("SRT policy is not prepared")
+        state = Path(await anyio.Path(self.settings.name).resolve()) / "reh"
+        return RehPaths(runtime=PurePosixPath(state), socket=state / "rpc.sock")
+
     def configure(self, executable: str) -> None:
         """Build a core-owned policy while keeping trusted runtimes outside its write scope."""
         self.host_path = self.host_path.resolve()
@@ -211,6 +235,14 @@ class SrtHabitat(WorkspaceHabitat):
         if node is None:
             raise HabitatError("Install Node.js for the SRT SDK")
         runtimes = [Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()]
+        reh_directory = self.config.reh_dir
+        if reh_directory is not None:
+            reh_directory = reh_directory.resolve()
+            if any(
+                reh_directory.is_relative_to(root.resolve())
+                for root in (self.host_path, *self.additional_dirs, *self.state_paths)
+            ):
+                raise HabitatError("Install REH outside owner-writable storage")
         if any(
             path.is_relative_to(self.host_path)
             for path in [Path(executable).resolve(), Path(node).resolve(), *runtimes]
@@ -227,7 +259,7 @@ class SrtHabitat(WorkspaceHabitat):
         self.launcher = Path(__file__).with_name("srt.mjs").read_text()
         for key in ("HOME", "TMPDIR"):
             Path(self.environment()[key]).mkdir(parents=True, exist_ok=True)
-        self.settings = TemporaryDirectory(prefix="octomate-srt-")
+        self.settings = TemporaryDirectory(prefix="octomate-srt-", dir="/tmp")
         if Path(self.settings.name).resolve().is_relative_to(self.host_path):
             self.settings.cleanup()
             self.settings = None
@@ -264,13 +296,22 @@ class SrtHabitat(WorkspaceHabitat):
         writable.extend(str(path.resolve()) for path in self.state_paths)
         if self.scratch is not None or self.read_only:
             writable.extend(self.environment()[key] for key in ("HOME", "TMPDIR"))
+        network = {
+            "allowedDomains": [],
+            "deniedDomains": self.config.denied_domains,
+            "strictAllowlist": False,
+            "allowLocalBinding": False,
+        }
+        if reh_directory is not None:
+            state = Path(self.settings.name).resolve() / "reh"
+            state.mkdir(mode=0o700)
+            readable.extend((reh_directory, state))
+            writable.append(str(state))
+            network["allowUnixSockets"] = [str(state)]
+            network["allowMachLookup"] = ["com.apple.FSEvents"]
         policy = {
-            "network": {
-                "allowedDomains": [],
-                "deniedDomains": self.config.denied_domains,
-                "strictAllowlist": False,
-                "allowLocalBinding": False,
-            },
+            "network": network,
+            "allowPty": reh_directory is not None,
             "filesystem": {
                 "denyRead": ["/"],
                 "allowRead": [
@@ -291,19 +332,30 @@ class SrtHabitat(WorkspaceHabitat):
         workdir: str,
         env: dict[str, str] | None = None,
         stderr: Callable[[str], None] | None = None,
+    ) -> AsyncGenerator[ByteStream]:
+        if self.settings is None:
+            raise HabitatError("Prepare the SRT habitat before starting a process")
+        async with super().resident(
+            *command,
+            workdir=await self.resolve_workdir(workdir),
+            env=self.environment() | (env or {}),
+            stderr=stderr,
+        ) as stream:
+            yield stream
+
+    @asynccontextmanager
+    async def bootstrap(
+        self,
+        *command: str,
+        workdir: str,
+        env: dict[str, str] | None = None,
+        stderr: Callable[[str], None] | None = None,
     ) -> AsyncGenerator[SocketStream]:
         if self.settings is None or self.executable is None or self.node is None:
             raise HabitatError("Prepare the SRT habitat before starting a process")
         if not command:
             raise ValueError("Command must not be empty")
-        cwd = Path(await anyio.Path(workdir).resolve())
-        if not any(
-            cwd.is_relative_to(root)
-            for root in (self.host_path, *self.additional_dirs, *self.state_paths)
-        ):
-            raise HabitatError(
-                "SRT working directory must be inside the owner's storage"
-            )
+        cwd = await self.resolve_workdir(workdir)
         parent, child = socket.socketpair()
         with parent, child:
             async with await SocketStream.from_socket(parent) as stream:
@@ -420,8 +472,7 @@ class SrtHabitat(WorkspaceHabitat):
         return b"".join(errors)
 
     async def stop(self) -> None:
-        if self.executor is not None:
-            await self.executor.close()
+        await self.stop_reh()
         for process in tuple(self.processes):
             await self.reap(process)
         if self.settings is not None:

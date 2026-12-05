@@ -26,6 +26,7 @@ from opentelemetry import trace
 from pydantic import BaseModel
 from pydantic_ai import AgentRunResultEvent
 from pydantic_ai.messages import PartDeltaEvent
+from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_graph import GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -35,7 +36,8 @@ from octomate.config import OctomateConfig
 from octomate.config.agents import ClaudeCodeConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.fibers import FiberError
-from octomate.habitat import HabitatError
+from octomate.habitat import HabitatError, ManagedHabitat
+from octomate.habitat.reh.client import RehClient
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.nerve import Nerve
@@ -92,8 +94,24 @@ def options(tmp_path: Path) -> ClaudeAgentOptions:
 
 
 @pytest.fixture
-def executable(tmp_path: Path) -> Path:
-    """A stand-in sbx that runs the guest command as a host process."""
+def executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_client: RehClient
+) -> Path:
+    """Isolate harness protocol tests from the separately tested REH launcher."""
+    monkeypatch.setattr(SbxHabitat, "resident", SbxHabitat.bootstrap)
+    monkeypatch.setattr(SbxHabitat, "rpc", AsyncMock(return_value=command_client))
+
+    async def realpath(self: SbxHabitat, path: str) -> str:
+        return await LocalWorkspaceBackend(self.host_path).realpath(path)
+
+    monkeypatch.setattr(SbxHabitat, "realpath", realpath)
+
+    def filesystem(_habitat: ManagedHabitat, cwd: str) -> LocalWorkspaceBackend:
+        return LocalWorkspaceBackend(cwd)
+
+    monkeypatch.setattr(
+        "octomate.tentacles.inkling.workspace.WorkspaceFileSystem", filesystem
+    )
     executable = tmp_path / "sbx"
     executable.write_text(
         f"#!{sys.executable}\n"
