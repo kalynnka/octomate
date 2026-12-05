@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.2.0](https://github.com/kalynnka/octomate/compare/octomate-v0.1.0...octomate-v0.2.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **projects:** simplify projects to persistent volumes ([#210](https://github.com/kalynnka/octomate/issues/210))
+* replace route claims with runtime model metadata ([#198](https://github.com/kalynnka/octomate/issues/198))
+* **projects:** make projects user-owned ([#195](https://github.com/kalynnka/octomate/issues/195))
+* **mcp:** expose installed tools directly through FastMCP ([#186](https://github.com/kalynnka/octomate/issues/186))
+* **habitat:** add named habitats and macOS SRT workspace isolation ([#185](https://github.com/kalynnka/octomate/issues/185))
+* **habitat:** run agent harnesses in user sandboxes ([#181](https://github.com/kalynnka/octomate/issues/181))
+
+### Features
+
+* authorize native harnesses and CLI clients with OAuth ([#184](https://github.com/kalynnka/octomate/issues/184)) ([69936fb](https://github.com/kalynnka/octomate/commit/69936fb0fd9d28a9c867417bf6d4529da096b757))
+* compose owned project workspaces across habitats ([#203](https://github.com/kalynnka/octomate/issues/203)) ([052307e](https://github.com/kalynnka/octomate/commit/052307ee385c72d13cd627900e1204b280ea334c))
+* dispatch agent reflexes through the signal nerve ([#183](https://github.com/kalynnka/octomate/issues/183)) ([839d27d](https://github.com/kalynnka/octomate/commit/839d27d72a69e848527e6d4e75d1365fe482f7df))
+* enforce task ownership and continuous DM sessions ([#202](https://github.com/kalynnka/octomate/issues/202)) ([dbed00c](https://github.com/kalynnka/octomate/commit/dbed00cd46e9357050b5758e2747b5eb571f9e5b))
+* expose habitat lifecycle status in settings ([#193](https://github.com/kalynnka/octomate/issues/193)) ([e306fdc](https://github.com/kalynnka/octomate/commit/e306fdc284072543aa193f90da029332e0577895))
+* **habitat:** add named habitats and macOS SRT workspace isolation ([#185](https://github.com/kalynnka/octomate/issues/185)) ([6b67720](https://github.com/kalynnka/octomate/commit/6b67720d12427304bc7482200f3bd4fcffa7a238))
+* **habitat:** one habitat mode per service and a provider-agnostic manager ([#166](https://github.com/kalynnka/octomate/issues/166)) ([02d1c8a](https://github.com/kalynnka/octomate/commit/02d1c8ab5f36a8ace25fcd98a2244d978ff4c1cb))
+* **habitat:** replace managed executors with REH RPC ([#211](https://github.com/kalynnka/octomate/issues/211)) ([529422b](https://github.com/kalynnka/octomate/commit/529422bff50c83658828bf2de479c856a950831c))
+* **habitat:** run agent harnesses in user sandboxes ([#181](https://github.com/kalynnka/octomate/issues/181)) ([6e4c720](https://github.com/kalynnka/octomate/commit/6e4c7209bc2bfd2888b2752ebf921881df15e063))
+* **nerve:** replay an open kick to a console that opens mid-run ([#178](https://github.com/kalynnka/octomate/issues/178)) ([84d5ad8](https://github.com/kalynnka/octomate/commit/84d5ad8b9b4e28c876c6dc7c5fc570f2bb5b0eb4))
+* persist compactions and effective agent context ([#173](https://github.com/kalynnka/octomate/issues/173)) ([bbd290e](https://github.com/kalynnka/octomate/commit/bbd290edc5fafc248c99029932a3efd26ceccce4))
+* persist user-scoped agent memory across habitats ([#196](https://github.com/kalynnka/octomate/issues/196)) ([5d2dac0](https://github.com/kalynnka/octomate/commit/5d2dac032dedc2f80411050f57fb80eae11a8644))
+* **projects:** make projects user-owned ([#195](https://github.com/kalynnka/octomate/issues/195)) ([6440979](https://github.com/kalynnka/octomate/commit/644097958da30e81f01434927b9a7a2d4cbea94f))
+* reuse persisted runtime API keys with sliding expiry ([#182](https://github.com/kalynnka/octomate/issues/182)) ([5883d1b](https://github.com/kalynnka/octomate/commit/5883d1b223d6c08e9a0142383bfcac8c9a645d01))
+* **sandbox:** add sbx lifecycle and Claude transport ([#169](https://github.com/kalynnka/octomate/issues/169)) ([3048cbd](https://github.com/kalynnka/octomate/commit/3048cbd28c501a9351ff40504d65346c6d590d0f))
+* share Claude memory and qualify habitat execution ([#194](https://github.com/kalynnka/octomate/issues/194)) ([7ee2da8](https://github.com/kalynnka/octomate/commit/7ee2da8b349a6cb0114023ae9fa2c6b98fd63f84))
+* **skills:** add a user-scoped remote skill hub ([#190](https://github.com/kalynnka/octomate/issues/190)) ([e032fe5](https://github.com/kalynnka/octomate/commit/e032fe5d99470149492f909aa19a9ace82e87c75))
+* **status:** narrate run status and smooth the live ledger in trunkline ([#177](https://github.com/kalynnka/octomate/issues/177)) ([04d31cf](https://github.com/kalynnka/octomate/commit/04d31cfc4d044037088a773c02637d045f845a39))
+* support OAuth API access with read and write scopes ([#204](https://github.com/kalynnka/octomate/issues/204)) ([0532d10](https://github.com/kalynnka/octomate/commit/0532d10f4dc913e9bb56d6394b90a1acd6bca2ac))
+* **trunkline:** add message references and expandable chat controls ([#192](https://github.com/kalynnka/octomate/issues/192)) ([a92d41b](https://github.com/kalynnka/octomate/commit/a92d41b9740ffee0173d08cfad89cebbb3883024))
+* **trunkline:** add project management and agent run quick dial ([#212](https://github.com/kalynnka/octomate/issues/212)) ([11b29a6](https://github.com/kalynnka/octomate/commit/11b29a6faff487995edd38abbcf485fdaa751077))
+* **volumes:** one storage root, per-owner slots and sandbox dispatch ([#176](https://github.com/kalynnka/octomate/issues/176)) ([d8c9e87](https://github.com/kalynnka/octomate/commit/d8c9e878d984e183feaebf313d8073b59272bd01))
+* **volumes:** record volumes and prepare each run's workspace in core ([#175](https://github.com/kalynnka/octomate/issues/175)) ([26a478b](https://github.com/kalynnka/octomate/commit/26a478bfd24a76e33e4a17149f6317c224f67971))
+
+
+### Bug Fixes
+
+* bind native callbacks to thread owners ([#191](https://github.com/kalynnka/octomate/issues/191)) ([ec789cf](https://github.com/kalynnka/octomate/commit/ec789cf3cd06606f79560795f1234225ba6a4b88))
+* correct tentacle typing and adopt ty in CI ([#207](https://github.com/kalynnka/octomate/issues/207)) ([ee95370](https://github.com/kalynnka/octomate/commit/ee953707f0a708d3edcc6708771e4b5aa9dc3a96))
+* enable Astra 6.2 in Octomate and stabilize release tests ([#180](https://github.com/kalynnka/octomate/issues/180)) ([6ef646c](https://github.com/kalynnka/octomate/commit/6ef646cf05fea2a07dc78f04182571482175bc3b))
+* **habitat:** stop commissioned runs and preserve explicit parentage ([#187](https://github.com/kalynnka/octomate/issues/187)) ([9b66f48](https://github.com/kalynnka/octomate/commit/9b66f48dc05ad65a28683803b1e1905f67e13cd4))
+* **mcp:** clarify tool contracts and preserve private delivery ([#209](https://github.com/kalynnka/octomate/issues/209)) ([afca71f](https://github.com/kalynnka/octomate/commit/afca71f42422ce953c6f9532b6c15cf9897cf4a0))
+* normalize harness annotations and refine chat rendering ([#171](https://github.com/kalynnka/octomate/issues/171)) ([f21019c](https://github.com/kalynnka/octomate/commit/f21019c7607a4139fef9f74448adfe1fc773872b))
+* remove runtime and test resource warnings ([#188](https://github.com/kalynnka/octomate/issues/188)) ([247abad](https://github.com/kalynnka/octomate/commit/247abad19be849b2765419e0584f63c520a8acbb))
+* update vulnerable sandbox and DNS dependencies ([#189](https://github.com/kalynnka/octomate/issues/189)) ([73c2351](https://github.com/kalynnka/octomate/commit/73c2351fb5824629f8bce05dadaca523ae482ecd))
+* use habitat-local paths for managed sbx workspaces ([#206](https://github.com/kalynnka/octomate/issues/206)) ([1d6b55b](https://github.com/kalynnka/octomate/commit/1d6b55bbc808f983e5ae156e1aa079ccbd7f7556))
+
+
+### Code Refactoring
+
+* **mcp:** expose installed tools directly through FastMCP ([#186](https://github.com/kalynnka/octomate/issues/186)) ([69f7416](https://github.com/kalynnka/octomate/commit/69f74167d9c84ee0d525c917d81af3151bb29a13))
+* **projects:** simplify projects to persistent volumes ([#210](https://github.com/kalynnka/octomate/issues/210)) ([5b04332](https://github.com/kalynnka/octomate/commit/5b043320f02133de8961b9f86a57a9bc99321a5d))
+* replace route claims with runtime model metadata ([#198](https://github.com/kalynnka/octomate/issues/198)) ([5cb74f5](https://github.com/kalynnka/octomate/commit/5cb74f5c40f1b00ac9fbef1e1686f4ef3b68487a))
+
 ## [0.1.0](https://github.com/kalynnka/octomate/compare/octomate-v0.0.6...octomate-v0.1.0) (2026-11-07)
 
 
