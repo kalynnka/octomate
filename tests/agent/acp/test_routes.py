@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncGenerator, AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, call
 from uuid import UUID
@@ -31,6 +32,7 @@ from starlette.websockets import WebSocketDisconnect
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.config.agents import ClaudeCodeConfig
+from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
 from octomate.database import async_session
 from octomate.events import (
     ReflexAsleepEvent,
@@ -41,8 +43,9 @@ from octomate.nerve import AgentTopic, ThreadTopic
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.messages import ModelRequest as StoredModelRequest
 from octomate.schemas.messages import ModelResponse as StoredModelResponse
+from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun
-from octomate.schemas.thread import Thread, ThreadMessage
+from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
 from octomate.schemas.user import User
 from octomate.schemas.volumes import Volume
 from octomate.signals import AsleepSignal
@@ -87,6 +90,11 @@ async def client(
         )
     app.connect(AcpChannelTentacle(id="bridge", octomate=app))
     user = await a_user("alice")
+    root = app.workspaces.root(user.id) / "projects" / "primary"
+    root.mkdir(parents=True)
+    project = a_project(root, name="primary", owner_id=user.id)
+    await a_registry(project)
+    app.state.acp_cwd = str(project.root)
     assert app.auth is not None
     key = await app.auth.create_api_key(user.id, name="ACP client", scopes=["acp"])
     assert key.bearer is not None
@@ -136,16 +144,43 @@ def initialize(socket: WebSocketTestSession, *, elicitation: bool = False) -> No
             "embeddedContext": False,
             "image": False,
         },
-        "sessionCapabilities": {"list": {}, "resume": {}},
+        "sessionCapabilities": {"additionalDirectories": {}, "list": {}, "resume": {}},
     }
 
 
 def new_session(socket: WebSocketTestSession) -> str:
-    frames = rpc(socket, "session/new", {"cwd": "/unregistered", "mcpServers": []})
+    frames = rpc(
+        socket, "session/new", {"cwd": workspace_cwd(socket), "mcpServers": []}
+    )
     result = frames[-1]["result"]
     assert isinstance(result, dict)
     assert isinstance(result["sessionId"], str)
     return result["sessionId"]
+
+
+def workspace_cwd(socket: WebSocketTestSession) -> str:
+    app = socket.scope["app"]
+    assert isinstance(app, Octomate)
+    cwd = app.state.acp_cwd
+    assert isinstance(cwd, str)
+    return cwd
+
+
+@pytest.fixture
+async def extra_workspaces(client: TestClient) -> list[Volume]:
+    app = client.app
+    assert isinstance(app, Octomate)
+    assert client.portal is not None
+    async with async_session() as session:
+        owner = await session.one(User, expressions=[User["username"] == "alice"])
+    volumes: list[Volume] = []
+    for name in ("extra", "replacement"):
+        root = app.workspaces.root(owner.id) / "projects" / name
+        root.mkdir(parents=True)
+        project = a_project(root, name=name, owner_id=owner.id)
+        await a_registry(project)
+        volumes.append(project.volume.value)
+    return volumes
 
 
 def prompt(socket: WebSocketTestSession, session_id: str) -> list[dict[str, JsonValue]]:
@@ -193,7 +228,8 @@ async def test_unified_model_selection_stream_and_history(
         second = prompt(socket, session_id)
         assert answer in str(second)
     async with async_session() as session:
-        [thread] = await session.list(Thread)
+        thread = await session.get(Thread, UUID(session_id))
+        assert thread is not None
         assert str(thread.id) == session_id
         assert thread.active_agent_tentacle_id == agent_id
         assert thread.active_model == model
@@ -256,7 +292,7 @@ async def test_failed_prompt_reports_error_after_cleanup_and_can_continue(
         loaded = rpc(
             socket,
             "session/load",
-            {"sessionId": session_id, "cwd": "/unregistered", "mcpServers": []},
+            {"sessionId": session_id, "cwd": workspace_cwd(socket), "mcpServers": []},
         )
         assert "error" not in loaded[-1]
         assert ("Partial answer" in str(loaded)) == partial
@@ -353,7 +389,7 @@ async def test_reopen_replays_only_delivered_content_in_order(
         loaded = rpc(
             socket,
             method,
-            {"sessionId": session_id, "cwd": "/unregistered", "mcpServers": []},
+            {"sessionId": session_id, "cwd": workspace_cwd(socket), "mcpServers": []},
         )
         assert "error" not in loaded[-1]
         updates = [
@@ -410,7 +446,7 @@ async def test_load_replays_segment_output_without_internal_tool_calls(
         loaded = rpc(
             socket,
             "session/load",
-            {"sessionId": session_id, "cwd": "/unregistered", "mcpServers": []},
+            {"sessionId": session_id, "cwd": workspace_cwd(socket), "mcpServers": []},
         )
         assert "error" not in loaded[-1]
         assert str(loaded).count("**Answer**") == 1
@@ -450,7 +486,7 @@ async def test_reopen_preserves_selected_model_without_duplicate_history(
         loaded = rpc(
             socket,
             method,
-            {"sessionId": session_id, "cwd": "/another", "mcpServers": []},
+            {"sessionId": session_id, "cwd": workspace_cwd(socket), "mcpServers": []},
         )
         assert choice in str(loaded)
         assert ("agent_message_chunk" in str(loaded)) == (method == "session/load")
@@ -460,29 +496,55 @@ async def test_reopen_preserves_selected_model_without_duplicate_history(
         assert len(await session.list(ThreadMessage)) == 4
 
 
+@pytest.mark.parametrize("move", [False, True])
 async def test_empty_session_reopens_and_attachment_is_exclusive(
     client: TestClient,
+    move: bool,
 ) -> None:
     with client.websocket_connect("/api/acp") as first:
         initialize(first)
         session_id = new_session(first)
+        cwd = workspace_cwd(first)
         with client.websocket_connect("/api/acp") as second:
             initialize(second)
             result = rpc(
                 second,
                 "session/resume",
-                {"sessionId": session_id, "cwd": "/", "mcpServers": []},
+                {
+                    "sessionId": session_id,
+                    "cwd": workspace_cwd(second),
+                    "mcpServers": [],
+                },
             )
             assert "already attached" in str(result)
             assert "not attached" in str(prompt(second, session_id))
+    if move:
+        app = client.app
+        assert isinstance(app, Octomate)
+        thread = await app.threads.get(UUID(session_id), with_messages=False)
+        assert thread is not None
+        assert thread.owner_id is not None
+        project = await app.projects.get(thread.owner_id, thread=thread)
+        assert project is not None
+        cwd = str(Path(cwd).with_name("relocated"))
+        async with async_session() as session:
+            volume = await session.get(Volume, project.volume_id)
+            assert volume is not None
+            volume.storage = app.workspaces.host_storage.get(Path(cwd))
+            await session.commit()
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
+        assert session_id in str(rpc(socket, "session/list", {"cwd": cwd}))
         assert (
             "error"
             not in rpc(
                 socket,
                 "session/resume",
-                {"sessionId": session_id, "cwd": "/", "mcpServers": []},
+                {
+                    "sessionId": session_id,
+                    "cwd": cwd,
+                    "mcpServers": [],
+                },
             )[-1]
         )
 
@@ -506,7 +568,11 @@ async def test_foreign_account_cannot_load_list_or_prompt(client: TestClient) ->
             rpc(
                 socket,
                 "session/load",
-                {"sessionId": session_id, "cwd": "/", "mcpServers": []},
+                {
+                    "sessionId": session_id,
+                    "cwd": workspace_cwd(socket),
+                    "mcpServers": [],
+                },
             )
         )
         assert "not attached" in str(prompt(socket, session_id))
@@ -530,7 +596,7 @@ async def test_reopen_requires_the_stored_owner_not_only_the_chat_address(
         result = rpc(
             socket,
             method,
-            {"sessionId": session_id, "cwd": "/", "mcpServers": []},
+            {"sessionId": session_id, "cwd": workspace_cwd(socket), "mcpServers": []},
         )
         assert "Only the thread owner" in str(result)
         assert "not attached" in str(prompt(socket, session_id))
@@ -589,7 +655,9 @@ async def test_invalid_session_creates_no_thread(
         initialize(socket)
         assert "error" in rpc(socket, "session/new", params)[-1]
     async with async_session() as session:
-        assert not await session.list(Thread)
+        assert not await session.list(
+            Thread, expressions=[Thread["channel_tentacle_id"] == "bridge"]
+        )
 
 
 @pytest.mark.parametrize("method", ["session/load", "session/resume"])
@@ -968,7 +1036,7 @@ async def test_cancel_targets_the_running_agent_after_selection_changes(
         loaded = rpc(
             socket,
             "session/load",
-            {"sessionId": session_id, "cwd": "/unregistered", "mcpServers": []},
+            {"sessionId": session_id, "cwd": workspace_cwd(socket), "mcpServers": []},
         )
         assert "error" not in loaded[-1]
         assert "Still working" in str(loaded)
@@ -1005,7 +1073,7 @@ async def test_permission_config_and_empty_model_catalog(client: TestClient) -> 
         frames = rpc(
             socket,
             "session/resume",
-            {"sessionId": session_id, "cwd": "/", "mcpServers": []},
+            {"sessionId": session_id, "cwd": workspace_cwd(socket), "mcpServers": []},
         )
         assert "dontAsk" in str(frames)
     app = client.app
@@ -1028,43 +1096,37 @@ def test_invalid_frames_close_the_connection(client: TestClient, frame: str) -> 
         assert error.value.code == 1008
 
 
-@pytest.mark.parametrize("managed_path", [False, True])
-async def test_workspace_filter_lists_sessions_sharing_the_project_volume(
-    client: TestClient, tmp_path: Path, managed_path: bool
+async def test_workspace_filter_matches_the_actual_primary_directory(
+    client: TestClient, tmp_path: Path
 ) -> None:
     app = client.app
     assert isinstance(app, Octomate)
     async with async_session() as session:
         owner = await session.one(User, expressions=[User["username"] == "alice"])
-    app.workspaces.host_storage.root = tmp_path / ".octomate"
-    root = (
-        app.workspaces.root(owner.id) / "projects" / "demo"
-        if managed_path
-        else tmp_path / "project"
-    )
-    root.mkdir(parents=True)
-    app.workspaces.projects = await a_registry(
-        a_project(root, name="demo", owner_id=owner.id)
-    )
-    alias = tmp_path / "project-alias"
-    alias.symlink_to(root, target_is_directory=True)
+    root = tmp_path / "other"
+    root.mkdir()
+    project = a_project(root, name="other", owner_id=owner.id)
+    await a_registry(project)
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
-        first = rpc(socket, "session/new", {"cwd": str(alias), "mcpServers": []})[-1][
+        first = new_session(socket)
+        second = new_session(socket)
+        other = rpc(socket, "session/new", {"cwd": str(root), "mcpServers": []})[-1][
             "result"
         ]
-        second = rpc(socket, "session/new", {"cwd": str(root), "mcpServers": []})[-1][
-            "result"
-        ]
-        assert isinstance(first, dict)
-        assert isinstance(second, dict)
-        assert isinstance(first["sessionId"], str)
+        assert isinstance(other, dict)
+        listing = rpc(socket, "session/list", {"cwd": workspace_cwd(socket)})
+        assert first in str(listing)
+        assert second in str(listing)
+        assert str(other["sessionId"]) not in str(listing)
         subdirectory = root / "src"
         subdirectory.mkdir()
-        for cwd in (root, alias, subdirectory):
-            listing = rpc(socket, "session/list", {"cwd": str(cwd)})
-            assert first["sessionId"] in str(listing)
-            assert str(second["sessionId"]) in str(listing)
+        alias = tmp_path / "project-alias"
+        alias.symlink_to(root, target_is_directory=True)
+        for cwd in (alias, subdirectory):
+            assert '"sessions": []' in json.dumps(
+                rpc(socket, "session/list", {"cwd": str(cwd)})
+            )
 
 
 async def test_listing_sessions_does_not_create_or_touch_volumes(
@@ -1075,15 +1137,8 @@ async def test_listing_sessions_does_not_create_or_touch_volumes(
     with client.websocket_connect("/api/acp") as socket:
         initialize(socket)
         opened = new_session(socket)
-        missing = new_session(socket)
+        second = new_session(socket)
         async with async_session() as session:
-            volume = await session.one_or_none(
-                Volume,
-                expressions=[Volume["thread_id"] == UUID(missing)],
-            )
-            assert volume is not None
-            await session.delete(volume)
-            await session.commit()
             before = {
                 volume.id: volume.last_used_at for volume in await session.list(Volume)
             }
@@ -1092,7 +1147,8 @@ async def test_listing_sessions_does_not_create_or_touch_volumes(
         sessions = listing["sessions"]
         assert isinstance(sessions, list)
         assert [item["sessionId"] for item in sessions if isinstance(item, dict)] == [
-            opened
+            second,
+            opened,
         ]
     async with async_session() as session:
         assert {
@@ -1190,3 +1246,356 @@ async def test_native_live_approval_returns_to_existing_run(
         assert len(await session.list(AgentRun)) == 1
     assert not app.active_reflexes
     assert not agent.pendings
+
+
+@pytest.mark.parametrize("method", ["session/load", "session/resume"])
+@pytest.mark.parametrize("additional", [None, [], "replacement"])
+async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
+    client: TestClient,
+    extra_workspaces: list[Volume],
+    method: str,
+    additional: list[str] | str | None,
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    assert client.portal is not None
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        cwd = workspace_cwd(socket)
+        result = rpc(
+            socket,
+            "session/new",
+            {
+                "cwd": cwd,
+                "additionalDirectories": [str(extra_workspaces[0].path)],
+                "mcpServers": [],
+            },
+        )[-1]["result"]
+        assert isinstance(result, dict)
+        session_id = result["sessionId"]
+        assert isinstance(session_id, str)
+        thread = await app.threads.get(UUID(session_id), with_messages=False)
+        assert thread is not None
+        assert thread.owner_id is not None
+        project = await app.projects.get(thread.owner_id, thread=thread)
+        assert project is not None
+        primary = project.volume.value
+        assert str(primary.path) == cwd
+        assert [item.volume_id for item in await thread.additional_projects] == [
+            extra_workspaces[0].id
+        ]
+
+        async def use_workspace() -> None:
+            async with app.habitats["native"].invoke(
+                thread=thread,
+                conversation=Conversation(
+                    thread_id=thread.id, agent_tentacle_id="first"
+                ),
+                owner_id=thread.owner_id,
+            ) as invocation:
+                assert str(invocation.cwd) == cwd
+                assert invocation.additional_dirs == [extra_workspaces[0].path]
+                (Path(invocation.cwd) / "relative.txt").write_text("primary")
+                (Path(invocation.additional_dirs[0]) / "extra.txt").write_text(
+                    "additional"
+                )
+
+        client.portal.call(use_workspace)
+        assert (Path(cwd) / "relative.txt").read_text() == "primary"
+        assert (extra_workspaces[0].path / "extra.txt").read_text() == "additional"
+        assert await app.volumes.find(thread.owner_id, thread.id, None) is None
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        wrong = rpc(
+            socket,
+            method,
+            {
+                "sessionId": session_id,
+                "cwd": str(extra_workspaces[1].path),
+                "mcpServers": [],
+            },
+        )
+        assert "does not belong to its project" in str(wrong)
+        assert "not attached" in str(prompt(socket, session_id))
+        params: dict[str, JsonValue] = {
+            "sessionId": session_id,
+            "cwd": cwd,
+            "mcpServers": [],
+        }
+        expected = [extra_workspaces[1]] if additional == "replacement" else []
+        if additional is not None:
+            params["additionalDirectories"] = [str(volume.path) for volume in expected]
+        assert "result" in rpc(socket, method, params)[-1]
+    reopened = await app.threads.get(UUID(session_id), with_messages=False)
+    assert reopened is not None
+    assert [item.volume_id for item in await reopened.additional_projects] == [
+        volume.id for volume in expected
+    ]
+
+    async def use_reopened_workspace() -> None:
+        async with app.habitats["native"].invoke(
+            thread=reopened,
+            conversation=Conversation(thread_id=reopened.id, agent_tentacle_id="first"),
+            owner_id=reopened.owner_id,
+        ) as invocation:
+            assert str(invocation.cwd) == cwd
+            assert invocation.workspace.volume.id == primary.id
+            assert invocation.additional_dirs == [volume.path for volume in expected]
+
+    client.portal.call(use_reopened_workspace)
+
+
+@pytest.mark.parametrize("provider", ["srt", "sbx"])
+async def test_session_paths_use_the_selected_habitat(
+    client: TestClient, provider: str
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    agent = app.agents["first"]
+    agent.habitats = replace(
+        agent.habitats,
+        config=(
+            SrtHabitatConfig()
+            if provider == "srt"
+            else SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
+        ),
+    )
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        host = workspace_cwd(socket)
+        cwd = f"/volumes/projects/{Path(host).name}" if provider == "sbx" else host
+        result = rpc(socket, "session/new", {"cwd": cwd, "mcpServers": []})[-1][
+            "result"
+        ]
+        assert isinstance(result, dict)
+        listing = rpc(socket, "session/list", {"cwd": cwd})
+        assert cwd in str(listing)
+        changed = rpc(
+            socket,
+            "session/set_config_option",
+            {
+                "sessionId": result["sessionId"],
+                "configId": "model",
+                "value": "second:test",
+            },
+        )
+        if provider == "sbx":
+            assert "different workspace paths" in str(changed)
+        else:
+            assert "result" in changed[-1]
+
+
+@pytest.mark.parametrize(
+    "directory", ["relative", "/unregistered", "duplicate", "subdirectory"]
+)
+def test_additional_roots_must_be_owned_workspace_roots(
+    client: TestClient, directory: str
+) -> None:
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        cwd = workspace_cwd(socket)
+        match directory:
+            case "duplicate":
+                extra = cwd
+            case "subdirectory":
+                extra = f"{cwd}/src"
+            case _:
+                extra = directory
+        frames = rpc(
+            socket,
+            "session/new",
+            {
+                "cwd": cwd,
+                "additionalDirectories": [extra],
+                "mcpServers": [],
+            },
+        )
+        assert "error" in frames[-1]
+        assert '"sessions": []' in json.dumps(rpc(socket, "session/list", {}))
+
+
+async def test_additional_roots_cannot_use_another_owners_workspace(
+    client: TestClient, tmp_path: Path
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    assert client.portal is not None
+    owner = await a_user("bob")
+    root = tmp_path / "foreign"
+    root.mkdir()
+    project = a_project(root, name="foreign", owner_id=owner.id)
+    await a_registry(project)
+    source = await app.threads.ensure(
+        ThreadKey(channel_tentacle_id="test", chat_type="thread", chat_id="foreign"),
+        project=project,
+        owner_id=owner.id,
+    )
+    workspace = client.portal.call(app.workspaces.resolve, source.id, project, owner.id)
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        frames = rpc(
+            socket,
+            "session/new",
+            {
+                "cwd": workspace_cwd(socket),
+                "additionalDirectories": [str(workspace.path)],
+                "mcpServers": [],
+            },
+        )
+        assert "owned project workspace" in str(frames)
+        assert '"sessions": []' in json.dumps(rpc(socket, "session/list", {}))
+
+
+@pytest.mark.parametrize("method", ["session/load", "session/resume"])
+@pytest.mark.parametrize("switch_model", [False, True])
+async def test_reopen_preserves_cwd_when_project_storage_moves(
+    client: TestClient, method: str, switch_model: bool
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    assert client.portal is not None
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        session_id = new_session(socket)
+        cwd = workspace_cwd(socket)
+        assert "result" in prompt(socket, session_id)[-1]
+        if switch_model:
+            assert (
+                "result"
+                in rpc(
+                    socket,
+                    "session/set_config_option",
+                    {
+                        "sessionId": session_id,
+                        "configId": "model",
+                        "value": "second:test",
+                    },
+                )[-1]
+            )
+    thread = await app.threads.get(UUID(session_id), with_messages=False)
+    assert thread is not None
+    assert thread.owner_id is not None
+    project = await app.projects.get(thread.owner_id, thread=thread)
+    assert project is not None
+    original = project.volume.value
+    relocated = Path(cwd).with_name("relocated")
+    async with async_session() as session:
+        volume = await session.get(Volume, original.id)
+        assert volume is not None
+        volume.storage = app.workspaces.host_storage.get(relocated)
+        await session.commit()
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        wrong = rpc(
+            socket,
+            method,
+            {
+                "sessionId": session_id,
+                "cwd": str(relocated),
+                "mcpServers": [],
+            },
+        )
+        assert "cwd does not match" in str(wrong)
+        async with async_session() as session:
+            volume = await session.get(Volume, original.id)
+            assert volume is not None
+            volume.storage = app.workspaces.host_storage.get(Path(cwd))
+            await session.commit()
+        response = rpc(
+            socket,
+            method,
+            {
+                "sessionId": session_id,
+                "cwd": cwd,
+                "mcpServers": [],
+            },
+        )
+        assert "result" in response[-1]
+        workspace = client.portal.call(
+            app.workspaces.resolve, thread.id, project, thread.owner_id
+        )
+        assert workspace.volume.id == original.id
+        assert str(workspace.path) == cwd
+        assert thread.project_id == project.id
+
+
+async def test_session_can_select_a_project_beyond_the_first_page(
+    client: TestClient, tmp_path: Path
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    async with async_session() as session:
+        owner = await session.one(User, expressions=[User["username"] == "alice"])
+    projects = [
+        a_project(tmp_path / f"project-{index}", owner_id=owner.id)
+        for index in range(101)
+    ]
+    await a_registry(*projects)
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        result = rpc(
+            socket,
+            "session/new",
+            {"cwd": str(projects[-1].root), "mcpServers": []},
+        )[-1]["result"]
+        assert isinstance(result, dict)
+        assert isinstance(result["sessionId"], str)
+        thread = await app.threads.get(UUID(result["sessionId"]), with_messages=False)
+        assert thread is not None
+        assert thread.project_id == projects[-1].id
+
+
+@pytest.mark.parametrize("change", ["archive", "move"])
+async def test_session_resolves_current_additional_projects_before_each_run(
+    client: TestClient, extra_workspaces: list[Volume], change: str
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    assert client.portal is not None
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket)
+        result = rpc(
+            socket,
+            "session/new",
+            {
+                "cwd": workspace_cwd(socket),
+                "additionalDirectories": [str(extra_workspaces[0].path)],
+                "mcpServers": [],
+            },
+        )[-1]["result"]
+        assert isinstance(result, dict)
+        assert isinstance(result["sessionId"], str)
+        thread = await app.threads.get(UUID(result["sessionId"]), with_messages=False)
+        assert thread is not None
+        assert thread.owner_id is not None
+        async with async_session() as session:
+            project = await session.one(
+                Project,
+                expressions=[Project["volume_id"] == extra_workspaces[0].id],
+            )
+            match change:
+                case "archive":
+                    project.enabled = False
+                case "move":
+                    volume = await project.volume
+                    volume.storage = app.workspaces.host_storage.get(
+                        volume.path.with_name("moved")
+                    )
+            await session.commit()
+
+        async def use_current_workspace() -> None:
+            async with app.habitats["native"].invoke(
+                thread=thread,
+                conversation=Conversation(
+                    thread_id=thread.id, agent_tentacle_id="first"
+                ),
+                owner_id=thread.owner_id,
+            ) as invocation:
+                expected = (
+                    []
+                    if change == "archive"
+                    else [extra_workspaces[0].path.with_name("moved")]
+                )
+                assert invocation.additional_dirs == expected
+
+        client.portal.call(use_current_workspace)

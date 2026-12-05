@@ -21,7 +21,6 @@ from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.managers.conversation import ConversationManager
-from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.commands import CommandIntent, CommandResult
@@ -37,7 +36,7 @@ from octomate.schemas.thread import (
     ThreadMessage,
 )
 from octomate.schemas.user import UserProfile
-from tests.support.managers import a_thread
+from tests.support.managers import a_thread, a_thread_manager
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +52,7 @@ async def test_fork_shares_the_source_history_and_grows_apart(
 ) -> None:
     manager = ConversationManager()
     surface_id = await a_thread("source")
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = a_thread_manager(nerve=Nerve(), users=UserManager())
     surface = await threads.get(surface_id)
     assert surface is not None
     thread = await threads.open_sub_thread(surface) if subthread else surface
@@ -356,7 +355,7 @@ async def test_native_fork_leaves_unfinished_turns_behind(bound: bool) -> None:
     await manager.fork(source, target, external_id="forked-session", end_offset=10)
     forked = await manager.get(target.id)
     assert [run.id for run in forked.runs] == [recorded[0].id]
-    landed = await ThreadManager(nerve=Nerve(), users=UserManager()).get(
+    landed = await a_thread_manager(nerve=Nerve(), users=UserManager()).get(
         target.thread_id
     )
     assert landed is not None

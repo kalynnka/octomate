@@ -10,6 +10,7 @@ from contextlib import (
     aclosing,
     asynccontextmanager,
 )
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, ClassVar, Self
 
@@ -945,7 +946,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             model_name=model,
             context_window=history.context_window,
             context_used=history.context_used,
-            cwd=invocation.workspace.path,
+            cwd=Path(invocation.cwd),
             external_id=history.prompt.session_id,
             parent_run_id=invocation.parent_run_id,
             parent_tool_call_id=invocation.parent_tool_call_id,

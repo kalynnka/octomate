@@ -5,16 +5,16 @@ agent and catalog model; provider session IDs remain on their conversations.
 Sessions are private to their creating account, including before their first
 message. A connection exclusively attaches the sessions it creates or reopens.
 
-The cwd selects a registered project, otherwise the ordinary chat workspace is
-used. Additional directories, client tools, and session-supplied MCP servers are
-unsupported. Agents use their existing Octomate tools and linked MCP accounts.
+The cwd and additional directories select the owner's persistent project volumes.
+Client tools and session-supplied MCP servers are unsupported. Agents use their
+existing Octomate tools and linked MCP accounts.
 """
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 import acp
@@ -29,6 +29,7 @@ from octomate.events import ActionBatchEvent, ReflexAsleepEvent, RunErrorEvent
 from octomate.nerve import AgentTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest, ModelResponse
+from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import AgentRouteKey
 from octomate.schemas.user import UserProfile
@@ -44,7 +45,6 @@ from octomate.tentacles.acp.adapter import (
     json_value_adapter,
     prompt_segments,
 )
-from octomate.tentacles.acp.client import AcpProvider
 
 if TYPE_CHECKING:
     from octomate.tentacles.acp.channel import AcpChannelTentacle
@@ -194,6 +194,7 @@ class AcpBroker:
                     auth=None,
                     load_session=True,
                     session_capabilities=schema.SessionCapabilities(
+                        additional_directories=schema.SessionAdditionalDirectoriesCapabilities(),
                         list=schema.SessionListCapabilities(),
                         resume=schema.SessionResumeCapabilities(),
                     ),
@@ -274,16 +275,13 @@ class AcpBroker:
             raise ValueError("Session-supplied MCP servers are not supported")
         if not self.routes:
             raise ValueError("No agent models are available")
-        cwd, additional = await AcpProvider.resolve_workspace(
-            request.cwd, request.additional_directories
-        )
-        if additional:
-            raise ValueError("Server sessions use only their managed workspace")
         owner_id = self.sender.user_id
         if owner_id is None:
             raise ValueError("Creating a session requires a registered owner")
-        project = await app.projects.resolve(owner_id, Path(cwd))
         selection = next(iter(self.routes.values()))
+        primary, additionals = await self.workspaces(
+            selection, request.cwd, request.additional_directories
+        )
         thread = await app.threads.ensure(
             ThreadKey(
                 channel_tentacle_id=self.tentacle.id,
@@ -291,11 +289,11 @@ class AcpBroker:
                 chat_id=str(self.sender.user_id),
                 channel_thread_id=uuid7().hex,
             ),
-            project=project,
+            project=primary,
+            additional_projects=additionals,
             new=True,
             owner_id=self.sender.user_id,
         )
-        await app.workspaces.resolve(thread.id, project, self.sender.user_id)
         session = AcpSession(thread)
         await self.select(session, selection)
         self.sessions[str(thread.id)] = session
@@ -306,10 +304,60 @@ class AcpBroker:
             modes=await self.modes(session),
         )
 
+    async def workspaces(
+        self, selection: AgentRouteKey, cwd: str, additional: list[str] | None
+    ) -> tuple[Project, list[Project]]:
+        app = self.tentacle.octomate
+        owner_id = self.sender.user_id
+        if owner_id is None:
+            raise ValueError("Workspace access requires a registered owner")
+        paths = [PurePosixPath(path) for path in [cwd, *(additional or [])]]
+        if any(not path.is_absolute() or ".." in path.parts for path in paths):
+            raise ValueError("Workspace directories must be absolute")
+        if len(set(paths)) != len(paths):
+            raise ValueError("Workspace directories contain duplicates")
+        habitats = app.agents[selection.agent_id].habitats
+        available: dict[Path | PurePosixPath, Project] = {}
+        cursor: str | None = None
+        while True:
+            page = await app.projects.list(
+                owner_id, cursor=cursor, limit=100, enabled=True
+            )
+            for project in page.items:
+                volume = project.volume.value
+                if not volume.ephemeral:
+                    available[habitats.path(volume)] = project
+            if not page.has_more:
+                break
+            cursor = page.next_cursor
+        projects: list[Project] = []
+        for path in paths:
+            project = available.get(path)
+            if project is None:
+                raise ValueError("Directory is not an owned project workspace")
+            projects.append(project)
+        if len({project.id for project in projects}) != len(projects):
+            raise ValueError("Workspace projects contain duplicates")
+        return projects[0], projects[1:]
+
     async def select(self, session: AcpSession, selection: AgentRouteKey) -> None:
         async with session.settings_lock:
             app = self.tentacle.octomate
             agent = app.agents[selection.agent_id]
+            previous = session.thread.active_agent_tentacle_id
+            projects = (
+                await app.workspaces.projects_for(
+                    session.thread, session.thread.owner_id
+                )
+                if session.thread.owner_id is not None
+                else []
+            )
+            if previous is not None and any(
+                app.agents[previous].habitats.path(project.volume.value)
+                != agent.habitats.path(project.volume.value)
+                for project in projects
+            ):
+                raise ValueError("The selected model uses different workspace paths")
             conversation = await agent.resolve_conversation(
                 session.thread.id,
                 conversation_address=session.thread.key.address(
@@ -380,9 +428,6 @@ class AcpBroker:
             raise ValueError("Session is unavailable")
         if thread.owner_id is None or thread.owner_id != self.sender.user_id:
             raise PermissionError("Only the thread owner may control this task")
-        await AcpProvider.resolve_workspace(request.cwd, request.additional_directories)
-        if request.additional_directories:
-            raise ValueError("Server sessions use only their managed workspace")
         if thread.id in self.tentacle.clients:
             owner = self.tentacle.clients[thread.id]
             if not owner.disconnected:
@@ -391,10 +436,25 @@ class AcpBroker:
         session = AcpSession(thread)
         if session.selection not in self.routes.values():
             raise ValueError("The session's selected model is unavailable")
+        primary, additionals = await self.workspaces(
+            session.selection, request.cwd, request.additional_directories
+        )
+        if primary.id != thread.project_id:
+            raise ValueError("Session cwd does not belong to its project")
+        cwd = await self.session_cwd(thread)
+        if cwd is not None and PurePosixPath(request.cwd) != cwd:
+            raise ValueError("Session cwd does not match its working directory")
         # No await between checking and claiming the attachment.
         if thread.id in self.tentacle.clients:
             raise ValueError("Session is already attached to an ACP connection")
         self.tentacle.clients[thread.id] = self
+        try:
+            session.thread = await app.threads.set_additional_projects(
+                thread, additionals
+            )
+        except BaseException:
+            self.tentacle.clients.pop(thread.id)
+            raise
         self.sessions[str(thread.id)] = session
         if isinstance(request, schema.LoadSessionRequest):
             await self.replay(thread)
@@ -442,6 +502,24 @@ class AcpBroker:
             for update in translator.replay(message):
                 await self.update(str(thread.id), update)
 
+    async def session_cwd(self, thread: Thread) -> Path | PurePosixPath | None:
+        app = self.tentacle.octomate
+        for conversation in thread.conversations:
+            if conversation.subagent_id:
+                continue
+            cwd = await app.conversations.latest_cwd(conversation.id)
+            if cwd is not None:
+                return cwd
+        if thread.owner_id is None:
+            return None
+        agent = app.agents.get(thread.active_agent_tentacle_id or "")
+        if agent is None:
+            return None
+        project = await app.projects.get(thread.owner_id, thread=thread)
+        if project is None:
+            return None
+        return agent.habitats.path(project.volume.value)
+
     async def list_sessions(
         self, request: schema.ListSessionsRequest
     ) -> schema.ListSessionsResponse:
@@ -452,40 +530,25 @@ class AcpBroker:
         offset = int(request.cursor or "0")
         if offset < 0:
             raise ValueError("Invalid session cursor")
-        cwd = (
-            (await AcpProvider.resolve_workspace(request.cwd))[0]
-            if request.cwd
-            else None
-        )
-        requested_project = (
-            await app.projects.resolve(owner_id, Path(cwd)) if cwd else None
-        )
+        cwd = PurePosixPath(request.cwd) if request.cwd else None
+        if cwd is not None and not cwd.is_absolute():
+            raise ValueError("Workspace directory must be absolute")
         rows = await app.threads.list_threads(
             self.tentacle.id, chat_id=str(self.sender.user_id), limit=100, offset=offset
         )
         sessions: list[schema.SessionInfo] = []
         for thread in rows:
-            project = await app.projects.get(owner_id, thread=thread)
-            volume = await app.volumes.find(
-                owner_id, thread.id, project.id if project is not None else None
-            )
-            if volume is None:
+            if thread.owner_id != owner_id:
                 continue
-            workspace = str(volume.path)
-            if (
-                cwd
-                and cwd != workspace
-                and (
-                    project is None
-                    or requested_project is None
-                    or project.id != requested_project.id
-                )
-            ):
+            workspace = await self.session_cwd(thread)
+            if workspace is None:
+                continue
+            if cwd is not None and cwd != workspace:
                 continue
             sessions.append(
                 schema.SessionInfo(
                     session_id=str(thread.id),
-                    cwd=workspace,
+                    cwd=str(workspace),
                     title=thread.title,
                     updated_at=thread.updated_at.isoformat(),
                 )

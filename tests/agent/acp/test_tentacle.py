@@ -428,6 +428,7 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
 async def test_public_endpoint_drives_custom_harness(
     custom_provider: AcpProvider,
     in_memory_engine: AsyncEngine,
+    tmp_path: Path,
 ) -> None:
     app = Octomate(config=OctomateConfig(auth=auth_config()))
     agent = app.connect(
@@ -441,6 +442,11 @@ async def test_public_endpoint_drives_custom_harness(
     )
     app.connect(AcpChannelTentacle("entry", app))
     user = await a_user("alice")
+    root = tmp_path / "project"
+    root.mkdir()
+    project = a_project(root, name="primary", owner_id=user.id)
+    await a_registry(project)
+    app.state.acp_cwd = str(project.root)
     assert app.auth is not None
     key = await app.auth.create_api_key(user.id, name="test", scopes=["acp"])
     assert key.bearer is not None

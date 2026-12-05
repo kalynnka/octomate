@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.managers import ConversationManager, ThreadManager, UserManager
+from octomate.managers import ConversationManager, UserManager
 from octomate.models.messages import ModelMessage as MessageModel
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation, ConversationKey
@@ -40,7 +40,7 @@ from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
-from tests.support.managers import a_thread
+from tests.support.managers import a_thread, a_thread_manager
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +98,7 @@ async def test_listing_returns_only_the_stored_subagent_name(
 async def test_native_ownership_preserves_uploaded_thread_and_history(
     agent_tentacle_id: str,
 ) -> None:
-    threads = ThreadManager(users=UserManager(), nerve=Nerve())
+    threads = a_thread_manager(users=UserManager(), nerve=Nerve())
     thread = await threads.ensure(
         ThreadKey(
             channel_tentacle_id=agent_tentacle_id, chat_type="thread", chat_id="session"
@@ -160,7 +160,7 @@ async def test_native_ownership_refuses_driven_threads_and_another_owner(
     manager = ConversationManager()
     with pytest.raises(ValueError, match="tailed thread"):
         await manager.ensure(await a_thread(), agent_tentacle_id="coding", native=True)
-    threads = ThreadManager(users=UserManager(), nerve=Nerve())
+    threads = a_thread_manager(users=UserManager(), nerve=Nerve())
     thread = await threads.ensure(
         ThreadKey(channel_tentacle_id="codex", chat_type="thread", chat_id="session"),
         native=True,
@@ -173,7 +173,7 @@ async def test_native_ownership_refuses_driven_threads_and_another_owner(
 
 async def test_native_claims_serialize_across_configured_agents() -> None:
     manager = ConversationManager()
-    threads = ThreadManager(users=UserManager(), nerve=Nerve())
+    threads = a_thread_manager(users=UserManager(), nerve=Nerve())
     thread = await threads.ensure(
         ThreadKey(channel_tentacle_id="codex", chat_type="thread", chat_id="session"),
         native=True,
@@ -1168,7 +1168,7 @@ async def test_a_threads_model_messages_page_newest_first_across_its_conversatio
     """One stream across every conversation the thread has had, in the order it
     happened; a subagent's work is its own conversation's and stays out. A request
     carries the chat rows it was built from."""
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = a_thread_manager(nerve=Nerve(), users=UserManager())
     service = ConversationManager()
     thread_id = await _thread()
     first = await service.ensure(thread_id, agent_tentacle_id="inkling")
