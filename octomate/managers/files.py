@@ -169,8 +169,11 @@ class FileManager(Manager, Locks[uuid.UUID]):
             copied_id = uuid7()
             copied = FileVariantAdapter.validate_python(
                 {
-                    **source.model_dump(exclude={"id", "created_at"}),
                     "id": copied_id,
+                    "owner_id": source.owner_id,
+                    "name": source.name,
+                    "size": source.size,
+                    "provider": source.provider,
                     "media_type": source.media_type
                     if media_type is None
                     else media_type,
@@ -237,8 +240,10 @@ class FileManager(Manager, Locks[uuid.UUID]):
             copied_id = uuid7()
             copied = FileVariantAdapter.validate_python(
                 {
-                    **source.model_dump(exclude={"id", "created_at"}),
                     "id": copied_id,
+                    "owner_id": source.owner_id,
+                    "name": source.name,
+                    "provider": source.provider,
                     "size": end,
                     "media_type": source.media_type
                     if media_type is None
