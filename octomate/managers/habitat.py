@@ -288,24 +288,9 @@ class HabitatManager:
     def residence(self, scope: InvocationScope) -> Residence:
         """Internal lookup; callers must supply a core-authorized owner."""
         if scope.user_id not in self.residences:
-            habitat: ManagedHabitat
-            match self.config:
-                case SrtHabitatConfig() as config:
-                    habitat = SrtHabitat(
-                        config=config,
-                        user_id=scope.user_id,
-                        host_path=self.workspaces.root(scope.user_id),
-                        name=self.name,
-                    )
-                case SbxHabitatConfig() as config:
-                    habitat = SbxHabitat(
-                        config=config,
-                        user_id=scope.user_id,
-                        host_path=self.workspaces.root(scope.user_id),
-                        name=self.name,
-                    )
-                case NativeHabitatConfig():
-                    raise HabitatError("Habitat provider is 'native'; no habitat runs")
+            habitat = self.create_habitat(scope.user_id)
+            if not isinstance(habitat, ManagedHabitat):
+                raise HabitatError("Habitat provider is 'native'; no habitat runs")
             self.residences[scope.user_id] = Residence(
                 user_id=scope.user_id,
                 habitat=habitat,
@@ -318,6 +303,30 @@ class HabitatManager:
                 ),
             )
         return self.residences[scope.user_id]
+
+    def create_habitat(self, owner_id: UUID7 | None) -> Habitat:
+        if isinstance(self.config, NativeHabitatConfig):
+            return NativeHabitat(config=self.config)
+        if owner_id is None:
+            raise HabitatError("Running in a sandbox requires a registered user")
+        match self.config:
+            case SrtHabitatConfig() as config:
+                return SrtHabitat(
+                    config=config,
+                    user_id=owner_id,
+                    host_path=self.workspaces.root(owner_id),
+                    name=self.name,
+                )
+            case SbxHabitatConfig() as config:
+                return SbxHabitat(
+                    config=config,
+                    user_id=owner_id,
+                    host_path=self.workspaces.root(owner_id),
+                    name=self.name,
+                )
+
+    def path(self, volume: Volume) -> Path | PurePosixPath:
+        return self.create_habitat(volume.owner_id).path(volume)
 
     def status(self, scope: InvocationScope) -> HabitatEvent:
         return self.residence(scope).status

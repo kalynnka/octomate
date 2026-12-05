@@ -239,6 +239,87 @@ async def test_custom_harness_discovers_selects_and_reopens(
     assert not agent.routes
 
 
+@pytest.mark.parametrize("lifecycle", ["new", "load", "resume"])
+async def test_required_roots_rejected_before_provider_session_request(
+    custom_provider: AcpProvider,
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+    lifecycle: str,
+) -> None:
+    provider = AcpProvider.model_validate(
+        {
+            **custom_provider.model_dump(),
+            "env": {
+                **custom_provider.env,
+                "ACP_TEST_DIRECTORIES": "0",
+                "ACP_TEST_LOAD": "0" if lifecycle == "resume" else "1",
+            },
+        }
+    )
+    app = Octomate(config=OctomateConfig(auth=auth_config()))
+    agent = app.connect(
+        AcpAgentTentacle(
+            "custom",
+            app,
+            auth=app.auth,
+            habitats=app.habitats["native"],
+            config=AcpAgentConfig(provider=provider),
+        )
+    )
+    user = await a_user("alice")
+    sender = await app.users.native_profile(agent.id, user.username)
+    assert sender is not None
+    sender = await app.users.ensure_profile(agent.id, sender)
+    projects = [
+        a_project(tmp_path / name, owner_id=user.id)
+        for name in ("primary", "additional")
+    ]
+    for project in projects:
+        project.root.mkdir()
+    app.workspaces.projects = await a_registry(*projects)
+    thread = await app.threads.ensure(
+        ThreadKey(
+            channel_tentacle_id=agent.id,
+            chat_type="thread",
+            chat_id=str(user.id),
+            channel_thread_id=uuid7().hex,
+        ),
+        project=projects[0],
+        additional_projects=projects[1:],
+        owner_id=user.id,
+    )
+    async with agent:
+        external_id = None if lifecycle == "new" else "existing-session"
+        if external_id is not None:
+            conversation = await agent.resolve_conversation(
+                thread.id,
+                conversation_address=thread.key.address(sender.channel_user_id),
+            )
+            await agent.conversations.set_external_id(conversation, external_id)
+        async with invocation_for(
+            agent,
+            conversation_address=thread.key.address(sender.channel_user_id),
+            thread_id=thread.id,
+            owner_id=user.id,
+        ) as invocation:
+            assert invocation.conversation.external_id == external_id
+            with pytest.raises(ValueError, match="additional workspace directories"):
+                await agent.run(
+                    "hello",
+                    conversation_address=thread.key.address(sender.channel_user_id),
+                    invocation=invocation,
+                    interactive=False,
+                )
+            assert invocation.conversation.external_id == external_id
+        assert not agent.driven_sessions
+        assert not agent.pendings
+    records = [
+        json.loads(line)
+        for line in (tmp_path / "custom-requests.jsonl").read_text().splitlines()
+    ]
+    assert [record["message"]["method"] for record in records] == ["initialize"]
+
+
 @pytest.mark.parametrize("catalog", ["grouped", "flat"])
 async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
     custom_provider: AcpProvider,
@@ -347,6 +428,7 @@ async def test_harness_efforts_follow_model_and_reach_new_and_loaded_sessions(
 async def test_public_endpoint_drives_custom_harness(
     custom_provider: AcpProvider,
     in_memory_engine: AsyncEngine,
+    tmp_path: Path,
 ) -> None:
     app = Octomate(config=OctomateConfig(auth=auth_config()))
     agent = app.connect(
@@ -360,6 +442,11 @@ async def test_public_endpoint_drives_custom_harness(
     )
     app.connect(AcpChannelTentacle("entry", app))
     user = await a_user("alice")
+    root = tmp_path / "project"
+    root.mkdir()
+    project = a_project(root, name="primary", owner_id=user.id)
+    await a_registry(project)
+    app.state.acp_cwd = str(project.root)
     assert app.auth is not None
     key = await app.auth.create_api_key(user.id, name="test", scopes=["acp"])
     assert key.bearer is not None
@@ -808,8 +895,8 @@ async def test_provider_failure_preserves_partial_run_and_reusable_key(
     source = await executable.read_text()
     await executable.write_text(
         source.replace(
-            'send({"id": pending, "result": result})',
-            'send({"id": pending, "error": {"code": -32603, "message": "provider failed"}})',
+            'send({"id": pending[0], "result": result})',
+            'send({"id": pending[0], "error": {"code": -32603, "message": "provider failed"}})',
         )
     )
     with pytest.raises(acp.RequestError, match="provider failed"):

@@ -2685,7 +2685,9 @@ async def test_a_teleport_with_a_project_binds_the_thread_it_lands_in(
         projects=await a_registry(a_project(root, owner_id=owner.id)),
         root=tmp_path,
     )
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(
+        projects=workspaces.projects, nerve=Nerve(), users=UserManager()
+    )
     profile = await threads.users.profile("im", "alice")
     assert profile is not None
     address = ChannelAddress(
@@ -2764,7 +2766,9 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
     )
     project = await workspaces.projects.get(owner.id, name="inky")
     assert project is not None
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(
+        projects=workspaces.projects, nerve=Nerve(), users=UserManager()
+    )
     profile = await threads.users.profile("im", "alice")
     assert profile is not None
     address = ChannelAddress(
@@ -2913,7 +2917,9 @@ async def test_react_refuses_another_owners_project_before_dispatch(
     alice = await a_user("alice", profiles={"im": "alice"})
     project = a_project(root, owner_id=alice.id)
     workspaces = a_workspace_manager(projects=await a_registry(project))
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(
+        projects=workspaces.projects, nerve=Nerve(), users=UserManager()
+    )
     bob = await a_user("bob", profiles={"im": "bob"})
     address = _key(thread_id="shared")
     thread = await threads.ensure(address, project=project, owner_id=alice.id)
@@ -2969,7 +2975,9 @@ async def test_react_refuses_an_anonymous_project_before_dispatch(
     root.mkdir()
     project = a_project(root)
     workspaces = a_workspace_manager(projects=await a_registry(project))
-    threads = ThreadManager(nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(
+        projects=workspaces.projects, nerve=Nerve(), users=UserManager()
+    )
     address = _key(thread_id="shared")
     thread = await threads.ensure(address, project=project, owner_id=project.owner_id)
     target = _source_target(address)

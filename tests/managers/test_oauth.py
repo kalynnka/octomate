@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from base64 import urlsafe_b64encode
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from inspect import Parameter, signature
@@ -11,6 +11,7 @@ from inspect import Parameter, signature
 import httpx2
 import pytest
 from fastmcp import Client
+from fastmcp.client.transports import FastMCPTransport
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import UUID7, AnyHttpUrl, SecretStr, TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -34,7 +35,6 @@ from octomate.managers.oauth import (
     OAuthManager,
     UnusableOAuthOperation,
 )
-from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.mcp.oauth import CONFIRM_TOOL, CONNECT_TOOL
 from octomate.mcp.server import tentacles_mcp
@@ -67,7 +67,12 @@ from octomate.schemas.user import UserProfile
 from octomate.tentacles.mcp import OAuthMcpTentacle
 from octomate.types.oauth import HttpsUrl
 from tests.support.channels import FakeChannelTentacle, RecordingOAuthFeeler
-from tests.support.managers import FakeThreadManager, a_workspace_manager, fixed_session
+from tests.support.managers import (
+    FakeThreadManager,
+    a_thread_manager,
+    a_workspace_manager,
+    fixed_session,
+)
 from tests.support.mcp import install_tentacle
 from tests.support.nerve import drawing
 from tests.support.users import a_user
@@ -906,7 +911,7 @@ def provider(manager: OAuthManager, connector_id: str) -> Provider:
     host.mcp = McpManager(users=manager.users, cipher=manager.cipher, oauth=manager)
     host.deferred_actions = DeferredActionManager()
     host.nerves = Nerves()
-    host.threads = ThreadManager(users=host.users, nerve=host.nerves.events)
+    host.threads = a_thread_manager(users=host.users, nerve=host.nerves.events)
     host.files = FileManager()
     host.artifacts = ArtifactManager(
         config=ArtifactConfig(), mcp=host.mcp, threads=host.threads, files=host.files
@@ -959,7 +964,7 @@ async def provider_auth(
 @asynccontextmanager
 async def linking(
     manager: OAuthManager, profile: UserProfile, connector_id: str
-) -> AsyncIterator[tuple[Client, RecordingOAuthFeeler, Mcp | None]]:
+) -> AsyncGenerator[tuple[Client[FastMCPTransport], RecordingOAuthFeeler, Mcp | None]]:
     """The served link tools for `connector_id`, called by `profile` from a private
     surface whose cards are recorded rather than rendered."""
     tentacle = provider(manager, connector_id)

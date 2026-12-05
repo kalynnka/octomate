@@ -106,10 +106,14 @@ class ModelMessage(BaseTransmuter, ABC):
         materializes as a concrete sibling (`ModelRequest`/`ModelResponse`) via the
         polymorphic adapter, so the base itself is never instantiated."""
 
-    def __lt__(self, other: ModelMessage | ModelRequest | ModelResponse) -> bool:
+    def __lt__(
+        self, other: ModelMessage | ModelRequest | ModelResponse | ThreadMessage
+    ) -> bool:
         return self.id < other.id
 
-    def __gt__(self, other: ModelMessage | ModelRequest | ModelResponse) -> bool:
+    def __gt__(
+        self, other: ModelMessage | ModelRequest | ModelResponse | ThreadMessage
+    ) -> bool:
         return self.id > other.id
 
 
@@ -134,10 +138,14 @@ class ModelRequest(Transmuter, PydanticModelRequest):
         ThreadMessage | ThreadCommand | ThreadArtifact
     ] = Relationships()
 
-    def __lt__(self, other: ModelMessage | ModelRequest | ModelResponse) -> bool:
+    def __lt__(
+        self, other: ModelMessage | ModelRequest | ModelResponse | ThreadMessage
+    ) -> bool:
         return self.id < other.id
 
-    def __gt__(self, other: ModelMessage | ModelRequest | ModelResponse) -> bool:
+    def __gt__(
+        self, other: ModelMessage | ModelRequest | ModelResponse | ThreadMessage
+    ) -> bool:
         return self.id > other.id
 
     @model_validator(mode="after")
@@ -192,10 +200,14 @@ class ModelResponse(Transmuter, PydanticModelResponse):
         ThreadMessage | ThreadCommand | ThreadArtifact
     ] = Relationships()
 
-    def __lt__(self, other: ModelMessage | ModelRequest | ModelResponse) -> bool:
+    def __lt__(
+        self, other: ModelMessage | ModelRequest | ModelResponse | ThreadMessage
+    ) -> bool:
         return self.id < other.id
 
-    def __gt__(self, other: ModelMessage | ModelRequest | ModelResponse) -> bool:
+    def __gt__(
+        self, other: ModelMessage | ModelRequest | ModelResponse | ThreadMessage
+    ) -> bool:
         return self.id > other.id
 
     @model_validator(mode="after")

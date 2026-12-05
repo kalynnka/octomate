@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import shutil
 from pathlib import Path
 
@@ -11,13 +12,17 @@ from arcanus import Cursor, Page, Relation
 from pydantic import UUID7, BaseModel
 from uuid_utils.compat import uuid7
 
-from octomate.database import async_session
+from octomate.database import AsyncSession, async_session
 from octomate.managers.base import Locks, Manager
 from octomate.managers.volumes import VolumeManager
 from octomate.schemas.project import Project
-from octomate.schemas.thread import Thread
+from octomate.schemas.thread import ATTRIBUTABLE_KINDS, Thread
 from octomate.schemas.user import User
 from octomate.schemas.volumes import Volume
+
+
+class BindRefusal(ValueError):
+    """A project binding refused because the thread is ineligible or already bound."""
 
 
 class ProjectManager(Manager, Locks[UUID7]):
@@ -29,6 +34,80 @@ class ProjectManager(Manager, Locks[UUID7]):
         volumes: VolumeManager,
     ) -> None:
         self.volumes: VolumeManager = volumes
+
+    async def select(
+        self,
+        session: AsyncSession,
+        owner_id: UUID7 | None,
+        project_id: UUID7 | None,
+        additional_projects: builtins.list[Project],
+    ) -> builtins.list[Project]:
+        """Load a distinct, enabled selection owned by the registered caller."""
+        if owner_id is None:
+            raise PermissionError("Project selection requires a registered owner")
+        if project_id is None:
+            raise ValueError("Additional projects require a primary project")
+        ids = [project_id, *(project.id for project in additional_projects)]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Project selection contains duplicates")
+        projects = await session.list(
+            Project,
+            expressions=[
+                Project["id"].in_(ids),
+                Project["owner_id"] == owner_id,
+                Project["enabled"].is_(True),
+            ],
+            order_bys=[Project["id"].asc()],
+            limit=None,
+        )
+        if len(projects) != len(ids):
+            raise FileNotFoundError("Project not found")
+        return list(projects)
+
+    async def bind(
+        self,
+        session: AsyncSession,
+        thread: Thread,
+        project: Project | None,
+        additional_projects: builtins.list[Project],
+    ) -> None:
+        """Bind an eligible thread once, leaving an empty selection unchanged."""
+        match project:
+            case None if additional_projects:
+                raise ValueError("Additional projects require a primary project")
+            case None:
+                return
+        if thread.kind not in ATTRIBUTABLE_KINDS:
+            raise BindRefusal(
+                f"{thread.key} is a {thread.kind} and cannot be attributed to "
+                f"project {project.name!r}: only a thread or a native_thread "
+                f"is work."
+            )
+        current = await thread.project
+        if current is not None:
+            raise BindRefusal(
+                f"{thread.key} is already about {current.name!r} and a thread "
+                f"binds once; work on {project.name!r} in its own thread."
+            )
+        projects = await self.select(
+            session, thread.owner_id, project.id, additional_projects
+        )
+        additional = await thread.additional_projects
+        thread.project_id = project.id
+        additional.extend([item for item in projects if item.id != project.id])
+
+    async def set_additional_projects(
+        self, session: AsyncSession, thread: Thread, projects: builtins.list[Project]
+    ) -> None:
+        """Replace additional projects within the caller's transaction."""
+        selected = await self.select(
+            session, thread.owner_id, thread.project_id, projects
+        )
+        additional = await thread.additional_projects
+        additional.clear()
+        additional.extend(
+            [project for project in selected if project.id != thread.project_id]
+        )
 
     async def create(
         self,

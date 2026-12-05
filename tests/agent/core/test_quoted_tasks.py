@@ -8,13 +8,13 @@ from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.managers.conversation import ConversationManager
-from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread
+from tests.support.managers import a_thread_manager
 from tests.support.users import a_user
 
 
@@ -30,7 +30,7 @@ async def test_owner_can_resolve_a_task_by_its_entry_after_reload(
     owner = await a_user("alice", profiles={"im": "alice"})
     other = await a_user("bob", profiles={"im": "bob"})
     users = UserManager()
-    manager = ThreadManager(nerve=Nerve(), users=users)
+    manager = a_thread_manager(nerve=Nerve(), users=users)
     profile = await users.profile("im", "alice")
     assert profile is not None
     address = ChannelAddress("im", "group", "room", "alice", shared=True)
@@ -66,7 +66,7 @@ async def test_owner_can_resolve_a_task_by_its_entry_after_reload(
             entry_message_id=entry.id,
         )
 
-    restarted = ThreadManager(nerve=Nerve(), users=UserManager())
+    restarted = a_thread_manager(nerve=Nerve(), users=UserManager())
     assert await restarted.get(task.id, user_id=owner.id) is not None
     assert await restarted.get(task.id, user_id=other.id) is None
     if platform_thread:
@@ -119,7 +119,7 @@ async def test_quoted_answer_resolves_original_task_not_a_fork() -> None:
     owner = await a_user("alice", profiles={"im": "alice"})
     other = await a_user("bob")
     users = UserManager()
-    manager = ThreadManager(nerve=Nerve(), users=users)
+    manager = a_thread_manager(nerve=Nerve(), users=users)
     profile = await users.profile("im", "alice")
     assert profile is not None
     surface = await manager.ensure(ChannelAddress("im", "group", "room", "alice"))
@@ -156,7 +156,7 @@ async def test_quoted_answer_resolves_original_task_not_a_fork() -> None:
 async def test_existing_task_cannot_be_reassigned_to_a_new_entry() -> None:
     owner = await a_user("alice", profiles={"im": "alice"})
     users = UserManager()
-    manager = ThreadManager(nerve=Nerve(), users=users)
+    manager = a_thread_manager(nerve=Nerve(), users=users)
     profile = await users.profile("im", "alice")
     assert profile is not None
     entries = [
