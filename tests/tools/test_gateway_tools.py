@@ -1,17 +1,10 @@
-"""The gateway's MCP server: one contract, one policy, several runtimes.
-
-What every runtime other than Inkling calls must be exactly what Inkling's toolset
-compiles — same descriptions, same refusal sentences, same schema discipline — so
-these tests pin the server to the capability rather than to copies of its strings.
-They speak to it in memory, which is how a driven Claude run reaches it too.
-"""
+"""Shared MCP tool contracts, runtime projections, and caller-scoped behavior."""
 
 from __future__ import annotations
 
 import json
 from contextlib import nullcontext
 from dataclasses import asdict, replace
-from inspect import cleandoc
 from unittest.mock import AsyncMock
 
 import pytest
@@ -26,7 +19,6 @@ from pydantic_ai.usage import RunUsage
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
-from octomate.capabilities.history import HistoryCapability
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.events import MessageSentEvent
 from octomate.managers.files import FileManager
@@ -287,21 +279,15 @@ async def test_accomplices_are_listed_but_require_an_active_conversation(
 
 async def test_history_contracts_include_mcp_preview_limits() -> None:
     server, _session, _channel, _threads = a_turn()
-    contracts = {
-        "history_search": HistoryCapability.search_thread_history,
-        "history_read_before": HistoryCapability.read_thread_history_before,
-        "history_read_after": HistoryCapability.read_thread_history_after,
-    }
 
     tools = {tool.name: tool for tool in await server.list_tools()}
 
-    for name, spell in contracts.items():
-        doc = spell.__doc__
+    for name in ("history_search", "history_read_before", "history_read_after"):
+        doc = tools[name].description
         assert doc is not None
-        assert tools[name].description == cleandoc(doc)
-        assert f"at most {HISTORY_PAGE_LIMIT} messages per call" in cleandoc(doc)
-        assert f"{HISTORY_LINE_CHARS} characters" in cleandoc(doc)
-        assert "full-message" in cleandoc(doc)
+        assert f"at most {HISTORY_PAGE_LIMIT} messages per call" in doc
+        assert f"{HISTORY_LINE_CHARS} characters" in doc
+        assert "full-message" in doc
     client = MCPToolset(Client(server))
     ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
     async with client:

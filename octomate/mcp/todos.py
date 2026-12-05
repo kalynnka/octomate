@@ -19,7 +19,6 @@ from octomate.events import (
 )
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.todos import TodoManager
-from octomate.mcp.base import capability_contract
 from octomate.schemas.todos import Todo, TodoItem, TodoWrite
 from octomate.types.todos import STATUS_MARKERS, TodoStatus
 
@@ -305,7 +304,7 @@ def mount_todos(
             await session.publish(address, event)
         return message
 
-    @mcp.tool(description=capability_contract(TodoTools.read_todos))
+    @mcp.tool(description=TodoTools.read_todos.__doc__)
     async def read_todos(
         hierarchical: bool = False,
         # Depends declares injection; FastMCP resolves it separately for each call.
@@ -313,14 +312,14 @@ def mount_todos(
     ) -> str:
         return await tools(session).read_todos(hierarchical)
 
-    @mcp.tool(description=capability_contract(TodoTools.write_todos))
+    @mcp.tool(description=TodoTools.write_todos.__doc__)
     async def write_todos(
         todos: list[TodoItem],
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         return await publish(session, await tools(session).write_todos(todos))
 
-    @mcp.tool(description=capability_contract(TodoTools.add_todo))
+    @mcp.tool(description=TodoTools.add_todo.__doc__)
     async def add_todo(
         content: str,
         active_form: str,
@@ -330,7 +329,7 @@ def mount_todos(
             session, await tools(session).add_todo(content, active_form)
         )
 
-    @mcp.tool(description=capability_contract(TodoTools.update_todo_status))
+    @mcp.tool(description=TodoTools.update_todo_status.__doc__)
     async def update_todo_status(
         todo_id: str,
         status: TodoStatus,
@@ -340,14 +339,14 @@ def mount_todos(
             session, await tools(session).update_todo_status(todo_id, status)
         )
 
-    @mcp.tool(description=capability_contract(TodoTools.remove_todo))
+    @mcp.tool(description=TodoTools.remove_todo.__doc__)
     async def remove_todo(
         todo_id: str,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         return await publish(session, await tools(session).remove_todo(todo_id))
 
-    @mcp.tool(description=capability_contract(TodoTools.add_subtask))
+    @mcp.tool(description=TodoTools.add_subtask.__doc__)
     async def add_subtask(
         parent_id: str,
         content: str,
@@ -358,7 +357,7 @@ def mount_todos(
             session, await tools(session).add_subtask(parent_id, content, active_form)
         )
 
-    @mcp.tool(description=capability_contract(TodoTools.set_dependency))
+    @mcp.tool(description=TodoTools.set_dependency.__doc__)
     async def set_dependency(
         todo_id: str,
         depends_on_id: str,
@@ -368,7 +367,7 @@ def mount_todos(
             session, await tools(session).set_dependency(todo_id, depends_on_id)
         )
 
-    @mcp.tool(description=capability_contract(TodoTools.get_available_tasks))
+    @mcp.tool(description=TodoTools.get_available_tasks.__doc__)
     async def get_available_tasks(
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
