@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.0.8](https://github.com/kalynnka/octomate/compare/octomate-cli-v0.0.7...octomate-cli-v0.0.8) (2026-12-05)
+
+
+### Features
+
+* authorize native harnesses and CLI clients with OAuth ([#184](https://github.com/kalynnka/octomate/issues/184)) ([69936fb](https://github.com/kalynnka/octomate/commit/69936fb0fd9d28a9c867417bf6d4529da096b757))
+* compose owned project workspaces across habitats ([#203](https://github.com/kalynnka/octomate/issues/203)) ([052307e](https://github.com/kalynnka/octomate/commit/052307ee385c72d13cd627900e1204b280ea334c))
+* **habitat:** add named habitats and macOS SRT workspace isolation ([#185](https://github.com/kalynnka/octomate/issues/185)) ([6b67720](https://github.com/kalynnka/octomate/commit/6b67720d12427304bc7482200f3bd4fcffa7a238))
+* **habitat:** run agent harnesses in user sandboxes ([#181](https://github.com/kalynnka/octomate/issues/181)) ([6e4c720](https://github.com/kalynnka/octomate/commit/6e4c7209bc2bfd2888b2752ebf921881df15e063))
+* **projects:** make projects user-owned ([#195](https://github.com/kalynnka/octomate/issues/195)) ([6440979](https://github.com/kalynnka/octomate/commit/644097958da30e81f01434927b9a7a2d4cbea94f))
+
+
+### Bug Fixes
+
+* enable Astra 6.2 in Octomate and stabilize release tests ([#180](https://github.com/kalynnka/octomate/issues/180)) ([6ef646c](https://github.com/kalynnka/octomate/commit/6ef646cf05fea2a07dc78f04182571482175bc3b))
+* handle large DeepSeek history snapshots ([#172](https://github.com/kalynnka/octomate/issues/172)) ([5372e97](https://github.com/kalynnka/octomate/commit/5372e97d0ccacd6c1392384f8a3fb15f10149dc3))
+* remove runtime and test resource warnings ([#188](https://github.com/kalynnka/octomate/issues/188)) ([247abad](https://github.com/kalynnka/octomate/commit/247abad19be849b2765419e0584f63c520a8acbb))
+* use habitat-local paths for managed sbx workspaces ([#206](https://github.com/kalynnka/octomate/issues/206)) ([1d6b55b](https://github.com/kalynnka/octomate/commit/1d6b55bbc808f983e5ae156e1aa079ccbd7f7556))
+
 ## [0.0.7](https://github.com/kalynnka/octomate/compare/octomate-cli-v0.0.6...octomate-cli-v0.0.7) (2026-11-07)
 
 
