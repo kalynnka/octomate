@@ -7,11 +7,14 @@ from arcanus import Create, Page, Update
 from fastmcp import FastMCP
 from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
+from fastmcp.server.transforms import Namespace
 from pydantic import UUID7, BaseModel, Field, WithJsonSchema
 from sqlalchemy.exc import IntegrityError
 
 from octomate.managers.gateway import OctomateSession
 from octomate.schemas.project import ProjectMetadata, ProjectSummary
+
+PROJECTS_NAMESPACE = "projects"
 
 type UUIDInput = Annotated[UUID7, WithJsonSchema({"type": "string", "format": "uuid"})]
 
@@ -30,7 +33,11 @@ def project_instructions() -> str:
 def projects_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
 ) -> FastMCP:
-    server = FastMCP("projects", instructions=project_instructions())
+    server = FastMCP(
+        PROJECTS_NAMESPACE,
+        instructions=project_instructions(),
+        transforms=[Namespace(PROJECTS_NAMESPACE)],
+    )
 
     @server.tool(name="list", annotations={"readOnlyHint": True})
     async def list_projects(

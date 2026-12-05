@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 
 import httpx2
@@ -22,7 +22,8 @@ from octomate.managers.oauth import OAuthConnector
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
-from octomate.mcp.server import LIST_MCP_TOOLS, McpToolCatalog, octomate_mcp
+from octomate.mcp.proxy import InstalledMcpProvider, ToolSearch
+from octomate.mcp.server import LIST_MCP_TOOLS, McpToolCatalog, octomate_mcp, proxy_mcp
 from octomate.schemas.mcp import (
     Mcp,
     McpInstallRequest,
@@ -89,6 +90,18 @@ async def served_inkling_mcp(
         with monkeypatch.context() as patch:
             patch.setattr(inkling_base, "MCPToolset", ServedMcp)
             yield
+
+
+def tentacles_mcp(
+    resolve_session: Callable[[], Awaitable[OctomateSession]],
+    *,
+    manager: McpManager,
+) -> FastMCP:
+    """Serve discovery, calls, and authorization for the current user's MCPs."""
+    mcp = proxy_mcp(resolve_session, manager=manager)
+    mcp.add_provider(InstalledMcpProvider(manager, resolve_session))
+    mcp.add_transform(ToolSearch())
+    return mcp
 
 
 async def discover(server: Client | FastMCP, namespace: str) -> McpToolCatalog:

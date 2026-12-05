@@ -11,12 +11,12 @@ from octomate.config.mcp import BareMcpConfig, OAuthMcpConfig
 from octomate.config.mcp.base import DeviceFlowConfig
 from octomate.managers.mcp import McpUnavailable
 from octomate.mcp.proxy import installation_prefix
-from octomate.mcp.server import LIST_MCPS, tentacles_mcp
+from octomate.mcp.server import LIST_MCPS
 from octomate.schemas.mcp import BearerMcp, McpInstallRequest, NoAuthMcp, OAuthMcp
 from octomate.tentacles.github import GithubTentacle
 from octomate.tentacles.mcp import BareMcpTentacle, OAuthMcpTentacle, build_mcp
 from tests.support.managers import fixed_session
-from tests.support.mcp import discover
+from tests.support.mcp import discover, tentacles_mcp
 from tests.support.users import a_user
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream
 from tests.tools.test_mcp_manager import connected

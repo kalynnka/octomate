@@ -263,8 +263,8 @@ async def test_a_provider_adds_the_link_tools_and_lists_nothing_of_its_own() -> 
         CONNECT_TOOL,
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
-        SEARCH_MCP_TOOLS,
         "skill_install",
+        SEARCH_MCP_TOOLS,
     ]
     # Codex runs a tool that says it only reads without asking first.
     assert [
@@ -345,8 +345,8 @@ async def test_an_api_token_opens_the_shared_spells_and_the_history_tools(
         CONNECT_TOOL,
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
-        SEARCH_MCP_TOOLS,
         "skill_install",
+        SEARCH_MCP_TOOLS,
     ]
 
 

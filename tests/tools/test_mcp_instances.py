@@ -19,7 +19,6 @@ from octomate.mcp.server import (
     INSTALL_MCP,
     LIST_MCPS,
     UNINSTALL_MCP,
-    tentacles_mcp,
 )
 from octomate.schemas.mcp import McpServerSummary
 from octomate.schemas.user import UserProfile
@@ -28,6 +27,7 @@ from octomate.tentacles.mcp import BareMcpTentacle
 from tests.channels.slack.test_mcp import into
 from tests.support.agents import FakeAgent
 from tests.support.managers import fixed_session
+from tests.support.mcp import tentacles_mcp
 from tests.support.users import a_api_key, a_user, auth_config
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream, upstream_of
 from tests.tools.test_mcp_manager import install_request

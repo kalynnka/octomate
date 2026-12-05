@@ -24,7 +24,7 @@ from octomate.database import async_session
 from octomate.managers.mcp import McpClientKey, McpManager, McpUnavailable
 from octomate.managers.oauth import OAuthManager
 from octomate.managers.user import UserManager
-from octomate.mcp.server import LIST_MCPS, tentacles_mcp
+from octomate.mcp.server import LIST_MCPS
 from octomate.schemas.mcp import (
     BearerMcp,
     Mcp,
@@ -39,7 +39,7 @@ from octomate.tentacles.claude.mcp import sdk_tool
 from octomate.types.oauth import OAuthConnectionStatus
 from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
-from tests.support.mcp import discover
+from tests.support.mcp import discover, tentacles_mcp
 from tests.support.users import a_user
 from tests.tools.test_mcp import a_turn, an_upstream, upstream_of
 

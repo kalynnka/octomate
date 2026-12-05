@@ -33,12 +33,12 @@ from octomate.mcp.server import (
     ENABLE_MCP,
     INSTALL_MCP,
     UNINSTALL_MCP,
-    tentacles_mcp,
 )
 from octomate.schemas.mcp import McpServerSummary, NoAuthMcp, OAuthMcp
 from octomate.schemas.user import UserProfile
 from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
+from tests.support.mcp import tentacles_mcp
 from tests.support.users import a_user
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream
 from tests.tools.test_mcp_manager import connected, install_request

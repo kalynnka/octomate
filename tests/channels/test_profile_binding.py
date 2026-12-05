@@ -17,7 +17,6 @@ from octomate.database import async_session
 from octomate.events import LinkProfileAuthorizationEvent
 from octomate.managers.gateway import OctomateSession
 from octomate.mcp.oauth import LINK_PROFILE_TOOL
-from octomate.mcp.server import tentacles_mcp
 from octomate.nerve import Nerves
 from octomate.schemas.auth import LinkProfileSession
 from octomate.schemas.segments import AtData, AtSegment, TextSegment
@@ -27,6 +26,7 @@ from octomate.tentacles.trunkline.base import TrunklineTentacle
 from tests.channels.discord.test_feelers import RecordingDiscordUIInk
 from tests.support.channels import FakeChannelTentacle, FakeOctomate
 from tests.support.managers import fixed_session
+from tests.support.mcp import tentacles_mcp
 from tests.support.users import a_user
 
 

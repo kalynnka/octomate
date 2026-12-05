@@ -54,7 +54,6 @@ from octomate.mcp.server import (
     LIST_MCPS,
     SEARCH_MCP_TOOLS,
     UNINSTALL_MCP,
-    tentacles_mcp,
 )
 from octomate.mcp.transport import mcp_http_client
 from octomate.nerve import Nerves
@@ -84,7 +83,12 @@ from tests.support.managers import (
     a_workspace_manager,
     fixed_session,
 )
-from tests.support.mcp import discover, install_tentacle, served_inkling_mcp
+from tests.support.mcp import (
+    discover,
+    install_tentacle,
+    served_inkling_mcp,
+    tentacles_mcp,
+)
 from tests.support.users import a_user, auth_config
 
 ENCRYPTION_KEY = SecretStr(urlsafe_b64encode(bytes(range(32))).decode())
@@ -313,10 +317,10 @@ async def test_a_linked_person_speaks_with_their_own_token() -> None:
         DISABLE_MCP,
         UNINSTALL_MCP,
         LIST_MCP_TOOLS,
-        "personal-gh_list_repos",
         CONNECT_TOOL,
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
+        "personal-gh_list_repos",
         SEARCH_MCP_TOOLS,
     ]
     assert [tool.name for tool in catalog.tools] == ["list_repos"]

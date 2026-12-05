@@ -408,10 +408,7 @@ class Octomate(FastAPI):
             conversations=self.conversations,
             skills=self.skills,
         )
-        # Stateless: identity is per call, from the request, so there is nothing
-        # for the transport to keep between calls. Mounted under the server's name
-        # below, this path is the tail of `OCTOMATE_MCP_PATH`.
-        return octoate_mcp.http_app(path="/mcp", stateless_http=True)
+        return octoate_mcp.http_app(path="/mcp")
 
     def build_middleware_stack(self) -> ASGIApp:
         # The router imports the dependency providers, which import Octomate.

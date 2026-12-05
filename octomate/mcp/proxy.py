@@ -1,4 +1,4 @@
-"""Expose each authorized installation as ordinary MCP tools."""
+"""Expose authorized installations as MCP tools and UI resources."""
 
 from __future__ import annotations
 
@@ -12,9 +12,14 @@ import httpx2
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
+from fastmcp.resources import Resource
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.providers import Provider
-from fastmcp.server.providers.proxy import ProxyClient, ProxyTool
+from fastmcp.server.providers.addressing import (
+    is_app_tool_with_identity,
+    parse_hashed_backend_name,
+)
+from fastmcp.server.providers.proxy import ProxyClient, ProxyResource, ProxyTool
 from fastmcp.server.transforms import GetToolNext, Namespace
 from fastmcp.server.transforms.search import RegexSearchTransform
 from fastmcp.tools import Tool, ToolResult
@@ -24,6 +29,7 @@ from fastmcp.utilities.versions import VersionSpec, version_sort_key
 from mcp.client.extension import advertise
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ToolAnnotations
+from mcp.types import Resource as McpResource
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from pydantic import UUID7, JsonValue, ValidationError
 
@@ -61,6 +67,18 @@ class InstalledMcpProvider(Provider):
         return await self.manager.list(scope.owner_id, enabled=True)
 
     @property
+    def supports_mcp_apps(self) -> bool:
+        try:
+            capabilities = get_context().session.client_capabilities
+        except RuntimeError:
+            return False
+        if capabilities is None:
+            return False
+        ui = (capabilities.extensions or {}).get(UI_EXTENSION_ID, {})
+        mime_types = ui.get("mimeTypes")
+        return isinstance(mime_types, list) and UI_MIME_TYPE in mime_types
+
+    @property
     def client_mode(self) -> Literal["auto", "legacy"]:
         try:
             request = get_context().request_context
@@ -86,11 +104,27 @@ class InstalledMcpProvider(Provider):
             transport,
             mode=self.client_mode,
             forward_incoming_headers=False,
-            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
+            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})]
+            if self.supports_mcp_apps
+            else [],
         )
 
     def proxy_tool(self, instance: Mcp, proxy: Tool) -> Tool:
         tool = proxy.to_mcp_tool()
+        meta = dict(proxy.meta or {})
+        ui = meta.get("ui")
+        if isinstance(ui, dict):
+            uri = ui.get("resourceUri")
+            if isinstance(uri, str) and uri.startswith("ui://"):
+                meta["ui"] = {
+                    **ui,
+                    "resourceUri": f"ui://{instance.id}/{uri.removeprefix('ui://')}",
+                }
+        legacy_uri = meta.get("ui/resourceUri")
+        if isinstance(legacy_uri, str) and legacy_uri.startswith("ui://"):
+            meta["ui/resourceUri"] = (
+                f"ui://{instance.id}/{legacy_uri.removeprefix('ui://')}"
+            )
 
         async def invoke(**arguments: JsonValue) -> ToolResult:
             try:
@@ -121,7 +155,17 @@ class InstalledMcpProvider(Provider):
                 raise ToolError("MCP upstream request failed") from error
 
         return Tool.from_tool(
-            proxy, transform_fn=invoke, output_schema=proxy.output_schema
+            proxy, transform_fn=invoke, output_schema=proxy.output_schema, meta=meta
+        )
+
+    def proxy_resource(self, instance: Mcp, resource: McpResource) -> ProxyResource:
+        proxy = ProxyResource.from_mcp_resource(
+            partial(self.client, instance.id), resource
+        )
+        return proxy.model_copy(
+            update={
+                "uri": f"ui://{instance.id}/{str(resource.uri).removeprefix('ui://')}"
+            }
         )
 
     async def get_tasks(self) -> list[Tool]:
@@ -147,7 +191,7 @@ class InstalledMcpProvider(Provider):
             name = params.get("name") if params is not None else None
             if name == SEARCH_MCP_TOOLS:
                 refresh = True
-            elif isinstance(name, str):
+            elif isinstance(name, str) and parse_hashed_backend_name(name) is None:
                 instances = [
                     instance
                     for instance in instances
@@ -157,7 +201,11 @@ class InstalledMcpProvider(Provider):
         async def discover(instance: Mcp) -> list[Tool]:
             try:
                 catalog = await self.manager.catalog(
-                    scope, mcp_id=instance.id, refresh=refresh, mode=self.client_mode
+                    scope,
+                    mcp_id=instance.id,
+                    refresh=refresh,
+                    mode=self.client_mode,
+                    supports_mcp_apps=self.supports_mcp_apps,
                 )
             except McpUnavailable:
                 return []
@@ -169,18 +217,16 @@ class InstalledMcpProvider(Provider):
                     error,
                 )
                 return []
-            namespace = Namespace(installation_prefix(instance.namespace))
+            tools = [
+                self.proxy_tool(
+                    instance,
+                    ProxyTool.from_mcp_tool(partial(self.client, instance.id), tool),
+                )
+                for tool in catalog.tools
+            ]
             return list(
-                await namespace.list_tools(
-                    [
-                        self.proxy_tool(
-                            instance,
-                            ProxyTool.from_mcp_tool(
-                                partial(self.client, instance.id), tool
-                            ),
-                        )
-                        for tool in catalog.tools
-                    ]
+                await Namespace(installation_prefix(instance.namespace)).list_tools(
+                    tools
                 )
             )
 
@@ -199,7 +245,10 @@ class InstalledMcpProvider(Provider):
             if installation_prefix(instance.namespace) != prefix:
                 continue
             catalog = await self.manager.catalog(
-                scope, mcp_id=instance.id, mode=self.client_mode
+                scope,
+                mcp_id=instance.id,
+                mode=self.client_mode,
+                supports_mcp_apps=self.supports_mcp_apps,
             )
             matches = [
                 ProxyTool.from_mcp_tool(partial(self.client, instance.id), tool)
@@ -212,6 +261,79 @@ class InstalledMcpProvider(Provider):
                 return None
             tool = self.proxy_tool(instance, max(matches, key=version_sort_key))
             return tool.model_copy(update={"name": name})
+        return None
+
+    async def _get_tool_by_hash(self, tool_hash: str, tool_name: str) -> Tool | None:
+        matches = [
+            tool
+            for tool in await self._list_tools()
+            if is_app_tool_with_identity(tool, tool_hash)
+        ]
+        if not matches:
+            return None
+        if len({tool.name for tool in matches}) > 1:
+            raise ToolError(f"Ambiguous MCP app tool: {tool_name}")
+        return max(matches, key=version_sort_key)
+
+    async def _list_resources(self) -> list[Resource]:
+        try:
+            scope = await self.resolve_session()
+        except InactiveTurn:
+            return []
+
+        async def discover(instance: Mcp) -> list[Resource]:
+            try:
+                async with self.manager.acquire(
+                    scope,
+                    mcp_id=instance.id,
+                    mode=self.client_mode,
+                    supports_mcp_apps=self.supports_mcp_apps,
+                ) as client:
+                    resources = await client.list_resources()
+            except McpUnavailable:
+                return []
+            except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
+                logger.warning(
+                    "Could not discover MCP resources for %s (%s): %s",
+                    instance.namespace,
+                    instance.id,
+                    error,
+                )
+                return []
+            return [
+                self.proxy_resource(instance, resource)
+                for resource in resources
+                if str(resource.uri).startswith("ui://")
+            ]
+
+        async with asyncio.TaskGroup() as group:
+            tasks = [
+                group.create_task(discover(instance))
+                for instance in await self.installations(scope)
+            ]
+        return [resource for task in tasks for resource in task.result()]
+
+    async def _get_resource(
+        self, uri: str, version: VersionSpec | None = None
+    ) -> Resource | None:
+        if not uri.startswith("ui://"):
+            return None
+        scope = await self.resolve_session()
+        for instance in await self.installations(scope):
+            prefix = f"ui://{instance.id}/"
+            if not uri.startswith(prefix):
+                continue
+            resource = self.proxy_resource(
+                instance,
+                McpResource(
+                    uri=f"ui://{uri.removeprefix(prefix)}",
+                    name=uri,
+                    mime_type=UI_MIME_TYPE,
+                ),
+            )
+            if version is not None and not version.matches(resource.version):
+                return None
+            return resource
         return None
 
 

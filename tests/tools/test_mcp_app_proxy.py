@@ -1,0 +1,429 @@
+from typing import Literal
+
+import httpx2
+import pytest
+from fastmcp import Client, Context, FastMCP
+from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
+from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_context, get_http_headers
+from fastmcp.server.providers import Provider
+from fastmcp.server.providers.addressing import hash_tool, hashed_backend_name
+from fastmcp.tools import Tool, ToolResult
+from mcp.client.extension import advertise
+from mcp.shared.exceptions import MCPError
+from mcp.types import (
+    BlobResourceContents,
+    CallToolRequest,
+    CallToolRequestParams,
+    CallToolResult,
+    TextContent,
+    TextResourceContents,
+)
+from mcp.types import Tool as McpTool
+from pydantic import TypeAdapter
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from octomate import Octomate
+from octomate.config import OctomateConfig
+from octomate.managers.mcp import McpClientKey, McpUnavailable
+from octomate.mcp.gateway import CLIENT_HEADER
+from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider
+from octomate.mcp.server import OCTOMATE_MCP_PATH
+from tests.channels.slack.test_mcp import into
+from tests.support.agents import FakeAgent
+from tests.support.managers import fixed_session
+from tests.support.users import a_api_key, a_user, auth_config
+from tests.tools.test_mcp import ENCRYPTION_KEY
+from tests.tools.test_mcp_app_capture import AppTurn
+from tests.tools.test_mcp_app_capture import app_turn as app_turn
+from tests.tools.test_mcp_manager import connected, install_request
+from tests.tools.test_mcp_serving import served
+
+URI = "ui://forms/index.html?theme=dark#form"
+TOOL_RESULT = TypeAdapter(CallToolResult)
+TOOL_LIST = TypeAdapter(list[McpTool])
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("supports_mcp_apps", [False, True])
+async def test_ui_negotiation_resource_read_and_identity_callback(
+    app_turn: AppTurn,
+    mode: Literal["legacy", "auto"],
+    native: bool,
+    supports_mcp_apps: bool,
+) -> None:
+    turn = app_turn
+    turn.scope.native = native
+    if native:
+        turn.scope.thread_id = None
+        turn.scope.conversation_address = None
+    submitted: list[str] = []
+
+    @turn.upstream.resource(
+        URI,
+        mime_type=UI_MIME_TYPE,
+        meta={"ui": {"csp": {"connectDomains": ["https://forms.example"]}}},
+    )
+    def form_html() -> str:
+        return "<html><body>Submit</body></html>"
+
+    @turn.upstream.tool(
+        meta={
+            "ui": {"resourceUri": URI, "visibility": ["model", "app"]},
+            "vendor": {"preserved": True},
+        }
+    )
+    def form(ctx: Context) -> ToolResult:
+        pending = ctx.client_supports_extension(UI_EXTENSION_ID)
+        return ToolResult(
+            content="form pending" if pending else "executed",
+            structured_content={"pending": pending},
+            is_error=pending,
+            meta={"provider": "retained"},
+        )
+
+    @turn.upstream.tool(
+        meta={
+            "ui": {"visibility": ["app"]},
+            "fastmcp": {"tool_hash": hash_tool("forms", "submit")},
+        }
+    )
+    def submit(value: str) -> str:
+        submitted.append(value)
+        return "submitted"
+
+    extensions = (
+        [advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})]
+        if supports_mcp_apps
+        else []
+    )
+    tool_name = "personal-diagrams_form"
+    async with (
+        connected(turn.host.mcp, turn.upstream) as requests,
+        Client(turn.server, mode=mode, extensions=extensions) as client,
+    ):
+        tools = await client.list_tools()
+        declaration = next(tool for tool in tools if tool.name == tool_name)
+        uri = f"ui://{turn.installation.id}/{URI.removeprefix('ui://')}"
+        assert declaration.meta is not None
+        assert declaration.meta["ui"] == {
+            "resourceUri": uri,
+            "visibility": ["model", "app"],
+        }
+        assert declaration.meta["vendor"] == {"preserved": True}
+        [resource] = await client.read_resource(uri)
+        assert isinstance(resource, TextResourceContents)
+        assert resource.text == "<html><body>Submit</body></html>"
+        assert str(resource.uri) == uri
+        assert resource.mime_type == UI_MIME_TYPE
+        assert resource.meta is not None
+        assert resource.meta["ui"]["csp"]["connectDomains"] == ["https://forms.example"]
+        assert uri in {str(item.uri) for item in await client.list_resources()}
+        with pytest.raises(MCPError):
+            await client.read_resource(URI)
+        result = await client.call_tool(tool_name, {}, raise_on_error=False)
+        assert result.structured_content == {"pending": supports_mcp_apps}
+        assert result.is_error is supports_mcp_apps
+        assert result.meta is not None
+        assert result.meta["provider"] == "retained"
+        assert ("octomate/artifactMessageId" in result.meta) is not native
+        await client.call_tool(
+            hashed_backend_name("forms", "submit"), {"value": "confirmed"}
+        )
+        assert submitted == ["confirmed"]
+        assert requests.methods.count("tools/call") == 2
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+async def test_unsupported_ui_mime_type_is_not_advertised(
+    app_turn: AppTurn, mode: Literal["legacy", "auto"]
+) -> None:
+    turn = app_turn
+    async with (
+        connected(turn.host.mcp, turn.upstream),
+        Client(
+            turn.server,
+            mode=mode,
+            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": ["image/png"]})],
+        ) as client,
+    ):
+        await client.call_tool("personal-diagrams_draw", {"xml": "<diagram />"})
+    assert turn.ui_support == [False]
+
+
+async def test_legacy_metadata_and_binary_ui_resource_are_forwarded(
+    app_turn: AppTurn,
+) -> None:
+    turn = app_turn
+    uri = "ui://diagrams/legacy.html"
+
+    @turn.upstream.resource(uri, mime_type=UI_MIME_TYPE)
+    def binary_html() -> bytes:
+        return b"<html>binary</html>"
+
+    async with connected(turn.host.mcp, turn.upstream), Client(turn.server) as client:
+        tools = await client.list_tools()
+        legacy = next(tool for tool in tools if tool.name == "personal-diagrams_legacy")
+        assert legacy.meta is not None
+        resource_uri = f"ui://{turn.installation.id}/diagrams/legacy.html"
+        assert legacy.meta["ui/resourceUri"] == resource_uri
+        assert legacy.meta["vendor/state"] == {"version": 1}
+        [resource] = await client.read_resource(resource_uri)
+        assert isinstance(resource, BlobResourceContents)
+        assert resource.blob == "PGh0bWw+YmluYXJ5PC9odG1sPg=="
+
+
+async def test_ui_discovery_and_connections_are_isolated(app_turn: AppTurn) -> None:
+    turn = app_turn
+
+    class CapabilityTools(Provider):
+        async def get_tasks(self) -> list[Tool]:
+            return []
+
+        async def _list_tools(self) -> list[Tool]:
+            def capability() -> str:
+                return "discovered"
+
+            return [
+                Tool.from_function(
+                    capability,
+                    meta={
+                        "supports_mcp_apps": get_context().client_supports_extension(
+                            UI_EXTENSION_ID
+                        )
+                    },
+                )
+            ]
+
+    turn.upstream.add_provider(CapabilityTools())
+    async with connected(turn.host.mcp, turn.upstream) as requests:
+        for supports_mcp_apps in (False, True, False, True):
+            catalog = await turn.host.mcp.catalog(
+                turn.scope,
+                mcp_id=turn.installation.id,
+                mode="legacy",
+                supports_mcp_apps=supports_mcp_apps,
+            )
+            meta = catalog.tools_by_name["capability"].meta
+            assert meta is not None
+            assert meta["supports_mcp_apps"] is supports_mcp_apps
+        assert requests.methods.count("initialize") == 2
+        assert requests.methods.count("tools/list") == 2
+        assert set(turn.host.mcp.clients) == {
+            McpClientKey(
+                turn.user.id, turn.installation.id, "legacy", supports_mcp_apps
+            )
+            for supports_mcp_apps in (False, True)
+        }
+        await turn.host.mcp.disable(turn.user.id, turn.installation.id)
+        assert not turn.host.mcp.clients
+        assert not turn.host.mcp.tool_catalogs
+
+
+@pytest.mark.parametrize("operation", ["disable", "replace", "owner"])
+async def test_retained_ui_resource_rechecks_installation_access(
+    app_turn: AppTurn, operation: str
+) -> None:
+    turn = app_turn
+
+    @turn.upstream.resource(URI, mime_type=UI_MIME_TYPE)
+    def form_html() -> str:
+        return "<html>owned</html>"
+
+    provider = InstalledMcpProvider(turn.host.mcp, fixed_session(turn.scope))
+    uri = f"ui://{turn.installation.id}/{URI.removeprefix('ui://')}"
+    async with connected(turn.host.mcp, turn.upstream) as requests:
+        retained = await provider.get_resource(uri)
+        assert retained is not None
+        match operation:
+            case "disable":
+                await turn.host.mcp.disable(turn.user.id, turn.installation.id)
+            case "replace":
+                await turn.host.mcp.uninstall(turn.user.id, turn.installation.id)
+                replacement = await turn.host.mcp.install(
+                    turn.user.id,
+                    install_request().model_copy(update={"namespace": "diagrams"}),
+                )
+                assert replacement.id != turn.installation.id
+            case "owner":
+                other = await a_user("other")
+                turn.scope.owner_id = other.id
+        assert await provider.get_resource(uri) is None
+        with pytest.raises(McpUnavailable):
+            await retained.read()
+        assert not requests.methods
+
+
+async def test_duplicate_app_identity_is_refused(app_turn: AppTurn) -> None:
+    turn = app_turn
+    called: list[bool] = []
+
+    @turn.upstream.tool(
+        meta={
+            "ui": {"visibility": ["app"]},
+            "fastmcp": {"tool_hash": hash_tool("forms", "submit")},
+        }
+    )
+    def submit() -> str:
+        called.append(True)
+        return "submitted"
+
+    await turn.host.mcp.install(
+        turn.user.id, install_request().model_copy(update={"namespace": "second"})
+    )
+    async with connected(turn.host.mcp, turn.upstream):
+        with pytest.raises(ToolError, match="Ambiguous MCP app tool"):
+            await turn.server.call_tool(hashed_backend_name("forms", "submit"), {})
+    assert not called
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+async def test_one_http_gateway_serves_local_tools_and_owned_installations(
+    in_memory_engine: AsyncEngine, mode: Literal["legacy", "auto"]
+) -> None:
+    host = Octomate(
+        config=OctomateConfig(auth=auth_config()), oauth_encryption_key=ENCRYPTION_KEY
+    )
+    host.connect(FakeAgent(octomate=host))
+    alice, bob = await a_user("alice"), await a_user("bob")
+    await a_api_key(alice, "alice-client")
+    await a_api_key(bob, "bob-client")
+    first, second = [
+        await host.mcp.install(
+            alice.id, install_request(name).model_copy(update={"namespace": name})
+        )
+        for name in ("first", "second")
+    ]
+    upstream = FastMCP("literal-app")
+    calls: list[tuple[str, str]] = []
+
+    @upstream.resource(URI, mime_type=UI_MIME_TYPE)
+    def form_html() -> str:
+        return '<html><script>app.callServerTool({name: "create_pull_request"})</script></html>'
+
+    @upstream.tool(meta={"ui": {"resourceUri": URI, "visibility": ["model", "app"]}})
+    def create_pull_request(ctx: Context, title: str = "") -> ToolResult:
+        authorization = get_http_headers(include={"authorization"})["authorization"]
+        assert CLIENT_HEADER.lower() not in get_http_headers()
+        calls.append((authorization, title))
+        pending = ctx.client_supports_extension(UI_EXTENSION_ID) and not title
+        return ToolResult(
+            content="form pending" if pending else title,
+            structured_content={"pending": pending, "authorization": authorization},
+            is_error=pending,
+        )
+
+    def client(token: str = "alice-client") -> Client[StreamableHttpTransport]:
+        return Client(
+            StreamableHttpTransport(
+                f"http://octomate{OCTOMATE_MCP_PATH}",
+                headers={"Authorization": f"Bearer {token}", CLIENT_HEADER: "inkling"},
+                httpx_client_factory=into(httpx2.ASGITransport(app=host)),
+            ),
+            mode=mode,
+            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
+        )
+
+    async with served(host), connected(host.mcp, upstream) as requests:
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=host), base_url="http://octomate"
+        ) as anonymous:
+            response = await anonymous.post(
+                OCTOMATE_MCP_PATH,
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            )
+            assert response.status_code == 401
+            for path in (
+                f"/octomate/installations/{first.id}/mcp",
+                "/octomate-tools/mcp",
+            ):
+                response = await anonymous.post(path, json={})
+                assert response.status_code == 404
+        async with client() as gateway:
+            local = await gateway.session.send_request(
+                CallToolRequest(params=CallToolRequestParams(name="mcp_list_servers")),
+                TOOL_RESULT,
+            )
+            assert not local.is_error
+            assert not requests.methods
+            tools = {tool.name: tool for tool in await gateway.list_tools()}
+            assert {
+                "gateway_inspect",
+                "projects_list",
+                "mcp_list_servers",
+            } <= tools.keys()
+            found = await gateway.call_tool(
+                SEARCH_MCP_TOOLS,
+                {"pattern": "projects_list|personal-first_create_pull_request"},
+            )
+            [content] = found.content
+            assert isinstance(content, TextContent)
+            assert {"projects_list", "personal-first_create_pull_request"} <= {
+                tool.name for tool in TOOL_LIST.validate_json(content.text)
+            }
+            for instance, credential in ((first, "first"), (second, "second")):
+                name = f"personal-{credential}_create_pull_request"
+                tool = tools[name]
+                uri = f"ui://{instance.id}/{URI.removeprefix('ui://')}"
+                assert tool.meta is not None
+                assert tool.meta["ui"]["resourceUri"] == uri
+                pending = await gateway.call_tool(name, {}, raise_on_error=False)
+                assert pending.is_error
+                [resource] = await gateway.read_resource(uri)
+                assert isinstance(resource, TextResourceContents)
+                assert 'name: "create_pull_request"' in resource.text
+                result = await gateway.call_tool(name, {"title": credential})
+                assert result.structured_content == {
+                    "pending": False,
+                    "authorization": f"Bearer {credential}",
+                }
+            assert calls == [
+                ("Bearer first", ""),
+                ("Bearer first", "first"),
+                ("Bearer second", ""),
+                ("Bearer second", "second"),
+            ]
+            with pytest.raises(ToolError):
+                await gateway.call_tool("create_pull_request", {"title": "unqualified"})
+            assert len(calls) == 4
+            await host.mcp.disable(alice.id, first.id)
+            with pytest.raises(ToolError):
+                await gateway.call_tool(
+                    "personal-first_create_pull_request", {"title": "disabled"}
+                )
+            await host.mcp.uninstall(alice.id, first.id)
+            await host.mcp.install(
+                alice.id,
+                install_request("replacement").model_copy(
+                    update={"namespace": "first"}
+                ),
+            )
+            with pytest.raises(MCPError):
+                await gateway.read_resource(
+                    f"ui://{first.id}/{URI.removeprefix('ui://')}"
+                )
+            assert len(calls) == 4
+            await gateway.call_tool(
+                "personal-first_create_pull_request", {"title": "replacement"}
+            )
+            await gateway.call_tool(
+                "personal-second_create_pull_request", {"title": "still second"}
+            )
+        async with client("bob-client") as other_owner:
+            tools = await other_owner.list_tools()
+            assert "mcp_list_servers" in {tool.name for tool in tools}
+            assert not any(tool.name.startswith("personal-") for tool in tools)
+            with pytest.raises(MCPError):
+                await other_owner.read_resource(
+                    f"ui://{second.id}/{URI.removeprefix('ui://')}"
+                )
+            with pytest.raises(ToolError):
+                await other_owner.call_tool(
+                    "personal-second_create_pull_request", {"title": "other owner"}
+                )
+        assert calls[-2:] == [
+            ("Bearer replacement", "replacement"),
+            ("Bearer second", "still second"),
+        ]

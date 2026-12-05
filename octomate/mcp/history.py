@@ -16,6 +16,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
+from fastmcp.server.transforms import Namespace
 from pydantic import Field
 
 from octomate.capabilities.history import HistoryCapability
@@ -24,6 +25,8 @@ from octomate.managers.thread import ThreadManager
 from octomate.mcp.base import capability_contract
 from octomate.schemas.thread import ChannelActorKind, ThreadMessage
 
+HISTORY_NAMESPACE = "history"
+
 # Each line includes the message identifiers and header as well as its text.
 HISTORY_LINE_CHARS = 400
 # Messages one call may return. Over it is refused, not clamped: the model asked
@@ -31,8 +34,7 @@ HISTORY_LINE_CHARS = 400
 HISTORY_PAGE_LIMIT = 50
 
 # The served names, keyed by the capability's own tool names: one instruction
-# template renders both, and the namespace the server mounts this family under
-# supplies the `history_` half.
+# template renders both, and this server's namespace supplies the `history_` half.
 HISTORY_TOOL_NAMES: dict[str, str] = {
     "search_thread_history": "search",
     "read_thread_history_before": "read_before",
@@ -40,14 +42,14 @@ HISTORY_TOOL_NAMES: dict[str, str] = {
 }
 
 
-def mount_history(
-    mcp: FastMCP,
+def history_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
     thread_manager: ThreadManager,
-) -> None:
-    """Register the history tools on `mcp`, every call reading as the person the
+) -> FastMCP:
+    """Create an MCP server for history, every call reading as the person the
     session `resolve_session` returns speaks for — a driven turn's user, or the
     registered person a native session's bearer named."""
+    mcp = FastMCP(HISTORY_NAMESPACE, transforms=[Namespace(HISTORY_NAMESPACE)])
 
     async def anchor(session: OctomateSession, handle: str) -> ThreadMessage:
         try:
@@ -163,3 +165,5 @@ def mount_history(
             )
             or "(no messages)"
         )
+
+    return mcp
