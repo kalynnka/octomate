@@ -2041,7 +2041,7 @@ wheels = [
 
 [[package]]
 name = "octomate"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },
@@ -2180,7 +2180,7 @@ sandbox = [
 
 [[package]]
 name = "octomate-cli"
-version = "0.0.7"
+version = "0.0.8"
 source = { editable = "cli" }
 dependencies = [
     { name = "httpx2" },
@@ -2227,7 +2227,7 @@ provides-extras = ["claude", "codex"]
 
 [[package]]
 name = "octomate-protocol"
-version = "0.0.5"
+version = "0.0.6"
 source = { editable = "protocol" }
 dependencies = [
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
