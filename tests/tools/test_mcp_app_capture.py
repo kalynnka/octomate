@@ -27,7 +27,6 @@ from octomate.events import (
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpClientKey, McpUnavailable
 from octomate.mcp.proxy import installation_prefix
-from octomate.mcp.server import tentacles_mcp
 from octomate.nerve import ThreadTopic
 from octomate.schemas.artifacts import InstalledMcpAppSource, McpAppArtifact
 from octomate.schemas.conversation import ChannelAddress
@@ -39,6 +38,7 @@ from octomate.schemas.user import User
 from octomate.tentacles.trunkline import TrunklineTentacle
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import fixed_session
+from tests.support.mcp import tentacles_mcp
 from tests.support.users import a_user
 from tests.tools.test_mcp_manager import connected
 
@@ -235,7 +235,7 @@ async def test_app_call_is_durable_before_publication(
         assert b"uiOnly" not in public
         assert b"arguments" not in public
         assert turn.calls == [xml]
-        assert turn.ui_support == [True]
+        assert turn.ui_support == [False]
         assert requests.methods.count("tools/list") == 1 + int(discovered)
         assert requests.methods.count("tools/call") == 1
 
@@ -322,7 +322,7 @@ async def test_capture_uses_refreshed_tool_declaration(
             ThreadTopic(turn.thread.key)
         ) as live:
             await turn.server.call_tool(
-                "personal-diagrams_draw", {"xml": "<updated />"}
+                "personal_diagrams_draw", {"xml": "<updated />"}
             )
             event = (await live.receive()).event
         assert isinstance(event, ArtifactAvailableEvent)
@@ -349,7 +349,7 @@ async def test_capture_uses_refreshed_tool_declaration(
         "other_channel",
     ],
 )
-async def test_capabilities_and_results_are_independent_of_rendering(
+async def test_saved_artifacts_do_not_advertise_an_interactive_client(
     app_turn: AppTurn, case: str
 ) -> None:
     turn = app_turn
@@ -385,7 +385,7 @@ async def test_capabilities_and_results_are_independent_of_rendering(
         assert result.structured_content == {"xml": "<diagram />", "ready": True}
         assert result.meta is not None
         assert result.meta["uiOnly"] == {"state": "preserved"}
-        assert turn.ui_support == [True]
+        assert turn.ui_support == [False]
 
 
 @pytest.mark.parametrize("operation", ["disable", "uninstall"])
@@ -404,7 +404,7 @@ async def test_pool_reuses_one_client_and_removes_it(
         assert set(manager.clients) == {
             McpClientKey(turn.user.id, turn.installation.id),
         }
-        assert turn.ui_support == [True, True]
+        assert turn.ui_support == [False, False]
         if operation == "disable":
             await manager.disable(turn.user.id, turn.installation.id)
         else:
@@ -454,7 +454,7 @@ async def test_storage_failure_does_not_publish_or_repeat_tool(
             ThreadTopic(turn.thread.key)
         ) as live:
             with pytest.raises(ToolError, match="storage refused"):
-                await turn.server.call_tool("personal-diagrams_draw", {"xml": "once"})
+                await turn.server.call_tool("personal_diagrams_draw", {"xml": "once"})
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(live.receive(), 0.01)
         assert turn.calls == ["once"]
@@ -478,7 +478,7 @@ async def test_ledger_http_replay_exposes_only_references_without_tool_calls(
 ) -> None:
     turn = app_turn
     async with connected(turn.host.mcp, turn.upstream):
-        await turn.server.call_tool("personal-diagrams_draw", {"xml": "saved input"})
+        await turn.server.call_tool("personal_diagrams_draw", {"xml": "saved input"})
     turn.host.dependency_overrides[current_user] = lambda: turn.user
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=turn.host), base_url="http://localhost"

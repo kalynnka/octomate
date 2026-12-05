@@ -87,14 +87,14 @@ class McpClientKey(NamedTuple):
     user_id: UUID7
     mcp_id: UUID7
     mode: Literal["auto", "legacy"] = "auto"
+    supports_mcp_apps: bool = False
 
 
 class McpManager(Manager, Locks[UUID7]):
     """A user's MCP installations: install, enable, authorize and remove them, and
     pool their clients.
 
-    All connections advertise MCP Apps support. Client acquisition and capability
-    negotiation are independent of channel rendering and sandbox configuration.
+    Connections and discovery are isolated by protocol mode and UI capability.
     """
 
     def __init__(
@@ -543,6 +543,7 @@ class McpManager(Manager, Locks[UUID7]):
         mcp_id: UUID7 | None = None,
         refresh: bool = False,
         mode: Literal["auto", "legacy"] = "auto",
+        supports_mcp_apps: bool = False,
     ) -> McpToolCatalog:
         """Read cached discovery, loading it when absent or explicitly refreshed.
 
@@ -551,10 +552,15 @@ class McpManager(Manager, Locks[UUID7]):
         """
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
         async with (
-            self.acquire(user, mcp_id=instance.id, mode=mode) as client,
+            self.acquire(
+                user,
+                mcp_id=instance.id,
+                mode=mode,
+                supports_mcp_apps=supports_mcp_apps,
+            ) as client,
             self.lock(instance.id),
         ):
-            key = McpClientKey(user.id, instance.id, mode)
+            key = McpClientKey(user.id, instance.id, mode, supports_mcp_apps)
             catalog = self.tool_catalogs.get(key)
             if catalog is not None and not refresh:
                 return catalog
@@ -634,7 +640,11 @@ class McpManager(Manager, Locks[UUID7]):
         response must contain one matching MCP Apps HTML resource, as text or
         base64-encoded UTF-8. UI metadata is validated before reaching a browser.
         """
-        async with self.acquire(user, mcp_id=installation_id) as client:
+        async with self.acquire(
+            user,
+            mcp_id=installation_id,
+            supports_mcp_apps=True,
+        ) as client:
             contents = await client.read_resource(invocation.resource_uri)
         if len(contents) != 1:
             raise ValueError("An MCP app must return exactly one UI resource")
@@ -705,6 +715,7 @@ class McpManager(Manager, Locks[UUID7]):
             headers=headers,
             auth=auth,
             httpx_client_factory=self.httpx_client_factory,
+            max_sse_event_size=16 * 1024 * 1024,
         )
 
     @asynccontextmanager
@@ -715,6 +726,7 @@ class McpManager(Manager, Locks[UUID7]):
         *,
         mcp_id: UUID7 | None = None,
         mode: Literal["auto", "legacy"] = "auto",
+        supports_mcp_apps: bool = False,
     ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
         user_id = user.id
@@ -722,7 +734,7 @@ class McpManager(Manager, Locks[UUID7]):
             # The first lookup finds the lock; reload under it so disabling or
             # deleting an instance wins before another call is dispatched.
             transport = await self.transport(user, mcp_id=instance.id)
-            key = McpClientKey(user_id=user_id, mcp_id=instance.id, mode=mode)
+            key = McpClientKey(user_id, instance.id, mode, supports_mcp_apps)
             client = self.clients.get(key)
             if client is not None and not client.is_connected():
                 await self.evict(key)
@@ -737,7 +749,9 @@ class McpManager(Manager, Locks[UUID7]):
                             UI_EXTENSION_ID,
                             {"mimeTypes": [UI_MIME_TYPE]},
                         )
-                    ],
+                    ]
+                    if supports_mcp_apps
+                    else [],
                 )
                 await client.__aenter__()
                 self.clients[key] = client

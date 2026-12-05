@@ -282,10 +282,11 @@ class TodoTools:
         return "\n".join(lines)
 
 
-def mount_todos(
-    mcp: FastMCP, resolve_session: Callable[[], Awaitable[OctomateSession]]
-) -> None:
+def todos_mcp(
+    resolve_session: Callable[[], Awaitable[OctomateSession]],
+) -> FastMCP:
     """Derive the todo owner from the verified session, never tool arguments."""
+    mcp = FastMCP("todos")
 
     def tools(session: OctomateSession) -> TodoTools:
         if session.conversation_id is None or session.conversation_address is None:
@@ -373,3 +374,5 @@ def mount_todos(
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         return await tools(session).get_available_tasks()
+
+    return mcp

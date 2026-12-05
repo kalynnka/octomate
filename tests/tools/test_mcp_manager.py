@@ -24,7 +24,7 @@ from octomate.database import async_session
 from octomate.managers.mcp import McpClientKey, McpManager, McpUnavailable
 from octomate.managers.oauth import OAuthManager
 from octomate.managers.user import UserManager
-from octomate.mcp.server import LIST_MCPS, tentacles_mcp
+from octomate.mcp.server import LIST_MCPS
 from octomate.schemas.mcp import (
     BearerMcp,
     Mcp,
@@ -39,7 +39,7 @@ from octomate.tentacles.claude.mcp import sdk_tool
 from octomate.types.oauth import OAuthConnectionStatus
 from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
-from tests.support.mcp import discover
+from tests.support.mcp import discover, tentacles_mcp
 from tests.support.users import a_user
 from tests.tools.test_mcp import a_turn, an_upstream, upstream_of
 
@@ -450,7 +450,7 @@ async def test_private_discovery_and_cached_calls_recheck_access(
         listed = await alice_server.call_tool(LIST_MCPS, {})
         assert "Private research" in str(listed.structured_content)
         assert "Private research" not in (alice_server.instructions or "")
-        tool = await alice_server.get_tool("personal-research_answer")
+        tool = await alice_server.get_tool("personal_research_answer")
         assert tool is not None
         cached = sdk_tool(tool, alice_server)
         args: dict[str, JsonValue] = {}
@@ -492,7 +492,7 @@ async def test_concurrent_users_never_share_credentials(manager: McpManager) -> 
         await asyncio.gather(
             *(
                 server.call_tool(
-                    "personal-research_answer",
+                    "personal_research_answer",
                     {},
                 )
                 for server in servers

@@ -11,7 +11,7 @@ revoked retires the connection.
 from __future__ import annotations
 
 from base64 import urlsafe_b64encode
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from types import TracebackType
 from typing import Self, cast
@@ -22,6 +22,7 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 from fastmcp import Client, FastMCP
+from fastmcp.client.transports import ClientTransport, FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_headers
 from mcp.shared._httpx_utils import McpHttpClientFactory
@@ -203,7 +204,9 @@ def browser(app: FastAPI) -> httpx2.AsyncClient:
     )
 
 
-async def connected(app: Octomate, ink: FakeSlackInk, client: Client) -> None:
+async def connected[Transport: ClientTransport](
+    app: Octomate, ink: FakeSlackInk, client: Client[Transport]
+) -> None:
     """Link `steve`'s account as they would: ask for the link, open it, and come
     back from Slack with a code."""
     result = await client.call_tool(CONNECT_TOOL, SLACK)
@@ -265,7 +268,7 @@ async def in_memory(
     channel: SlackTentacle,
     session: OctomateSession,
     transport: httpx2.AsyncBaseTransport,
-) -> AsyncIterator[Client]:
+) -> AsyncGenerator[Client[FastMCPTransport]]:
     """The server mounted for one fixed turn on `channel`, Slack's upstream being
     `transport`."""
     channel.octomate.mcp.httpx_client_factory = into(transport)
@@ -300,7 +303,7 @@ async def test_a_caller_with_no_turn_is_listed_no_slack_tool() -> None:
         async with over(octomate, app, BEARER) as client:
             tools = await client.list_tools()
 
-    assert [tool.name for tool in tools] == LISTED_TO_ALL
+    assert sorted(tool.name for tool in tools) == sorted(LISTED_TO_ALL)
 
 
 async def test_slacks_tools_act_as_the_person_from_any_channel() -> None:
@@ -323,7 +326,7 @@ async def test_slacks_tools_act_as_the_person_from_any_channel() -> None:
         async with over(octomate, app, naming(away)) as client:
             with pytest.raises(ToolError, match="Unknown tool"):
                 await client.call_tool(
-                    "personal-slack_slack_read_user_profile",
+                    "personal_slack_slack_read_user_profile",
                     {},
                 )
 
@@ -338,13 +341,13 @@ async def test_slacks_tools_act_as_the_person_from_any_channel() -> None:
             tools = await client.list_tools()
             catalog = await discover(client, "personal/slack")
             result = await client.call_tool(
-                "personal-slack_slack_read_user_profile",
+                "personal_slack_slack_read_user_profile",
                 {},
             )
 
     assert {tool.name for tool in tools} == {
         *LISTED_TO_ALL,
-        "personal-slack_slack_read_user_profile",
+        "personal_slack_slack_read_user_profile",
     }
     assert [tool.name for tool in catalog.tools] == ["slack_read_user_profile"]
     assert result.structured_content == {"result": "steve.li"}
@@ -371,12 +374,12 @@ async def test_an_unconnected_caller_is_listed_nothing_and_told_to_connect() -> 
             tools = await client.list_tools()
             with pytest.raises(ToolError, match="Unknown tool"):
                 await client.call_tool(
-                    "personal-slack_slack_read_user_profile",
+                    "personal_slack_slack_read_user_profile",
                     {},
                 )
             status = await client.call_tool(CONFIRM_TOOL, SLACK)
 
-    assert [tool.name for tool in tools] == LISTED_TO_ALL
+    assert sorted(tool.name for tool in tools) == sorted(LISTED_TO_ALL)
     assert status.data == (
         "personal/slack needs authorization. Call `oauth_connect` with `personal/slack`."
     )
@@ -432,14 +435,14 @@ async def test_a_connected_caller_is_listed_slacks_tools_and_acts_as_themselves(
             tools = await client.list_tools()
             catalog = await discover(client, "personal/slack")
             result = await client.call_tool(
-                "personal-slack_slack_read_user_profile",
+                "personal_slack_slack_read_user_profile",
                 {},
             )
 
     # Authorized discovery exposes Slack's tools; calls use the owner's token.
     assert {tool.name for tool in tools} == {
         *LISTED_TO_ALL,
-        "personal-slack_slack_read_user_profile",
+        "personal_slack_slack_read_user_profile",
     }
     assert [tool.name for tool in catalog.tools] == ["slack_read_user_profile"]
     assert result.structured_content == {"result": "steve.li"}
@@ -460,7 +463,7 @@ async def test_a_token_slack_has_revoked_retires_the_connection() -> None:
         async with in_memory(channel, session, refusing) as client:
             with pytest.raises(ToolError):
                 await client.call_tool(
-                    "personal-slack_slack_read_user_profile",
+                    "personal_slack_slack_read_user_profile",
                     {},
                 )
 
