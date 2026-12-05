@@ -1,0 +1,18 @@
+[project]
+name = "octomate-sandbox"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "agent-client-protocol>=0.11,<0.12",
+    "claude-agent-sdk>=0.2.187",
+    "octomate-cli>=0.0.1,<0.1",
+    "openai-codex>=0.171.0",
+    "pydantic-ai-slim[anthropic,bedrock,google,mcp,openai]>=2.77.0,<3",
+    "pydantic-ai-harness[code-mode]>=0.77.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+octomate-cli = { path = "../../cli" }
