@@ -715,6 +715,7 @@ class McpManager(Manager, Locks[UUID7]):
             headers=headers,
             auth=auth,
             httpx_client_factory=self.httpx_client_factory,
+            max_sse_event_size=16 * 1024 * 1024,
         )
 
     @asynccontextmanager

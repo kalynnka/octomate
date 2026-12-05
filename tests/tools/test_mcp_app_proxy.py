@@ -180,6 +180,56 @@ async def test_unsupported_ui_mime_type_is_not_advertised(
     assert turn.ui_support == [False]
 
 
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+async def test_large_app_resources_survive_pooled_and_proxied_reads(
+    app_turn: AppTurn, mode: Literal["legacy", "auto"]
+) -> None:
+    turn = app_turn
+    html = "<html><body>" + "a" * (2 * 1024 * 1024) + "</body></html>"
+
+    @turn.upstream.resource(URI, mime_type=UI_MIME_TYPE)
+    def form_html() -> str:
+        return html
+
+    async with (
+        connected(turn.host.mcp, turn.upstream),
+        Client(turn.server, mode=mode) as client,
+    ):
+        async with turn.host.mcp.acquire(
+            turn.user,
+            mcp_id=turn.installation.id,
+            mode="legacy",
+            supports_mcp_apps=True,
+        ) as pooled:
+            [original] = await pooled.read_resource(URI)
+            assert isinstance(original, TextResourceContents)
+            assert original.text == html
+
+        uri = f"ui://{turn.installation.id}/{URI.removeprefix('ui://')}"
+        [resource] = await client.read_resource(uri)
+        assert app_document(resource)["html"] == html
+
+
+async def test_app_resource_sse_size_remains_bounded(app_turn: AppTurn) -> None:
+    turn = app_turn
+
+    @turn.upstream.resource(URI, mime_type=UI_MIME_TYPE)
+    def oversized_html() -> str:
+        return "a" * (16 * 1024 * 1024)
+
+    async with (
+        connected(turn.host.mcp, turn.upstream),
+        turn.host.mcp.acquire(
+            turn.user,
+            mcp_id=turn.installation.id,
+            mode="legacy",
+            supports_mcp_apps=True,
+        ) as client,
+    ):
+        with pytest.raises(MCPError, match="16777216 byte limit"):
+            await client.read_resource(URI)
+
+
 async def test_legacy_metadata_and_binary_ui_resource_are_forwarded(
     app_turn: AppTurn,
 ) -> None:
