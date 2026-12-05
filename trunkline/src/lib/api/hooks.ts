@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchApiKeys, fetchProfileAuthorizations } from './auth'
-import { fetchAddresses, fetchCommandCatalog, fetchManagedProjects, fetchRunBriefs, threadConversations, fetchThreadOperations, modelMessagePage } from './client'
+import { fetchAddresses, fetchCommandCatalog, fetchManagedProjects, runBrief, threadConversations, fetchThreadOperations, modelMessagePage } from './client'
 import type { CommandContextBody } from './events'
 import { api } from './index'
 import { groupLiveThreads, nestedSessions, resolveSpawnNames, type UnnamedSpawn } from './live'
@@ -71,16 +71,14 @@ export function useThreadSummary(threadId: string) {
 }
 
 /** Lazy agent-run briefs fetched only for the hovered dial bar or group. */
-export const useRunBriefs = (threadId: string, runIds: string[], enabled = true) => {
-  const key = runIds.join(',')
-  return useQuery({
-    queryKey: ['thread-run-briefs', threadId, key] as const,
-    queryFn: () => fetchRunBriefs(threadId, runIds),
-    enabled: enabled && Boolean(threadId) && runIds.length > 0,
-    staleTime: Infinity,
-    retry: false,
-  })
-}
+export const useRunBriefs = (threadId: string, runIds: string[]) => useQueries({
+  queries: runIds.map(runId => ({ ...runBrief(threadId, runId), enabled: Boolean(threadId) })),
+  combine: results => ({
+    data: results.flatMap(result => result.data ? [result.data] : []),
+    isPending: results.some(result => result.isPending),
+    isFetching: results.some(result => result.isFetching),
+  }),
+})
 
 export const useHealth = () =>
   useQuery({

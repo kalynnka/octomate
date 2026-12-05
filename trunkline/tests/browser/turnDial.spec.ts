@@ -74,7 +74,9 @@ test('turn dial shares timeline runs, shows wave shape and preview, bookmarks, a
     if (path === `/api/trunkline/threads/${thread.id}`) return route.fulfill({ json: thread })
     if (path.endsWith(`/${thread.id}/conversations`)) return route.fulfill({ json: [conversation] })
     if (path.endsWith(`/${thread.id}/runs/briefs`)) {
-      const requested = url.searchParams.getAll('run_id')
+      expect(route.request().method()).toBe('POST')
+      expect(url.search).toBe('')
+      const { run_ids: requested }: { run_ids: string[] } = route.request().postDataJSON()
       return route.fulfill({ json: requested.flatMap((id) => (briefById.has(id) ? [briefById.get(id)!] : [])) })
     }
     if (path.endsWith(`/${thread.id}/conversations/messages`)) {
@@ -248,7 +250,9 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
     if (path === `/api/trunkline/threads/${thread.id}`) return route.fulfill({ json: thread })
     if (path.endsWith(`/${thread.id}/conversations`)) return route.fulfill({ json: [conversation] })
     if (path.endsWith(`/${thread.id}/runs/briefs`)) {
-      const requested = url.searchParams.getAll('run_id')
+      expect(route.request().method()).toBe('POST')
+      expect(url.search).toBe('')
+      const { run_ids: requested }: { run_ids: string[] } = route.request().postDataJSON()
       briefFetches.push(requested)
       return route.fulfill({ json: requested.flatMap((id) => (briefById.has(id) ? [briefById.get(id)!] : [])) })
     }
@@ -280,8 +284,9 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
   expect(modelFetches.every((search) => search === '')).toBe(true)
   await expect(page.locator('#pm-turn-1-a-msg')).toHaveCount(0)
 
-  // Sliding rapidly past CH 02 and CH 03 shows the skeleton without fetching them;
-  // only CH 04 (where the cursor settles) triggers /runs/briefs.
+  // Moving across three uncached bars within one window batches their briefs.
+  await page.clock.install()
+  await page.clock.pauseAt(new Date())
   const boxOf = async (index: number) => {
     const box = await ticks.nth(index).boundingBox()
     if (!box) throw new Error(`Missing dial tick ${index}`)
@@ -289,23 +294,33 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
   }
   const [p1, p2, p3] = await Promise.all([boxOf(1), boxOf(2), boxOf(3)])
   await page.mouse.move(p1.x, p1.y)
-  await page.waitForTimeout(35)
+  await expect(dial.getByRole('region', { name: 'Channel 02 preview' })).toBeVisible()
+  await page.clock.runFor(10)
   await page.mouse.move(p2.x, p2.y)
-  await page.waitForTimeout(35)
+  await expect(dial.getByRole('region', { name: 'Channel 03 preview' })).toBeVisible()
+  await page.clock.runFor(10)
   await page.mouse.move(p3.x, p3.y)
   const tailCard = dial.getByRole('region', { name: 'Channel 04 preview' })
   await expect(tailCard.locator('.trk-dial-skeleton')).toBeVisible()
+  expect(briefFetches).toEqual([])
+  await page.clock.runFor(10)
+  await page.clock.resume()
   await expect(tailCard).toContainText('Latest run prompt clipped off the newest page')
   await expect(tailCard).not.toContainText('gpt-6-astra')
   await expect(tailCard).not.toContainText('Codex')
-  expect(briefFetches).toEqual([['run-4']])
+  expect(briefFetches).toEqual([['run-2', 'run-3', 'run-4']])
+
+  // Revisiting a bar from that batch reuses its individual cached brief.
+  await ticks.nth(1).hover()
+  await expect(dial.getByRole('region', { name: 'Channel 02 preview' })).toContainText('Second older prompt outside the initial page')
+  expect(briefFetches).toHaveLength(1)
 
   // Hovering an unloaded older bar (CH 01) lazily fetches ONLY run-1 without paging messages.
   await ticks.nth(0).hover()
   const firstCard = dial.getByRole('region', { name: 'Channel 01 preview' })
   await expect(firstCard).toContainText('First older prompt outside the initial page')
   await expect(firstCard).toContainText('first older reply')
-  expect(briefFetches).toEqual([['run-4'], ['run-1']])
+  expect(briefFetches).toEqual([['run-2', 'run-3', 'run-4'], ['run-1']])
   expect(modelFetches.every((search) => search === '')).toBe(true)
 
   // Clicking the unloaded older bar lazily loads page 2, mounts the bubble, and flashes it.
@@ -405,7 +420,9 @@ test('long threads fold older runs into grouped dial ticks that lazily fetch onl
     if (path === `/api/trunkline/threads/${thread.id}`) return route.fulfill({ json: thread })
     if (path.endsWith(`/${thread.id}/conversations`)) return route.fulfill({ json: [conversation] })
     if (path.endsWith(`/${thread.id}/runs/briefs`)) {
-      const requested = url.searchParams.getAll('run_id')
+      expect(route.request().method()).toBe('POST')
+      expect(url.search).toBe('')
+      const { run_ids: requested }: { run_ids: string[] } = route.request().postDataJSON()
       briefFetches.push(requested)
       return route.fulfill({ json: requested.flatMap((id) => (briefById.has(id) ? [briefById.get(id)!] : [])) })
     }

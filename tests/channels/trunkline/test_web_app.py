@@ -2545,33 +2545,39 @@ async def test_thread_run_briefs_load_lazily_for_requested_runs_including_subage
         )
 
         # Fetch only the second run lazily (plus a run from another thread, which must be excluded).
-        single_res = await client.get(
+        single_res = await client.post(
             f"/api/trunkline/threads/{thread['id']}/runs/briefs",
-            params=[("run_id", parent_run_ids[1]), ("run_id", other_run_id)],
+            json={"run_ids": [parent_run_ids[1], other_run_id]},
         )
         assert single_res.status_code == 200, single_res.text
         single_briefs = single_res.json()
 
-        batch_res = await client.get(
+        batch_res = await client.post(
             f"/api/trunkline/threads/{thread['id']}/runs/briefs",
-            params=[("run_id", run_id) for run_id in parent_run_ids],
+            json={"run_ids": parent_run_ids},
         )
         assert batch_res.status_code == 200, batch_res.text
         batch_briefs = batch_res.json()
 
-        subagent_res = await client.get(
+        subagent_res = await client.post(
             f"/api/trunkline/threads/{thread['id']}/runs/briefs",
-            params=[("run_id", sub_run_id)],
+            json={"run_ids": [sub_run_id]},
         )
         assert subagent_res.status_code == 200, subagent_res.text
         subagent_briefs = subagent_res.json()
 
-        missing_param = await client.get(
+        missing_param = await client.post(
             f"/api/trunkline/threads/{thread['id']}/runs/briefs"
         )
-        missing_thread = await client.get(
+        for invalid_ids in ([], parent_run_ids[:1] * 201):
+            invalid_batch = await client.post(
+                f"/api/trunkline/threads/{thread['id']}/runs/briefs",
+                json={"run_ids": invalid_ids},
+            )
+            assert invalid_batch.status_code == 422
+        missing_thread = await client.post(
             f"/api/trunkline/threads/{uuid7()}/runs/briefs",
-            params=[("run_id", parent_run_ids[0])],
+            json={"run_ids": [parent_run_ids[0]]},
         )
         ledger = (
             await client.get(f"/api/trunkline/threads/{thread['id']}/messages")
@@ -2686,13 +2692,10 @@ async def test_thread_run_briefs_support_multi_conversation_and_promptless_resum
             transport=httpx2.ASGITransport(app=octomate), base_url="http://testserver"
         ) as client,
     ):
-        response = await client.get(
+        response = await client.post(
             f"/api/trunkline/threads/{thread.id}/runs/briefs",
-            params=[
-                ("run_id", first_run_id),
-                ("run_id", second_run_id),
-                ("run_id", followup_run_id),
-            ],
+            json={"run_ids": [first_run_id, second_run_id, followup_run_id]},
+            headers={"X-Octomate-Request": "1"},
         )
         assert response.status_code == 200, response.text
         runs = response.json()

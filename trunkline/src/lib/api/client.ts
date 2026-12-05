@@ -7,8 +7,9 @@
  * Every request goes through `apiFetch`: the reads are private to the signed-in
  * account, and the writes must carry the same-origin header (see lib/api/auth).
  */
+import { queryOptions } from '@tanstack/react-query'
 import { queryClient } from '../queryClient'
-import { apiFetch, fetchMe, refuse } from './auth'
+import { apiFetch, fetchMe, refuse, type ApiRequest } from './auth'
 import type {
   ApiAgentInfo,
   ApiChannelInfo,
@@ -210,11 +211,11 @@ export function fetchThreads(): Promise<ApiThread[]> {
  * an id the relay does not know is not an empty ledger — so a missing thread
  * comes back as null once, here, rather than four times at the call sites.
  */
-async function threadRead<T>(id: string, suffix: string): Promise<T | null> {
+async function threadRead<T>(id: string, suffix: string, request: ApiRequest = {}): Promise<T | null> {
   const path = `/api/trunkline/threads/${encodeURIComponent(id)}${suffix}`
-  const res = await apiFetch(path)
+  const res = await apiFetch(path, request)
   if (res.status === 404) return null
-  if (!res.ok) throw new Error(`GET ${path} → ${res.status}`)
+  if (!res.ok) throw new Error(`${request.method ?? 'GET'} ${path} → ${res.status}`)
   return (await res.json()) as T
 }
 
@@ -253,11 +254,38 @@ export const fetchThreadUsage = (id: string, conversationId?: string) => threadR
 )
 
 /** Lightweight briefs for specific agent runs in this thread, fetched lazily on hover or jump. */
-export const fetchRunBriefs = (id: string, runIds: string[]) => {
-  const params = new URLSearchParams()
-  for (const runId of runIds) params.append('run_id', runId)
-  return threadRead<ApiAgentRunBrief[]>(id, `/runs/briefs?${params}`)
-}
+export const fetchRunBriefs = (id: string, runIds: string[]) => threadRead<ApiAgentRunBrief[]>(id, '/runs/briefs', {
+  method: 'POST', json: { run_ids: runIds },
+})
+
+const pendingRunBriefs = new Map<string, {
+  runIds: string[]
+  promise: Promise<ApiAgentRunBrief[] | null>
+}>()
+
+/** Cache each run independently; combine cache misses within 30 ms per thread. */
+export const runBrief = (threadId: string, runId: string) => queryOptions({
+  queryKey: ['thread-run-briefs', threadId, runId] as const,
+  staleTime: Infinity,
+  retry: false,
+  queryFn: async () => {
+    let batch = pendingRunBriefs.get(threadId)
+    if (!batch || batch.runIds.length === 200) {
+      const runIds: string[] = []
+      const promise = new Promise<ApiAgentRunBrief[] | null>((resolve, reject) => {
+        setTimeout(() => {
+          if (pendingRunBriefs.get(threadId)?.runIds === runIds) pendingRunBriefs.delete(threadId)
+          fetchRunBriefs(threadId, runIds).then(resolve, reject)
+        }, 30)
+      })
+      batch = { runIds, promise }
+      pendingRunBriefs.set(threadId, batch)
+    }
+    batch.runIds.push(runId)
+    const briefs = await batch.promise
+    return briefs?.find(brief => brief.run_id === runId) ?? null
+  },
+})
 
 export function invalidateThreadRunBriefs(id: string) {
   return queryClient.invalidateQueries({ queryKey: ['thread-run-briefs', id] })

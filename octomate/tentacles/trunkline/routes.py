@@ -584,15 +584,15 @@ def build_trunkline_router(
         responses — the total a reader paging the ledger cannot add up itself."""
         return await conversations.usage(thread.id)
 
-    @router.get("/threads/{thread_id}/runs/briefs")
+    @router.post("/threads/{thread_id}/runs/briefs")
     async def thread_run_briefs(
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
-        run_id: Annotated[list[str], Query(min_length=1, max_length=200)],
+        run_ids: Annotated[list[str], Body(embed=True, min_length=1, max_length=200)],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
     ) -> list[AgentRunBrief]:
         """Lightweight summaries for the requested agent runs in this thread
         (across parent and subagent conversations), fetched lazily on hover."""
-        return await conversations.run_briefs(thread.id, run_id)
+        return await conversations.run_briefs(thread.id, run_ids)
 
     @router.get(
         "/threads/{thread_id}/conversations/{conversation_id}/messages",

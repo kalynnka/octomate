@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useConsole } from '@/state/console'
-import { fetchRunBriefs } from '@/lib/api/client'
+import { runBrief } from '@/lib/api/client'
 import { promptText } from '@/lib/api/fold'
 import { useRunBriefs } from '@/lib/api/hooks'
 import { markdownText } from '@/lib/markdown'
@@ -11,8 +11,6 @@ import { mono, serif } from '@/components/text'
 import { groupDialRuns, type DialStation, type TimelineRun } from '@/features/timeline/model'
 
 const BOOKMARK_STORAGE_PREFIX = 'trk-turn-bookmarks:'
-/** Wait for the cursor to settle on a bar/group before fetching uncached briefs. */
-const BRIEF_DWELL_MS = 220
 const GROUP_SKELETON_WIDTHS = ['66%', '82%', '54%', '74%', '60%'] as const
 
 function readBookmarks(threadId: string): string[] {
@@ -78,8 +76,8 @@ function resolveRun(run: TimelineRun, fetched: Map<string, ApiAgentRunBrief>): T
 }
 
 /** Radio-channel wave agent-run dial along the left chat margin. Bar counts come
- *  straight from loaded conversations; briefs for unloaded runs load lazily after
- *  the cursor settles on a bar or group. */
+ *  straight from loaded conversations; briefs for unloaded runs load lazily when
+ *  the cursor reaches a bar or group. */
 export function TurnDial({
   threadId,
   runs,
@@ -90,7 +88,6 @@ export function TurnDial({
   const revealLedgerUid = useConsole((s) => s.actions.revealLedgerUid)
   const [activeId, setActiveId] = useState<string>('')
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
-  const [settledKey, setSettledKey] = useState<string | null>(null)
   const [bookmarks, setBookmarks] = useState<string[]>(() => readBookmarks(threadId))
   const [cardTop, setCardTop] = useState<number>(0)
   const dialRef = useRef<HTMLElement>(null)
@@ -110,41 +107,14 @@ export function TurnDial({
       .map((run) => run.runId!)
   }, [previewStation])
 
-  const missingKey = missingRunIds.join(',')
-  const targetKey = previewIndex !== null ? `${previewIndex}:${missingKey}` : null
-  const cachedBriefs = missingKey
-    ? queryClient.getQueryData<ApiAgentRunBrief[] | null>(['thread-run-briefs', threadId, missingKey])
-    : undefined
-
-  // Dwell before requesting uncached briefs so rapid sliding across the dial never fires a burst.
-  useEffect(() => {
-    if (targetKey === null) {
-      setSettledKey(null)
-      return
-    }
-    if (missingRunIds.length === 0 || cachedBriefs !== undefined) {
-      setSettledKey(targetKey)
-      return
-    }
-    const timer = window.setTimeout(() => setSettledKey(targetKey), BRIEF_DWELL_MS)
-    return () => window.clearTimeout(timer)
-  }, [targetKey, missingRunIds.length, cachedBriefs])
-
-  const shouldFetch = targetKey !== null && settledKey === targetKey && missingRunIds.length > 0
-  const { data: queryBriefs, isFetching: briefsLoading } = useRunBriefs(
-    threadId,
-    missingRunIds,
-    shouldFetch,
-  )
-  const effectiveBriefs = queryBriefs ?? cachedBriefs ?? null
-  const awaitingBrief = missingRunIds.length > 0 && effectiveBriefs === null
+  const { data: effectiveBriefs, isFetching: briefsLoading, isPending: awaitingBrief } = useRunBriefs(threadId, missingRunIds)
   const briefByRunId = useMemo(
-    () => new Map((effectiveBriefs ?? []).map((brief) => [brief.run_id, brief] as const)),
+    () => new Map(effectiveBriefs.map((brief) => [brief.run_id, brief] as const)),
     [effectiveBriefs],
   )
 
   useEffect(() => {
-    for (const brief of effectiveBriefs ?? []) {
+    for (const brief of effectiveBriefs) {
       uidByRunId.current.set(brief.run_id, brief.uid)
     }
   }, [effectiveBriefs])
@@ -152,7 +122,6 @@ export function TurnDial({
   useEffect(() => {
     setBookmarks(readBookmarks(threadId))
     setHoveredIndex(null)
-    setSettledKey(null)
     uidByRunId.current.clear()
   }, [threadId])
 
@@ -265,8 +234,8 @@ export function TurnDial({
     setActiveId(resolved.id)
     let targetUid = resolved.uid || uidByRunId.current.get(resolved.id) || ''
     if (!targetUid && resolved.runId && threadId) {
-      const briefs = await fetchRunBriefs(threadId, [resolved.runId]).catch(() => null)
-      targetUid = briefs?.[0]?.uid ?? ''
+      const brief = await queryClient.fetchQuery(runBrief(threadId, resolved.runId)).catch(() => null)
+      targetUid = brief?.uid ?? ''
     }
     if (targetUid) {
       uidByRunId.current.set(resolved.id, targetUid)
