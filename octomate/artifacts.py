@@ -1,16 +1,11 @@
-"""Authorized artifact reads and discovery, independent of any channel.
+"""Authorized artifact reads, mounted by the host independently of any channel.
 
 GET `/api/artifacts/{artifact_id}` reads an owned artifact without requiring a
 thread. GET `/api/trunkline/threads/{thread_id}/artifacts/{message_id}` additionally
 requires thread access and a visible ledger reference, including fork cutoffs.
 
 Both return captured HTML or a saved invocation with its installed or captured UI resource,
-and the configured sandbox origin with Cache-Control: no-store. No provider credentials are returned.
-GET `/api/artifacts/{artifact_id}/mcp/tools` lists app-visible tools from the
-recorded installation. Its sibling `/mcp/resources`, `/mcp/resources/templates`,
-and `/mcp/prompts` endpoints list resources, templates, and prompts with MCP
-pagination and metadata. `/mcp/resources/read?uri=...` returns the complete MCP
-resource result from that same installation. HTML stays
+and the configured sandbox origin with Cache-Control: no-store. No provider credentials are returned. HTML stays
 untrusted JSON data here. The SPA viewer uses the configured artifact prefix;
 GET `/api/artifacts/config` supplies that public routing configuration. The
 isolated runtime is served on its configured origin through the same listener.
@@ -30,15 +25,8 @@ from pathlib import Path
 from typing import Annotated
 
 import httpx2
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security
+from fastapi import APIRouter, Depends, HTTPException, Request
 from mcp.shared.exceptions import MCPError
-from mcp.types import (
-    ListPromptsResult,
-    ListResourcesResult,
-    ListResourceTemplatesResult,
-    ListToolsResult,
-    ReadResourceResult,
-)
 from pydantic import UUID7, AnyHttpUrl, ValidationError
 from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.responses import FileResponse, HTMLResponse, Response
@@ -72,11 +60,11 @@ artifact_router = APIRouter(tags=["artifacts"], dependencies=[Depends(browser_re
 
 @contextmanager
 def artifact_errors() -> Generator[None]:
-    """Translate artifact request failures into safe, uncached HTTP responses.
+    """Translate artifact loading failures into safe, uncached HTTP responses.
 
     Unknown or inaccessible artifacts/installations return 404, missing or
     same-origin sandbox configuration returns 503, and invalid or failed upstream
-    MCP requests return 502. Upstream exception details stay server-side.
+    resource reads return 502. Upstream exception details stay server-side.
     """
     try:
         yield
@@ -135,90 +123,6 @@ async def read_thread_artifact(
             user,
             console_origin=AnyHttpUrl(str(request.base_url)),
         )
-
-
-@artifact_router.get(
-    "/api/artifacts/{artifact_id}/mcp/tools",
-    response_model=ListToolsResult,
-    response_model_exclude_unset=True,
-)
-async def list_artifact_tools(
-    artifact_id: UUID7,
-    user: Annotated[User, Security(current_user, scopes=["api:read"])],
-    manager: Annotated[ArtifactManager, Depends(artifact_manager)],
-    cursor: str | None = None,
-) -> ListToolsResult:
-    """Discover app-visible tools without executing or replaying the saved call."""
-    with artifact_errors():
-        return await manager.app_tools(artifact_id, user, cursor=cursor)
-
-
-@artifact_router.get(
-    "/api/artifacts/{artifact_id}/mcp/resources",
-    response_model=ListResourcesResult,
-    response_model_exclude_unset=True,
-)
-async def list_artifact_resources(
-    artifact_id: UUID7,
-    user: Annotated[User, Security(current_user, scopes=["api:read"])],
-    manager: Annotated[ArtifactManager, Depends(artifact_manager)],
-    cursor: str | None = None,
-) -> ListResourcesResult:
-    """List one resource page from the artifact's authorized installation."""
-    with artifact_errors():
-        async with manager.app_client(artifact_id, user) as client:
-            return await client.list_resources_mcp(cursor=cursor)
-
-
-@artifact_router.get(
-    "/api/artifacts/{artifact_id}/mcp/resources/templates",
-    response_model=ListResourceTemplatesResult,
-    response_model_exclude_unset=True,
-)
-async def list_artifact_resource_templates(
-    artifact_id: UUID7,
-    user: Annotated[User, Security(current_user, scopes=["api:read"])],
-    manager: Annotated[ArtifactManager, Depends(artifact_manager)],
-    cursor: str | None = None,
-) -> ListResourceTemplatesResult:
-    """List one resource-template page without resolving or reading its contents."""
-    with artifact_errors():
-        async with manager.app_client(artifact_id, user) as client:
-            return await client.list_resource_templates_mcp(cursor=cursor)
-
-
-@artifact_router.get(
-    "/api/artifacts/{artifact_id}/mcp/resources/read",
-    response_model=ReadResourceResult,
-    response_model_exclude_unset=True,
-)
-async def read_artifact_resource(
-    artifact_id: UUID7,
-    uri: Annotated[str, Query(min_length=1)],
-    user: Annotated[User, Security(current_user, scopes=["api:read"])],
-    manager: Annotated[ArtifactManager, Depends(artifact_manager)],
-) -> ReadResourceResult:
-    """Read text or binary resources through the installation, never local storage."""
-    with artifact_errors():
-        async with manager.app_client(artifact_id, user) as client:
-            return await client.read_resource_mcp(uri)
-
-
-@artifact_router.get(
-    "/api/artifacts/{artifact_id}/mcp/prompts",
-    response_model=ListPromptsResult,
-    response_model_exclude_unset=True,
-)
-async def list_artifact_prompts(
-    artifact_id: UUID7,
-    user: Annotated[User, Security(current_user, scopes=["api:read"])],
-    manager: Annotated[ArtifactManager, Depends(artifact_manager)],
-    cursor: str | None = None,
-) -> ListPromptsResult:
-    """List one prompt page without rendering prompts or executing tools."""
-    with artifact_errors():
-        async with manager.app_client(artifact_id, user) as client:
-            return await client.list_prompts_mcp(cursor=cursor)
 
 
 def sandbox_csp(policy: ArtifactSandboxPolicy, *, proxy: bool) -> str:

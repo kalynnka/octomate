@@ -41,6 +41,7 @@ from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces import WorkspaceManager
+from octomate.mcp.artifacts import ArtifactMcpMiddleware
 from octomate.mcp.base import KnownBearers
 from octomate.mcp.gateway import served_session
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
@@ -410,6 +411,7 @@ class Octomate(FastAPI):
             conversations=self.conversations,
             skills=self.skills,
         )
+        octoate_mcp.add_middleware(ArtifactMcpMiddleware(self.artifacts))
         return octoate_mcp.http_app(path="/mcp")
 
     def build_middleware_stack(self) -> ASGIApp:

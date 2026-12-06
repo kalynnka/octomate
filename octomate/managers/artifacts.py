@@ -1,14 +1,9 @@
 """Owned artifact loading, including access through a thread's visible ledger."""
 
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from urllib.parse import urlencode
 
 from arcanus.materia.sqlalchemy import noload
-from fastmcp import Client
-from fastmcp.apps import AppConfig
 from fastmcp.client.transports import StreamableHttpTransport
-from mcp.types import ListToolsResult
 from pydantic import UUID7, AnyHttpUrl
 
 from octomate.config.artifacts import ArtifactConfig
@@ -195,16 +190,20 @@ class ArtifactManager(Manager):
             raise ArtifactUnavailable("Artifact reference unavailable")
         return await self.load(message.artifact_id, user, console_origin=console_origin)
 
-    @asynccontextmanager
-    async def app_client(
-        self, artifact_id: UUID7, user: User
-    ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
-        """Acquire the owned artifact's original installation for one request.
+    async def app_transport(
+        self, artifact_id: UUID7, username: str
+    ) -> StreamableHttpTransport:
+        """Authorize a saved app's owner and original installation for an MCP request.
 
-        Captured apps have no reconnectable installation. Ownership, enabled
-        state, and current grants are checked even when reusing a pooled client.
+        Captured apps have no reconnectable installation. The transport resolves
+        the installation's current credentials; caller credentials stay local.
         """
         async with async_session() as session:
+            user = await session.one_or_none(
+                User, expressions=[User["username"] == username]
+            )
+            if user is None:
+                raise ArtifactUnavailable("Artifact installation unavailable")
             artifact = await session.one_or_none(
                 McpAppArtifact,
                 expressions=[
@@ -215,26 +214,8 @@ class ArtifactManager(Manager):
         if artifact is None or not isinstance(artifact.source, InstalledMcpAppSource):
             raise ArtifactUnavailable("Artifact installation unavailable")
         try:
-            async with self.mcp.acquire(
-                user, mcp_id=artifact.source.installation_id, supports_mcp_apps=True
-            ) as client:
-                yield client
+            return await self.mcp.transport(
+                user, mcp_id=artifact.source.installation_id
+            )
         except McpUnavailable as error:
             raise ArtifactUnavailable("Artifact installation unavailable") from error
-
-    async def app_tools(
-        self, artifact_id: UUID7, user: User, *, cursor: str | None = None
-    ) -> ListToolsResult:
-        """List app-visible tools from the owned artifact's original installation.
-
-        Each page rechecks installation access. Upstream cursors and metadata are
-        retained, including on pages emptied by visibility filtering.
-        """
-        async with self.app_client(artifact_id, user) as client:
-            result = await client.list_tools_mcp(cursor=cursor)
-        tools = []
-        for tool in result.tools:
-            ui = AppConfig.model_validate((tool.meta or {}).get("ui", {}))
-            if ui.visibility is None or "app" in ui.visibility:
-                tools.append(tool)
-        return result.model_copy(update={"tools": tools})
