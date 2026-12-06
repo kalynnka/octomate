@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from lark_oapi.api.im.v1.model.p2_im_message_receive_v1 import P2ImMessageReceiveV1
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
     AtSegment,
-    ImageSegment,
+    FileData,
+    FileSegment,
     ReplySegment,
     TextSegment,
 )
@@ -18,7 +20,7 @@ from octomate.tentacles.lark import LarkChromo
 from octomate.types.json import JsonObject
 from tests.channels.lark.fakes import FakeLarkInk, lark_channel
 
-JsonObjectAdapter = TypeAdapter(JsonObject)
+JsonObjectAdapter = TypeAdapter[JsonObject](JsonObject)
 
 
 def _loaded_json_object(value: str) -> JsonObject:
@@ -228,9 +230,10 @@ async def test_lark_chromo_decodes_private_images() -> None:
     assert event is not None
     assert event.chat_type == "dm"
     assert event.chat_id == "ou_private"
-    assert [type(seg) for seg in event.segments] == [ImageSegment]
+    assert [type(seg) for seg in event.segments] == [FileSegment]
     image_seg = event.segments[0]
-    assert isinstance(image_seg, ImageSegment)
+    assert isinstance(image_seg, FileSegment)
+    assert isinstance(image_seg.data, FileData)
     assert image_seg.data.file == "img_key"
 
 
@@ -243,7 +246,7 @@ async def test_lark_chromo_decodes_post_content() -> None:
             chat_type="group",
             content={
                 "title": "Release",
-                "zh_cn": [
+                "content": [
                     [
                         {"tag": "text", "text": "ready "},
                         {"tag": "a", "href": "https://example.com"},
@@ -265,13 +268,14 @@ async def test_lark_chromo_decodes_post_content() -> None:
         TextSegment,
         TextSegment,
         AtSegment,
-        ImageSegment,
+        FileSegment,
     ]
     assert event.text_parts() == ["[Release]\n", "ready ", "https://example.com"]
     at_seg = event.segments[3]
     image_seg = event.segments[4]
     assert isinstance(at_seg, AtSegment)
-    assert isinstance(image_seg, ImageSegment)
+    assert isinstance(image_seg, FileSegment)
+    assert isinstance(image_seg.data, FileData)
     assert at_seg.data.user_id == "ou_reviewer"
     assert image_seg.data.file == "img_post"
 
@@ -367,3 +371,58 @@ def test_lark_chromo_streaming_card_renders_markdown_tables_verbatim() -> None:
             "element_id": "octomate_answer",
         }
     ]
+
+
+@pytest.mark.parametrize("chat_type", ["p2p", "group"])
+async def test_lark_chromo_decodes_generic_files(chat_type: str) -> None:
+    event = await LarkChromo().sip(
+        _lark_raw(
+            message_type="file",
+            chat_type=chat_type,
+            content={"file_key": "file-key", "file_name": "report.pdf"},
+        )
+    )
+    assert event is not None
+    assert event.segments == [
+        FileSegment(data=FileData(file="file-key", name="report.pdf"))
+    ]
+
+
+def test_lark_post_preserves_row_order_and_ignores_unsupported_tags() -> None:
+    segments = LarkChromo().parse_segments(
+        "post",
+        json.dumps(
+            {
+                "title": "Rows",
+                "content": [
+                    [{"tag": "text", "text": "first"}, {"tag": "hr"}],
+                    [],
+                    [
+                        {"tag": "a", "href": "https://example.com"},
+                        {"tag": "text", "text": "last"},
+                    ],
+                ],
+                "unrelated": [[{"tag": "text", "text": "ignore me"}]],
+            }
+        ),
+        None,
+    )
+    assert [str(segment) for segment in segments] == [
+        "[Rows]\n",
+        "first",
+        "https://example.com",
+        "last",
+    ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"content": "not rows"},
+        {"content": [{"tag": "text", "text": "not a row"}]},
+        {"content": [[{"tag": "text", "text": 123}]]},
+    ],
+)
+def test_lark_post_validates_rows_and_element_fields(content: JsonObject) -> None:
+    with pytest.raises(ValidationError):
+        LarkChromo().parse_segments("post", json.dumps(content), None)

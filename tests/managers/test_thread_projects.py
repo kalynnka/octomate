@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
+from octomate.managers.files import FileManager
 from octomate.managers.project import BindRefusal
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
@@ -36,7 +37,9 @@ async def selection(
     ]
     registry = await a_registry(*projects)
     return (
-        ThreadManager(projects=registry, users=UserManager(), nerve=Nerve()),
+        ThreadManager(
+            files=FileManager(), projects=registry, users=UserManager(), nerve=Nerve()
+        ),
         ThreadKey(channel_tentacle_id="test", chat_type="thread", chat_id="projects"),
         projects,
     )

@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -19,7 +19,6 @@ from anyio.abc import ObjectSendStream
 from opentelemetry import trace
 from pydantic import UUID7, AwareDatetime
 from pydantic_ai import AgentCapability, AgentRunResult, AgentRunResultEvent
-from pydantic_ai.messages import UserContent
 from pydantic_ai.tools import DeferredToolRequests
 from pydantic_graph import BaseNode, End, GraphRunContext
 
@@ -45,7 +44,13 @@ from octomate.prompts import tagged
 from octomate.reflex.suspender import ReflexSuspender
 from octomate.schemas.commands import CommandError, CommandOutcome
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import MarkdownSegment, MessageSegment, TextSegment
+from octomate.schemas.segments import (
+    FileSegment,
+    MarkdownSegment,
+    MessageSegment,
+    StoredFileData,
+    TextSegment,
+)
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
 from octomate.schemas.triage import (
     AgentRoute,
@@ -247,12 +252,36 @@ class ReflexState:
     # The handoff the next React records when it lands, or None when it records
     # none.
     handoff: PendingHandoff | None = None
-    user_prompt: str | Sequence[UserContent] | None = None
+    user_messages: list[ThreadMessage] = field(default_factory=list)
+    chat_recap: str = ""
+    continuation_prompt: str | None = None
     command_request_id: UUID7 | None = (
         None  # Command whose completion this reflex owes.
     )
     dispatched: bool = False  # A receiving agent now owns the rest of this reflex.
     interruption: Interruption = field(default_factory=Interruption)
+
+    @property
+    def user_prompt(self) -> str | None:
+        if not self.user_messages:
+            return self.continuation_prompt
+        asked = "\n\n".join(
+            text for message in self.user_messages if (text := message.render_prompt())
+        )
+        return f"{self.chat_recap}\n\n{asked}" if self.chat_recap and asked else asked
+
+    @property
+    def attachment_ids(self) -> list[UUID7]:
+        return list(
+            dict.fromkeys(
+                segment.data.file_id
+                for message in self.user_messages
+                if message.kind == "message"
+                for segment in message.segments
+                if isinstance(segment, FileSegment)
+                and isinstance(segment.data, StoredFileData)
+            )
+        )
 
     @property
     def execution_thread(self) -> Thread:
@@ -541,50 +570,6 @@ class ReflexDeps:
             raise ValueError(f"agent {agent_id!r} does not serve model {model!r}")
         return AgentModelConfig(agent=agent_id, model=served)
 
-    async def render_chat(
-        self, messages: list[ThreadMessage], *, ceiling: int = 0
-    ) -> str:
-        """The ledger rows as one transcript: who spoke, under which identities, and
-        the `#msg:<id>` handle a brief would cite them by.
-
-        Each message is its segments, as they render themselves — the same body an
-        inbound event shows. `message_text` would be the shorter route and the wrong
-        one: it keeps only text and markdown, so a message that was a picture or a
-        quoted reply arrives as nothing at all.
-
-        `ceiling` cuts each message. It is 0 for the messages a turn must answer —
-        those are the work — and set for the chat behind them, where one pasted log
-        would otherwise be the whole slice.
-        """
-        parts: list[str] = []
-        for message in messages:
-            if message.kind != "message":
-                continue
-            text = "\n".join(str(segment) for segment in message.segments)
-            if not text:
-                continue
-            if ceiling and len(text) > ceiling:
-                text = f"{text[:ceiling]}…"
-            sender = await message.sender
-            display_name = (
-                (sender.name or sender.nickname or "anonymous")
-                if sender is not None
-                else "anonymous"
-            )
-            owner = sender.user.peek() if sender is not None else None
-            ids = (
-                f"{message.user_id}, user:{owner.username}"
-                if owner is not None
-                else message.user_id
-            )
-            platform_id = (
-                f" #msg:{message.platform_message_id}"
-                if message.platform_message_id
-                else ""
-            )
-            parts.append(f"{display_name} ({ids}){platform_id}:\n{text}")
-        return "\n\n".join(parts)
-
     async def report(self, state: ReflexState, error: Exception) -> None:
         """Publish that the turn failed, on the thread it came from. A turn that
         failed before it knew its source has nobody to tell."""
@@ -660,19 +645,15 @@ class ReflexDeps:
             active_agent_id,
             trigger_only=source_target.starts_task,
         )
-        if not messages:
-            return
+        state.user_messages = messages
+        state.chat_recap = ""
+        state.continuation_prompt = None
         if not source_target.starts_task:
             state.source_thread_address = source_target.address
             state.source_thread_message_ids = [message.id for message in messages]
 
-        asked = await self.render_chat(messages)
-        if not asked:
-            return
-        recap = await self.chat_recap(state, messages[0]) if include_recap else ""
-        # The messages the turn must answer are the body, unmarked. What was said
-        # before them is the system's addition and stands in a tag.
-        state.user_prompt = f"{recap}\n\n{asked}" if recap else asked
+        if messages and include_recap:
+            state.chat_recap = await self.chat_recap(state, messages[0])
 
     async def chat_recap(self, state: ReflexState, earliest: ThreadMessage) -> str:
         """What was said in this chat room before the messages the turn must answer.
@@ -697,7 +678,11 @@ class ReflexDeps:
             limit=recap.messages,
             actor_kind="human",
         )
-        rendered = await self.render_chat(messages, ceiling=recap.characters)
+        rendered = "\n\n".join(
+            text
+            for message in messages
+            if (text := message.render_prompt(ceiling=recap.characters))
+        )
         return tagged("chat_recap", f"{RECAP_HEADER}\n\n{rendered}" if rendered else "")
 
 

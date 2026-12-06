@@ -18,6 +18,7 @@ from openai_codex import (
     AsyncCodex,
     AsyncThread,
     AsyncTurnHandle,
+    ImageInput,
     InputItem,
     SkillInput,
     TextInput,
@@ -32,6 +33,7 @@ from openai_codex.generated.v2_all import (
     ApprovalsReviewer,
     AskForApprovalValue,
     ConfigReadResponse,
+    ImageUserInput,
     ItemCompletedNotification,
     ItemStartedNotification,
     MessagePhase,
@@ -54,7 +56,7 @@ from openai_codex.generated.v2_all import (
 )
 from openai_codex.models import Notification, NotificationPayload
 from pydantic import UUID7, BaseModel, SecretStr, TypeAdapter
-from pydantic_ai import AgentRunResultEvent
+from pydantic_ai import AgentRunResultEvent, BinaryContent
 from pydantic_ai.messages import PartStartEvent, TextPart
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_graph import GraphRunContext
@@ -475,6 +477,8 @@ class FakeCodex:
         for item in params.input:
             if isinstance(item.root, TextUserInput):
                 items.append(TextInput(item.root.text))
+            elif isinstance(item.root, ImageUserInput):
+                items.append(ImageInput(item.root.url))
             elif isinstance(item.root, SkillUserInput):
                 items.append(SkillInput(item.root.name, item.root.path))
             else:
@@ -3918,3 +3922,28 @@ async def test_sdk_turns_replace_both_permission_axes_on_the_same_thread(
                 "networkAccess": "enabled",
             }
         assert params.cwd == "/workspace"
+
+
+@pytest.mark.parametrize("text", ["describe the attachment", ""])
+async def test_inline_image_reaches_codex_sdk(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
+    reset_fake_codex(text_script("done"))
+    tentacle = _tentacle(FakeConversationManager())
+    image = BinaryContent(data=b"image", media_type="image/png")
+    async with (
+        tentacle,
+        invocation_for(
+            tentacle, conversation_address=KEY, thread_id=_THREAD
+        ) as invocation,
+    ):
+        result = await tentacle.run(
+            [text, image] if text else [image],
+            conversation_address=KEY,
+            invocation=invocation,
+        )
+    assert result.output == "done"
+    expected: list[InputItem] = [TextInput(text)] if text else []
+    expected.append(ImageInput(image.data_uri))
+    assert FakeCodex.turn_calls[0].prompt == expected

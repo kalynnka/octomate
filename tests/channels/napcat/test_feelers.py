@@ -32,8 +32,6 @@ from octomate.schemas.segments import (
     AtSegment,
     FileData,
     FileSegment,
-    ImageData,
-    ImageSegment,
     MarkdownSegment,
     MessageSegment,
     ReplySegment,
@@ -98,7 +96,7 @@ async def test_timeline_preserves_native_segments(
         ReplySegment(data={"id": "1001"}),
         AtSegment(data=AtData(user_id="3003", name="Alice")),
         MarkdownSegment(data={"text": "hello **Alice**"}),
-        ImageSegment(data=ImageData(file=str(image))),
+        FileSegment(data=FileData(file=str(image))),
         FileSegment(data=FileData(file=str(file), name="report.pdf")),
     ]
     events: ChannelScript = (

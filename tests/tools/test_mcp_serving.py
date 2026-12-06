@@ -27,7 +27,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.base import Octomate
-from octomate.capabilities.history import HISTORY_TOOLS
 from octomate.config.base import OctomateConfig
 from octomate.config.channels import ChannelConfig
 from octomate.managers.gateway import OctomateSession
@@ -36,6 +35,7 @@ from octomate.mcp.gateway import (
     CONVERSATION_HEADER,
     native_session,
 )
+from octomate.mcp.history import HISTORY_TOOLS
 from octomate.mcp.oauth import CONFIRM_TOOL, CONNECT_TOOL, LINK_PROFILE_TOOL
 from octomate.mcp.server import (
     DISABLE_MCP,

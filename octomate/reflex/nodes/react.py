@@ -113,7 +113,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             capabilities=capabilities,
         )
         deferred_results = (
-            DeferredToolResults(calls=self.tool_results)
+            DeferredToolResults(calls={**self.tool_results})
             if self.tool_results is not None
             else None
         )
@@ -140,7 +140,11 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     owner_id=state.user_profile.user_id,
                 ) as invocation,
                 agent.run_stream_events(
-                    user_prompt,
+                    await ctx.deps.thread_manager.prepare_prompt(
+                        user_prompt,
+                        state.attachment_ids,
+                        invocation=invocation,
+                    ),
                     conversation_address=target_address,
                     invocation=invocation,
                     source_thread_address=state.source_thread_address,

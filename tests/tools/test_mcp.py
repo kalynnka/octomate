@@ -214,7 +214,7 @@ async def proxied(
     """The tentacles' server for `session`, `tentacle`'s upstream being `upstream`."""
     if session.user_profile is not None:
         await install_tentacle(tentacle, session.user_profile)
-    async with upstream_of(upstream) as transport, tentacle.octomate.mcp.lifespan():
+    async with upstream_of(upstream) as transport:
         tentacle.octomate.mcp.httpx_client_factory = into(transport)
         server = tentacles_mcp(fixed_session(session), manager=tentacle.octomate.mcp)
         async with Client(server) as client:
@@ -390,7 +390,7 @@ async def test_inkling_calls_a_tentacle_in_process_and_hears_a_refusal_as_a_retr
     owner = await host.users.owner(profile)
     assert owner is not None
     await install_tentacle(tentacle, profile)
-    async with upstream_of(upstream) as transport, host.mcp.lifespan():
+    async with upstream_of(upstream) as transport:
         host.mcp.httpx_client_factory = into(transport)
         toolset = MCPToolset[None](
             tentacles_mcp(fixed_session(a_turn(profile)), manager=host.mcp)

@@ -35,6 +35,7 @@ from octomate.events import (
 from octomate.habitat import NativeHabitat
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
+from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
@@ -63,10 +64,11 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import (
-    ImageData,
-    ImageSegment,
+    FileData,
+    FileSegment,
     MarkdownSegment,
     ReplySegment,
+    StoredFileData,
     TextSegment,
 )
 from octomate.schemas.thread import Thread, ThreadCommand, ThreadKey, ThreadMessage
@@ -213,7 +215,7 @@ def _state(
             channel_user_id=address.user_id,
         ),
         source_target=_source_target(address),
-        user_prompt=user_prompt,
+        continuation_prompt=user_prompt,
         thread=thread or _thread(address),
     )
 
@@ -2010,15 +2012,11 @@ async def test_awake_short_circuits_on_empty_signal() -> None:
     assert im.sent == []
 
 
-async def test_awake_short_circuits_on_empty_prompt() -> None:
-    class BlankEvent(MessageEvent):
-        def __str__(self) -> str:
-            return "   "
-
+async def test_empty_pending_input_does_not_start_an_agent() -> None:
     agent = FakeAgent()
     conversations = FakeConversationManager()
     im = _channel()
-    event = BlankEvent(
+    event = MessageEvent(
         tentacle_id="im",
         message_id="m1",
         chat_type="dm",
@@ -2062,11 +2060,6 @@ async def test_a_picture_reaches_the_prompt_as_itself() -> None:
     """`message_text` keeps only text and markdown, so a message that was a picture
     used to arrive as the platform's raw payload or as nothing. A segment renders
     itself, which is what the prompt should carry."""
-    deps = _deps(
-        conversations=FakeConversationManager(),
-        channels={"im": _channel(stream=False)},
-        agent=FakeAgent(id="other"),
-    )
     message = ThreadMessage(
         thread_id=uuid7(),
         platform_message_id="m9",
@@ -2077,21 +2070,16 @@ async def test_a_picture_reaches_the_prompt_as_itself() -> None:
         sender=Relation(UserProfile(channel_tentacle_id="im", channel_user_id="alice")),
         segments=[
             TextSegment(data={"text": "look at this"}),
-            ImageSegment(data=ImageData(file="/tmp/shot.png", name="shot.png")),
+            FileSegment(data=FileData(file="/tmp/shot.png", name="shot.png")),
         ],
     )
 
-    assert await deps.render_chat([message]) == (
-        "anonymous (alice) #msg:m9:\nlook at this\n[image: shot.png | /tmp/shot.png]"
+    assert message.render_prompt() == (
+        "anonymous (alice) #msg:m9:\nlook at this\n[file: shot.png | /tmp/shot.png]"
     )
 
 
 async def test_command_receipts_do_not_enter_room_recaps() -> None:
-    deps = _deps(
-        conversations=FakeConversationManager(),
-        channels={"im": _channel(stream=False)},
-        agent=FakeAgent(id="other"),
-    )
     command = ThreadCommand(
         thread_id=uuid7(),
         platform_message_id="command-1",
@@ -2102,12 +2090,10 @@ async def test_command_receipts_do_not_enter_room_recaps() -> None:
         intent=CommandIntent(command_id="review", arguments="private args"),
         segments=[TextSegment(data={"text": "/review private args"})],
     )
-    assert await deps.render_chat([command], ceiling=500) == ""
+    assert command.render_prompt(ceiling=500) == ""
 
 
-async def test_a_group_kick_runs_in_a_sub_thread(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_group_kick_runs_in_a_sub_thread() -> None:
     address = _group_key()
     agent = FakeAgent(id="other")
     threads = FakeThreadManager()
@@ -2118,17 +2104,8 @@ async def test_a_group_kick_runs_in_a_sub_thread(
         channels={"im": _channel(stream=False)},
         agent=agent,
     )
-    monkeypatch.setattr(ReflexDeps, "load_pending_prompt", AsyncMock())
     event = _chat_message(address)
-    chat_room = await threads.ensure(address)
-    trigger = ThreadMessage(
-        thread_id=chat_room.id,
-        platform_message_id=event.message_id,
-        direction="inbound",
-        actor_kind="human",
-        sender_id=event.sender.id,
-        segments=event.segments,
-    )
+    [trigger] = await threads.record_inbounds([event])
 
     await _run(
         Awake(signal=UserMessageSignal([event], trigger_message=trigger)),
@@ -2686,7 +2663,10 @@ async def test_a_teleport_with_a_project_binds_the_thread_it_lands_in(
         root=tmp_path,
     )
     threads = ThreadManager(
-        projects=workspaces.projects, nerve=Nerve(), users=UserManager()
+        files=FileManager(),
+        projects=workspaces.projects,
+        nerve=Nerve(),
+        users=UserManager(),
     )
     profile = await threads.users.profile("im", "alice")
     assert profile is not None
@@ -2767,7 +2747,10 @@ async def test_a_teleport_out_of_a_project_thread_takes_the_project_and_its_tree
     project = await workspaces.projects.get(owner.id, name="inky")
     assert project is not None
     threads = ThreadManager(
-        projects=workspaces.projects, nerve=Nerve(), users=UserManager()
+        files=FileManager(),
+        projects=workspaces.projects,
+        nerve=Nerve(),
+        users=UserManager(),
     )
     profile = await threads.users.profile("im", "alice")
     assert profile is not None
@@ -2918,7 +2901,10 @@ async def test_react_refuses_another_owners_project_before_dispatch(
     project = a_project(root, owner_id=alice.id)
     workspaces = a_workspace_manager(projects=await a_registry(project))
     threads = ThreadManager(
-        projects=workspaces.projects, nerve=Nerve(), users=UserManager()
+        files=FileManager(),
+        projects=workspaces.projects,
+        nerve=Nerve(),
+        users=UserManager(),
     )
     bob = await a_user("bob", profiles={"im": "bob"})
     address = _key(thread_id="shared")
@@ -2976,7 +2962,10 @@ async def test_react_refuses_an_anonymous_project_before_dispatch(
     project = a_project(root)
     workspaces = a_workspace_manager(projects=await a_registry(project))
     threads = ThreadManager(
-        projects=workspaces.projects, nerve=Nerve(), users=UserManager()
+        files=FileManager(),
+        projects=workspaces.projects,
+        nerve=Nerve(),
+        users=UserManager(),
     )
     address = _key(thread_id="shared")
     thread = await threads.ensure(address, project=project, owner_id=project.owner_id)
@@ -3004,3 +2993,67 @@ async def test_react_refuses_an_anonymous_project_before_dispatch(
             deps=deps,
         )
     assert agent.turns == []
+
+
+@pytest.mark.parametrize("persisted", [True, False])
+async def test_pending_user_attachments_reach_the_selected_agent(
+    persisted: bool,
+    in_memory_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = await a_user("alice", profiles={"im": "alice"})
+    host = Octomate()
+    channel = _channel()
+    sender = await host.users.profile("im", "alice")
+    assert sender is not None
+    ids = [uuid7(), uuid7()]
+    events = [
+        MessageEvent(
+            message_id=f"attachment-{index}",
+            tentacle_id="im",
+            user_id="alice",
+            chat_id="alice",
+            chat_type="dm",
+            sender=sender,
+            segments=[FileSegment(data=StoredFileData(file_id=file_id))],
+        )
+        for index, file_id in enumerate(ids)
+    ]
+    [first] = await host.threads.record_inbounds([events[0]])
+    trigger = None
+    if persisted:
+        [trigger] = await host.threads.record_inbounds([events[-1]])
+    agent = FakeAgent(id="other")
+    deps = _deps(
+        conversations=FakeConversationManager(), channels={"im": channel}, agent=agent
+    )
+    deps.thread_manager = host.threads
+    thread = await host.threads.get(first.thread_id, with_messages=False)
+    assert thread is not None
+    state = ReflexState(user_profile=sender, thread=thread)
+    ctx = GraphRunContext(state=state, deps=deps)
+    signal = UserMessageSignal(
+        [events[-1]] if persisted else events, trigger_message=trigger
+    )
+    await Awake(signal).run(ctx)
+    assert state.user_messages == []
+    assert state.user_prompt is None
+    assert state.attachment_ids == []
+    await deps.load_pending_prompt(state, agent.id, include_recap=False)
+    assert len(state.user_messages) == 2
+    assert state.trigger_message is not None
+    assert state.user_messages[-1].id == state.trigger_message.id
+    assert state.attachment_ids == ids
+    prepared = AsyncMock(return_value="prepared attachments")
+    monkeypatch.setattr(deps.thread_manager, "prepare_prompt", prepared)
+    await _run(Route(), state=state, deps=deps, ensure_thread=False)
+    assert prepared.await_args is not None
+    assert prepared.await_args.args[1] == ids
+    assert all(str(file_id) in prepared.await_args.args[0] for file_id in ids)
+    invocation = prepared.await_args.kwargs["invocation"]
+    assert invocation.owner_id == owner.id
+    assert agent.turns[0].prompt == "prepared attachments"
+    state.user_messages = state.user_messages[:1]
+    assert state.attachment_ids == ids[:1]
+    assert str(ids[0]) in str(state.user_prompt)
+    assert str(ids[-1]) not in str(state.user_prompt)

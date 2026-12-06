@@ -9,13 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
+from octomate.managers.files import FileManager
 from octomate.managers.project import ProjectManager
 from octomate.managers.storages import HostStorageManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.volumes import VolumeManager
 from octomate.nerve import Nerve
-from octomate.schemas.project import Project
+from octomate.schemas.project import Project, ProjectMetadata
 from octomate.schemas.thread import ThreadKey
 from tests.support.managers import a_project
 from tests.support.users import a_user
@@ -36,15 +37,16 @@ async def project(projects: ProjectManager) -> Project:
     )
 
 
+@pytest.mark.parametrize("update_source", [Project, ProjectMetadata])
 async def test_rename_preserves_storage_history_and_variant(
-    projects: ProjectManager, project: Project
+    projects: ProjectManager, project: Project, update_source: type[ProjectMetadata]
 ) -> None:
 
     volume = await project.volume
     updated = await projects.update(
         project.owner_id,
         project.id,
-        type(project).Update.model_validate({"name": "  renamed  "}),
+        update_source.Update.model_validate({"name": "  renamed  "}),
     )
     stored = await projects.get(project.owner_id, project_id=project.id)
     assert stored is not None
@@ -57,23 +59,24 @@ async def test_rename_preserves_storage_history_and_variant(
     assert type(stored) is type(project)
 
 
+@pytest.mark.parametrize("update_source", [Project, ProjectMetadata])
 async def test_partial_update_distinguishes_omitted_description_from_null(
-    projects: ProjectManager, project: Project
+    projects: ProjectManager, project: Project, update_source: type[ProjectMetadata]
 ) -> None:
     unchanged = await projects.update(
-        project.owner_id, project.id, type(project).Update()
+        project.owner_id, project.id, update_source.Update()
     )
     assert unchanged.description == "Original description"
     updated = await projects.update(
         project.owner_id,
         project.id,
-        type(project).Update.model_validate({"description": "Updated description"}),
+        update_source.Update.model_validate({"description": "Updated description"}),
     )
     assert updated.description == "Updated description"
     cleared = await projects.update(
         project.owner_id,
         project.id,
-        type(project).Update.model_validate({"description": None}),
+        update_source.Update.model_validate({"description": None}),
     )
     assert cleared.description is None
     assert cleared.name == project.name
@@ -86,7 +89,9 @@ async def test_archive_and_restore_preserve_work_and_control_new_bindings(
     work = project.root / "uncommitted.txt"
     work.write_text("keep this work")
 
-    threads = ThreadManager(projects=projects, users=UserManager(), nerve=Nerve())
+    threads = ThreadManager(
+        files=FileManager(), projects=projects, users=UserManager(), nerve=Nerve()
+    )
     existing = await threads.ensure(
         ThreadKey(channel_tentacle_id="test", chat_type="thread", chat_id="existing"),
         project=project,

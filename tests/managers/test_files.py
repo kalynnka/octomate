@@ -199,8 +199,7 @@ async def test_upload_metadata_and_complete_content(
     in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator, max_size: int
 ) -> None:
     upload = UploadFile(
-        # Pyright is wrong about runtime: UploadFile explicitly supports spooled files.
-        SpooledTemporaryFile(max_size=max_size),  # pyright: ignore[reportArgumentType]
+        SpooledTemporaryFile(max_size=max_size),  # type: ignore[ty:invalid-argument-type]
         filename="notes.md",
         headers=Headers({"content-type": "Text/Markdown; charset=utf-8"}),
         size=999,
@@ -359,6 +358,9 @@ async def test_mime_type_restores_concrete_subtype(
         rows = await session.list(File)
     assert len(rows) == 1
     assert type(rows[0]) is expected
+    for instance in (stored, rows[0]):
+        with pytest.raises(ValidationError, match="frozen"):
+            instance.__setattr__("media_type", "application/x-changed")
 
 
 async def test_image_parent_query_selects_only_image_subtypes(
@@ -420,6 +422,8 @@ async def test_unrecognized_mime_type_round_trips_as_base_file(
     assert stored.media_type == media_type
     restored = await FileManager(storage=storage).get(stored.id)
     assert type(restored) is File
+    with pytest.raises(ValidationError, match="frozen"):
+        restored.__setattr__("media_type", "text/plain")
     assert restored.model_dump() == stored.model_dump()
     assert await files.read(stored.id) == b"contents"
     async with async_session() as session:

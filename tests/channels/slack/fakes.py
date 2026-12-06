@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Unpack, cast
 
+from fastapi import UploadFile
 from pydantic import SecretStr
 from slack_sdk.models.messages.chunk import Chunk
 from slack_sdk.web.async_chat_stream import AsyncChatStream
@@ -16,9 +17,9 @@ from slack_sdk.web.async_chat_stream import AsyncChatStream
 from octomate.config import SlackChannelConfig, SlackStreamConfig
 from octomate.managers.deferred import DeferredActionManager
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import ImageSegment
+from octomate.schemas.segments import FileData
 from octomate.schemas.user import UserProfile
-from octomate.tentacles.channel import ChannelInk, DownloadedImage
+from octomate.tentacles.channel import ChannelInk
 from octomate.tentacles.feelers.base import Feelers
 from octomate.tentacles.feelers.output import (
     DefaultMarkdownFeeler,
@@ -91,12 +92,8 @@ class FakeSlackInk(ChannelInk[SlackOutboundMessage]):
         self.uploads.append((channel, data, filename, thread_ts))
         return f"file-{len(self.uploads)}"
 
-    async def download_image(
-        self,
-        seg: ImageSegment,
-        message_id: str,
-    ) -> DownloadedImage | None:
-        return None
+    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
+        raise NotImplementedError
 
     async def start_stream(
         self,
@@ -129,7 +126,7 @@ class FakeSlackInk(ChannelInk[SlackOutboundMessage]):
         recipient_user_id: str | None = None,
         recipient_team_id: str | None = None,
         task_display_mode: str | None = None,
-    ) -> AsyncIterator[FakeSlackStream]:
+    ) -> AsyncGenerator[FakeSlackStream]:
         stream = await self.start_stream(
             channel,
             thread_ts,
@@ -270,8 +267,8 @@ def slack_channel(
 def compose_slack_feelers(
     channel: SlackTentacle, deferred_actions: DeferredActionManager | None = None
 ) -> None:
-    ink = cast(SlackInkType, channel.ink)
-    chromo = cast(SlackChromo, channel.chromo)
+    ink = channel.ink
+    chromo = channel.chromo
     markdown_feeler = DefaultMarkdownFeeler(ink=ink, chromo=chromo)
     approvals = SlackApprovalFeeler(ink)
     ask_questions = SlackAskQuestionFeeler(ink)

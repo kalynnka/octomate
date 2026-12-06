@@ -29,7 +29,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
-from octomate.managers.mcp import McpClientKey, McpUnavailable
+from octomate.managers.mcp import McpUnavailable
 from octomate.mcp.apps import APP_RESOURCE_SCHEME
 from octomate.mcp.gateway import CLIENT_HEADER
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider
@@ -277,26 +277,26 @@ async def test_ui_discovery_and_connections_are_isolated(app_turn: AppTurn) -> N
     turn.upstream.add_provider(CapabilityTools())
     async with connected(turn.host.mcp, turn.upstream) as requests:
         for supports_mcp_apps in (False, True, False, True):
-            catalog = await turn.host.mcp.catalog(
+            provider = await turn.host.mcp.provide(
                 turn.scope,
-                mcp_id=turn.installation.id,
+                turn.installation,
                 mode="legacy",
                 supports_mcp_apps=supports_mcp_apps,
             )
-            meta = catalog.tools_by_name["capability"].meta
+            tool = await provider.get_tool("capability")
+            assert tool is not None
+            meta = tool.meta
             assert meta is not None
             assert meta["supports_mcp_apps"] is supports_mcp_apps
         assert requests.methods.count("initialize") == 2
         assert requests.methods.count("tools/list") == 2
-        assert set(turn.host.mcp.clients) == {
-            McpClientKey(
-                turn.user.id, turn.installation.id, "legacy", supports_mcp_apps
-            )
+        assert requests.closed == 2
+        assert set(turn.host.mcp.providers) == {
+            (turn.installation.id, "legacy", supports_mcp_apps)
             for supports_mcp_apps in (False, True)
         }
         await turn.host.mcp.disable(turn.user.id, turn.installation.id)
-        assert not turn.host.mcp.clients
-        assert not turn.host.mcp.tool_catalogs
+        assert not turn.host.mcp.providers
 
 
 @pytest.mark.parametrize("operation", ["disable", "replace", "owner"])

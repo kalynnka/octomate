@@ -1,8 +1,10 @@
 """Owned artifact loading, including access through a thread's visible ledger."""
 
+from typing import Literal
 from urllib.parse import urlencode
 
 from arcanus.materia.sqlalchemy import noload
+from fastmcp.server.providers.proxy import ProxyProvider
 from pydantic import UUID7, AnyHttpUrl
 
 from octomate.config.artifacts import ArtifactConfig
@@ -18,6 +20,7 @@ from octomate.schemas.artifacts import (
     CapturedMcpAppSource,
     HtmlArtifact,
     HtmlView,
+    InstalledMcpAppSource,
     McpAppArtifact,
     McpAppView,
 )
@@ -187,3 +190,41 @@ class ArtifactManager(Manager):
         if message is None:
             raise ArtifactUnavailable("Artifact reference unavailable")
         return await self.load(message.artifact_id, user, console_origin=console_origin)
+
+    async def provide_app(
+        self,
+        artifact_id: UUID7,
+        username: str,
+        *,
+        mode: Literal["auto", "legacy"],
+        supports_mcp_apps: bool,
+    ) -> ProxyProvider:
+        """Authorize a saved app's owner and original installation for an MCP request.
+
+        Captured apps have no reconnectable installation. Native catalog caches
+        are shared by installation; authorization is checked on every request.
+        """
+        async with async_session() as session:
+            user = await session.one_or_none(
+                User, expressions=[User["username"] == username]
+            )
+            if user is None:
+                raise ArtifactUnavailable("Artifact installation unavailable")
+            artifact = await session.one_or_none(
+                McpAppArtifact,
+                expressions=[
+                    McpAppArtifact["id"] == artifact_id,
+                    McpAppArtifact["owner_id"] == user.id,
+                ],
+            )
+        if artifact is None or not isinstance(artifact.source, InstalledMcpAppSource):
+            raise ArtifactUnavailable("Artifact installation unavailable")
+        try:
+            user, instance = await self.mcp.resolve(
+                user, mcp_id=artifact.source.installation_id
+            )
+            return await self.mcp.provide(
+                user, instance, mode=mode, supports_mcp_apps=supports_mcp_apps
+            )
+        except McpUnavailable as error:
+            raise ArtifactUnavailable("Artifact installation unavailable") from error

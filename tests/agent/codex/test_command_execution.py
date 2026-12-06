@@ -125,14 +125,16 @@ async def execution(
     )
     user = await a_user("alice")
     thread = await app.threads.ensure(KEY, owner_id=user.id)
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=KEY.channel_tentacle_id,
-            chat_type=KEY.chat_type,
-            chat_id=KEY.chat_id,
-            user_id=KEY.user_id,
-            sender=UserProfile(channel_user_id=KEY.user_id, user_id=user.id),
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=KEY.channel_tentacle_id,
+                chat_type=KEY.chat_type,
+                chat_id=KEY.chat_id,
+                user_id=KEY.user_id,
+                sender=UserProfile(channel_user_id=KEY.user_id, user_id=user.id),
+            )
+        ]
     )
     await app.threads.record_handoff(thread, to_agent_tentacle_id=agent.id)
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)

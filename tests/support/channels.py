@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, NotRequired
 
+from fastapi import UploadFile
 from pydantic import UUID7
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -47,7 +48,7 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.segments import ImageSegment, MessageSegment
+from octomate.schemas.segments import FileData, MessageSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import Signal
 from octomate.tentacles.channel import (
@@ -56,7 +57,6 @@ from octomate.tentacles.channel import (
     ChannelSurfaces,
     ChannelTentacle,
     Chromo,
-    DownloadedImage,
     ThreadStrategy,
 )
 from octomate.tentacles.feelers.base import Feelers
@@ -194,7 +194,7 @@ class RecordingInk(ChannelInk[NativeMessage]):
     sent: list[tuple[str, str, list[NativeMessage], str | None, bool, str]] = field(
         default_factory=list
     )
-    downloads: dict[str, DownloadedImage] = field(default_factory=dict)
+    downloads: dict[str, UploadFile] = field(default_factory=dict)
     opened_dms: list[str] = field(default_factory=list)
     # What each open was asked to say first, in step with `opened_dms` — None from a
     # caller that only wants somewhere to deliver a message.
@@ -243,12 +243,8 @@ class RecordingInk(ChannelInk[NativeMessage]):
     async def upload_media(self, data: bytes) -> str | None:
         return None
 
-    async def download_image(
-        self,
-        seg: ImageSegment,
-        message_id: str,
-    ) -> DownloadedImage | None:
-        return self.downloads.get(seg.data.file)
+    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
+        return self.downloads[file.file]
 
     async def send_message(
         self,

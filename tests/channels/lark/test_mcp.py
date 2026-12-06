@@ -158,11 +158,12 @@ async def test_users_authorize_refresh_and_call_with_their_own_tokens(
         seen.append(headers)
         return headers["x-lark-mcp-uat"]
 
-    async with upstream_of(upstream) as transport, host.mcp.lifespan():
+    async with upstream_of(upstream) as transport:
         host.mcp.httpx_client_factory = into(transport)
         for username in ("alice", "bob"):
             user = await a_user(username, profiles={"other": username})
             profile = await host.users.profile("other", username)
+            assert profile is not None
             installed = await host.mcp.install(
                 user.id,
                 McpInstallRequest(

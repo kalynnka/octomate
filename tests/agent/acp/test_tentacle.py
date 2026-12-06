@@ -11,6 +11,7 @@ import acp
 import pytest
 from anyio import Path as AsyncPath
 from fastapi.testclient import TestClient
+from pydantic_ai import BinaryContent
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -114,12 +115,14 @@ async def test_catalog_discovery_closes_its_temporary_session_when_supported(
 
 @pytest.mark.parametrize("catalog", ["grouped", "flat", "none"])
 @pytest.mark.parametrize("reopen", ["load", "resume"])
+@pytest.mark.parametrize("with_image", [False, True])
 async def test_custom_harness_discovers_selects_and_reopens(
     custom_provider: AcpProvider,
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
     catalog: str,
     reopen: str,
+    with_image: bool,
 ) -> None:
     provider = AcpProvider.model_validate(
         {
@@ -181,7 +184,9 @@ async def test_custom_harness_discovers_selects_and_reopens(
                 owner_id=sender.user_id,
             ) as invocation:
                 result = await agent.run(
-                    "hello",
+                    ["hello", BinaryContent(data=b"image", media_type="image/png")]
+                    if with_image
+                    else "hello",
                     conversation_address=thread.key.address(sender.channel_user_id),
                     invocation=invocation,
                     model=model,
@@ -194,6 +199,21 @@ async def test_custom_harness_discovers_selects_and_reopens(
                 .read_text()
                 .splitlines()
             ]
+            prompt_request = next(
+                item
+                for item in reversed(requests)
+                if item.get("method") == "session/prompt"
+            )
+            images = [
+                part
+                for part in prompt_request["params"]["prompt"]
+                if part["type"] == "image"
+            ]
+            assert images == (
+                [{"type": "image", "data": "aW1hZ2U=", "mimeType": "image/png"}]
+                if with_image
+                else []
+            )
             session_request = next(
                 item
                 for item in requests
@@ -643,7 +663,7 @@ async def test_reflex_owns_dispatch_and_history(
         message_id=uuid7().hex,
         segments=[TextSegment(data={"text": "hello from the reflex"})],
     )
-    inbound = await app.threads.record_inbound(message)
+    [inbound] = await app.threads.record_inbounds([message])
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,
@@ -779,7 +799,7 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
         message_id=uuid7().hex,
         segments=[TextSegment(data={"text": "wait for approval"})],
     )
-    inbound = await app.threads.record_inbound(message)
+    [inbound] = await app.threads.record_inbounds([message])
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,
@@ -821,7 +841,7 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
             "segments": [TextSegment(data={"text": "Continue"})],
         }
     )
-    inbound = await app.threads.record_inbound(continued)
+    [inbound] = await app.threads.record_inbounds([continued])
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,

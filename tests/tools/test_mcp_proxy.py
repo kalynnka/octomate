@@ -60,12 +60,13 @@ async def test_discovery_preserves_other_session_errors(error: Exception) -> Non
         await provider.list_tools()
 
 
-async def test_discovery_reuses_connections_and_calls_reuse_the_catalog() -> None:
+async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
     host = Octomate()
     user = await a_user()
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
     instance = await host.mcp.install(user.id, install_request())
-    server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
+    server = FastMCP("root")
+    server.mount(tentacles_mcp(fixed_session(scope), manager=host.mcp))
     upstream, _ = an_upstream("answer")
 
     async with (
@@ -74,14 +75,84 @@ async def test_discovery_reuses_connections_and_calls_reuse_the_catalog() -> Non
     ):
         await client.list_tools()
         await client.list_tools()
-        assert requests.methods.count("initialize") == 1
+        assert requests.methods.count("initialize") == 2
         assert requests.methods.count("tools/list") == 2
         for _ in range(2):
             await client.call_tool("personal_research_answer", {})
         assert requests.methods.count("tools/list") == 2
-        assert len(host.mcp.clients) == 1
+        async with Client(server, mode="legacy") as another:
+            result = await another.session.send_request(
+                CallToolRequest(
+                    params=CallToolRequestParams(name="personal_research_answer")
+                ),
+                TOOL_RESULT,
+            )
+            assert not result.is_error
+        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("tools/call") == 3
+        assert requests.closed == 5
         await host.mcp.disable(user.id, instance.id)
-        assert not host.mcp.clients
+        denied = await client.session.send_request(
+            CallToolRequest(
+                params=CallToolRequestParams(name="personal_research_answer")
+            ),
+            TOOL_RESULT,
+        )
+        assert denied.is_error
+        assert requests.methods.count("tools/call") == 3
+
+        @upstream.tool
+        def added() -> str:
+            return "new catalog"
+
+        await host.mcp.enable(user.id, instance.id)
+        result = await client.session.send_request(
+            CallToolRequest(
+                params=CallToolRequestParams(name="personal_research_added")
+            ),
+            TOOL_RESULT,
+        )
+        assert result.structured_content == {"result": "new catalog"}
+        assert requests.methods.count("tools/list") == 3
+
+
+async def test_same_namespace_catalogs_stay_owner_bound() -> None:
+    host = Octomate(oauth_encryption_key=ENCRYPTION_KEY)
+    alice, bob = await a_user("alice"), await a_user("bob")
+    for user in (alice, bob):
+        await host.mcp.install(user.id, install_request(user.username))
+    servers = {
+        user.username: tentacles_mcp(
+            fixed_session(a_turn(UserProfile(user_id=user.id, user=Relation(user)))),
+            manager=host.mcp,
+        )
+        for user in (alice, bob)
+    }
+
+    def answer() -> str:
+        return get_http_headers(include={"authorization"})["authorization"]
+
+    class OwnerTools(Provider):
+        async def get_tasks(self) -> list[FastMcpTool]:
+            return []
+
+        async def _list_tools(self) -> list[FastMcpTool]:
+            owner = get_http_headers(include={"authorization"})["authorization"]
+            return [
+                FastMcpTool.from_function(answer, name=owner.removeprefix("Bearer "))
+            ]
+
+    upstream = FastMCP("owner-catalogs", providers=[OwnerTools()])
+    async with connected(host.mcp, upstream):
+        for owner, other in (("alice", "bob"), ("bob", "alice"), ("alice", "bob")):
+            server = servers[owner]
+            names = {tool.name for tool in await server.list_tools()}
+            assert f"personal_research_{owner}" in names
+            assert f"personal_research_{other}" not in names
+            with pytest.raises(NotFoundError):
+                await server.call_tool(f"personal_research_{other}", {})
+            result = await server.call_tool(f"personal_research_{owner}", {})
+            assert result.structured_content == {"result": f"Bearer {owner}"}
 
 
 async def test_independent_installations_are_discovered_concurrently() -> None:

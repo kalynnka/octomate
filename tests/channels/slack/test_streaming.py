@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Literal
 from unittest.mock import AsyncMock
 
 import pytest
@@ -14,6 +15,7 @@ from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    OutputToolResultEvent,
     PartDeltaEvent,
     PartStartEvent,
     TextPart,
@@ -41,8 +43,8 @@ from octomate.events import (
 from octomate.schemas.segments import (
     CardData,
     CardSegment,
-    ImageData,
-    ImageSegment,
+    FileData,
+    FileSegment,
     MarkdownSegment,
 )
 from octomate.schemas.todos import Todo
@@ -339,7 +341,7 @@ async def test_slack_consume_renders_image_and_card_segments(
     ]:
         yield ResultSegmentEvent(segment=MarkdownSegment(data={"text": "see:"}))
         yield ResultSegmentEvent(
-            segment=ImageSegment(data=ImageData(file=str(image_path)))
+            segment=FileSegment(data=FileData(file=str(image_path)))
         )
         yield ResultSegmentEvent(
             segment=CardSegment(
@@ -774,3 +776,38 @@ async def test_actions_presented_keeps_thinking_open_for_async_work() -> None:
     assert task_chunks[-1].status == "complete"
     assert {chunk.id for chunk in task_chunks} == {"thinking-1"}
     assert "".join(chunk.details or "" for chunk in task_chunks) == "Before after"
+
+
+@pytest.mark.parametrize("event_type", [FunctionToolResultEvent, OutputToolResultEvent])
+@pytest.mark.parametrize(
+    "outcome", ["success", "failed", "retried", "denied", "interrupted"]
+)
+async def test_tool_result_outcome_controls_error_rendering(
+    event_type: type[FunctionToolResultEvent] | type[OutputToolResultEvent],
+    outcome: Literal["success", "failed", "retried", "denied", "interrupted"],
+) -> None:
+    ink = FakeSlackInk()
+    channel = slack_channel(ink)
+    async with channel.feelers.timeline.open(slack_key()) as state:
+        await state.tool_start(
+            FunctionToolCallEvent(ToolCallPart("lookup", {}, tool_call_id="call"))
+        )
+        await state.tool_end(
+            event_type(
+                ToolReturnPart(
+                    "lookup", "result detail", tool_call_id="call", outcome=outcome
+                )
+            )
+        )
+    updates = [
+        chunk
+        for stream in ink.stream_objects
+        for group in stream.chunks
+        for chunk in group
+        if isinstance(chunk, TaskUpdateChunk) and chunk.id == "call"
+    ]
+    result = updates[-1]
+    assert result.status == (
+        "error" if outcome in {"failed", "retried"} else "complete"
+    )
+    assert "result detail" in (result.details or "")

@@ -7,6 +7,8 @@ from urllib.parse import parse_qs
 import httpx2
 import pytest
 from arcanus import Relation
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from mcp.client.auth.exceptions import OAuthFlowError
 from mcp.shared.auth import InvalidRedirectUriError, OAuthClientMetadata
 from pydantic import AnyHttpUrl, SecretStr, TypeAdapter
@@ -17,7 +19,7 @@ from octomate import Octomate
 from octomate.config import DiscoveredOAuthMcpConfig, OctomateConfig
 from octomate.config.oauth import OAuthConfig
 from octomate.database import async_session
-from octomate.managers.mcp import McpClientKey, McpUnavailable
+from octomate.managers.mcp import McpUnavailable
 from octomate.managers.oauth import OAuthConnector, OAuthLockKey, UnusableOAuthOperation
 from octomate.oauth.base import McpBearerAuth
 from octomate.schemas.auth import LinkProfileSession
@@ -39,6 +41,8 @@ from tests.managers.test_oauth import (
     FakeDeviceFlow,
     direct_http,
 )
+from tests.support.managers import fixed_session
+from tests.support.mcp import tentacles_mcp
 from tests.support.users import a_user, auth_config
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream
 from tests.tools.test_mcp_manager import connected
@@ -464,7 +468,7 @@ async def test_disable_or_uninstall_blocks_pending_callback(
     assert upstream.tokens == []
 
 
-async def test_pool_refreshes_tokens_and_keeps_grants_across_eviction(
+async def test_fresh_clients_refresh_tokens_and_keep_grants(
     host: Octomate,
 ) -> None:
     user = await a_user()
@@ -482,10 +486,8 @@ async def test_pool_refreshes_tokens_and_keeps_grants_across_eviction(
         assert original is not other
         await expire(first)
         async with host.mcp.acquire(scope, first.namespace) as reused:
-            assert reused is original
+            assert reused is not original
             await reused.call_tool("answer", {})
-        async with host.mcp.lock(first.id):
-            await host.mcp.evict(McpClientKey(user.id, first.id))
         async with host.mcp.acquire(scope, first.namespace) as replacement:
             assert replacement is not original
             await replacement.call_tool("answer", {})
@@ -512,6 +514,32 @@ async def test_pool_refreshes_tokens_and_keeps_grants_across_eviction(
         "Bearer kalynnka-renewed-access",
         "Bearer kalynnka-renewed-access",
     ]
+
+
+async def test_cached_provider_refreshes_credentials_and_rechecks_revocation(
+    host: Octomate,
+) -> None:
+    user = await a_user()
+    instance = await install(host, user, "research")
+    await authorize(host, user, instance, "owner")
+    upstream, calls = an_upstream("answer")
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    frontend = tentacles_mcp(fixed_session(scope), manager=host.mcp)
+    async with (
+        connected(host.mcp, upstream) as requests,
+        Client(frontend, mode="legacy", cache=False) as client,
+    ):
+        await client.call_tool("personal_research_answer", {})
+        await expire(instance)
+        await client.call_tool("personal_research_answer", {})
+        assert calls == ["Bearer owner-access", "Bearer owner-renewed-access"]
+        assert requests.methods.count("initialize") == 4
+        assert requests.closed == 4
+        await host.oauth.invalidate(user, "mcp", mcp_id=instance.id)
+        with pytest.raises(ToolError):
+            await client.call_tool("personal_research_answer", {})
+        assert requests.methods.count("tools/call") == 2
+    assert requests.closed == 4
 
 
 @pytest.mark.parametrize("reauthorize", [False, True])
@@ -861,40 +889,43 @@ async def test_lifecycle_waits_for_the_matching_oauth_lock(
 
 
 @pytest.mark.parametrize("uninstall", [False, True])
-async def test_shutdown_does_not_hold_the_oauth_lock(
+async def test_operation_cleanup_does_not_hold_the_oauth_lock(
     host: Octomate, monkeypatch: pytest.MonkeyPatch, uninstall: bool
 ) -> None:
     user = await a_user()
     instance = await install(host, user, "linear")
     await authorize(host, user, instance, "linear")
     server, _ = an_upstream("answer")
-    async with connected(host.mcp, server):
+    async with connected(host.mcp, server) as requests:
         async with host.mcp.acquire(
             a_turn(UserProfile(user_id=user.id, user=Relation(user))),
             instance.namespace,
         ) as client:
             await client.call_tool("answer", {})
-        original_close = client.close
-        closed: list[bool] = []
+            original_close = requests.aclose
+            closed: list[bool] = []
 
-        async def close_with_auth_cleanup() -> None:
-            # Transport shutdown can wait for an authentication task to finish.
-            async with (
-                asyncio.timeout(0.5),
-                host.oauth.lock(
-                    OAuthLockKey(
-                        user_id=user.id,
-                        mcp_id=instance.id,
-                        connector_id=instance.tentacle_id or "mcp",
-                    )
-                ),
-            ):
-                await original_close()
-                closed.append(True)
+            async def close_with_auth_cleanup() -> None:
+                # Transport shutdown can wait for an authentication task to finish.
+                async with (
+                    asyncio.timeout(0.5),
+                    host.oauth.lock(
+                        OAuthLockKey(
+                            user_id=user.id,
+                            mcp_id=instance.id,
+                            connector_id=instance.tentacle_id or "mcp",
+                        )
+                    ),
+                ):
+                    await original_close()
+                    closed.append(True)
 
-        monkeypatch.setattr(client, "close", close_with_auth_cleanup)
-        if uninstall:
-            await host.mcp.uninstall(user.id, instance.id)
-        else:
-            await host.mcp.disable(user.id, instance.id)
+            monkeypatch.setattr(requests, "aclose", close_with_auth_cleanup)
+            if uninstall:
+                await host.mcp.uninstall(user.id, instance.id)
+            else:
+                await host.mcp.disable(user.id, instance.id)
+            assert closed == []
+            assert client.is_connected()
         assert closed == [True]
+        assert not client.is_connected()

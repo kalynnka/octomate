@@ -908,16 +908,18 @@ async def test_the_commit_reuses_live_ledger_rows() -> None:
 
     # A row written by an older hook installation must still be reused.
     await octomate.threads.ensure(SESSION_KEY, native=True)
-    await octomate.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="claude",
-            message_id="p1",
-            chat_id=SESSION_ID,
-            chat_type="thread",
-            user_id=SENDER.channel_user_id,
-            sender=SENDER,
-            segments=[TextSegment(data={"text": "list the files"})],
-        )
+    await octomate.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="claude",
+                message_id="p1",
+                chat_id=SESSION_ID,
+                chat_type="thread",
+                user_id=SENDER.channel_user_id,
+                sender=SENDER,
+                segments=[TextSegment(data={"text": "list the files"})],
+            )
+        ]
     )
 
     await stream_in(tailer, octomate.nerves.events, TURN_ONE + TURN_TWO)
@@ -979,16 +981,18 @@ async def test_commit_redates_the_hooks_ledger_to_the_transcript_clock() -> None
         octomate.conversations, octomate.threads, agent_tentacle_id="claude"
     )
     thread = await octomate.threads.ensure(SESSION_KEY, native=True)
-    await octomate.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="claude",
-            message_id="p1",
-            chat_id=SESSION_ID,
-            chat_type="thread",
-            user_id=SENDER.channel_user_id,
-            sender=SENDER,
-            segments=[TextSegment(data={"text": "list the files"})],
-        )
+    await octomate.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="claude",
+                message_id="p1",
+                chat_id=SESSION_ID,
+                chat_type="thread",
+                user_id=SENDER.channel_user_id,
+                sender=SENDER,
+                segments=[TextSegment(data={"text": "list the files"})],
+            )
+        ]
     )
     await octomate.threads.record_outbound(
         thread,

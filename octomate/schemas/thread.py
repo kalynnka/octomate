@@ -161,6 +161,32 @@ class ThreadMessage(BaseTransmuter):
 
     model_messages: RelationCollection[ModelRequest | ModelResponse] = Relationships()
 
+    def render_prompt(self, *, ceiling: int = 0) -> str:
+        """Render segments and the loaded sender for an agent's input or recap."""
+        if self.kind != "message":
+            return ""
+        text = "\n".join(str(segment) for segment in self.segments)
+        if not text:
+            return ""
+        if ceiling and len(text) > ceiling:
+            text = f"{text[:ceiling]}…"
+        sender = self.sender.peek()
+        display_name = (
+            (sender.name or sender.nickname or "anonymous")
+            if sender is not None
+            else "anonymous"
+        )
+        owner = sender.user.peek() if sender is not None else None
+        ids = (
+            f"{self.user_id}, user:{owner.username}"
+            if owner is not None
+            else self.user_id
+        )
+        platform_id = (
+            f" #msg:{self.platform_message_id}" if self.platform_message_id else ""
+        )
+        return f"{display_name} ({ids}){platform_id}:\n{text}"
+
     def __lt__(
         self, other: ModelMessage | ModelRequest | ModelResponse | ThreadMessage
     ) -> bool:

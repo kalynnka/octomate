@@ -22,7 +22,8 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import (
     AtData,
     AtSegment,
-    ImageSegment,
+    FileData,
+    FileSegment,
     MessageSegment,
     ReplySegment,
     Segment,
@@ -55,6 +56,10 @@ class ActionResponse[DataT](BaseModel):
 
 class ImageInfo(BaseModel):
     url: str | None = None
+
+
+class FileUrl(BaseModel):
+    url: str
 
 
 class GroupInfo(BaseModel):
@@ -167,6 +172,37 @@ class VideoData(TypedDict):
     url: NotRequired[str | None]
 
 
+class NapcatImageResource(FileData):
+    """A QQ image identifier, resolved through the image API."""
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class NapcatImageSegment(Segment):
+    """The native OneBot image segment before normalization."""
+
+    type: Literal["image"] = "image"
+    data: NapcatImageResource
+
+
+class NapcatFileData(TypedDict):
+    file: str
+    file_id: str
+    file_size: NotRequired[int]
+
+
+class NapcatFileSegment(Segment):
+    type: Literal["file"] = "file"
+    data: NapcatFileData
+
+
+class NapcatFileResource(FileData):
+    user_id: str = Field(description="Sender used to resolve a private file URL.")
+    group_id: str | None = Field(
+        default=None, description="Group used to resolve a group file URL."
+    )
+
+
 class GenericSegment(Segment):
     """Any segment type this channel does not model."""
 
@@ -200,7 +236,16 @@ def segment_discriminator(raw: JsonObject | Segment) -> str:
         segment_type = raw.get("type", "")
     else:
         segment_type = getattr(raw, "type", "")
-    if segment_type in {"text", "at", "image", "reply", "face", "record", "video"}:
+    if isinstance(segment_type, str) and segment_type in {
+        "text",
+        "at",
+        "image",
+        "file",
+        "reply",
+        "face",
+        "record",
+        "video",
+    }:
         return segment_type
     return "__generic__"
 
@@ -208,7 +253,8 @@ def segment_discriminator(raw: JsonObject | Segment) -> str:
 NapcatMessageSegment = Annotated[
     Annotated[TextSegment, Tag("text")]
     | Annotated[NapcatAtSegment, Tag("at")]
-    | Annotated[ImageSegment, Tag("image")]
+    | Annotated[NapcatImageSegment, Tag("image")]
+    | Annotated[NapcatFileSegment, Tag("file")]
     | Annotated[ReplySegment, Tag("reply")]
     | Annotated[FaceSegment, Tag("face")]
     | Annotated[RecordSegment, Tag("record")]
@@ -267,18 +313,33 @@ InboundFrame = Annotated[
 
 inbound_adapter = TypeAdapter(InboundFrame)
 
-COMPATIBLE_SEGMENTS = (TextSegment, AtSegment, ImageSegment, ReplySegment)
-
 
 def to_message_event(event: NapcatMessageEvent) -> MessageEvent:
     segments: list[MessageSegment] = []
     for seg in event.message:
-        if isinstance(seg, NapcatAtSegment):
-            segments.append(
-                AtSegment(data=AtData(user_id=seg.data.user_id, name=seg.data.name))
-            )
-        elif isinstance(seg, COMPATIBLE_SEGMENTS):
-            segments.append(seg)
+        match seg:
+            case NapcatAtSegment():
+                segments.append(
+                    AtSegment(data=AtData(user_id=seg.data.user_id, name=seg.data.name))
+                )
+            case NapcatImageSegment():
+                segments.append(FileSegment(data=seg.data))
+            case NapcatFileSegment():
+                segments.append(
+                    FileSegment(
+                        data=NapcatFileResource(
+                            file=seg.data["file_id"],
+                            name=seg.data["file"],
+                            size=seg.data.get("file_size", 0),
+                            user_id=event.user_id,
+                            group_id=event.group_id
+                            if event.message_type == "group"
+                            else None,
+                        )
+                    )
+                )
+            case TextSegment() | AtSegment() | ReplySegment():
+                segments.append(seg)
     reply_id = next(
         (
             str(seg.data["id"])

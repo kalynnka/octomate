@@ -362,17 +362,19 @@ async def test_fork_copies_history_settings_and_preserves_source(
         source = await agent.threads.ensure(
             address, project=project, owner_id=context.user_id
         )
-        await agent.threads.record_inbound(
-            MessageEvent(
-                tentacle_id="trunkline",
-                chat_type="thread",
-                chat_id=address.chat_id,
-                channel_thread_id="source",
-                user_id=address.user_id,
-                sender=UserProfile(
-                    channel_user_id=address.user_id, user_id=context.user_id
-                ),
-            )
+        await agent.threads.record_inbounds(
+            [
+                MessageEvent(
+                    tentacle_id="trunkline",
+                    chat_type="thread",
+                    chat_id=address.chat_id,
+                    channel_thread_id="source",
+                    user_id=address.user_id,
+                    sender=UserProfile(
+                        channel_user_id=address.user_id, user_id=context.user_id
+                    ),
+                )
+            ]
         )
         await agent.threads.record_handoff(source, to_agent_tentacle_id=agent.id)
         context = replace(

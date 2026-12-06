@@ -42,12 +42,10 @@ from pydantic_ai.messages import (
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
-    RetryPromptPart,
     TextPart,
     TextPartDelta,
     ThinkingPart,
     ThinkingPartDelta,
-    ToolReturnPart,
 )
 from pydantic_ai.tools import DeferredToolRequests
 from pydantic_core import to_json
@@ -435,15 +433,9 @@ def render_stream_event_delta[
                 foldable=True,
                 status="done",
             ),
-            text=format_stream_value(tool_result_text(part)),
+            text=format_stream_value(part.model_response_str()),
         )
     return None
-
-
-def tool_result_text(part: ToolReturnPart | RetryPromptPart) -> str:
-    if isinstance(part, ToolReturnPart):
-        return part.model_response_str()
-    return part.model_response()
 
 
 def format_stream_value(value: JsonValue, *, max_chars: int = 2000) -> str:
@@ -624,7 +616,7 @@ class TimelineState:
     address: ChannelAddress
     ask_questions: QuestionFeeler
     approvals: ApprovalFeeler
-    oauth: OAuthFeeler
+    oauth: OAuthFeeler[Any]
     deferred_actions: DeferredActionManager
     # Bound by the siphon before driving a run, alongside its channel's timeline.
     artifacts: ArtifactFeeler
@@ -1111,7 +1103,7 @@ class DefaultTimelineState[RawT, MessageT](TimelineState):
     address: ChannelAddress
     ask_questions: QuestionFeeler
     approvals: ApprovalFeeler
-    oauth: OAuthFeeler
+    oauth: OAuthFeeler[MessageT]
     deferred_actions: DeferredActionManager
     parts: list[MessageSegment] = field(default_factory=list)
     text_part: MarkdownSegment | None = None
@@ -1182,7 +1174,7 @@ class DefaultTimelineFeeler[RawT, MessageT](TimelineFeeler):
         chromo: Chromo[RawT, MessageT],
         ask_questions: QuestionFeeler,
         approvals: ApprovalFeeler,
-        oauth: OAuthFeeler,
+        oauth: OAuthFeeler[MessageT],
         deferred_actions: DeferredActionManager,
     ) -> None:
         self.segments = DefaultSegmentsFeeler(ink=ink, chromo=chromo)

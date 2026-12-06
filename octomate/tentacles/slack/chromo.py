@@ -11,8 +11,8 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import (
     AtData,
     AtSegment,
-    ImageData,
-    ImageSegment,
+    FileData,
+    FileSegment,
     MessageSegment,
     ReplySegment,
     TextSegment,
@@ -63,21 +63,16 @@ class SlackChromo(Chromo[SlackMessageEvent, SlackOutboundMessage]):
                 if cursor < len(text):
                     segments.append(TextSegment(data={"text": text[cursor:]}))
 
-            if files := raw.get("files"):
-                for file_info in files:
-                    mimetype = file_info.get("mimetype", "")
-                    if not mimetype.startswith("image/"):
-                        continue
-                    url = file_info.get("url_private", "")
-                    segments.append(
-                        ImageSegment(
-                            data=ImageData(
-                                file=url,
-                                url=url,
-                                name=file_info.get("name", ""),
-                            )
+            for file_info in raw.get("files", []):
+                segments.append(
+                    FileSegment(
+                        data=FileData(
+                            file=file_info.get("url_private", ""),
+                            name=file_info.get("name", ""),
+                            media_type=file_info.get("mimetype") or None,
                         )
                     )
+                )
 
             reply_id = ""
             if thread_ts and thread_ts != message_id:

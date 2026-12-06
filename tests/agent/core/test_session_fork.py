@@ -39,14 +39,16 @@ async def test_fork_refuses_another_owners_destination(
         channel_tentacle_id="trunkline", chat_type="thread", chat_id="source"
     )
     source_thread = await app.threads.ensure(key, owner_id=owner.id)
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=key.channel_tentacle_id,
-            chat_type=key.chat_type,
-            chat_id=key.chat_id,
-            user_id=sender.channel_user_id,
-            sender=sender,
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=key.channel_tentacle_id,
+                chat_type=key.chat_type,
+                chat_id=key.chat_id,
+                user_id=sender.channel_user_id,
+                sender=sender,
+            )
+        ]
     )
     source = await app.conversations.ensure(
         source_thread.id, agent_tentacle_id=agent.id
@@ -114,15 +116,17 @@ async def test_shared_fork_can_share_history_without_an_external_session(
                 projects, [workspace.volume, *workspace.additional_volumes], strict=True
             ):
                 (tree.path / "work.txt").write_text(project.name)
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=key.channel_tentacle_id,
-            chat_type=key.chat_type,
-            chat_id=key.chat_id,
-            channel_thread_id=key.channel_thread_id,
-            user_id=sender.channel_user_id,
-            sender=sender,
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=key.channel_tentacle_id,
+                chat_type=key.chat_type,
+                chat_id=key.chat_id,
+                channel_thread_id=key.channel_thread_id,
+                user_id=sender.channel_user_id,
+                sender=sender,
+            )
+        ]
     )
     source = await app.conversations.ensure(
         source_thread.id, agent_tentacle_id=agent.id

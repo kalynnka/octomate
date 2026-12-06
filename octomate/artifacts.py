@@ -5,8 +5,7 @@ thread. GET `/api/trunkline/threads/{thread_id}/artifacts/{message_id}` addition
 requires thread access and a visible ledger reference, including fork cutoffs.
 
 Both return captured HTML or a saved invocation with its installed or captured UI resource,
-and the configured sandbox origin with Cache-Control: no-store. No provider credentials are returned;
-there is no caller-selected resource URI or tool execution endpoint. HTML stays
+and the configured sandbox origin with Cache-Control: no-store. No provider credentials are returned. HTML stays
 untrusted JSON data here. The SPA viewer uses the configured artifact prefix;
 GET `/api/artifacts/config` supplies that public routing configuration. The
 isolated runtime is served on its configured origin through the same listener.
@@ -74,10 +73,8 @@ def artifact_errors() -> Generator[None]:
     except ArtifactSandboxUnavailable as error:
         raise HTTPException(503, str(error), headers=NO_STORE) from error
     except (ValueError, httpx2.HTTPError, MCPError, TimeoutError) as error:
-        logger.warning("Failed to load artifact (%s)", type(error).__name__)
-        raise HTTPException(
-            502, "MCP app resource could not be loaded", headers=NO_STORE
-        ) from error
+        logger.warning("Artifact request failed (%s)", type(error).__name__)
+        raise HTTPException(502, "MCP app request failed", headers=NO_STORE) from error
 
 
 @artifact_router.get("/api/artifacts/config", response_model=ArtifactConfig)

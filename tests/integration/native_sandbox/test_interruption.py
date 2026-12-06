@@ -257,7 +257,6 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             )
         )
         await resources.enter_async_context(host.fastmcp.lifespan(host.fastmcp))
-        await resources.enter_async_context(host.mcp.lifespan())
         base = await resources.enter_async_context(served(host))
         port = urlsplit(base).port
         assert port is not None
@@ -281,7 +280,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             message_id=uuid7().hex,
             segments=[TextSegment(data={"text": "Execute the synthetic tool once."})],
         )
-        inbound = await host.threads.record_inbound(message)
+        [inbound] = await host.threads.record_inbounds([message])
         prepared = await host.workspaces.resolve(thread.id, project, owner.id)
         workspace = prepared.path
         checkpoint = AsyncPath(workspace / "checkpoint.txt")
@@ -343,7 +342,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
                 ],
             }
         )
-        inbound = await host.threads.record_inbound(continued)
+        [inbound] = await host.threads.record_inbounds([continued])
         async with asyncio.timeout(60):
             result = await kick_and_wait(
                 host,

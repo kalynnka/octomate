@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
+from octomate.managers.files import FileManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.project import (
@@ -445,7 +446,9 @@ async def test_an_empty_registry_resolves_nothing(tmp_path: Path) -> None:
 
 async def a_work_thread(project: Project | None) -> Thread:
     """A thread of the one kind that carries a project, attributed or not."""
-    return await a_thread_manager(nerve=Nerve(), users=UserManager()).ensure(
+    return await a_thread_manager(
+        files=FileManager(), nerve=Nerve(), users=UserManager()
+    ).ensure(
         ThreadKey(
             channel_tentacle_id="test",
             chat_type="thread",

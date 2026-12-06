@@ -2,6 +2,7 @@
   "name": "octomate-sandbox",
   "private": true,
   "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.2.2",
     "@deepseek-ai/dsh": "0.2.3-alpha.2"
   },
   "overrides": {

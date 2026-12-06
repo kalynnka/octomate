@@ -159,15 +159,17 @@ async def context(
         await session.commit()
     address = ChannelAddress("im", "thread", "chat", "user", "thread")
     thread = await app.threads.ensure(address, owner_id=user.id)
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=address.channel_tentacle_id,
-            chat_type=address.chat_type,
-            chat_id=address.chat_id,
-            channel_thread_id=address.channel_thread_id,
-            user_id=address.user_id,
-            sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=address.channel_tentacle_id,
+                chat_type=address.chat_type,
+                chat_id=address.chat_id,
+                channel_thread_id=address.channel_thread_id,
+                user_id=address.user_id,
+                sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
+            )
+        ]
     )
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     await app.threads.record_handoff(
@@ -189,15 +191,17 @@ async def test_signal_admission_rejects_a_participant_before_catalog_discovery(
 ) -> None:
     bob = await a_user("bob")
     address = replace(context.address, user_id="bob")
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=address.channel_tentacle_id,
-            chat_type=address.chat_type,
-            chat_id=address.chat_id,
-            channel_thread_id=address.channel_thread_id,
-            user_id="bob",
-            sender=UserProfile(channel_user_id="bob", user_id=bob.id),
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=address.channel_tentacle_id,
+                chat_type=address.chat_type,
+                chat_id=address.chat_id,
+                channel_thread_id=address.channel_thread_id,
+                user_id="bob",
+                sender=UserProfile(channel_user_id="bob", user_id=bob.id),
+            )
+        ]
     )
     with pytest.raises(PermissionError, match="Only the thread owner"):
         await kicked(
@@ -718,17 +722,19 @@ async def test_execution_rejects_foreign_or_unavailable_conversations(
         )
     elif selection == "other_surface":
         address = replace(context.address, channel_thread_id="other")
-        await app.threads.record_inbound(
-            MessageEvent(
-                tentacle_id=address.channel_tentacle_id,
-                chat_id=address.chat_id,
-                chat_type=address.chat_type,
-                channel_thread_id=address.channel_thread_id,
-                user_id=address.user_id,
-                sender=UserProfile(
-                    channel_user_id=address.user_id, user_id=context.user_id
-                ),
-            )
+        await app.threads.record_inbounds(
+            [
+                MessageEvent(
+                    tentacle_id=address.channel_tentacle_id,
+                    chat_id=address.chat_id,
+                    chat_type=address.chat_type,
+                    channel_thread_id=address.channel_thread_id,
+                    user_id=address.user_id,
+                    sender=UserProfile(
+                        channel_user_id=address.user_id, user_id=context.user_id
+                    ),
+                )
+            ]
         )
         context = replace(context, address=address)
     elif selection == "missing":
@@ -907,7 +913,7 @@ async def test_persistence_failure_never_repeats_runtime_effects(
     with monkeypatch.context() as patch:
         patch.setattr(
             app.threads,
-            "store_message" if stage == "receipt" else "record_command_outcome",
+            "store_messages" if stage == "receipt" else "record_command_outcome",
             AsyncMock(side_effect=RuntimeError("storage unavailable")),
         )
         async with AsyncExitStack() as stack:
@@ -990,14 +996,15 @@ async def test_recording_outcomes_does_not_mutate_the_callers_receipt(
 ) -> None:
     agent.behavior = behavior
     receipts: list[ThreadCommand] = []
-    store = app.threads.store_message
+    store = app.threads.store_messages
 
-    async def capture(message: ThreadMessage, thread: Thread) -> None:
-        assert isinstance(message, ThreadCommand)
-        receipts.append(message)
-        await store(message, thread)
+    async def capture(messages: list[ThreadMessage], thread: Thread) -> None:
+        for message in messages:
+            assert isinstance(message, ThreadCommand)
+            receipts.append(message)
+        await store(messages, thread)
 
-    monkeypatch.setattr(app.threads, "store_message", capture)
+    monkeypatch.setattr(app.threads, "store_messages", capture)
     intent = CommandIntent(command_id="skill")
     async with AsyncExitStack() as stack:
         validated = await stack.enter_async_context(

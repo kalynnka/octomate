@@ -12,21 +12,23 @@ COPY images/sandbox/package.json images/sandbox/package-lock.json /opt/dsh/
 RUN --mount=type=cache,target=/root/.npm \
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-    && npm ci --prefix /opt/dsh --no-audit --no-fund
+    && npm ci --prefix /opt/dsh --no-audit --no-fund \
+    && ln -s /opt/dsh/node_modules/.bin/codex-acp /usr/local/bin/codex-acp
 
-WORKDIR /opt/octomate
+WORKDIR /opt/octomate/images/sandbox
 # Restricted Codex profiles can read /usr, including their own runtime helpers.
 ENV UV_PROJECT_ENVIRONMENT=/usr/local/share/octomate
-COPY pyproject.toml uv.lock ./
-COPY cli/pyproject.toml cli/pyproject.toml
-COPY protocol/pyproject.toml protocol/pyproject.toml
+COPY pyproject.toml /opt/octomate/pyproject.toml
+COPY images/sandbox/pyproject.toml images/sandbox/uv.lock ./
+COPY cli/pyproject.toml /opt/octomate/cli/pyproject.toml
+COPY protocol/pyproject.toml /opt/octomate/protocol/pyproject.toml
 RUN --mount=type=cache,target=/root/.cache/uv \
     UV_HTTP_TIMEOUT=180 UV_CONCURRENT_DOWNLOADS=4 UV_LINK_MODE=copy \
-    uv sync --locked --only-group sandbox --no-install-workspace
-COPY cli cli
-COPY protocol protocol
+    uv sync --locked --no-install-package octomate-cli --no-install-package octomate-protocol
+COPY cli /opt/octomate/cli
+COPY protocol /opt/octomate/protocol
 RUN --mount=type=cache,target=/root/.cache/uv \
-    UV_LINK_MODE=copy uv sync --locked --only-group sandbox --no-editable
+    UV_LINK_MODE=copy uv sync --locked --no-editable
 RUN ln -s /usr/local/share/octomate/lib/python3.13/site-packages/claude_agent_sdk/_bundled/claude /usr/local/bin/claude \
     && ln -s /usr/local/share/octomate/lib/python3.13/site-packages/codex_cli_bin/bin/codex /usr/local/bin/codex \
     && /usr/local/share/octomate/bin/python -VV > /opt/octomate/python-version.txt \

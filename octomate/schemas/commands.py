@@ -6,10 +6,19 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import UUID7, BaseModel, Field, SerializeAsAny, model_validator
+from pydantic import (
+    UUID7,
+    BaseModel,
+    Field,
+    SerializeAsAny,
+    model_validator,
+)
 
 from octomate.schemas.conversation import ChannelAddress, Conversation
-from octomate.schemas.segments import FileSegment, ImageSegment, MessageSegment
+from octomate.schemas.segments import (
+    FileSegment,
+    MessageSegment,
+)
 
 
 @dataclass(frozen=True)
@@ -191,9 +200,9 @@ class CommandIntent(BaseModel):
         default="",
         description="Raw argument text, without trimming or prompt decoration.",
     )
-    attachments: list[
-        Annotated[ImageSegment | FileSegment, Field(discriminator="type")]
-    ] = Field(default_factory=list, description="Resolved runtime input attachments.")
+    attachments: list[FileSegment] = Field(
+        default_factory=list, description="Resolved runtime input attachments."
+    )
 
 
 class CommandResult(BaseModel):

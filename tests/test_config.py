@@ -936,17 +936,6 @@ def test_artifact_path_requires_a_root_relative_prefix(path: str) -> None:
         OctomateConfig.model_validate({"artifacts": {"path": path}})
 
 
-def test_mcp_pool_timeout_loads_from_yaml_and_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("OCTOMATE_HOME", str(tmp_path))
-    assert OctomateConfig().mcp_pool.idle_timeout == 3600
-    (tmp_path / "tentacles.yaml").write_text("mcp_pool:\n  idle_timeout: 1200\n")
-    assert OctomateConfig().mcp_pool.idle_timeout == 1200
-    monkeypatch.setenv("OCTOMATE__MCP_POOL__IDLE_TIMEOUT", "600")
-    assert OctomateConfig().mcp_pool.idle_timeout == 600
-
-
 def test_oauth_refresh_leeway_loads_from_yaml_and_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -994,12 +983,6 @@ def test_oauth_authorization_lifetime_rejects_nonpositive_durations(
 def test_shared_authorization_uri_requires_a_public_origin(uri: str) -> None:
     with pytest.raises(ValidationError, match="callback_base_uri"):
         OctomateConfig.model_validate({"oauth": {"callback_base_uri": uri}})
-
-
-@pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])
-def test_mcp_pool_rejects_invalid_timeout(timeout: float) -> None:
-    with pytest.raises(ValidationError, match="idle_timeout"):
-        OctomateConfig.model_validate({"mcp_pool": {"idle_timeout": timeout}})
 
 
 def test_one_vendor_can_be_mounted_once_per_account() -> None:
@@ -1472,3 +1455,17 @@ def test_github_config_rejects_invalid_provider_endpoints(url: str) -> None:
     payload.update(type="github", url=url)
     with pytest.raises(ValidationError, match="GitHub MCP URL"):
         GithubConfig.model_validate(payload)
+
+
+@pytest.mark.parametrize("accept_context", [False, True])
+def test_app_sets_distributed_tracing_policy(
+    monkeypatch: pytest.MonkeyPatch, accept_context: bool
+) -> None:
+    application = importlib.import_module("octomate.app")
+    config = OctomateConfig.model_validate(
+        {"logfire": {"distributed_tracing": accept_context}}
+    )
+    monkeypatch.setattr(application, "config", config)
+    with patch("logfire.configure") as configure, patch("logging.basicConfig"):
+        application.create_app()
+    assert configure.call_args.kwargs["distributed_tracing"] is accept_context

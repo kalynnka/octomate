@@ -43,7 +43,6 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.project import Project
 from octomate.schemas.segments import (
-    ImageSegment,
     MessageSegment,
     ReplyData,
     ReplySegment,
@@ -56,7 +55,6 @@ from octomate.tentacles.channel import (
     ChannelInk,
     ChannelTentacle,
     Chromo,
-    DownloadedImage,
     IMMessageID,
     ThreadStrategy,
 )
@@ -138,11 +136,6 @@ class TrunklineInk(ChannelInk[WireEvent]):
         return UserProfile(channel_user_id=user_id, name="Console")
 
     async def upload_media(self, data: bytes) -> str | None:
-        raise TrunklineSeamNotWired
-
-    async def download_image(
-        self, seg: ImageSegment, message_id: str
-    ) -> DownloadedImage | None:
         raise TrunklineSeamNotWired
 
     async def send_message(
@@ -494,7 +487,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
                 conversation, model=thread.active_model, effort=directive.effort
             )
             await self.octomate.conversations.set_effort(conversation, effort)
-        thread_message = await self.octomate.threads.record_inbound(event)
+        [thread_message] = await self.octomate.threads.record_inbounds([event])
         self.nerves.signals.dispatch(
             AgentTopic(thread.active_agent_tentacle_id or self.agent_ids[0]),
             UserMessageSignal([event], trigger_message=thread_message),

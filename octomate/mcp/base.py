@@ -1,11 +1,6 @@
-"""What every Octomate MCP server shares: the bearer verifier for API keys and OAuth
-tokens, and the docstring projection that keeps a spell's MCP tool and its
-Inkling tool identical."""
+"""Shared MCP endpoint names and API-key/OAuth bearer verification."""
 
 from __future__ import annotations
-
-from collections.abc import Awaitable, Callable
-from inspect import cleandoc
 
 from fastmcp.server.auth import AccessToken, TokenVerifier
 from pydantic import SecretStr
@@ -71,12 +66,3 @@ class KnownBearers(TokenVerifier):
             resource=principal.resource,
             claims={"iss": str(self.auth.config.oauth_issuer_url)},
         )
-
-
-def capability_contract(spell: Callable[..., Awaitable[object]]) -> str:
-    """The docstring Inkling's toolset compiles, verbatim — a copy here would give
-    two models two different tools and drift silently."""
-    doc = spell.__doc__
-    if doc is None:
-        raise RuntimeError(f"{spell.__qualname__} has no docstring to project")
-    return cleandoc(doc)

@@ -1252,7 +1252,7 @@ async def test_a_native_call_binds_only_an_owned_session_its_caller_wrote(
     """Uploaded history requires ownership as well as ledger participation."""
     owner = await a_user("luhui")
     users = UserManager()
-    threads = a_thread_manager(nerve=Nerve(), users=users)
+    threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=users)
     profile = await users.native_profile("claude", "luhui")
     assert profile is not None
     written = await threads.ensure(

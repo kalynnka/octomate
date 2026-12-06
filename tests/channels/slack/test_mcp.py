@@ -204,8 +204,8 @@ def browser(app: FastAPI) -> httpx2.AsyncClient:
     )
 
 
-async def connected[Transport: ClientTransport](
-    app: Octomate, ink: FakeSlackInk, client: Client[Transport]
+async def connected[T: ClientTransport](
+    app: Octomate, ink: FakeSlackInk, client: Client[T]
 ) -> None:
     """Link `steve`'s account as they would: ask for the link, open it, and come
     back from Slack with a code."""
@@ -280,7 +280,7 @@ async def in_memory(
         conversations=channel.octomate.conversations,
         skills=channel.octomate.skills,
     )
-    async with channel.octomate.mcp.lifespan(), Client(server) as client:
+    async with Client(server) as client:
         yield client
 
 
