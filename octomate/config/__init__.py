@@ -51,7 +51,6 @@ from octomate.config.mcp import (
     McpConfigVariant,
     OAuthMcpConfig,
 )
-from octomate.config.mcp.pool import McpPoolConfig
 from octomate.config.models import (
     AnthropicModelSettings,
     BedrockModelSettings,
@@ -121,7 +120,6 @@ __all__ = [  # noqa: RUF022
     "BareMcpConfig",
     "McpConfig",
     "McpConfigVariant",
-    "McpPoolConfig",
     "OAuthMcpConfig",
     # users
     "AuthConfig",

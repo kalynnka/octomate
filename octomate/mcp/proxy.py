@@ -5,27 +5,22 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
-from functools import partial
 from typing import Literal
 
 import httpx2
-from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
-from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.providers import Provider
-from fastmcp.server.providers.proxy import ProxyClient, ProxyTool
 from fastmcp.server.transforms import GetToolNext, Namespace
 from fastmcp.server.transforms.search import RegexSearchTransform
 from fastmcp.tools import Tool, ToolResult
 from fastmcp.tools.base import InputRequiredToolResult
 from fastmcp.tools.tool_transform import forward_raw
-from fastmcp.utilities.versions import VersionSpec, version_sort_key
-from mcp.client.extension import advertise
+from fastmcp.utilities.versions import VersionSpec
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ToolAnnotations
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
-from pydantic import UUID7, JsonValue, ValidationError
+from pydantic import JsonValue, ValidationError
 
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager, McpUnavailable
@@ -73,20 +68,6 @@ class InstalledMcpProvider(Provider):
             if request is None
             or request.protocol_version in HANDSHAKE_PROTOCOL_VERSIONS
             else "auto"
-        )
-
-    async def client(
-        self, installation_id: UUID7
-    ) -> ProxyClient[StreamableHttpTransport]:
-        # Resolve authorization before FastMCP wraps connection failures.
-        transport = await self.manager.transport(
-            await self.resolve_session(), mcp_id=installation_id
-        )
-        return ProxyClient(
-            transport,
-            mode=self.client_mode,
-            forward_incoming_headers=False,
-            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
         )
 
     def proxy_tool(self, instance: Mcp, proxy: Tool) -> Tool:
@@ -141,13 +122,10 @@ class InstalledMcpProvider(Provider):
             request = None
         # FastMCP enumerates an unnamespaced mount after a foreign tool lookup misses.
         # That internal lookup must not refresh unrelated upstream catalogs.
-        refresh = request is None or request._srctx.method == "tools/list"
         if request is not None and request._srctx.method == "tools/call":
             params = request._srctx.params
             name = params.get("name") if params is not None else None
-            if name == SEARCH_MCP_TOOLS:
-                refresh = True
-            elif isinstance(name, str):
+            if isinstance(name, str) and name != SEARCH_MCP_TOOLS:
                 instances = [
                     instance
                     for instance in instances
@@ -156,9 +134,10 @@ class InstalledMcpProvider(Provider):
 
         async def discover(instance: Mcp) -> list[Tool]:
             try:
-                catalog = await self.manager.catalog(
-                    scope, mcp_id=instance.id, refresh=refresh, mode=self.client_mode
+                provider = await self.manager.provide(
+                    scope, instance, mode=self.client_mode
                 )
+                tools = await provider.list_tools()
             except McpUnavailable:
                 return []
             except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
@@ -172,15 +151,7 @@ class InstalledMcpProvider(Provider):
             namespace = Namespace(installation_prefix(instance.namespace))
             return list(
                 await namespace.list_tools(
-                    [
-                        self.proxy_tool(
-                            instance,
-                            ProxyTool.from_mcp_tool(
-                                partial(self.client, instance.id), tool
-                            ),
-                        )
-                        for tool in catalog.tools
-                    ]
+                    [self.proxy_tool(instance, tool) for tool in tools]
                 )
             )
 
@@ -198,20 +169,13 @@ class InstalledMcpProvider(Provider):
         for instance in await self.installations(scope):
             if installation_prefix(instance.namespace) != prefix:
                 continue
-            catalog = await self.manager.catalog(
-                scope, mcp_id=instance.id, mode=self.client_mode
+            provider = await self.manager.provide(
+                scope, instance, mode=self.client_mode
             )
-            matches = [
-                ProxyTool.from_mcp_tool(partial(self.client, instance.id), tool)
-                for tool in catalog.tools
-                if tool.name == upstream_name
-            ]
-            if version is not None:
-                matches = [tool for tool in matches if version.matches(tool.version)]
-            if not matches:
+            tool = await provider.get_tool(upstream_name, version=version)
+            if tool is None:
                 return None
-            tool = self.proxy_tool(instance, max(matches, key=version_sort_key))
-            return tool.model_copy(update={"name": name})
+            return self.proxy_tool(instance, tool).model_copy(update={"name": name})
         return None
 
 

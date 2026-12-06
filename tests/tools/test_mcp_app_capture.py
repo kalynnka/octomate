@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
-from cachetools import LRUCache
 from fastmcp import Client, Context, FastMCP
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
 from fastmcp.exceptions import ToolError
@@ -25,7 +24,7 @@ from octomate.events import (
     wire_event_adapter,
 )
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.mcp import McpClientKey, McpUnavailable
+from octomate.managers.mcp import McpUnavailable
 from octomate.mcp.proxy import installation_prefix
 from octomate.mcp.server import tentacles_mcp
 from octomate.nerve import ThreadTopic
@@ -283,43 +282,22 @@ async def test_two_calls_inside_a_wrapper_remain_two_invocations(
             "<first />",
         ]
         assert turn.calls == ["<first />", "<second />"]
-        assert requests.methods.count("tools/list") == 1
+        assert requests.methods.count("tools/list") == 2
         assert requests.methods.count("tools/call") == 2
 
 
-@pytest.mark.parametrize("refresh", ["discovery", "reconnect", "capacity"])
-async def test_capture_uses_refreshed_tool_declaration(
-    app_turn: AppTurn, refresh: str
-) -> None:
+async def test_capture_uses_refreshed_tool_declaration(app_turn: AppTurn) -> None:
     turn = app_turn
     manager = turn.host.mcp
-    if refresh == "capacity":
-        manager.tool_catalogs = LRUCache(maxsize=1)
     async with connected(manager, turn.upstream) as requests:
-        catalog = await manager.catalog(turn.scope, turn.installation.namespace)
+        await turn.server.list_tools()
         tool = await turn.upstream.get_tool("draw")
         assert tool is not None
-        assert catalog.tools_by_name["draw"] == tool.to_mcp_tool()
         updated = tool.model_copy(
             update={"meta": {"ui": {"resourceUri": "ui://diagrams/updated.html"}}}
         )
         turn.upstream.add_tool(updated)
-        if refresh == "discovery":
-            await manager.catalog(turn.scope, turn.installation.namespace, refresh=True)
-        elif refresh == "reconnect":
-            async with manager.lock(turn.installation.id):
-                await manager.evict(McpClientKey(turn.user.id, turn.installation.id))
-        else:
-            other = await manager.install(
-                turn.user.id,
-                McpInstallRequest(
-                    name="Other diagrams",
-                    namespace="other-diagrams",
-                    url=AnyHttpUrl("https://mcp.example/mcp"),
-                ),
-            )
-            await manager.catalog(turn.scope, other.namespace)
-            assert McpClientKey(turn.user.id, turn.installation.id) in manager.clients
+        await turn.server.list_tools()
         async with turn.host.nerves.events.subscribe(
             ThreadTopic(turn.thread.key)
         ) as live:
@@ -334,9 +312,7 @@ async def test_capture_uses_refreshed_tool_declaration(
         assert str(artifact.invocation.resource_uri) == "ui://diagrams/updated.html"
         assert artifact.invocation.tool == updated.to_mcp_tool()
         assert turn.calls == ["<updated />"]
-        assert requests.methods.count("tools/list") == (
-            2 if refresh == "reconnect" else 3
-        )
+        assert requests.methods.count("tools/list") == 3
         assert requests.methods.count("tools/call") == 1
 
 
@@ -391,7 +367,7 @@ async def test_capabilities_and_results_are_independent_of_rendering(
 
 
 @pytest.mark.parametrize("operation", ["disable", "uninstall"])
-async def test_pool_reuses_one_client_and_removes_it(
+async def test_operation_closes_clients_and_removal_rejects_access(
     app_turn: AppTurn, operation: str
 ) -> None:
     turn = app_turn
@@ -401,20 +377,18 @@ async def test_pool_reuses_one_client_and_removes_it(
             await first.call_tool_mcp("draw", {"xml": "<first />"})
         await manager.catalog(turn.scope, turn.installation.namespace)
         async with manager.acquire(turn.scope, turn.installation.namespace) as second:
-            assert first is second
+            assert first is not second
             await second.call_tool_mcp("draw", {"xml": "<second />"})
-        assert set(manager.clients) == {
-            McpClientKey(turn.user.id, turn.installation.id),
-        }
+        assert not first.is_connected()
+        assert not second.is_connected()
         assert turn.ui_support == [True, True]
         if operation == "disable":
             await manager.disable(turn.user.id, turn.installation.id)
         else:
             await manager.uninstall(turn.user.id, turn.installation.id)
-        assert manager.clients == {}
-        assert manager.tool_catalogs == {}
-        assert manager.sweaps == {}
-        assert not first.is_connected()
+        with pytest.raises(McpUnavailable):
+            async with manager.acquire(turn.scope, turn.installation.namespace):
+                pytest.fail("removed MCP was acquired")
 
 
 async def test_installation_id_lookup_never_uses_a_replacement(

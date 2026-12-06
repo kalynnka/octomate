@@ -205,7 +205,6 @@ class Octomate(FastAPI):
         self.mcp = McpManager(
             users=self.users,
             cipher=self.oauth.cipher,
-            idle_timeout=self.config.mcp_pool.idle_timeout,
             oauth=self.oauth,
         )
         volumes = VolumeManager(host_storage=HostStorageManager())
@@ -340,7 +339,6 @@ class Octomate(FastAPI):
                 # answers only inside it. Outermost, so the server is up
                 # before any tentacle starts and down after the last stops.
                 self.fastmcp.lifespan(self.fastmcp),
-                self.mcp.lifespan(),
             ):
                 try:
                     yield {"octomate": self}

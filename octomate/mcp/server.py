@@ -293,7 +293,7 @@ def tentacles_mcp(
         user: User = Depends(resolve_owner),  # noqa: B008
     ) -> McpToolCatalog:
         try:
-            return await manager.catalog(user, namespace, refresh=True)
+            return await manager.catalog(user, namespace)
         except McpUnavailable as error:
             raise ToolError(str(error)) from error
         except (httpx2.HTTPError, MCPError, TimeoutError) as error:

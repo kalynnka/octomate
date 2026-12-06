@@ -17,7 +17,7 @@ from octomate import Octomate
 from octomate.config import DiscoveredOAuthMcpConfig, OctomateConfig
 from octomate.config.oauth import OAuthConfig
 from octomate.database import async_session
-from octomate.managers.mcp import McpClientKey, McpUnavailable
+from octomate.managers.mcp import McpUnavailable
 from octomate.managers.oauth import OAuthConnector, OAuthLockKey, UnusableOAuthOperation
 from octomate.oauth.base import McpBearerAuth
 from octomate.schemas.auth import LinkProfileSession
@@ -464,7 +464,7 @@ async def test_disable_or_uninstall_blocks_pending_callback(
     assert upstream.tokens == []
 
 
-async def test_pool_refreshes_tokens_and_keeps_grants_across_eviction(
+async def test_fresh_clients_refresh_tokens_and_keep_grants(
     host: Octomate,
 ) -> None:
     user = await a_user()
@@ -482,10 +482,8 @@ async def test_pool_refreshes_tokens_and_keeps_grants_across_eviction(
         assert original is not other
         await expire(first)
         async with host.mcp.acquire(scope, first.namespace) as reused:
-            assert reused is original
+            assert reused is not original
             await reused.call_tool("answer", {})
-        async with host.mcp.lock(first.id):
-            await host.mcp.evict(McpClientKey(user.id, first.id))
         async with host.mcp.acquire(scope, first.namespace) as replacement:
             assert replacement is not original
             await replacement.call_tool("answer", {})
@@ -861,40 +859,43 @@ async def test_lifecycle_waits_for_the_matching_oauth_lock(
 
 
 @pytest.mark.parametrize("uninstall", [False, True])
-async def test_shutdown_does_not_hold_the_oauth_lock(
+async def test_operation_cleanup_does_not_hold_the_oauth_lock(
     host: Octomate, monkeypatch: pytest.MonkeyPatch, uninstall: bool
 ) -> None:
     user = await a_user()
     instance = await install(host, user, "linear")
     await authorize(host, user, instance, "linear")
     server, _ = an_upstream("answer")
-    async with connected(host.mcp, server):
+    async with connected(host.mcp, server) as requests:
         async with host.mcp.acquire(
             a_turn(UserProfile(user_id=user.id, user=Relation(user))),
             instance.namespace,
         ) as client:
             await client.call_tool("answer", {})
-        original_close = client.close
-        closed: list[bool] = []
+            original_close = requests.aclose
+            closed: list[bool] = []
 
-        async def close_with_auth_cleanup() -> None:
-            # Transport shutdown can wait for an authentication task to finish.
-            async with (
-                asyncio.timeout(0.5),
-                host.oauth.lock(
-                    OAuthLockKey(
-                        user_id=user.id,
-                        mcp_id=instance.id,
-                        connector_id=instance.tentacle_id or "mcp",
-                    )
-                ),
-            ):
-                await original_close()
-                closed.append(True)
+            async def close_with_auth_cleanup() -> None:
+                # Transport shutdown can wait for an authentication task to finish.
+                async with (
+                    asyncio.timeout(0.5),
+                    host.oauth.lock(
+                        OAuthLockKey(
+                            user_id=user.id,
+                            mcp_id=instance.id,
+                            connector_id=instance.tentacle_id or "mcp",
+                        )
+                    ),
+                ):
+                    await original_close()
+                    closed.append(True)
 
-        monkeypatch.setattr(client, "close", close_with_auth_cleanup)
-        if uninstall:
-            await host.mcp.uninstall(user.id, instance.id)
-        else:
-            await host.mcp.disable(user.id, instance.id)
+            monkeypatch.setattr(requests, "aclose", close_with_auth_cleanup)
+            if uninstall:
+                await host.mcp.uninstall(user.id, instance.id)
+            else:
+                await host.mcp.disable(user.id, instance.id)
+            assert closed == []
+            assert client.is_connected()
         assert closed == [True]
+        assert not client.is_connected()

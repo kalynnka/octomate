@@ -18,10 +18,8 @@ from mcp.shared.exceptions import MCPError
 from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from octomate import Octomate
-from octomate.config import McpPoolConfig, OctomateConfig
 from octomate.database import async_session
-from octomate.managers.mcp import McpClientKey, McpManager, McpUnavailable
+from octomate.managers.mcp import McpManager, McpUnavailable
 from octomate.managers.oauth import OAuthManager
 from octomate.managers.user import UserManager
 from octomate.mcp.server import LIST_MCPS, tentacles_mcp
@@ -190,8 +188,7 @@ async def connected(manager: McpManager, upstream: FastMCP) -> AsyncGenerator[Re
     async with upstream_of(upstream) as transport:
         requests = Requests(transport)
         manager.httpx_client_factory = into(requests)
-        async with manager.lifespan():
-            yield requests
+        yield requests
 
 
 async def test_instances_are_owner_bound_and_credentials_encrypted(
@@ -383,44 +380,8 @@ async def test_catalog_preserves_upstream_instructions(
                 expected += "\n" + upstream_instructions
             assert catalog.instructions == expected
             assert [tool.name for tool in catalog.tools] == ["answer"]
-        assert requests.methods.count("server/discover") == 1
-        assert requests.methods.count("initialize") == int(legacy)
-
-
-async def test_client_is_reused_across_turns_and_closed_at_shutdown(
-    manager: McpManager,
-) -> None:
-    user = await a_user()
-    instance = await manager.install(user.id, install_request("alice"))
-    upstream, calls = an_upstream("answer")
-    async with connected(manager, upstream) as requests:
-        assert manager.clients == {}
-        first_scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-        async with manager.acquire(first_scope, instance.namespace) as first:
-            assert manager.clients == {
-                McpClientKey(user_id=user.id, mcp_id=instance.id): first
-            }
-        for channel in ("slack", "claude"):
-            scope = a_turn(
-                UserProfile(
-                    user_id=user.id, user=Relation(user), channel_tentacle_id=channel
-                )
-            )
-            async with manager.acquire(scope, instance.namespace) as reused:
-                assert reused is first
-            for _ in range(2):
-                catalog = await manager.catalog(scope, instance.namespace, refresh=True)
-                assert [tool.name for tool in catalog.tools] == ["answer"]
-                async with manager.acquire(scope, instance.namespace) as client:
-                    await client.call_tool("answer", {})
-        assert requests.methods.count("server/discover") == 1
-        assert requests.methods.count("initialize") == 0
-        assert requests.methods.count("tools/list") == 4
-        assert requests.methods.count("tools/call") == 4
-        assert requests.closed == 0
-    assert requests.closed == 1
-    assert manager.clients == {}
-    assert calls == ["Bearer alice"] * 4
+        assert requests.methods.count("server/discover") == 2
+        assert requests.methods.count("initialize") == 2 * int(legacy)
 
 
 async def test_private_discovery_and_cached_calls_recheck_access(
@@ -455,18 +416,16 @@ async def test_private_discovery_and_cached_calls_recheck_access(
         cached = sdk_tool(tool, alice_server)
         args: dict[str, JsonValue] = {}
         await cached.handler(args)
-        key = McpClientKey(user_id=alice.id, mcp_id=installed.id)
         async with manager.acquire(alice_scope, mcp_id=installed.id) as retained:
             assert_type(retained, Client[StreamableHttpTransport])
-            assert manager.clients[key] is retained
+            assert retained.is_connected()
         closed = requests.closed
         enabled = await manager.enable(user_id=alice.id, mcp_id=installed.id)
         assert enabled.enabled is True
-        assert manager.clients[key] is retained
+        assert not retained.is_connected()
         assert requests.closed == closed
         await manager.disable(user_id=alice.id, mcp_id=installed.id)
-        assert requests.closed == closed + 2
-        assert not manager.clients
+        assert requests.closed == closed
         assert (await cached.handler(args))["is_error"] is True
         await manager.enable(user_id=alice.id, mcp_id=installed.id)
         await cached.handler(args)
@@ -499,15 +458,12 @@ async def test_concurrent_users_never_share_credentials(manager: McpManager) -> 
                 for _ in range(2)
             )
         )
-        assert {key.user_id for key in manager.clients} == {alice.id, bob.id}
-        assert len({id(client) for client in manager.clients.values()}) == 2
-        assert requests.closed == 4
-    assert requests.closed == 6
+        assert requests.closed >= 4
     assert sorted(calls) == ["Bearer alice", "Bearer alice", "Bearer bob", "Bearer bob"]
 
 
 @pytest.mark.parametrize("action", ["disable", "uninstall"])
-async def test_removal_cuts_off_dispatched_calls_and_rejects_new_calls(
+async def test_removal_allows_dispatched_calls_to_finish_but_rejects_new_calls(
     manager: McpManager,
     action: Literal["disable", "uninstall"],
 ) -> None:
@@ -525,7 +481,8 @@ async def test_removal_cuts_off_dispatched_calls_and_rejects_new_calls(
 
     async def call() -> None:
         async with manager.acquire(scope, instance.namespace) as client:
-            await client.call_tool_mcp("slow", {})
+            result = await client.call_tool("slow", {})
+            assert result.data == "finished"
 
     async with connected(manager, upstream) as requests:
         task = asyncio.create_task(call())
@@ -535,18 +492,18 @@ async def test_removal_cuts_off_dispatched_calls_and_rejects_new_calls(
                 await manager.disable(user_id=user.id, mcp_id=instance.id)
             else:
                 await manager.uninstall(user_id=user.id, mcp_id=instance.id)
-            assert requests.closed == 1
-            assert manager.clients == {}
+            assert not task.done()
+            assert requests.closed == 0
             with pytest.raises(McpUnavailable):
                 async with manager.acquire(scope, instance.namespace):
                     pytest.fail("removed MCP was acquired")
-            with pytest.raises(MCPError, match="Connection closed"):
-                await asyncio.wait_for(task, timeout=5)
         finally:
             finish.set()
+            await asyncio.wait_for(task, timeout=5)
+        assert requests.closed == 1
 
 
-async def test_catalog_changes_are_visible_on_retained_connection(
+async def test_catalog_fetches_current_instructions_and_tools(
     manager: McpManager,
 ) -> None:
     user = await a_user()
@@ -563,20 +520,13 @@ async def test_catalog_changes_are_visible_on_retained_connection(
         def another() -> str:
             return "new tool"
 
-        for _ in range(2):
-            cached = await manager.catalog(scope, instance.namespace)
-            assert [tool.name for tool in cached.tools] == ["answer"]
-            assert cached.tools_by_name.get("another") is None
-            assert cached.model_dump().keys() == {"instructions", "tools"}
-        assert requests.methods.count("tools/list") == 1
-        assert {
-            tool.name for tool in (await discover(server, instance.namespace)).tools
-        } == {"answer", "another"}
-        assert len(manager.clients) == 1
+        current = await manager.catalog(scope, instance.namespace)
+        assert {tool.name for tool in current.tools} == {"answer", "another"}
+        assert current.model_dump().keys() == {"instructions", "tools"}
         assert requests.methods.count("tools/list") == 2
 
 
-async def test_overlapping_turns_share_the_same_client(manager: McpManager) -> None:
+async def test_overlapping_turns_have_independent_clients(manager: McpManager) -> None:
     user = await a_user()
     instance = await manager.install(user.id, install_request())
     scopes = [
@@ -586,14 +536,14 @@ async def test_overlapping_turns_share_the_same_client(manager: McpManager) -> N
     async with connected(manager, upstream) as requests:
         async with manager.acquire(scopes[0], instance.namespace) as first:
             async with manager.acquire(scopes[1], instance.namespace) as second:
-                assert first is second
+                assert first is not second
                 await first.list_tools()
                 await second.list_tools()
-        assert requests.closed == 0
-    assert requests.closed == 1
+        assert requests.closed == 2
+    assert requests.closed == 2
 
 
-async def test_cancelling_a_borrower_releases_its_reference(
+async def test_cancelling_an_operation_closes_its_client(
     manager: McpManager,
 ) -> None:
     user = await a_user()
@@ -613,165 +563,8 @@ async def test_cancelling_a_borrower_releases_its_reference(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        key = McpClientKey(user_id=user.id, mcp_id=instance.id)
-        assert key in manager.sweaps
         await manager.uninstall(user.id, instance.id)
         assert requests.closed == 1
-
-
-async def test_same_owner_mcps_and_reinstalls_have_separate_clients(
-    manager: McpManager,
-) -> None:
-    user = await a_user()
-    first = await manager.install(user.id, install_request())
-    second = await manager.install(
-        user.id, install_request().model_copy(update={"namespace": "other"})
-    )
-    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream, _ = an_upstream("answer")
-    async with connected(manager, upstream) as requests:
-        async with manager.acquire(scope, first.namespace) as first_client:
-            await first_client.list_tools()
-        async with manager.acquire(scope, second.namespace) as second_client:
-            await second_client.list_tools()
-        assert first_client is not second_client
-        assert manager.clients == {
-            McpClientKey(user_id=user.id, mcp_id=first.id): first_client,
-            McpClientKey(user_id=user.id, mcp_id=second.id): second_client,
-        }
-        await manager.uninstall(user.id, first.id)
-        assert requests.closed == 1
-        replacement = await manager.install(user.id, install_request())
-        async with manager.acquire(scope, replacement.namespace) as replacement_client:
-            assert replacement_client is not first_client
-            await replacement_client.list_tools()
-        assert manager.clients == {
-            McpClientKey(user_id=user.id, mcp_id=replacement.id): replacement_client,
-            McpClientKey(user_id=user.id, mcp_id=second.id): second_client,
-        }
-    assert requests.closed == 3
-
-
-async def test_idle_client_expires_and_next_acquisition_creates_a_new_one(
-    manager: McpManager,
-) -> None:
-    assert manager.idle_timeout == 3600
-    manager.idle_timeout = 0.001
-    user = await a_user()
-    instance = await manager.install(user.id, install_request())
-    key = McpClientKey(user_id=user.id, mcp_id=instance.id)
-    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream, _ = an_upstream("answer")
-    async with connected(manager, upstream) as requests:
-        async with manager.acquire(scope, instance.namespace) as first:
-            assert key in manager.sweaps
-        assert requests.closed == 0
-        await asyncio.wait_for(manager.sweaps[key], timeout=5)
-        assert requests.closed == 1
-        assert manager.clients == manager.sweaps == {}
-        manager.idle_timeout = McpPoolConfig().idle_timeout
-        async with manager.acquire(scope, instance.namespace) as second:
-            assert second is not first
-            await second.list_tools()
-    assert requests.closed == 2
-
-
-def test_host_passes_global_mcp_idle_timeout_to_manager() -> None:
-    config = OctomateConfig(mcp_pool=McpPoolConfig(idle_timeout=1200))
-    host = Octomate(config=config)
-    assert host.mcp.idle_timeout == 1200
-
-
-async def test_each_acquisition_refreshes_cleanup(
-    manager: McpManager,
-) -> None:
-    user = await a_user()
-    instance = await manager.install(user.id, install_request())
-    key = McpClientKey(user_id=user.id, mcp_id=instance.id)
-    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream, _ = an_upstream("answer")
-    async with connected(manager, upstream) as requests:
-        async with manager.acquire(scope, instance.namespace) as first:
-            await first.list_tools()
-        previous_cleanup = manager.sweaps[key]
-        async with manager.acquire(scope, instance.namespace) as second:
-            assert second is first
-            assert previous_cleanup.cancelled()
-            refreshed_cleanup = manager.sweaps[key]
-            assert refreshed_cleanup is not previous_cleanup
-            await asyncio.sleep(0)
-            manager.idle_timeout = 0.001
-            async with manager.acquire(scope, instance.namespace) as third:
-                assert third is first
-                assert refreshed_cleanup.cancelled()
-                latest_cleanup = manager.sweaps[key]
-                assert latest_cleanup is not refreshed_cleanup
-            assert manager.sweaps[key] is latest_cleanup
-            await asyncio.wait_for(latest_cleanup, timeout=5)
-            assert not second.is_connected()
-            assert requests.closed == 1
-            assert manager.clients == manager.sweaps == {}
-
-
-@pytest.mark.parametrize("action", ["disable", "uninstall", "shutdown"])
-async def test_removal_cancels_pending_idle_cleanup(
-    manager: McpManager, action: Literal["disable", "uninstall", "shutdown"]
-) -> None:
-    user = await a_user()
-    instance = await manager.install(user.id, install_request())
-    key = McpClientKey(user_id=user.id, mcp_id=instance.id)
-    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream, _ = an_upstream("answer")
-    async with connected(manager, upstream) as requests:
-        async with manager.acquire(scope, instance.namespace) as client:
-            await client.list_tools()
-        cleanup = manager.sweaps[key]
-        match action:
-            case "disable":
-                await manager.disable(user_id=user.id, mcp_id=instance.id)
-            case "uninstall":
-                await manager.uninstall(user_id=user.id, mcp_id=instance.id)
-            case "shutdown":
-                pass
-    assert cleanup.cancelled()
-    assert requests.closed == 1
-    assert manager.clients == manager.sweaps == {}
-
-
-async def test_removed_borrower_cannot_schedule_cleanup_for_replacement(
-    manager: McpManager,
-) -> None:
-    user = await a_user()
-    instance = await manager.install(user.id, install_request())
-    key = McpClientKey(user_id=user.id, mcp_id=instance.id)
-    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream, _ = an_upstream("answer")
-    started, finish = asyncio.Event(), asyncio.Event()
-
-    async def borrow() -> None:
-        async with manager.acquire(scope, instance.namespace) as client:
-            await client.list_tools()
-            started.set()
-            await finish.wait()
-
-    async with connected(manager, upstream) as requests, asyncio.TaskGroup() as tasks:
-        borrower = tasks.create_task(borrow())
-        await asyncio.wait_for(started.wait(), timeout=5)
-        try:
-            await manager.disable(user_id=user.id, mcp_id=instance.id)
-            await manager.enable(user_id=user.id, mcp_id=instance.id)
-            async with manager.acquire(scope, instance.namespace) as replacement:
-                cleanup = manager.sweaps[key]
-                finish.set()
-                await asyncio.wait_for(borrower, timeout=5)
-                assert manager.sweaps[key] is cleanup
-                assert not cleanup.done()
-                await replacement.list_tools()
-                assert requests.closed == 1
-        finally:
-            finish.set()
-    assert requests.closed == 2
-    assert manager.clients == manager.sweaps == {}
 
 
 @pytest.mark.parametrize(
@@ -784,12 +577,11 @@ async def test_removed_borrower_cannot_schedule_cleanup_for_replacement(
         httpx2.RemoteProtocolError,
     ],
 )
-async def test_fatal_network_failure_evicts_without_replaying_tool_call(
+async def test_failed_operation_closes_without_replaying_tool_call(
     manager: McpManager, error_type: type[httpx2.TransportError]
 ) -> None:
     user = await a_user()
     instance = await manager.install(user.id, install_request())
-    key = McpClientKey(user_id=user.id, mcp_id=instance.id)
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
     upstream, calls = an_upstream("answer")
     async with connected(manager, upstream) as requests:
@@ -807,128 +599,14 @@ async def test_fatal_network_failure_evicts_without_replaying_tool_call(
                 raise error_type("upstream connection failed", request=request)
             return await transport.handle_async_request(request)
 
-        async with manager.acquire(scope, instance.namespace) as client:
-            requests.upstream = httpx2.MockTransport(fail_once)
-            cleanup = manager.sweaps[key]
-            with pytest.raises((MCPError, httpx2.TransportError)):
+        with pytest.raises((MCPError, httpx2.TransportError)):  # noqa: PT012
+            async with manager.acquire(scope, instance.namespace) as client:
+                requests.upstream = httpx2.MockTransport(fail_once)
                 await client.call_tool_mcp("answer", {})
         assert requests.methods.count("tools/call") == 1
         assert len(calls) == (1 if error_type is httpx2.ReadError else 0)
-        assert manager.clients == manager.sweaps == {}
-        assert cleanup.cancelled()
         assert requests.closed == 1
         async with manager.acquire(scope, instance.namespace) as replacement:
-            assert replacement is not client
             await replacement.call_tool_mcp("answer", {})
         assert requests.methods.count("tools/call") == 2
-    assert requests.closed == 2
-
-
-@pytest.mark.parametrize("status", [401, 429, 500])
-async def test_http_error_preserves_usable_client(
-    manager: McpManager, status: int
-) -> None:
-    user = await a_user()
-    instance = await manager.install(user.id, install_request())
-    key = McpClientKey(user_id=user.id, mcp_id=instance.id)
-    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream, _ = an_upstream("answer")
-    async with connected(manager, upstream) as requests:
-        transport = requests.upstream
-
-        async def refuse(request: httpx2.Request) -> httpx2.Response:
-            return httpx2.Response(status, headers={"Retry-After": "0"})
-
-        async with manager.acquire(scope, instance.namespace) as client:
-            requests.upstream = httpx2.MockTransport(refuse)
-            with pytest.raises(MCPError):
-                await client.call_tool_mcp("answer", {})
-        assert requests.methods.count("tools/call") == 1
-        assert manager.clients[key] is client
-        assert client.is_connected()
-        assert requests.closed == 0
-        requests.upstream = transport
-        async with manager.acquire(scope, instance.namespace) as retained:
-            assert retained is client
-            await retained.call_tool_mcp("answer", {})
-    assert requests.closed == 1
-
-
-async def test_acquire_replaces_disconnected_client(manager: McpManager) -> None:
-    user = await a_user()
-    instance = await manager.install(user.id, install_request())
-    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream, _ = an_upstream("answer")
-    async with connected(manager, upstream) as requests:
-        async with manager.acquire(scope, instance.namespace) as client:
-            await client.list_tools()
-        await client.close()
-        async with manager.acquire(scope, instance.namespace) as replacement:
-            assert replacement is not client
-            await replacement.list_tools()
-    assert requests.closed == 2
-
-
-async def test_old_failure_cannot_evict_replacement(manager: McpManager) -> None:
-    user = await a_user()
-    instance = await manager.install(user.id, install_request())
-    key = McpClientKey(user_id=user.id, mcp_id=instance.id)
-    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream, _ = an_upstream("answer")
-    started, finish = asyncio.Event(), asyncio.Event()
-
-    async def borrow() -> None:
-        async with manager.acquire(scope, instance.namespace):
-            started.set()
-            await finish.wait()
-            raise httpx2.ReadError("late failure from old client")
-
-    async with connected(manager, upstream) as requests:
-        borrower = asyncio.create_task(borrow())
-        await asyncio.wait_for(started.wait(), timeout=5)
-        try:
-            client = manager.clients[key]
-            await client.close()
-            async with manager.acquire(scope, instance.namespace) as replacement:
-                assert replacement is not client
-                finish.set()
-                with pytest.raises(httpx2.ReadError, match="late failure"):
-                    await asyncio.wait_for(borrower, timeout=5)
-                assert manager.clients[key] is replacement
-                await replacement.list_tools()
-        finally:
-            finish.set()
-            if not borrower.done():
-                borrower.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await borrower
-    assert requests.closed == 2
-
-
-async def test_cleanup_failure_does_not_hide_original_error(
-    manager: McpManager,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    user = await a_user()
-    instance = await manager.install(user.id, install_request())
-    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream, _ = an_upstream("answer")
-
-    async def failed_close() -> None:
-        raise RuntimeError("cleanup failed")
-
-    async def fail() -> None:
-        async with manager.acquire(scope, instance.namespace) as client:
-            await client.close()
-            monkeypatch.setattr(client, "close", failed_close)
-            raise httpx2.ReadError("original call failed")
-
-    async with connected(manager, upstream) as requests:
-        with pytest.raises(httpx2.ReadError, match="original call failed"):
-            await fail()
-        assert manager.clients == manager.sweaps == {}
-        assert "cleanup failed" in caplog.text
-        async with manager.acquire(scope, instance.namespace) as replacement:
-            await replacement.list_tools()
     assert requests.closed == 2

@@ -60,7 +60,7 @@ async def test_discovery_preserves_other_session_errors(error: Exception) -> Non
         await provider.list_tools()
 
 
-async def test_discovery_reuses_connections_and_calls_reuse_the_catalog() -> None:
+async def test_fastmcp_refreshes_catalogs_and_isolates_call_sessions() -> None:
     host = Octomate()
     user = await a_user()
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
@@ -74,14 +74,53 @@ async def test_discovery_reuses_connections_and_calls_reuse_the_catalog() -> Non
     ):
         await client.list_tools()
         await client.list_tools()
-        assert requests.methods.count("initialize") == 1
+        assert requests.methods.count("initialize") == 2
         assert requests.methods.count("tools/list") == 2
         for _ in range(2):
             await client.call_tool("personal-research_answer", {})
-        assert requests.methods.count("tools/list") == 2
-        assert len(host.mcp.clients) == 1
+        assert requests.methods.count("tools/list") == 4
+        assert requests.methods.count("tools/call") == 2
+        assert requests.closed == 6
         await host.mcp.disable(user.id, instance.id)
-        assert not host.mcp.clients
+
+
+async def test_same_namespace_catalogs_stay_owner_bound() -> None:
+    host = Octomate(oauth_encryption_key=ENCRYPTION_KEY)
+    alice, bob = await a_user("alice"), await a_user("bob")
+    for user in (alice, bob):
+        await host.mcp.install(user.id, install_request(user.username))
+    servers = {
+        user.username: tentacles_mcp(
+            fixed_session(a_turn(UserProfile(user_id=user.id, user=Relation(user)))),
+            manager=host.mcp,
+        )
+        for user in (alice, bob)
+    }
+
+    def answer() -> str:
+        return get_http_headers(include={"authorization"})["authorization"]
+
+    class OwnerTools(Provider):
+        async def get_tasks(self) -> list[FastMcpTool]:
+            return []
+
+        async def _list_tools(self) -> list[FastMcpTool]:
+            owner = get_http_headers(include={"authorization"})["authorization"]
+            return [
+                FastMcpTool.from_function(answer, name=owner.removeprefix("Bearer "))
+            ]
+
+    upstream = FastMCP("owner-catalogs", providers=[OwnerTools()])
+    async with connected(host.mcp, upstream):
+        for owner, other in (("alice", "bob"), ("bob", "alice"), ("alice", "bob")):
+            server = servers[owner]
+            names = {tool.name for tool in await server.list_tools()}
+            assert f"personal-research_{owner}" in names
+            assert f"personal-research_{other}" not in names
+            with pytest.raises(NotFoundError):
+                await server.call_tool(f"personal-research_{other}", {})
+            result = await server.call_tool(f"personal-research_{owner}", {})
+            assert result.structured_content == {"result": f"Bearer {owner}"}
 
 
 async def test_independent_installations_are_discovered_concurrently() -> None:

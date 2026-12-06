@@ -257,7 +257,6 @@ async def test_interrupt_then_resume_preserves_files_and_history(
             )
         )
         await resources.enter_async_context(host.fastmcp.lifespan(host.fastmcp))
-        await resources.enter_async_context(host.mcp.lifespan())
         base = await resources.enter_async_context(served(host))
         port = urlsplit(base).port
         assert port is not None
