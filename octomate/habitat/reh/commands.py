@@ -109,10 +109,7 @@ class RemoteCommands:
                         env_allowlist=self.env_allowlist,
                     )
                 )
-                await process.send_eof()
-                async for chunk in process:
-                    capture(stdout, chunk)
-                result = await asyncio.shield(process.exited)
+                result = await process.collect(lambda data: capture(stdout, data))
         except RehProcessError as error:
             await self.working_dir()
             if error.code not in ("ENOENT", "EACCES"):

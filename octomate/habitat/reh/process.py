@@ -275,6 +275,20 @@ class RehProcess(ByteStream):
             await self.write_frame({"type": "endInput"})
             await asyncio.shield(self.accepted)
 
+    async def collect(self, stdout: Callable[[bytes], None]) -> ProcessExit:
+        """Close stdin while draining output so backpressure cannot block its ack."""
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(self.send_eof())
+                async for chunk in self:
+                    stdout(chunk)
+                result = await asyncio.shield(self.exited)
+        except ExceptionGroup as group:
+            if len(group.exceptions) != 1:
+                raise
+            raise group.exceptions[0] from None
+        return result
+
     async def receive(self, max_bytes: int = 65536) -> bytes:
         if max_bytes < 1:
             raise ValueError("max_bytes must be positive")
