@@ -334,6 +334,7 @@ class Octomate(FastAPI):
             # one still pending would be lost: it is refused as expired instead.
             await self.deferred_actions.expire_live()
             async with (
+                self.mcp.http_transport,
                 # Starlette runs no lifespan for a mounted app, and the MCP
                 # transport's task group lives in that lifespan; the endpoint
                 # answers only inside it. Outermost, so the server is up

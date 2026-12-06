@@ -7,6 +7,8 @@ from urllib.parse import parse_qs
 import httpx2
 import pytest
 from arcanus import Relation
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from mcp.client.auth.exceptions import OAuthFlowError
 from mcp.shared.auth import InvalidRedirectUriError, OAuthClientMetadata
 from pydantic import AnyHttpUrl, SecretStr, TypeAdapter
@@ -19,6 +21,7 @@ from octomate.config.oauth import OAuthConfig
 from octomate.database import async_session
 from octomate.managers.mcp import McpUnavailable
 from octomate.managers.oauth import OAuthConnector, OAuthLockKey, UnusableOAuthOperation
+from octomate.mcp.server import tentacles_mcp
 from octomate.oauth.base import McpBearerAuth
 from octomate.schemas.auth import LinkProfileSession
 from octomate.schemas.mcp import McpInstallRequest, OAuth, OAuthMcp
@@ -39,6 +42,7 @@ from tests.managers.test_oauth import (
     FakeDeviceFlow,
     direct_http,
 )
+from tests.support.managers import fixed_session
 from tests.support.users import a_user, auth_config
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream
 from tests.tools.test_mcp_manager import connected
@@ -510,6 +514,32 @@ async def test_fresh_clients_refresh_tokens_and_keep_grants(
         "Bearer kalynnka-renewed-access",
         "Bearer kalynnka-renewed-access",
     ]
+
+
+async def test_cached_provider_refreshes_credentials_and_rechecks_revocation(
+    host: Octomate,
+) -> None:
+    user = await a_user()
+    instance = await install(host, user, "research")
+    await authorize(host, user, instance, "owner")
+    upstream, calls = an_upstream("answer")
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    frontend = tentacles_mcp(fixed_session(scope), manager=host.mcp)
+    async with (
+        connected(host.mcp, upstream) as requests,
+        Client(frontend, mode="legacy", cache=False) as client,
+    ):
+        await client.call_tool("personal-research_answer", {})
+        await expire(instance)
+        await client.call_tool("personal-research_answer", {})
+        assert calls == ["Bearer owner-access", "Bearer owner-renewed-access"]
+        assert requests.methods.count("initialize") == 4
+        assert requests.closed == 4
+        await host.oauth.invalidate(user, "mcp", mcp_id=instance.id)
+        with pytest.raises(ToolError):
+            await client.call_tool("personal-research_answer", {})
+        assert requests.methods.count("tools/call") == 2
+    assert requests.closed == 4
 
 
 @pytest.mark.parametrize("reauthorize", [False, True])

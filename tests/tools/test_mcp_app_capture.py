@@ -282,7 +282,7 @@ async def test_two_calls_inside_a_wrapper_remain_two_invocations(
             "<first />",
         ]
         assert turn.calls == ["<first />", "<second />"]
-        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("tools/list") == 1
         assert requests.methods.count("tools/call") == 2
 
 
@@ -312,7 +312,7 @@ async def test_capture_uses_refreshed_tool_declaration(app_turn: AppTurn) -> Non
         assert str(artifact.invocation.resource_uri) == "ui://diagrams/updated.html"
         assert artifact.invocation.tool == updated.to_mcp_tool()
         assert turn.calls == ["<updated />"]
-        assert requests.methods.count("tools/list") == 3
+        assert requests.methods.count("tools/list") == 2
         assert requests.methods.count("tools/call") == 1
 
 

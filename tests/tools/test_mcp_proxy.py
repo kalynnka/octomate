@@ -60,12 +60,13 @@ async def test_discovery_preserves_other_session_errors(error: Exception) -> Non
         await provider.list_tools()
 
 
-async def test_fastmcp_refreshes_catalogs_and_isolates_call_sessions() -> None:
+async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
     host = Octomate()
     user = await a_user()
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
     instance = await host.mcp.install(user.id, install_request())
-    server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
+    server = FastMCP("root")
+    server.mount(tentacles_mcp(fixed_session(scope), manager=host.mcp))
     upstream, _ = an_upstream("answer")
 
     async with (
@@ -78,10 +79,41 @@ async def test_fastmcp_refreshes_catalogs_and_isolates_call_sessions() -> None:
         assert requests.methods.count("tools/list") == 2
         for _ in range(2):
             await client.call_tool("personal-research_answer", {})
-        assert requests.methods.count("tools/list") == 4
-        assert requests.methods.count("tools/call") == 2
-        assert requests.closed == 6
+        assert requests.methods.count("tools/list") == 2
+        async with Client(server, mode="legacy") as another:
+            result = await another.session.send_request(
+                CallToolRequest(
+                    params=CallToolRequestParams(name="personal-research_answer")
+                ),
+                TOOL_RESULT,
+            )
+            assert not result.is_error
+        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("tools/call") == 3
+        assert requests.closed == 5
         await host.mcp.disable(user.id, instance.id)
+        denied = await client.session.send_request(
+            CallToolRequest(
+                params=CallToolRequestParams(name="personal-research_answer")
+            ),
+            TOOL_RESULT,
+        )
+        assert denied.is_error
+        assert requests.methods.count("tools/call") == 3
+
+        @upstream.tool
+        def added() -> str:
+            return "new catalog"
+
+        await host.mcp.enable(user.id, instance.id)
+        result = await client.session.send_request(
+            CallToolRequest(
+                params=CallToolRequestParams(name="personal-research_added")
+            ),
+            TOOL_RESULT,
+        )
+        assert result.structured_content == {"result": "new catalog"}
+        assert requests.methods.count("tools/list") == 3
 
 
 async def test_same_namespace_catalogs_stay_owner_bound() -> None:

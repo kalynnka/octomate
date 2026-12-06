@@ -8,6 +8,7 @@ from base64 import b64decode
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Literal, overload
 
 from fastmcp import Client
@@ -27,7 +28,7 @@ from octomate.managers.base import Locks, Manager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.oauth import NoPendingAuthorization, OAuthLockKey, OAuthManager
 from octomate.managers.user import UserManager
-from octomate.mcp.transport import mcp_http_client
+from octomate.mcp.transport import PublicMcpTransport, mcp_http_client
 from octomate.oauth.base import McpBearerAuth
 from octomate.oauth.flows import DeviceAuthorizationFlow
 from octomate.schemas.artifacts import InstalledMcpAppSource, McpAppArtifact
@@ -91,14 +92,22 @@ class McpManager(Manager, Locks[UUID7]):
         users: UserManager,
         cipher: OAuthCipher | None,
         *,
-        httpx_client_factory: McpHttpClientFactory = mcp_http_client,
+        httpx_client_factory: McpHttpClientFactory | None = None,
         oauth: OAuthManager | None = None,
     ) -> None:
         self.users: UserManager = users
         self.cipher: OAuthCipher | None = cipher
-        self.httpx_client_factory: McpHttpClientFactory = httpx_client_factory
+        self.http_transport: PublicMcpTransport = PublicMcpTransport()
+        self.httpx_client_factory: McpHttpClientFactory = (
+            httpx_client_factory
+            if httpx_client_factory is not None
+            else partial(mcp_http_client, transport=self.http_transport)
+        )
         self.tentacles: dict[str, McpTentacle] = {}
         self.oauth = oauth
+        self.providers: dict[
+            tuple[UUID7, Literal["auto", "legacy"]], ProxyProvider
+        ] = {}
 
     def available(self) -> builtins.list[McpTentacleInfo]:
         return [
@@ -296,6 +305,8 @@ class McpManager(Manager, Locks[UUID7]):
                     instance.enabled = False
                     instance.updated_at = datetime.now(UTC)
                     await session.commit()
+            self.providers.pop((mcp_id, "auto"), None)
+            self.providers.pop((mcp_id, "legacy"), None)
             return instance
 
     async def uninstall(self, user_id: UUID7, mcp_id: UUID7) -> None:
@@ -323,6 +334,8 @@ class McpManager(Manager, Locks[UUID7]):
                 ):
                     await session.delete(instance)
                     await session.commit()
+            self.providers.pop((mcp_id, "auto"), None)
+            self.providers.pop((mcp_id, "legacy"), None)
 
     async def authorizable(
         self,
@@ -521,8 +534,16 @@ class McpManager(Manager, Locks[UUID7]):
     async def provide(
         self, scope: OctomateSession, instance: Mcp, *, mode: Literal["auto", "legacy"]
     ) -> ProxyProvider:
-        """Build an operation-local native proxy for the authorized installation."""
+        """Reuse native catalog metadata for an authorized installation and protocol.
+
+        FastMCP refreshes explicit listings and expires lookup metadata after its
+        default TTL. Each operation uses a fresh authorized upstream client.
+        """
         user, instance = await self.resolve(scope, mcp_id=instance.id)
+        await self.transport(user, mcp_id=instance.id)
+        key = (instance.id, mode)
+        if provider := self.providers.get(key):
+            return provider
 
         async def create_client() -> ProxyClient[StreamableHttpTransport]:
             transport = await self.transport(user, mcp_id=instance.id)
@@ -533,7 +554,9 @@ class McpManager(Manager, Locks[UUID7]):
                 extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
             )
 
-        return ProxyProvider(create_client)
+        provider = ProxyProvider(create_client)
+        self.providers[key] = provider
+        return provider
 
     async def capture_app(
         self,
