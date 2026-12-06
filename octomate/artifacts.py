@@ -1,12 +1,13 @@
-"""Authorized artifact reads, mounted by the host independently of any channel.
+"""Authorized artifact reads and discovery, independent of any channel.
 
 GET `/api/artifacts/{artifact_id}` reads an owned artifact without requiring a
 thread. GET `/api/trunkline/threads/{thread_id}/artifacts/{message_id}` additionally
 requires thread access and a visible ledger reference, including fork cutoffs.
 
 Both return captured HTML or a saved invocation with its installed or captured UI resource,
-and the configured sandbox origin with Cache-Control: no-store. No provider credentials are returned;
-there is no caller-selected resource URI or tool execution endpoint. HTML stays
+and the configured sandbox origin with Cache-Control: no-store. No provider credentials are returned.
+GET `/api/artifacts/{artifact_id}/mcp/tools` lists app-visible tools from the
+recorded installation, with MCP pagination and metadata. HTML stays
 untrusted JSON data here. The SPA viewer uses the configured artifact prefix;
 GET `/api/artifacts/config` supplies that public routing configuration. The
 isolated runtime is served on its configured origin through the same listener.
@@ -26,8 +27,9 @@ from pathlib import Path
 from typing import Annotated
 
 import httpx2
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Security
 from mcp.shared.exceptions import MCPError
+from mcp.types import ListToolsResult
 from pydantic import UUID7, AnyHttpUrl, ValidationError
 from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.responses import FileResponse, HTMLResponse, Response
@@ -61,11 +63,11 @@ artifact_router = APIRouter(tags=["artifacts"], dependencies=[Depends(browser_re
 
 @contextmanager
 def artifact_errors() -> Generator[None]:
-    """Translate artifact loading failures into safe, uncached HTTP responses.
+    """Translate artifact request failures into safe, uncached HTTP responses.
 
     Unknown or inaccessible artifacts/installations return 404, missing or
     same-origin sandbox configuration returns 503, and invalid or failed upstream
-    resource reads return 502. Upstream exception details stay server-side.
+    MCP requests return 502. Upstream exception details stay server-side.
     """
     try:
         yield
@@ -74,10 +76,8 @@ def artifact_errors() -> Generator[None]:
     except ArtifactSandboxUnavailable as error:
         raise HTTPException(503, str(error), headers=NO_STORE) from error
     except (ValueError, httpx2.HTTPError, MCPError, TimeoutError) as error:
-        logger.warning("Failed to load artifact (%s)", type(error).__name__)
-        raise HTTPException(
-            502, "MCP app resource could not be loaded", headers=NO_STORE
-        ) from error
+        logger.warning("Artifact request failed (%s)", type(error).__name__)
+        raise HTTPException(502, "MCP app request failed", headers=NO_STORE) from error
 
 
 @artifact_router.get("/api/artifacts/config", response_model=ArtifactConfig)
@@ -126,6 +126,22 @@ async def read_thread_artifact(
             user,
             console_origin=AnyHttpUrl(str(request.base_url)),
         )
+
+
+@artifact_router.get(
+    "/api/artifacts/{artifact_id}/mcp/tools",
+    response_model=ListToolsResult,
+    response_model_exclude_unset=True,
+)
+async def list_artifact_tools(
+    artifact_id: UUID7,
+    user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    manager: Annotated[ArtifactManager, Depends(artifact_manager)],
+    cursor: str | None = None,
+) -> ListToolsResult:
+    """Discover app-visible tools without executing or replaying the saved call."""
+    with artifact_errors():
+        return await manager.app_tools(artifact_id, user, cursor=cursor)
 
 
 def sandbox_csp(policy: ArtifactSandboxPolicy, *, proxy: bool) -> str:
