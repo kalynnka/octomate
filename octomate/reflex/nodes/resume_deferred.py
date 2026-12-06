@@ -61,10 +61,8 @@ class ResumeDeferred(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state.target = target
         state.source_target = source
 
-        if isinstance(batch.decision, SummonDecision):
+        if batch.decision is not None:
             decision = batch.decision
-        elif batch.decision:
-            decision = SummonDecision.model_validate(batch.decision)
         else:
             resolved = ctx.deps.resolve_agent(
                 batch.source_address.channel_tentacle_id,
@@ -80,8 +78,6 @@ class ResumeDeferred(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 hint="Resuming deferred human input.",
                 brief="",
             )
-        if not isinstance(decision, SummonDecision):
-            raise ValueError("react deferred batch requires a summon decision")
         decision = decision.model_copy(update={"agent_id": batch.agent_tentacle_id})
         state.decision = decision
         if batch.status in {"completed", "resuming"}:
