@@ -7,7 +7,10 @@ requires thread access and a visible ledger reference, including fork cutoffs.
 Both return captured HTML or a saved invocation with its installed or captured UI resource,
 and the configured sandbox origin with Cache-Control: no-store. No provider credentials are returned.
 GET `/api/artifacts/{artifact_id}/mcp/tools` lists app-visible tools from the
-recorded installation, with MCP pagination and metadata. HTML stays
+recorded installation. Its sibling `/mcp/resources`, `/mcp/resources/templates`,
+and `/mcp/prompts` endpoints list resources, templates, and prompts with MCP
+pagination and metadata. `/mcp/resources/read?uri=...` returns the complete MCP
+resource result from that same installation. HTML stays
 untrusted JSON data here. The SPA viewer uses the configured artifact prefix;
 GET `/api/artifacts/config` supplies that public routing configuration. The
 isolated runtime is served on its configured origin through the same listener.
@@ -27,9 +30,15 @@ from pathlib import Path
 from typing import Annotated
 
 import httpx2
-from fastapi import APIRouter, Depends, HTTPException, Request, Security
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security
 from mcp.shared.exceptions import MCPError
-from mcp.types import ListToolsResult
+from mcp.types import (
+    ListPromptsResult,
+    ListResourcesResult,
+    ListResourceTemplatesResult,
+    ListToolsResult,
+    ReadResourceResult,
+)
 from pydantic import UUID7, AnyHttpUrl, ValidationError
 from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.responses import FileResponse, HTMLResponse, Response
@@ -142,6 +151,74 @@ async def list_artifact_tools(
     """Discover app-visible tools without executing or replaying the saved call."""
     with artifact_errors():
         return await manager.app_tools(artifact_id, user, cursor=cursor)
+
+
+@artifact_router.get(
+    "/api/artifacts/{artifact_id}/mcp/resources",
+    response_model=ListResourcesResult,
+    response_model_exclude_unset=True,
+)
+async def list_artifact_resources(
+    artifact_id: UUID7,
+    user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    manager: Annotated[ArtifactManager, Depends(artifact_manager)],
+    cursor: str | None = None,
+) -> ListResourcesResult:
+    """List one resource page from the artifact's authorized installation."""
+    with artifact_errors():
+        async with manager.app_client(artifact_id, user) as client:
+            return await client.list_resources_mcp(cursor=cursor)
+
+
+@artifact_router.get(
+    "/api/artifacts/{artifact_id}/mcp/resources/templates",
+    response_model=ListResourceTemplatesResult,
+    response_model_exclude_unset=True,
+)
+async def list_artifact_resource_templates(
+    artifact_id: UUID7,
+    user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    manager: Annotated[ArtifactManager, Depends(artifact_manager)],
+    cursor: str | None = None,
+) -> ListResourceTemplatesResult:
+    """List one resource-template page without resolving or reading its contents."""
+    with artifact_errors():
+        async with manager.app_client(artifact_id, user) as client:
+            return await client.list_resource_templates_mcp(cursor=cursor)
+
+
+@artifact_router.get(
+    "/api/artifacts/{artifact_id}/mcp/resources/read",
+    response_model=ReadResourceResult,
+    response_model_exclude_unset=True,
+)
+async def read_artifact_resource(
+    artifact_id: UUID7,
+    uri: Annotated[str, Query(min_length=1)],
+    user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    manager: Annotated[ArtifactManager, Depends(artifact_manager)],
+) -> ReadResourceResult:
+    """Read text or binary resources through the installation, never local storage."""
+    with artifact_errors():
+        async with manager.app_client(artifact_id, user) as client:
+            return await client.read_resource_mcp(uri)
+
+
+@artifact_router.get(
+    "/api/artifacts/{artifact_id}/mcp/prompts",
+    response_model=ListPromptsResult,
+    response_model_exclude_unset=True,
+)
+async def list_artifact_prompts(
+    artifact_id: UUID7,
+    user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    manager: Annotated[ArtifactManager, Depends(artifact_manager)],
+    cursor: str | None = None,
+) -> ListPromptsResult:
+    """List one prompt page without rendering prompts or executing tools."""
+    with artifact_errors():
+        async with manager.app_client(artifact_id, user) as client:
+            return await client.list_prompts_mcp(cursor=cursor)
 
 
 def sandbox_csp(policy: ArtifactSandboxPolicy, *, proxy: bool) -> str:

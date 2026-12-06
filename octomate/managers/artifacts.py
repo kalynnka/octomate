@@ -1,9 +1,13 @@
 """Owned artifact loading, including access through a thread's visible ledger."""
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from urllib.parse import urlencode
 
 from arcanus.materia.sqlalchemy import noload
+from fastmcp import Client
 from fastmcp.apps import AppConfig
+from fastmcp.client.transports import StreamableHttpTransport
 from mcp.types import ListToolsResult
 from pydantic import UUID7, AnyHttpUrl
 
@@ -191,13 +195,14 @@ class ArtifactManager(Manager):
             raise ArtifactUnavailable("Artifact reference unavailable")
         return await self.load(message.artifact_id, user, console_origin=console_origin)
 
-    async def app_tools(
-        self, artifact_id: UUID7, user: User, *, cursor: str | None = None
-    ) -> ListToolsResult:
-        """List app-visible tools from the owned artifact's original installation.
+    @asynccontextmanager
+    async def app_client(
+        self, artifact_id: UUID7, user: User
+    ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
+        """Acquire the owned artifact's original installation for one request.
 
-        Each page rechecks installation access. Upstream cursors and metadata are
-        retained, including on pages emptied by visibility filtering.
+        Captured apps have no reconnectable installation. Ownership, enabled
+        state, and current grants are checked even when reusing a pooled client.
         """
         async with async_session() as session:
             artifact = await session.one_or_none(
@@ -213,9 +218,20 @@ class ArtifactManager(Manager):
             async with self.mcp.acquire(
                 user, mcp_id=artifact.source.installation_id, supports_mcp_apps=True
             ) as client:
-                result = await client.list_tools_mcp(cursor=cursor)
+                yield client
         except McpUnavailable as error:
             raise ArtifactUnavailable("Artifact installation unavailable") from error
+
+    async def app_tools(
+        self, artifact_id: UUID7, user: User, *, cursor: str | None = None
+    ) -> ListToolsResult:
+        """List app-visible tools from the owned artifact's original installation.
+
+        Each page rechecks installation access. Upstream cursors and metadata are
+        retained, including on pages emptied by visibility filtering.
+        """
+        async with self.app_client(artifact_id, user) as client:
+            result = await client.list_tools_mcp(cursor=cursor)
         tools = []
         for tool in result.tools:
             ui = AppConfig.model_validate((tool.meta or {}).get("ui", {}))
