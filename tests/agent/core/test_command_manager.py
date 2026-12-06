@@ -14,7 +14,6 @@ from octomate.managers.commands import CommandCatalogKey, CommandManager
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager
-from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.commands import (
@@ -24,7 +23,7 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from tests.support.agents import FakeAgent
-from tests.support.managers import a_workspace_manager
+from tests.support.managers import a_thread_manager, a_workspace_manager
 
 
 class SkillDescriptor(CommandDescriptor, frozen=True):
@@ -73,7 +72,7 @@ def manager() -> CommandManager:
         tentacles={},
         users=users,
         conversations=ConversationManager(),
-        threads=ThreadManager(files=FileManager(), nerve=Nerve(), users=users),
+        threads=a_thread_manager(files=FileManager(), nerve=Nerve(), users=users),
         workspaces=a_workspace_manager(),
         gateway=GatewayManager(),
     )

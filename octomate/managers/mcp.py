@@ -83,8 +83,7 @@ class McpManager(Manager, Locks[UUID7]):
     """A user's MCP installations: install, enable, authorize and remove them, and
     authorize their upstream operations.
 
-    All connections advertise MCP Apps support. Client acquisition and capability
-    negotiation are independent of channel rendering and sandbox configuration.
+    Connections and discovery are isolated by protocol mode and UI capability.
     """
 
     def __init__(
@@ -106,7 +105,7 @@ class McpManager(Manager, Locks[UUID7]):
         self.tentacles: dict[str, McpTentacle] = {}
         self.oauth = oauth
         self.providers: dict[
-            tuple[UUID7, Literal["auto", "legacy"]], ProxyProvider
+            tuple[UUID7, Literal["auto", "legacy"], bool], ProxyProvider
         ] = {}
 
     def available(self) -> builtins.list[McpTentacleInfo]:
@@ -305,8 +304,8 @@ class McpManager(Manager, Locks[UUID7]):
                     instance.enabled = False
                     instance.updated_at = datetime.now(UTC)
                     await session.commit()
-            self.providers.pop((mcp_id, "auto"), None)
-            self.providers.pop((mcp_id, "legacy"), None)
+            for key in [key for key in self.providers if key[0] == mcp_id]:
+                del self.providers[key]
             return instance
 
     async def uninstall(self, user_id: UUID7, mcp_id: UUID7) -> None:
@@ -334,8 +333,8 @@ class McpManager(Manager, Locks[UUID7]):
                 ):
                     await session.delete(instance)
                     await session.commit()
-            self.providers.pop((mcp_id, "auto"), None)
-            self.providers.pop((mcp_id, "legacy"), None)
+            for key in [key for key in self.providers if key[0] == mcp_id]:
+                del self.providers[key]
 
     async def authorizable(
         self,
@@ -518,10 +517,13 @@ class McpManager(Manager, Locks[UUID7]):
         *,
         mcp_id: UUID7 | None = None,
         mode: Literal["auto", "legacy"] = "auto",
+        supports_mcp_apps: bool = False,
     ) -> McpToolCatalog:
         """Fetch an installation's current instructions and tools after authorization."""
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
-        async with self.acquire(user, mcp_id=instance.id, mode=mode) as client:
+        async with self.acquire(
+            user, mcp_id=instance.id, mode=mode, supports_mcp_apps=supports_mcp_apps
+        ) as client:
             return McpToolCatalog(
                 instructions="\n".join(
                     part
@@ -532,7 +534,12 @@ class McpManager(Manager, Locks[UUID7]):
             )
 
     async def provide(
-        self, scope: OctomateSession, instance: Mcp, *, mode: Literal["auto", "legacy"]
+        self,
+        scope: OctomateSession | User,
+        instance: Mcp,
+        *,
+        mode: Literal["auto", "legacy"],
+        supports_mcp_apps: bool = False,
     ) -> ProxyProvider:
         """Reuse native catalog metadata for an authorized installation and protocol.
 
@@ -541,7 +548,7 @@ class McpManager(Manager, Locks[UUID7]):
         """
         user, instance = await self.resolve(scope, mcp_id=instance.id)
         await self.transport(user, mcp_id=instance.id)
-        key = (instance.id, mode)
+        key = (instance.id, mode, supports_mcp_apps)
         if provider := self.providers.get(key):
             return provider
 
@@ -551,7 +558,9 @@ class McpManager(Manager, Locks[UUID7]):
                 transport,
                 mode=mode,
                 forward_incoming_headers=False,
-                extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
+                extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})]
+                if supports_mcp_apps
+                else [],
             )
 
         provider = ProxyProvider(create_client)
@@ -625,7 +634,11 @@ class McpManager(Manager, Locks[UUID7]):
         response must contain one matching MCP Apps HTML resource, as text or
         base64-encoded UTF-8. UI metadata is validated before reaching a browser.
         """
-        async with self.acquire(user, mcp_id=installation_id) as client:
+        async with self.acquire(
+            user,
+            mcp_id=installation_id,
+            supports_mcp_apps=True,
+        ) as client:
             contents = await client.read_resource(invocation.resource_uri)
         if len(contents) != 1:
             raise ValueError("An MCP app must return exactly one UI resource")
@@ -696,6 +709,7 @@ class McpManager(Manager, Locks[UUID7]):
             headers=headers,
             auth=auth,
             httpx_client_factory=self.httpx_client_factory,
+            max_sse_event_size=16 * 1024 * 1024,
         )
 
     @asynccontextmanager
@@ -706,6 +720,7 @@ class McpManager(Manager, Locks[UUID7]):
         *,
         mcp_id: UUID7 | None = None,
         mode: Literal["auto", "legacy"] = "auto",
+        supports_mcp_apps: bool = False,
     ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
         """Own a client for one operation; retain no idle upstream sessions."""
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
@@ -714,6 +729,8 @@ class McpManager(Manager, Locks[UUID7]):
             transport,
             mode=mode,
             cache=False,
-            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
+            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})]
+            if supports_mcp_apps
+            else [],
         ) as client:
             yield client

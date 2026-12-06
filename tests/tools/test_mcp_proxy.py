@@ -33,12 +33,12 @@ from octomate.mcp.server import (
     ENABLE_MCP,
     INSTALL_MCP,
     UNINSTALL_MCP,
-    tentacles_mcp,
 )
 from octomate.schemas.mcp import McpServerSummary, NoAuthMcp, OAuthMcp
 from octomate.schemas.user import UserProfile
 from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
+from tests.support.mcp import tentacles_mcp
 from tests.support.users import a_user
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream
 from tests.tools.test_mcp_manager import connected, install_request
@@ -78,12 +78,12 @@ async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
         assert requests.methods.count("initialize") == 2
         assert requests.methods.count("tools/list") == 2
         for _ in range(2):
-            await client.call_tool("personal-research_answer", {})
+            await client.call_tool("personal_research_answer", {})
         assert requests.methods.count("tools/list") == 2
         async with Client(server, mode="legacy") as another:
             result = await another.session.send_request(
                 CallToolRequest(
-                    params=CallToolRequestParams(name="personal-research_answer")
+                    params=CallToolRequestParams(name="personal_research_answer")
                 ),
                 TOOL_RESULT,
             )
@@ -94,7 +94,7 @@ async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
         await host.mcp.disable(user.id, instance.id)
         denied = await client.session.send_request(
             CallToolRequest(
-                params=CallToolRequestParams(name="personal-research_answer")
+                params=CallToolRequestParams(name="personal_research_answer")
             ),
             TOOL_RESULT,
         )
@@ -108,7 +108,7 @@ async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
         await host.mcp.enable(user.id, instance.id)
         result = await client.session.send_request(
             CallToolRequest(
-                params=CallToolRequestParams(name="personal-research_added")
+                params=CallToolRequestParams(name="personal_research_added")
             ),
             TOOL_RESULT,
         )
@@ -147,11 +147,11 @@ async def test_same_namespace_catalogs_stay_owner_bound() -> None:
         for owner, other in (("alice", "bob"), ("bob", "alice"), ("alice", "bob")):
             server = servers[owner]
             names = {tool.name for tool in await server.list_tools()}
-            assert f"personal-research_{owner}" in names
-            assert f"personal-research_{other}" not in names
+            assert f"personal_research_{owner}" in names
+            assert f"personal_research_{other}" not in names
             with pytest.raises(NotFoundError):
-                await server.call_tool(f"personal-research_{other}", {})
-            result = await server.call_tool(f"personal-research_{owner}", {})
+                await server.call_tool(f"personal_research_{other}", {})
+            result = await server.call_tool(f"personal_research_{owner}", {})
             assert result.structured_content == {"result": f"Bearer {owner}"}
 
 
@@ -184,7 +184,7 @@ async def test_independent_installations_are_discovered_concurrently() -> None:
     server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
     async with connected(host.mcp, upstream), Client(server, mode="legacy") as client:
         names = {tool.name for tool in await client.list_tools()}
-    assert {"personal-first_answer", "personal-second_answer"} <= names
+    assert {"personal_first_answer", "personal_second_answer"} <= names
     assert sorted(started) == ["Bearer first", "Bearer second"]
 
 
@@ -240,10 +240,10 @@ async def test_tool_lookup_uses_the_installation_namespace() -> None:
     upstream, _ = an_upstream("answer")
 
     async with connected(host.mcp, upstream), Client(server, mode="legacy") as client:
-        assert "team-research.tools_answer" in {
+        assert "team_research_tools_answer" in {
             tool.name for tool in await client.list_tools()
         }
-        result = await client.call_tool("team-research.tools_answer", {})
+        result = await client.call_tool("team_research_tools_answer", {})
         assert not result.is_error
 
 
@@ -274,10 +274,10 @@ async def test_modern_client_can_discover_and_call_a_legacy_only_installation() 
 
         host.mcp.httpx_client_factory = into(httpx2.MockTransport(legacy_only))
         async with Client(server, mode="2026-07-28", cache=False) as client:
-            assert "personal-research_answer" in {
+            assert "personal_research_answer" in {
                 tool.name for tool in await client.list_tools()
             }
-            result = await client.call_tool("personal-research_answer", {})
+            result = await client.call_tool("personal_research_answer", {})
             assert not result.is_error
     assert credentials == ["Bearer owner-token"]
 
@@ -304,8 +304,8 @@ async def test_unauthorized_installation_is_omitted_without_discovery_warning(
 
     async with connected(host.mcp, upstream), Client(server) as client:
         names = {tool.name for tool in await client.list_tools()}
-        assert "personal-research_answer" in names
-        assert not any(name.startswith("personal-not-connected_") for name in names)
+        assert "personal_research_answer" in names
+        assert not any(name.startswith("personal_not-connected_") for name in names)
     assert not [
         record for record in caplog.records if record.name == "octomate.mcp.proxy"
     ]
@@ -329,27 +329,63 @@ async def test_same_host_installations_keep_distinct_names_and_credentials() -> 
     upstream, credentials = an_upstream("answer")
 
     @upstream.tool(description="A tool whose name overlaps another installation.")
-    def space_answer() -> str:
+    def extra_answer() -> str:
         return "separate tool"
 
     async with connected(host.mcp, upstream):
         names = {tool.name for tool in await alice_server.list_tools()}
         assert {
-            "personal-work_answer",
-            "personal-work_space_answer",
-            "personal-work.space_answer",
-            "personal-work.space_space_answer",
+            "personal_work_answer",
+            "personal_work_extra_answer",
+            "personal_work_space_answer",
+            "personal_work_space_extra_answer",
         } <= names
-        await alice_server.call_tool("personal-work_answer", {})
-        await alice_server.call_tool("personal-work.space_answer", {})
+        await alice_server.call_tool("personal_work_answer", {})
+        await alice_server.call_tool("personal_work_space_answer", {})
         assert credentials == ["Bearer first", "Bearer second"]
         assert not any(
-            tool.name.startswith("personal-") for tool in await bob_server.list_tools()
+            tool.name.startswith("personal_") for tool in await bob_server.list_tools()
         )
-        search = await bob_server.call_tool(SEARCH_MCP_TOOLS, {"pattern": "personal-"})
+        search = await bob_server.call_tool(SEARCH_MCP_TOOLS, {"pattern": "personal_"})
         assert search.content == []
         with pytest.raises(NotFoundError):
-            await bob_server.call_tool("personal-work_answer", {})
+            await bob_server.call_tool("personal_work_answer", {})
+
+
+async def test_underscore_namespace_collisions_require_app_context() -> None:
+    host = Octomate(oauth_encryption_key=ENCRYPTION_KEY)
+    user = await a_user()
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    instances = [
+        await host.mcp.install(
+            user.id, install_request(name).model_copy(update={"namespace": name})
+        )
+        for name in ("work", "work_space")
+    ]
+    upstream, credentials = an_upstream("answer")
+
+    @upstream.tool
+    def space_answer() -> str:
+        return "first installation's other tool"
+
+    provider = InstalledMcpProvider(host.mcp, fixed_session(scope))
+    server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
+    name = "personal_work_space_answer"
+    async with connected(host.mcp, upstream), Client(server) as client:
+        with pytest.raises(ToolError, match="Ambiguous MCP tool name"):
+            await provider.list_tools()
+        with pytest.raises(ToolError, match="Ambiguous MCP tool name"):
+            await provider.get_tool(name)
+        first = await client.call_tool(
+            name, {}, meta={"octomate/installationId": str(instances[0].id)}
+        )
+        assert first.content == [
+            TextContent(type="text", text="first installation's other tool")
+        ]
+        await client.call_tool(
+            name, {}, meta={"octomate/installationId": str(instances[1].id)}
+        )
+        assert credentials == ["Bearer work_space"]
 
 
 @pytest.mark.parametrize(
@@ -429,7 +465,7 @@ async def test_proxy_mirrors_protocol_for_discovery_and_calls(
             (modern, schema, value),
         ):
             tools = await client.list_tools()
-            tool = next(t for t in tools if t.name == "personal-research_answer")
+            tool = next(t for t in tools if t.name == "personal_research_answer")
             assert tool.output_schema == expected_schema
             result = await client.call_tool(tool.name, {})
             assert result.structured_content == expected_value
@@ -441,7 +477,7 @@ async def test_proxy_mirrors_protocol_for_discovery_and_calls(
         tool = next(
             t
             for t in listed.json()["result"]["tools"]
-            if t["name"] == "personal-research_answer"
+            if t["name"] == "personal_research_answer"
         )
         assert tool["outputSchema"] == legacy_schema
         called = await older.post(
@@ -482,7 +518,7 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
         instance = await host.mcp.install(user.id, install_request())
         assert {tool.name for tool in await client.list_tools()} == {
             *initial,
-            "personal-research_answer",
+            "personal_research_answer",
         }
 
         @upstream.tool(
@@ -496,17 +532,17 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
 
         before = await client.list_tools()
         found = await client.call_tool(
-            SEARCH_MCP_TOOLS, {"pattern": "personal-.*another"}
+            SEARCH_MCP_TOOLS, {"pattern": "personal_.*another"}
         )
         assert isinstance(found.content[0], TextContent)
         [definition] = TOOL_LIST.validate_json(found.content[0].text)
         assert definition == next(
-            t for t in before if t.name == "personal-research_another"
+            t for t in before if t.name == "personal_research_another"
         )
         source = await upstream.get_tool("another")
         assert source is not None
         assert definition == source.to_mcp_tool().model_copy(
-            update={"name": "personal-research_another"}
+            update={"name": "personal_research_another"}
         )
         assert await client.list_tools() == before
         assert calls == []
@@ -516,14 +552,14 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
         upstream.disable(names={"another"})
         assert {tool.name for tool in await client.list_tools()} == {
             *initial,
-            "personal-research_answer",
+            "personal_research_answer",
         }
         with pytest.raises(ToolError, match="Unknown tool"):
             await client.call_tool(definition.name, {"query": "removed"})
         await host.mcp.disable(user.id, instance.id)
         assert {tool.name for tool in await client.list_tools()} == initial
         await host.mcp.enable(user.id, instance.id)
-        assert "personal-research_answer" in {
+        assert "personal_research_answer" in {
             tool.name for tool in await client.list_tools()
         }
         await host.mcp.uninstall(user.id, instance.id)

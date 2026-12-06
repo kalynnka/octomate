@@ -303,7 +303,7 @@ async def test_a_caller_with_no_turn_is_listed_no_slack_tool() -> None:
         async with over(octomate, app, BEARER) as client:
             tools = await client.list_tools()
 
-    assert [tool.name for tool in tools] == LISTED_TO_ALL
+    assert sorted(tool.name for tool in tools) == sorted(LISTED_TO_ALL)
 
 
 async def test_slacks_tools_act_as_the_person_from_any_channel() -> None:
@@ -326,7 +326,7 @@ async def test_slacks_tools_act_as_the_person_from_any_channel() -> None:
         async with over(octomate, app, naming(away)) as client:
             with pytest.raises(ToolError, match="Unknown tool"):
                 await client.call_tool(
-                    "personal-slack_slack_read_user_profile",
+                    "personal_slack_slack_read_user_profile",
                     {},
                 )
 
@@ -341,13 +341,13 @@ async def test_slacks_tools_act_as_the_person_from_any_channel() -> None:
             tools = await client.list_tools()
             catalog = await discover(client, "personal/slack")
             result = await client.call_tool(
-                "personal-slack_slack_read_user_profile",
+                "personal_slack_slack_read_user_profile",
                 {},
             )
 
     assert {tool.name for tool in tools} == {
         *LISTED_TO_ALL,
-        "personal-slack_slack_read_user_profile",
+        "personal_slack_slack_read_user_profile",
     }
     assert [tool.name for tool in catalog.tools] == ["slack_read_user_profile"]
     assert result.structured_content == {"result": "steve.li"}
@@ -374,12 +374,12 @@ async def test_an_unconnected_caller_is_listed_nothing_and_told_to_connect() -> 
             tools = await client.list_tools()
             with pytest.raises(ToolError, match="Unknown tool"):
                 await client.call_tool(
-                    "personal-slack_slack_read_user_profile",
+                    "personal_slack_slack_read_user_profile",
                     {},
                 )
             status = await client.call_tool(CONFIRM_TOOL, SLACK)
 
-    assert [tool.name for tool in tools] == LISTED_TO_ALL
+    assert sorted(tool.name for tool in tools) == sorted(LISTED_TO_ALL)
     assert status.data == (
         "personal/slack needs authorization. Call `oauth_connect` with `personal/slack`."
     )
@@ -435,14 +435,14 @@ async def test_a_connected_caller_is_listed_slacks_tools_and_acts_as_themselves(
             tools = await client.list_tools()
             catalog = await discover(client, "personal/slack")
             result = await client.call_tool(
-                "personal-slack_slack_read_user_profile",
+                "personal_slack_slack_read_user_profile",
                 {},
             )
 
     # Authorized discovery exposes Slack's tools; calls use the owner's token.
     assert {tool.name for tool in tools} == {
         *LISTED_TO_ALL,
-        "personal-slack_slack_read_user_profile",
+        "personal_slack_slack_read_user_profile",
     }
     assert [tool.name for tool in catalog.tools] == ["slack_read_user_profile"]
     assert result.structured_content == {"result": "steve.li"}
@@ -463,7 +463,7 @@ async def test_a_token_slack_has_revoked_retires_the_connection() -> None:
         async with in_memory(channel, session, refusing) as client:
             with pytest.raises(ToolError):
                 await client.call_tool(
-                    "personal-slack_slack_read_user_profile",
+                    "personal_slack_slack_read_user_profile",
                     {},
                 )
 

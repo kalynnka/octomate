@@ -27,7 +27,8 @@ from fastmcp.server.dependencies import (
     get_context,
     get_http_headers,
 )
-from octomate_protocol.gateway import GatewayTool
+from fastmcp.server.transforms import Namespace
+from octomate_protocol.gateway import GATEWAY_NAMESPACE, GatewayTool
 from pydantic import Field, TypeAdapter
 
 from octomate.events import MessageSentEvent
@@ -381,21 +382,21 @@ def caller_thread() -> str | None:
     return thread_id if isinstance(thread_id, str) and thread_id else None
 
 
-def mount_gateway(
-    mcp: FastMCP,
+def gateway_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
     thread_manager: ThreadManager,
     nerves: Nerves,
     *,
     conversations: ConversationManager,
-) -> None:
-    """Register the gateway's spells on `mcp`.
+) -> FastMCP:
+    """Create an MCP server with the gateway's spells.
 
     `resolve_session` supplies each tool's FastMCP dependency: a fixed session for
     a server mounted in-process for one turn, or a per-request lookup over HTTP.
     `thread_manager` is the ledger a delivering spell writes through. `nerves` is how
     a native session's teleport or scheme becomes its own turn at once.
     """
+    mcp = FastMCP(GATEWAY_NAMESPACE, transforms=[Namespace(GATEWAY_NAMESPACE)])
 
     @mcp.tool(
         name=GatewayTool.INSPECT,
@@ -741,3 +742,5 @@ def mount_gateway(
             name=name,
             message=message,
         )
+
+    return mcp

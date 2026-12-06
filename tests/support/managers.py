@@ -102,6 +102,18 @@ def a_workspace_manager(
     )
 
 
+def a_thread_manager(
+    *, users: UserManager, nerve: Nerve, files: FileManager | None = None
+) -> ThreadManager:
+    """Compose a real thread manager with its project registry for ledger tests."""
+    return ThreadManager(
+        users=users,
+        files=files if files is not None else FileManager(),
+        projects=a_workspace_manager().projects,
+        nerve=nerve,
+    )
+
+
 PROJECT_OWNER_ID = uuid7()
 
 
@@ -182,7 +194,7 @@ async def a_thread(chat_id: str = "chat") -> UUID7:
         if await session.get(User, THREAD_OWNER_ID) is None:
             session.add(User(id=THREAD_OWNER_ID, username="thread-owner"))
             await session.commit()
-    thread = await ThreadManager(
+    thread = await a_thread_manager(
         files=FileManager(), nerve=Nerve(), users=UserManager()
     ).ensure(
         ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id=chat_id),
@@ -492,6 +504,9 @@ class FakeThreadManager(ThreadManager):
     files: FileManager = field(default_factory=FileManager)
     users: UserManager = field(default_factory=FakeUserManager)
     nerve: Nerve = field(default_factory=Nerve)
+    projects: ProjectManager = field(
+        default_factory=lambda: a_workspace_manager().projects
+    )
     threads_by_key: dict[ThreadKey, Thread] = field(default_factory=dict)
     # Kept apart from `threads_by_key`: a sub-thread shares its chat room's key,
     # and nothing ever looks one up by address.

@@ -1,10 +1,10 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 
 import httpx2
 import pytest
 from fastmcp import Client, FastMCP
-from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.utilities.asgi_transport import run_asgi_lifespan
 from pydantic import AnyUrl
 from pydantic_ai import AgentCapability
@@ -22,7 +22,8 @@ from octomate.managers.oauth import OAuthConnector
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
-from octomate.mcp.server import LIST_MCP_TOOLS, McpToolCatalog, octomate_mcp
+from octomate.mcp.proxy import InstalledMcpProvider, ToolSearch
+from octomate.mcp.server import LIST_MCP_TOOLS, McpToolCatalog, octomate_mcp, proxy_mcp
 from octomate.schemas.mcp import (
     Mcp,
     McpInstallRequest,
@@ -91,13 +92,28 @@ async def served_inkling_mcp(
             yield
 
 
-async def discover(server: Client | FastMCP, namespace: str) -> McpToolCatalog:
+def tentacles_mcp(
+    resolve_session: Callable[[], Awaitable[OctomateSession]],
+    *,
+    manager: McpManager,
+) -> FastMCP:
+    """Serve discovery, calls, and authorization for the current user's MCPs."""
+    mcp = proxy_mcp(resolve_session, manager=manager)
+    mcp.add_provider(InstalledMcpProvider(manager, resolve_session))
+    mcp.add_transform(ToolSearch())
+    return mcp
+
+
+async def discover[Transport: ClientTransport](
+    server: Client[Transport] | FastMCP, namespace: str
+) -> McpToolCatalog:
     result = await server.call_tool(LIST_MCP_TOOLS, {"namespace": namespace})
     return McpToolCatalog.model_validate(result.structured_content)
 
 
 def configured_mcp(*, client_id: str = "test-app") -> OAuthMcpConfig:
     return OAuthMcpConfig(
+        type="oauth",
         url=AnyUrl("https://mcp.example/mcp"),
         client_id=client_id,
         scopes=["tools:read"],

@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
-from octomate.managers import ConversationManager, ThreadManager, UserManager
+from octomate.managers import ConversationManager, UserManager
 from octomate.managers.files import FileManager
 from octomate.nerve import Nerve
 from octomate.schemas.commands import CommandError, CommandIntent, CommandResult
@@ -15,11 +15,12 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileData, FileSegment, TextSegment
 from octomate.schemas.thread import ThreadCommand, ThreadMessage
 from octomate.schemas.user import UserProfile
+from tests.support.managers import a_thread_manager
 
 
 @pytest.fixture
 async def receipt(in_memory_engine: AsyncEngine) -> ThreadCommand:
-    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
     [opening] = await threads.record_inbounds(
         [
             MessageEvent(
@@ -77,7 +78,7 @@ async def test_command_receipt_and_outcome_roundtrip(
         assert stored.outcome is None
         stored.outcome = outcome
         await session.commit()
-    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
     delivery = await threads.find_message(receipt.thread_id, "command-1", "inbound")
     assert isinstance(delivery, ThreadCommand)
     assert delivery.outcome == outcome
@@ -90,7 +91,7 @@ async def test_commands_stay_in_history_without_consuming_pending_chat(
     async with async_session() as session:
         session.add(receipt)
         await session.commit()
-    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
     thread = await threads.get(receipt.thread_id)
     assert thread is not None
     assert [message.kind for message in thread.messages] == ["message", "command"]

@@ -1,53 +1,14 @@
 import { Fragment, useRef } from 'react'
-import { useAuth } from '@/state/auth'
 import { goLedgerTarget, syncRails, useConsole } from '@/state/console'
 import { useRailDrag } from '@/lib/useRailDrag'
 import { chipLabel, ellipsis, label, microSection, mono, serif } from '@/components/text'
 import { Disclose, Fold } from '@/components/Fold'
 import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
-import { useAgents, useThreadSummary } from '@/lib/api/hooks'
-import { markdownText } from '@/lib/markdown'
-import { answerText, botLabel } from '@/lib/api/fold'
-import { toolHeader } from '@/features/chat/trace'
+import { useAgents } from '@/lib/api/hooks'
 import { AgentLabel } from '@/features/chat/cards'
-import type {
-  LedgerItem,
-  SessionInfo,
-  SessionKind,
-  SessionTone,
-  ToolDetail,
-} from '@/lib/api/types'
-
-type TlKind = 'turn' | 'msg' | 'think' | 'plan' | 'tool' | 'write' | 'ask' | 'sub' | 'card' | 'end' | 'cancel' | 'wait'
-
-interface TlEvent {
-  k: TlKind
-  title: string
-  sub: string
-  t: string
-  /** the ledger card this row indexes — what the two rails sync on */
-  uid: string
-  /** ledger DOM id the row jumps to */
-  tgt: string
-  /** file name when the event opens the review panel */
-  file?: string
-  badge?: { label: string; tone: 'gold' | 'terra' }
-  agentId?: string
-  /** a still-running tool — dot and tag light accent */
-  live?: boolean
-  /** resolved feeler — dot and tag turn sage */
-  resolved?: boolean
-  /** a turn that is the summoning agent's brief rather than a user directive */
-  chip?: 'brief'
-}
-
-/** A turn and the messages it drew; a run with no head holds what came before
- *  the conversation's first turn. */
-interface TlRun {
-  head?: TlEvent
-  events: TlEvent[]
-}
+import type { SessionKind, SessionTone } from '@/lib/api/types'
+import { useThreadTimeline, type TlEvent, type TlKind } from './model'
 
 interface DotSpec {
   tag: string
@@ -112,115 +73,6 @@ const TONE_COLOR: Record<SessionTone, string> = {
   ghost: 'var(--fg-3)',
 }
 
-function toolSub(detail: ToolDetail): string {
-  switch (detail.type) {
-    case 'plain':
-      return detail.res.split('\n')[0]
-    case 'kv':
-      return detail.heading
-    case 'checks':
-      return detail.rows.map((r) => `${r.name} ${r.verdict}`).join(' · ')
-    case 'log':
-      return detail.pre[0]?.text.split('\n')[0] ?? detail.heading
-    case 'summon':
-      return detail.rows.find((r) => r[0] === 'brief')?.[1] ?? detail.rows[0]?.[1] ?? ''
-  }
-}
-
-/** Map one ledger/live item to a timeline event; null = not indexed. The uid is
- *  the item's own, and the caller stamps it. `operator` is who the thread's
- *  feelers wait on — the signed-in account, the thread being theirs alone. */
-function eventOf(item: LedgerItem, operator: string, agent?: string): Omit<TlEvent, 'uid'> | null {
-  const tgt = `pm-${item.uid}`
-  switch (item.kind) {
-    case 'user':
-      return {
-        k: 'turn',
-        title: item.who,
-        sub: (item.chips?.length ? `[${item.chips.length} note] ` : '') + markdownText(item.text),
-        t: item.t,
-        tgt,
-      }
-    case 'agent':
-      return {
-        k: 'msg',
-        agentId: item.agentId ?? agent,
-        title: item.label.split(' · ')[0],
-        sub: markdownText(item.blocks.find((b) => b.type === 'p')?.text ?? ''),
-        t: item.label.match(/\d\d:\d\d/)?.[0] ?? '',
-        tgt,
-      }
-    case 'think': {
-      const format = !item.text.trim() && !item.thinking ? 'Unavailable' : item.format === 'summary' ? 'Summary' : ''
-      return { k: 'think', title: ['thinking', format, item.dur].filter(Boolean).join(' · '), sub: markdownText(item.text), t: '', tgt }
-    }
-    case 'plan': {
-      const active = item.steps.find((s) => s.status === 'active')
-      return {
-        k: 'plan',
-        title: `plan · ${active?.n ?? '··'} / ${String(item.steps.length).padStart(2, '0')}`,
-        sub: active ? `${active.text} — active` : '',
-        t: '',
-        tgt,
-      }
-    }
-    case 'tool':
-      return {
-        k: 'tool',
-        title: toolHeader(item).title,
-        sub: item.status === 'run' ? 'running…' : toolSub(item.detail),
-        t: '',
-        tgt,
-        badge: item.badge,
-        live: item.status === 'run',
-      }
-    case 'approval':
-      return {
-        k: 'write',
-        title: item.title,
-        resolved: item.state !== 'waiting',
-        sub:
-          item.state === 'waiting'
-            ? `${item.tool} · waiting on ${operator}`
-            : item.state === 'approved'
-              ? `approved by ${operator} — ${item.tool} dispatched`
-              : `dismissed by ${operator} — ${item.tool} dropped`,
-        t: item.resolvedT ?? '',
-        tgt,
-      }
-    case 'ask':
-      return {
-        k: 'ask',
-        title: item.title,
-        resolved: item.state === 'answered',
-        sub:
-          item.state === 'answered'
-            ? `answered — ${item.questions.map((q) => (q.answer === undefined ? '' : answerText(q.answer))).join(' · ')}`
-            : `ask feeler · ${item.questions.length === 1 ? `${item.questions[0].options.length} options` : `${item.questions.length} questions`} · waiting`,
-        t: item.resolvedT ?? '',
-        tgt,
-      }
-    case 'sub':
-      return { k: 'sub', title: `${item.id} · ${item.route}`, sub: item.note, t: '', tgt }
-    case 'file':
-      return { k: 'card', title: item.name, sub: `${item.rev} · ${item.note}`, t: '', tgt, file: item.name }
-    case 'end':
-      if (item.outcome === 'cancelled') return { k: 'cancel', title: 'run cancelled', sub: item.label.replace(/^run cancelled(?: · )?/, ''), t: '', tgt }
-      return { k: 'end', title: 'end of turn', sub: item.label.replace(/^End of turn · /, ''), t: '', tgt }
-    case 'stream':
-      return {
-        k: 'msg',
-        agentId: item.agentId ?? agent,
-        title: item.label ?? botLabel(agent),
-        sub: item.streaming ? 'reply streaming…' : markdownText(item.text),
-        t: '',
-        tgt,
-      }
-    default:
-      return null
-  }
-}
-
 const skeletonBars = [
   { w: '52%', delay: '.4s' },
   { w: '34%', delay: '.8s' },
@@ -230,14 +82,18 @@ const skeletonBars = [
 /** The right-hand timeline rail — per-session event index of the thread. */
 export function TimelinePanel() {
   const { data: agents } = useAgents(true, false)
-  const selThreadId = useConsole((s) => s.selThreadId)
-  const detail = useConsole((s) => s.detail)
-  const thread = useThreadSummary(selThreadId)
-  const threadKey = detail?.key ?? (thread?.key || thread?.tag) ?? '—'
-  const live = useConsole((s) => s.live)
-  const running = useConsole((s) => s.running)
+  const {
+    selThreadId,
+    threadKey,
+    sessions,
+    runsBySession,
+    route,
+    eventCount,
+    eventTally,
+    runCount,
+    running,
+  } = useThreadTimeline()
   const tlFold = useConsole((s) => s.tlFold)
-  const ledgerN = useConsole((s) => s.ledgerN)
   const ntOn = useConsole((s) => s.ntOn)
   const ntStarted = useConsole((s) => s.ntStarted)
   const traceOn = useConsole((s) => s.traceOn)
@@ -246,109 +102,11 @@ export function TimelinePanel() {
   const traceW = useConsole((s) => s.widths.trace)
   const railDrag = useConsole((s) => s.railDrag)
   const { toggleTimelineFold, openFile, toggleTrace } = useConsole((s) => s.actions)
-  const operator = useAuth((s) => s.user?.username ?? 'operator')
   const dragTrace = useRailDrag('trace', 'trk-trace-panel', 240, 480, true)
   const opened = useRef({ thread: selThreadId, at: Date.now() })
   if (opened.current.thread !== selThreadId) opened.current = { thread: selThreadId, at: Date.now() }
 
   const show = (traceOn ?? true) && !mgmtSec && !pvOpen
-  const ntAgent = useConsole((s) => s.ntAgent)
-  const ntModel = useConsole((s) => s.ntModel)
-  const ntEffort = useConsole((s) => s.ntEffort)
-  const ntPermissionMode = useConsole((s) => s.ntPermissionMode)
-  // A booted new thread indexes its live session; before boot the skeleton shows.
-  // Its conversation row is the relay's and unknown here until the thread is
-  // reopened, so the id stays empty and the posture is the one the console holds.
-  const sessions: SessionInfo[] = ntOn
-    ? ntStarted
-      ? [
-          {
-            n: '01',
-            id: '',
-            conversationId: '',
-            route: `${ntAgent} · ${ntModel}`,
-            agent: ntAgent,
-            model: null,
-            effort: null,
-            mode: ntPermissionMode,
-            kind: 'entry',
-            t: '',
-            reason: `entry route — trunkline console · effort ${ntEffort}`,
-            status: 'active',
-            tone: 'accent',
-          },
-        ]
-      : []
-    : (detail?.sessions ?? [])
-  const route = ntOn ? `${ntAgent} · ${ntModel}` : sessions.at(-1)?.route ?? thread?.agentLabel ?? '—'
-
-  const buckets: TlEvent[][] = sessions.map(() => [])
-  let indexed = 0
-  if (detail && buckets.length) {
-    // The index follows the chat's window. The chat renders the ledger's last
-    // `ledgerN` cards and pages back from there, so a row outside that window
-    // points at a card that is not in the document — nothing to jump to, and
-    // nothing for the rails to line up on. A thread of a thousand turns then
-    // costs a page of rows rather than a thousand of them.
-    const page = Math.max(0, detail.ledger.length - ledgerN)
-    // The ledger in hand may open mid-thread, after sessions whose cards are all
-    // on older relay pages; it opens in the first session it holds a card of.
-    let si = Math.max(0, sessions.findIndex((session) => session.anchor !== undefined))
-    detail.ledger.forEach((item, index) => {
-      const isOpen = item.kind === 'session-open'
-      // A session starts at its own first card, whatever kind that is: the claim
-      // that opened it, or — for a session nothing claimed — its first turn. The
-      // walk covers the whole ledger, so a window opening mid-thread still knows
-      // which session it opened in.
-      const next = sessions.findIndex((session, k) => k > si && session.anchor === item.uid)
-      const opening = next >= 0
-      if (opening) si = next
-      const e = isOpen ? null : eventOf(item, operator, sessions[si]?.route.split(' ')[0])
-      // A turn heads its run rather than being one of its messages.
-      if (e && e.k !== 'turn') indexed++
-      if (index < page) return
-      if (opening && isOpen && item.tone === 'summon') {
-        const from = sessions[si - 1].route.split(' ')[0]
-        buckets[si].push({
-          k: 'turn',
-          title: from,
-          chip: 'brief',
-          sub: 'findings so far + plan · thread ledger shared',
-          t: sessions[si].t,
-          uid: item.uid,
-          tgt: `pm-${item.uid}`,
-        })
-      }
-      if (e) buckets[si].push({ ...e, uid: item.uid })
-    })
-  }
-  if (buckets.length) {
-    const agent = sessions[sessions.length - 1]?.route.split(' ')[0]
-    for (const item of live) {
-      const e = eventOf(item, operator, agent)
-      if (e) {
-        buckets[buckets.length - 1].push({ ...e, uid: item.uid })
-        if (e.k !== 'turn') indexed++
-      }
-    }
-  }
-  const eventCount = buckets.reduce((n, b) => n + b.filter((ev) => ev.k !== 'turn').length, 0)
-  // What the window holds, over what the thread has, when they differ — an index
-  // that silently showed 40 of a thousand would read as a short thread. Pages not
-  // read off the relay yet are more again.
-  const more = detail?.earlier ? '+' : ''
-  const eventTally =
-    eventCount === indexed && !more ? `${eventCount}` : `${eventCount}/${indexed}${more}`
-  const runsBySession = buckets.map((events) => {
-    const runs: TlRun[] = []
-    for (const ev of events) {
-      if (ev.k === 'turn') runs.push({ head: ev, events: [] })
-      else if (runs.length) runs[runs.length - 1].events.push(ev)
-      else runs.push({ events: [ev] })
-    }
-    return runs
-  })
-  const runCount = runsBySession.reduce((n, runs) => n + runs.length, 0)
   // A loaded row scans in from its top. For two seconds after a thread opens the
   // rows scan one after another down the rail; a row arriving later, such as a
   // live message, scans at once. The rail opens on its tail, so only its last
@@ -401,10 +159,12 @@ export function TimelinePanel() {
       <div
         style={{
           display: 'flex',
-          alignItems: 'baseline',
+          alignItems: 'center',
           flexWrap: 'wrap',
-          gap: 7,
-          padding: '7px 14px',
+          gap: '4px 7px',
+          minHeight: 30,
+          boxSizing: 'border-box',
+          padding: '5px 14px',
           borderBottom: '1px solid var(--line-divider)',
           flexShrink: 0,
           ...mono(8),

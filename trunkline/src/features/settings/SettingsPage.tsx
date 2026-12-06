@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useConsole } from '@/state/console'
-import { useAgents, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
+import { useAgents, useManagedProjects, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
 import { refusalText } from '@/lib/api/auth'
 import { enableMcp, uninstallMcp } from '@/lib/api/client'
 import { fetchSkills } from '@/lib/api/skills'
@@ -33,21 +33,26 @@ import { AppearancePanel } from './AppearancePanel'
 import { SkillsPanel } from './SkillsPanel'
 import { McpInstallDialog } from './McpInstallDialog'
 import { McpAuthorizationDialog } from './McpAuthorizationDialog'
-import { settingsHints } from './sections'
+import { settingsHints, settingsOrder } from './sections'
 import { HabitatsPanel } from './HabitatsPanel'
+import { ProjectsPanel } from './ProjectsPanel'
 
 const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string }> = {
+  projects: {
+    title: 'Projects',
+    desc: 'Your persistent project volumes. Create, rename, describe, or archive projects without deleting their files.',
+  },
   agents: {
     title: 'Agents',
     desc: 'Routed agents, the models each answers on, and the effort each route takes.',
   },
   mcp: {
-    title: 'MCP',
+    title: 'MCP Servers',
     desc: 'Your installed MCPs and the configured tentacles you can connect to.',
   },
   skills: { title: 'Skills', desc: 'Install standard skills and inspect the instructions and files in your account.' },
   profile: {
-    title: 'Profile',
+    title: 'Profiles',
     desc: 'Your Octomate account and linked channel profiles. Select a profile to bring its card to the front.',
   },
   keys: { title: 'API Keys', desc: 'Manage access for clients and native session hooks.' },
@@ -55,8 +60,6 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   habitats: { title: 'Habitats', desc: 'Your named execution environments and their current states.' },
   appearance: { title: 'Appearance', desc: 'Choose how Trunkline looks on this browser.' },
 }
-
-const order: Exclude<SettingsSection, ''>[] = ['dashboard', 'habitats', 'agents', 'mcp', 'skills', 'profile', 'keys', 'appearance']
 
 function Effort({ efforts }: { efforts: EffortStep[] }) {
   const description = efforts.length
@@ -304,6 +307,12 @@ function McpRemoval({ mcp, onRemoved }: { mcp: ApiMcp; onRemoved: () => void }) 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (!arming || busy) return
+    const timer = window.setTimeout(() => setArming(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [arming, busy])
+
   const remove = async () => {
     if (busy) return
     setError(null)
@@ -332,15 +341,14 @@ function McpRemoval({ mcp, onRemoved }: { mcp: ApiMcp; onRemoved: () => void }) 
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
         <Button
           disabled={busy}
-          title={`Remove ${mcp.name} (${mcp.namespace})`}
+          title={arming ? `Click again to remove ${mcp.name} (${mcp.namespace})` : `Remove ${mcp.name} (${mcp.namespace})`}
           style={{
-            color: 'color-mix(in srgb, var(--color-red) 60%, var(--fg-1))',
+            color: arming ? 'var(--trk-on-fill)' : 'color-mix(in srgb, var(--color-red) 60%, var(--fg-1))',
             borderColor: 'var(--color-red)',
-            background: 'color-mix(in srgb, var(--color-red) 10%, transparent)',
+            background: arming ? 'var(--color-red)' : 'color-mix(in srgb, var(--color-red) 10%, transparent)',
           }}
           onClick={() => void remove()}
         >{busy ? 'Removing…' : arming ? 'Confirm remove' : <span role="img" aria-label={`Remove ${mcp.name} (${mcp.namespace})`}>−</span>}</Button>
-        {arming && <Button variant="ghost" disabled={busy} onClick={() => setArming(false)}>Cancel</Button>}
       </div>
       {error && <div role="alert"><Refusal>{error}</Refusal></div>}
     </div>
@@ -469,6 +477,7 @@ export function SettingsPage() {
   const tentaclesQuery = useMcpTentacles()
   const profileQuery = useProfile()
   const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: fetchSkills, enabled: mgmtSec === 'skills', refetchInterval: 15_000 })
+  const activeProjectsQuery = useManagedProjects('active', '', mgmtSec === 'projects')
   const agents = agentsQuery.data
   const servers = serversQuery.data
   const tentacles = tentaclesQuery.data
@@ -476,7 +485,7 @@ export function SettingsPage() {
 
   if (!mgmtSec) return null
   const page = pages[mgmtSec]
-  const num = `0${order.indexOf(mgmtSec) + 1}`
+  const num = String(settingsOrder.indexOf(mgmtSec) + 1).padStart(2, '0')
   const routeCount = agents?.reduce((n, a) => n + a.routes.length, 0)
   const enabledCount = servers?.filter((s) => s.enabled).length
   const grants = new Map(profile?.mcps.map((mcp) => [mcp.id, mcp]))
@@ -535,16 +544,19 @@ export function SettingsPage() {
       },
     },
   ]
+  const activeProjectsTotal = activeProjectsQuery.data?.pages[0]?.total
   const count =
     mgmtSec === 'agents' ? agents?.length
-      : mgmtSec === 'mcp' ? (mcpView === 'installed' ? servers?.length : tentacles?.length)
-        : mgmtSec === 'skills' ? skillsQuery.data?.length : undefined
+      : mgmtSec === 'projects' ? activeProjectsTotal
+        : mgmtSec === 'mcp' ? (mcpView === 'installed' ? servers?.length : tentacles?.length)
+          : mgmtSec === 'skills' ? skillsQuery.data?.length : undefined
   const menu =
     mgmtSec === 'agents' ? `${routeCount ?? '—'} Routes`
-      : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
-        : mgmtSec === 'skills' ? `${skillsQuery.data?.length ?? '—'} Installed`
-          : mgmtSec === 'profile' && profile ? `@${profile.user.username}`
-            : mgmtSec === 'appearance' ? 'This browser' : ''
+      : mgmtSec === 'projects' ? `${activeProjectsTotal ?? '—'} Active`
+        : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
+          : mgmtSec === 'skills' ? `${skillsQuery.data?.length ?? '—'} Installed`
+            : mgmtSec === 'profile' && profile ? `@${profile.user.username}`
+              : mgmtSec === 'appearance' ? 'This browser' : ''
 
   return (
     <div className="trk-settings-page">
@@ -665,6 +677,7 @@ export function SettingsPage() {
               </div>
             </div>
           )}
+          {mgmtSec === 'projects' && <ProjectsPanel />}
           {mgmtSec === 'habitats' && <div className="trk-settings-scroll"><HabitatsPanel /></div>}
           {mgmtSec === 'appearance' && <AppearancePanel />}
           {mgmtSec === 'skills' && <SkillsPanel skills={skillsQuery.data} error={skillsQuery.error} />}

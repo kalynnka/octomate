@@ -119,7 +119,7 @@ class ExternalCompaction(Compaction):
     """A completed transformation observed in an external runtime's transcript."""
 
     # Pydantic validates the subclass's own Literal; this override is valid at runtime.
-    kind: Literal["external"] = "external"  # pyright: ignore[reportIncompatibleVariableOverride]
+    kind: Literal["external"] = "external"  # type: ignore[ty:incompatible-attribute-override]
     source: str | None = Field(
         default=None,
         description="Transcript source containing the external compaction observation.",

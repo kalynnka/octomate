@@ -21,7 +21,7 @@ from pydantic_ai.messages import (
 from sqlalchemy import ColumnElement, and_, or_, select, union
 
 from octomate.config.agents import AgentRouteModelName
-from octomate.database import AsyncSession, async_session
+from octomate.database import async_session
 from octomate.events import (
     ThreadCommandOutcomeRecordedEvent,
     ThreadEvent,
@@ -34,6 +34,7 @@ from octomate.managers.base import Locks, Manager
 from octomate.managers.conversation import own_runs
 from octomate.managers.files import FileManager
 from octomate.managers.habitat import Invocation
+from octomate.managers.project import ProjectManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Impulse, Nerve, UserTopic
 from octomate.schemas.annotations import MessageAnnotations
@@ -46,7 +47,6 @@ from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.schemas.segments import MarkdownSegment, MessageSegment, TextSegment
 from octomate.schemas.thread import (
-    ATTRIBUTABLE_KINDS,
     ChannelActorKind,
     Handoff,
     Kick,
@@ -87,12 +87,6 @@ def message_text_from_segments(segments: list[MessageSegment]) -> str | None:
     if not parts:
         return None
     return "\n".join(parts)
-
-
-class BindRefusal(ValueError):
-    """A bind refused by policy — a thread that is not work, or one already bound —
-    carrying the sentence a model may be told and correct from. A `ValueError`
-    still, so nothing that never told the two apart changes."""
 
 
 def keyed(key: ThreadKey) -> list[Expression[bool]]:
@@ -171,13 +165,22 @@ class ThreadManager(Manager, Locks[ThreadKey]):
 
     users: UserManager
     files: FileManager
+    projects: ProjectManager
     nerve: Nerve
 
-    def __init__(self, *, users: UserManager, files: FileManager, nerve: Nerve) -> None:
+    def __init__(
+        self,
+        *,
+        users: UserManager,
+        files: FileManager,
+        projects: ProjectManager,
+        nerve: Nerve,
+    ) -> None:
         # Every ledger row references its sender's registry profile — the host
         # constructs this manager around its one identity registry.
         self.users = users
         self.files = files
+        self.projects = projects
         self.nerve = nerve
 
     async def ensure(
@@ -233,13 +236,6 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             raise ValueError("Only a platform task can record an entry here")
         if native and key.chat_type != "thread":
             raise ValueError("Native ingest requires a thread address")
-        if additional_projects and project is None:
-            raise ValueError("Additional projects require a primary project")
-        if project is not None and key.chat_type not in ATTRIBUTABLE_KINDS:
-            raise ValueError(
-                f"{key} is a {key.chat_type} and cannot be attributed to project "
-                f"{project.name!r}: only a thread or a native_thread is work."
-            )
         # The lock spans the read, the insert and the commit: a loser that woke
         # after the winner's read but before its commit would still find nothing.
         async with self.lock(key), async_session() as session:
@@ -285,10 +281,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     entry_message_id=entry_message_id,
                     worktree=worktree or False,
                 )
-                if project is not None:
-                    await self.attribute(
-                        session, thread, project, additional_projects or []
-                    )
+                await self.projects.bind(
+                    session, thread, project, additional_projects or []
+                )
                 session.add(thread)
             if (
                 native
@@ -457,47 +452,6 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         )
         return thread
 
-    async def attribute(
-        self,
-        session: AsyncSession,
-        thread: Thread,
-        project: Project,
-        additional_projects: list[Project],
-    ) -> None:
-        """Validate persisted project eligibility before changing the selection."""
-        if thread.kind not in ATTRIBUTABLE_KINDS:
-            raise BindRefusal(
-                f"{thread.key} is a {thread.kind} and cannot be attributed to "
-                f"project {project.name!r}: only a thread or a native_thread "
-                f"is work."
-            )
-        current = await thread.project
-        if current is not None:
-            raise BindRefusal(
-                f"{thread.key} is already about {current.name!r} and a thread "
-                f"binds once; work on {project.name!r} in its own thread."
-            )
-        if thread.owner_id is None:
-            raise PermissionError("Project selection requires a registered owner")
-        ids = [project.id, *(item.id for item in additional_projects)]
-        if len(set(ids)) != len(ids):
-            raise ValueError("Project selection contains duplicates")
-        projects = await session.list(
-            Project,
-            expressions=[
-                Project["id"].in_(ids),
-                Project["owner_id"] == thread.owner_id,
-                Project["enabled"].is_(True),
-            ],
-            order_bys=[Project["id"].asc()],
-            limit=None,
-        )
-        if len(projects) != len(ids):
-            raise FileNotFoundError("Project not found")
-        additional = await thread.additional_projects
-        thread.project_id = project.id
-        additional.extend([item for item in projects if item.id != project.id])
-
     async def bind(
         self,
         thread_id: UUID7,
@@ -538,7 +492,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             )
             if thread is None:
                 raise ValueError(f"no thread {thread_id} to bind")
-            await self.attribute(session, thread, project, additional_projects or [])
+            await self.projects.bind(
+                session, thread, project, additional_projects or []
+            )
             await session.commit()
 
         # Read the thread back rather than returning the row that changed. `project`
@@ -556,6 +512,26 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             ),
         )
         return bound
+
+    async def set_additional_projects(
+        self, thread: Thread, projects: list[Project]
+    ) -> Thread:
+        """Replace an owned thread's additional projects without changing its primary."""
+        async with self.lock(thread.key), async_session() as session:
+            stored = await session.get(
+                Thread,
+                thread.id,
+                options=[selectinload(Thread["additional_projects"])],
+            )
+            if stored is None:
+                raise ValueError(f"unknown thread {thread.id}")
+            await self.projects.set_additional_projects(session, stored, projects)
+            stored.updated_at = datetime.now(UTC)
+            await session.commit()
+        updated = await self.get(thread.id)
+        if updated is None:
+            raise ValueError(f"thread {thread.id} vanished while updating projects")
+        return updated
 
     async def get(
         self,

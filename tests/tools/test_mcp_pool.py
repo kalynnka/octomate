@@ -19,11 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sse_starlette.sse import AppStatus
 
 from octomate import Octomate
-from octomate.mcp.server import tentacles_mcp
 from octomate.mcp.transport import PublicMcpNetwork
 from octomate.schemas.user import UserProfile
 from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
+from tests.support.mcp import tentacles_mcp
 from tests.support.users import a_user
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn
 from tests.tools.test_mcp_manager import Requests, install_request
@@ -80,7 +80,7 @@ async def test_http_frontends_use_fastmcp_isolated_sessions(
                 for _ in range(3):
                     async with Client(url, mode=mode, cache=False) as client:
                         await client.list_tools()
-                        result = await client.call_tool("personal-research_answer", {})
+                        result = await client.call_tool("personal_research_answer", {})
                         assert result.data == "ready"
                 assert requests.methods.count("tools/call") == 3
                 assert requests.methods.count("initialize") == 6 * (mode == "legacy")
@@ -131,7 +131,7 @@ async def test_fresh_clients_reuse_tcp_and_application_shutdown_closes_pool(
             assert warmed_connections > 0
             for token in ("first", "second", "first"):
                 result = await client.call_tool(
-                    f"personal-research-{token}_identify", {}
+                    f"personal_research-{token}_identify", {}
                 )
                 assert result.structured_content == {"result": f"Bearer {token}"}
                 close.assert_not_awaited()
@@ -139,7 +139,7 @@ async def test_fresh_clients_reuse_tcp_and_application_shutdown_closes_pool(
             async with asyncio.TaskGroup() as tasks:
                 calls = [
                     tasks.create_task(
-                        client.call_tool(f"personal-research-{token}_identify", {})
+                        client.call_tool(f"personal_research-{token}_identify", {})
                     )
                     for token in ("first", "second")
                 ]
@@ -195,7 +195,7 @@ async def test_overlapping_frontends_keep_progress_and_elicitation_separate(
                 ) as client:
                     await client.list_tools()
                     result = await client.call_tool(
-                        "personal-research_identify", {"name": name}
+                        "personal_research_identify", {"name": name}
                     )
                     assert result.data == name
                     elicitation.assert_awaited_once()
@@ -254,7 +254,7 @@ async def test_unsupported_get_does_not_prevent_tool_results(
             with caplog.at_level(logging.INFO, logger="mcp.client.streamable_http"):
                 async with Client(frontend, mode="legacy") as client:
                     await client.list_tools()
-                    result = await client.call_tool("personal-research_answer", {})
+                    result = await client.call_tool("personal_research_answer", {})
                     assert result.data == "ready"
                 assert requests.methods.count("initialize") == 2
                 assert requests.methods.count("tools/call") == 1

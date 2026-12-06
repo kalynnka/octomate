@@ -18,10 +18,15 @@ from dataclasses import dataclass, field
 
 import acp
 from acp import schema
-from pydantic import JsonValue, TypeAdapter
+from pydantic import Json, JsonValue, TypeAdapter, ValidationError
+
+# The default output-tool name has no public re-export in Pydantic AI.
+from pydantic_ai._output import DEFAULT_OUTPUT_TOOL_NAME
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    NativeToolCallPart,
+    NativeToolReturnPart,
     PartDeltaEvent,
     PartStartEvent,
     TextPart,
@@ -32,6 +37,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_core import to_json
+from typing_extensions import TypedDict
 
 from octomate.events import (
     ResultSegmentEvent,
@@ -40,7 +46,9 @@ from octomate.events import (
     RunStartedEvent,
     WireEvent,
 )
+from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.segments import MessageSegment, ReplySegment, TextSegment
+from octomate.schemas.thread import ThreadMessage
 
 # Leave room for the JSON-RPC envelope in clients with a 64 KiB line buffer.
 TEXT_CHUNK_BYTES = 48 * 1024
@@ -55,6 +63,15 @@ type AcpUpdate = (
 )
 
 json_value_adapter = TypeAdapter[JsonValue](JsonValue)
+
+
+class SegmentOutput(TypedDict):
+    """Pydantic AI's argument wrapper for the segment-list output tool."""
+
+    response: list[MessageSegment] | Json[list[MessageSegment]]
+
+
+segment_output_adapter = TypeAdapter(SegmentOutput)
 
 
 def prompt_segments(request: schema.PromptRequest) -> list[MessageSegment]:
@@ -124,6 +141,114 @@ class AcpTranslator:
 
     started_tools: set[str] = field(default_factory=set)  # IDs announced this prompt.
     answered: bool = False  # Whether the current model response has emitted an answer.
+
+    def replay(
+        self, message: ModelRequest | ModelResponse | ThreadMessage
+    ) -> list[AcpUpdate | schema.UserMessageChunk]:
+        """Render stored public content without model instructions or output-tool plumbing."""
+        match message:
+            case ThreadMessage() if (
+                message.kind != "message" or message.actor_kind == "system"
+            ):
+                return []
+            case ThreadMessage(direction="inbound", raw=raw) if raw:
+                self.started_tools.clear()
+                return [
+                    schema.UserMessageChunk(
+                        session_update="user_message_chunk", content=block
+                    )
+                    for block in schema.PromptRequest.model_validate_json(raw).prompt
+                ]
+            case ThreadMessage():
+                if message.direction == "inbound":
+                    self.started_tools.clear()
+                text = message.message_text or "\n".join(
+                    str(segment)
+                    for segment in message.segments
+                    if not isinstance(segment, ReplySegment)
+                )
+                return [
+                    schema.UserMessageChunk(
+                        session_update="user_message_chunk", content=update.content
+                    )
+                    if message.direction == "inbound"
+                    else update
+                    for update in self.text_updates(text)
+                    if isinstance(update, schema.AgentMessageChunk)
+                ]
+            case ModelRequest() | ModelResponse():
+                parts = message.parts
+        updates: list[AcpUpdate | schema.UserMessageChunk] = []
+        for part in parts:
+            match part:
+                case ToolCallPart(tool_name=name) if (
+                    name == DEFAULT_OUTPUT_TOOL_NAME
+                    and isinstance(message, ModelResponse)
+                    and message.state == "interrupted"
+                ):
+                    updates.extend(self.replay_segment_output(part))
+                case ToolCallPart(tool_name=name) | ToolReturnPart(tool_name=name) if (
+                    name == DEFAULT_OUTPUT_TOOL_NAME
+                ):
+                    pass
+                case TextPart(content=text):
+                    updates.extend(self.text_updates(text))
+                case ThinkingPart(content=text):
+                    updates.extend(self.text_updates(text, thought=True))
+                case ToolCallPart():
+                    updates.extend(self.translate(FunctionToolCallEvent(part=part)))
+                case NativeToolCallPart():
+                    updates.extend(
+                        self.translate(
+                            FunctionToolCallEvent(
+                                part=ToolCallPart(
+                                    tool_name=part.tool_name,
+                                    args=part.args
+                                    if isinstance(part.args, str) or part.args is None
+                                    else dict(part.args),
+                                    tool_call_id=part.tool_call_id,
+                                )
+                            )
+                        )
+                    )
+                case ToolReturnPart():
+                    updates.extend(self.translate(FunctionToolResultEvent(part=part)))
+                case NativeToolReturnPart():
+                    updates.extend(
+                        self.translate(
+                            FunctionToolResultEvent(
+                                part=ToolReturnPart(
+                                    tool_name=part.tool_name,
+                                    content=part.content,
+                                    tool_call_id=part.tool_call_id,
+                                    outcome=part.outcome,
+                                )
+                            )
+                        )
+                    )
+        return updates
+
+    def replay_segment_output(self, part: ToolCallPart) -> list[AcpUpdate]:
+        """Recover valid partial segments from an interrupted output-tool response."""
+        try:
+            match part.args:
+                case str() as args:
+                    output = segment_output_adapter.validate_json(
+                        args, experimental_allow_partial="trailing-strings"
+                    )
+                case args:
+                    output = segment_output_adapter.validate_python(
+                        args, experimental_allow_partial="trailing-strings"
+                    )
+        except ValidationError:
+            # Invalid output arguments never became visible message segments.
+            return []
+        return [
+            update
+            for segment in output["response"]
+            if not isinstance(segment, ReplySegment)
+            for update in self.text_updates(str(segment))
+        ]
 
     def translate(self, event: WireEvent) -> list[AcpUpdate]:
         """Return zero or more updates, preserving stream order and tool-call IDs."""

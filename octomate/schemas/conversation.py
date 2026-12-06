@@ -15,7 +15,13 @@ from arcanus import (
     Transmuter,
 )
 from arcanus.dataclass import dataclass as arcanus_dataclass
-from pydantic import UUID7, ConfigDict, Field, ValidateAs, with_config
+from pydantic import (
+    UUID7,
+    ConfigDict,
+    Field,
+    ValidateAs,
+    with_config,
+)
 from pydantic.dataclasses import dataclass
 from pydantic_ai import Conversation as PydanticConversation
 from pydantic_ai.messages import ModelMessage as PydanticModelMessage

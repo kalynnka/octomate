@@ -21,7 +21,6 @@ from octomate.config.oauth import OAuthConfig
 from octomate.database import async_session
 from octomate.managers.mcp import McpUnavailable
 from octomate.managers.oauth import OAuthConnector, OAuthLockKey, UnusableOAuthOperation
-from octomate.mcp.server import tentacles_mcp
 from octomate.oauth.base import McpBearerAuth
 from octomate.schemas.auth import LinkProfileSession
 from octomate.schemas.mcp import McpInstallRequest, OAuth, OAuthMcp
@@ -43,6 +42,7 @@ from tests.managers.test_oauth import (
     direct_http,
 )
 from tests.support.managers import fixed_session
+from tests.support.mcp import tentacles_mcp
 from tests.support.users import a_user, auth_config
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream
 from tests.tools.test_mcp_manager import connected
@@ -529,15 +529,15 @@ async def test_cached_provider_refreshes_credentials_and_rechecks_revocation(
         connected(host.mcp, upstream) as requests,
         Client(frontend, mode="legacy", cache=False) as client,
     ):
-        await client.call_tool("personal-research_answer", {})
+        await client.call_tool("personal_research_answer", {})
         await expire(instance)
-        await client.call_tool("personal-research_answer", {})
+        await client.call_tool("personal_research_answer", {})
         assert calls == ["Bearer owner-access", "Bearer owner-renewed-access"]
         assert requests.methods.count("initialize") == 4
         assert requests.closed == 4
         await host.oauth.invalidate(user, "mcp", mcp_id=instance.id)
         with pytest.raises(ToolError):
-            await client.call_tool("personal-research_answer", {})
+            await client.call_tool("personal_research_answer", {})
         assert requests.methods.count("tools/call") == 2
     assert requests.closed == 4
 

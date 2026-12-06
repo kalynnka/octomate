@@ -29,7 +29,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent
-from octomate.managers import ConversationManager, ThreadManager, UserManager
+from octomate.managers import ConversationManager, UserManager
 from octomate.managers.files import FileManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import ChannelAddress, Conversation
@@ -59,7 +59,12 @@ from tests.support.agents import (
     build_non_stream_agent,
     build_scripted_agent,
 )
-from tests.support.managers import FakeConversation, FakeConversationManager, a_thread
+from tests.support.managers import (
+    FakeConversation,
+    FakeConversationManager,
+    a_thread,
+    a_thread_manager,
+)
 
 
 @dataclass
@@ -515,7 +520,7 @@ async def test_run_agent_binds_request_sources_and_advances_cursor(
 ) -> None:
     await a_thread(chat_id="test")
     address = _key()
-    thread_manager = ThreadManager(
+    thread_manager = a_thread_manager(
         files=FileManager(), nerve=Nerve(), users=UserManager()
     )
     [first] = await thread_manager.record_inbounds([_event("m1", "first detail")])
@@ -571,7 +576,7 @@ async def test_run_agent_binds_request_sources_and_advances_cursor(
         )
         assert stored_first is not None
         await stored_first.model_messages
-    fresh_thread = await ThreadManager(
+    fresh_thread = await a_thread_manager(
         files=FileManager(), nerve=Nerve(), users=UserManager()
     ).ensure(address)
 
@@ -595,7 +600,7 @@ async def test_deferred_resume_loop_skips_source_binding(
     # the loop-back must skip it, not crash on the missing user ModelRequest.
     await a_thread(chat_id="test")
     address = _key()
-    thread_manager = ThreadManager(
+    thread_manager = a_thread_manager(
         files=FileManager(), nerve=Nerve(), users=UserManager()
     )
     [trigger] = await thread_manager.record_inbounds([_event("m1", "please ask")])

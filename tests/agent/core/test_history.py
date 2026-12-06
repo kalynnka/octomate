@@ -26,14 +26,19 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate.managers import ConversationManager, ThreadManager, UserManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
-from octomate.mcp.history import mount_history
+from octomate.mcp.history import history_mcp
 from octomate.nerve import Nerve, Nerves
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
-from tests.support.managers import a_thread, a_workspace_manager, fixed_session
+from tests.support.managers import (
+    a_thread,
+    a_thread_manager,
+    a_workspace_manager,
+    fixed_session,
+)
 from tests.support.users import a_user
 
 
@@ -289,13 +294,13 @@ async def history_server(thread_manager: ThreadManager, user_id: str) -> FastMCP
         nerves=Nerves(),
     )
     server = FastMCP("history")
-    mount_history(server, fixed_session(session), thread_manager)
+    server.mount(history_mcp(fixed_session(session), thread_manager))
     return server
 
 
 async def test_the_thread_tools_read_what_the_user_spoke_in() -> None:
     await a_user("alice", profiles={"dev_ui": "alice"})
-    thread_manager = ThreadManager(
+    thread_manager = a_thread_manager(
         files=FileManager(), nerve=Nerve(), users=UserManager()
     )
     [first] = await thread_manager.record_inbounds(
@@ -303,9 +308,9 @@ async def test_the_thread_tools_read_what_the_user_spoke_in() -> None:
     )
     await thread_manager.record_inbounds([_event("m2", "bob", "wake now")])
     async with Client(await history_server(thread_manager, "alice")) as client:
-        hits = await client.call_tool("search", {"query": "asleep"})
+        hits = await client.call_tool("history_search", {"query": "asleep"})
         after = await client.call_tool(
-            "read_after", {"message_id": str(first.id), "limit": 1}
+            "history_read_after", {"message_id": str(first.id), "limit": 1}
         )
 
     assert len(hits.data.splitlines()) == 1
@@ -316,7 +321,7 @@ async def test_the_thread_tools_read_what_the_user_spoke_in() -> None:
 
 async def test_a_receiver_reads_every_thread_its_user_spoke_in() -> None:
     """History includes shared replies but excludes another user's private chats."""
-    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
     await a_user("alice", profiles={"dev_ui": "alice"})
     await a_user("bob", profiles={"dev_ui": "bob"})
     await threads.record_inbounds([_event("m1", "alice", "find the auth bug")])
@@ -335,12 +340,12 @@ async def test_a_receiver_reads_every_thread_its_user_spoke_in() -> None:
         ]
     )
     async with Client(await history_server(threads, "alice")) as client:
-        hits = await client.call_tool("search", {"query": "bug"})
+        hits = await client.call_tool("history_search", {"query": "bug"})
         before = await client.call_tool(
-            "read_before", {"message_id": "#msg:m2", "limit": 5}
+            "history_read_before", {"message_id": "#msg:m2", "limit": 5}
         )
         with pytest.raises(ToolError, match="no message"):
-            await client.call_tool("read_after", {"message_id": str(own.id)})
+            await client.call_tool("history_read_after", {"message_id": str(own.id)})
 
     lines = hits.data.splitlines()
     assert len(lines) == 2
@@ -350,7 +355,7 @@ async def test_a_receiver_reads_every_thread_its_user_spoke_in() -> None:
     assert before.data.endswith("find the auth bug")
 
     async with Client(await history_server(threads, "bob")) as client:
-        hits = await client.call_tool("search", {"query": "bug"})
+        hits = await client.call_tool("history_search", {"query": "bug"})
     assert len(hits.data.splitlines()) == 3
     assert "find the auth bug" in hits.data
     assert "the bug is in login" in hits.data
@@ -359,8 +364,8 @@ async def test_a_receiver_reads_every_thread_its_user_spoke_in() -> None:
 
 async def test_history_mcp_refuses_a_blank_search() -> None:
     await a_user("alice", profiles={"dev_ui": "alice"})
-    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
     await threads.record_inbounds([_event("m1", "alice", "something searchable")])
     async with Client(await history_server(threads, "alice")) as client:
         with pytest.raises(ToolError, match="at least one word"):
-            await client.call_tool("search", {"query": "  \n  "})
+            await client.call_tool("history_search", {"query": "  \n  "})

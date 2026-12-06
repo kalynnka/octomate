@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from itertools import combinations, permutations
 
 import pytest
 from arcanus import Relation
@@ -12,6 +13,7 @@ from pydantic_ai.messages import UserPromptPart
 from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
+from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.managers import ConversationManager
@@ -21,6 +23,7 @@ from octomate.models.thread import MessageBinding as MessageBindingModel
 from octomate.models.thread import Thread as ThreadModel
 from octomate.models.thread import ThreadMessage as ThreadMessageModel
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import (
     Handoff,
@@ -170,6 +173,39 @@ def test_channel_handoff_sorts_by_uuid7_id() -> None:
         earlier_handoff,
         later_handoff,
     ]
+
+
+def test_thread_and_model_messages_sort_by_uuid7_id() -> None:
+    thread_id, sender_id = uuid7(), uuid7()
+    messages: list[ThreadMessage | ModelRequest | ModelResponse] = [
+        ThreadMessage(
+            thread_id=thread_id,
+            sender_id=sender_id,
+            direction="inbound",
+            actor_kind="human",
+            happened_at=datetime(2030, 1, 1, tzinfo=UTC),
+        ),
+        ModelRequest(parts=[], timestamp=datetime(2020, 1, 1, tzinfo=UTC)),
+        ModelResponse(parts=[], timestamp=datetime(2010, 1, 1, tzinfo=UTC)),
+        ThreadMessage(
+            thread_id=thread_id,
+            sender_id=sender_id,
+            direction="outbound",
+            actor_kind="agent",
+            happened_at=datetime(2000, 1, 1, tzinfo=UTC),
+        ),
+    ]
+
+    for earlier, later in combinations(messages, 2):
+        assert earlier < later
+        assert later > earlier
+        assert not later < earlier
+        assert not earlier > later
+    for message in messages:
+        assert not message < message
+        assert not message > message
+    for shuffled in permutations(messages):
+        assert sorted(shuffled) == messages
 
 
 def test_thread_key_ignores_sender_user() -> None:

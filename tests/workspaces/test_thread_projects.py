@@ -34,9 +34,9 @@ async def project_thread(
             owner_id=PROJECT_OWNER_ID,
             root=tmp_path / "primary",
         )
-    await a_registry(*projects)
+    registry = await a_registry(*projects)
     thread = await ThreadManager(
-        files=FileManager(), users=UserManager(), nerve=Nerve()
+        files=FileManager(), projects=registry, users=UserManager(), nerve=Nerve()
     ).ensure(
         ThreadKey(
             channel_tentacle_id="test",

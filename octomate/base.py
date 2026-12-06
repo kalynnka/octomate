@@ -41,6 +41,7 @@ from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces import WorkspaceManager
+from octomate.mcp.artifacts import ArtifactMcpMiddleware
 from octomate.mcp.base import KnownBearers
 from octomate.mcp.gateway import served_session
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
@@ -213,7 +214,10 @@ class Octomate(FastAPI):
             volumes=volumes,
         )
         self.threads = ThreadManager(
-            users=self.users, files=self.files, nerve=self.nerves.events
+            users=self.users,
+            files=self.files,
+            projects=self.projects,
+            nerve=self.nerves.events,
         )
         self.skills = SkillManager(files=self.files)
         self.habitats = {
@@ -409,10 +413,8 @@ class Octomate(FastAPI):
             conversations=self.conversations,
             skills=self.skills,
         )
-        # Stateless: identity is per call, from the request, so there is nothing
-        # for the transport to keep between calls. Mounted under the server's name
-        # below, this path is the tail of `OCTOMATE_MCP_PATH`.
-        return octoate_mcp.http_app(path="/mcp", stateless_http=True)
+        octoate_mcp.add_middleware(ArtifactMcpMiddleware(self.artifacts))
+        return octoate_mcp.http_app(path="/mcp")
 
     def build_middleware_stack(self) -> ASGIApp:
         # The router imports the dependency providers, which import Octomate.

@@ -12,7 +12,6 @@ from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.managers.files import FileManager
-from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.project import (
@@ -20,7 +19,12 @@ from octomate.schemas.project import (
 )
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User
-from tests.support.managers import PROJECT_OWNER_ID, a_project, a_registry
+from tests.support.managers import (
+    PROJECT_OWNER_ID,
+    a_project,
+    a_registry,
+    a_thread_manager,
+)
 from tests.support.users import a_user
 
 
@@ -442,7 +446,7 @@ async def test_an_empty_registry_resolves_nothing(tmp_path: Path) -> None:
 
 async def a_work_thread(project: Project | None) -> Thread:
     """A thread of the one kind that carries a project, attributed or not."""
-    return await ThreadManager(
+    return await a_thread_manager(
         files=FileManager(), nerve=Nerve(), users=UserManager()
     ).ensure(
         ThreadKey(
