@@ -11,11 +11,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from pydantic_ai.messages import (
+    ERROR_OUTCOMES,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
     OutputToolCallEvent,
     OutputToolResultEvent,
-    RetryPromptPart,
     ToolReturnPart,
 )
 from slack_sdk.models.messages.chunk import Chunk, PlanUpdateChunk, TaskUpdateChunk
@@ -33,7 +33,8 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
     AtSegment,
     CardSegment,
-    ImageSegment,
+    FileData,
+    FileSegment,
     MessageSegment,
 )
 from octomate.tentacles.feelers.output import (
@@ -145,7 +146,7 @@ class SlackTimelineState(TimelineState):
     thread_ts: str
     ask_questions: QuestionFeeler
     approvals: ApprovalFeeler
-    oauth: OAuthFeeler
+    oauth: OAuthFeeler[SlackOutboundMessage]
     deferred_actions: DeferredActionManager
     answer_batcher: TextStreamBatcher
     recipient_user_id: str | None = None
@@ -448,7 +449,7 @@ class SlackTimelineState(TimelineState):
             getattr(part, "tool_call_id", None),
             part.tool_name or "output",
             format_tool_result(part),
-            error=isinstance(part, RetryPromptPart),
+            error=part.outcome in ERROR_OUTCOMES,
         )
 
     async def complete_pending(self) -> None:
@@ -493,14 +494,14 @@ class SlackTimelineState(TimelineState):
         match segment:
             case AtSegment():
                 await self.answer_delta(f"<@{segment.data.user_id}>")
-            case ImageSegment():
+            case FileSegment(data=FileData() as file) if file.is_image:
                 await self.complete_active_thinking()
                 await self.finish_text()
                 self.finish_plan()
                 await self.ink.upload_image(
                     channel=self.channel,
-                    data=segment.data.path.read_bytes(),
-                    filename=segment.data.name or segment.data.path.name,
+                    data=file.path.read_bytes(),
+                    filename=file.name or file.path.name,
                     thread_ts=self.thread_ts,
                 )
             case CardSegment():
@@ -572,9 +573,9 @@ def format_tool_arguments(_tool_name: str, args: dict[str, Any]) -> str:
     return format_fields(args)
 
 
-def format_tool_result(part: ToolReturnPart | RetryPromptPart) -> str:
-    if isinstance(part, RetryPromptPart):
-        return truncate_task_detail(part.model_response())
+def format_tool_result(part: ToolReturnPart) -> str:
+    if part.outcome in ERROR_OUTCOMES:
+        return truncate_task_detail(part.model_response_str(wrap_if_error=False))
 
     value = part.model_response_object()
     if not value:
@@ -596,7 +597,7 @@ class SlackTimelineFeeler(TimelineFeeler):
         chromo: SlackChromo,
         ask_questions: QuestionFeeler,
         approvals: ApprovalFeeler,
-        oauth: OAuthFeeler,
+        oauth: OAuthFeeler[SlackOutboundMessage],
         deferred_actions: DeferredActionManager,
         stream_config: ChannelStreamConfig,
     ) -> None:

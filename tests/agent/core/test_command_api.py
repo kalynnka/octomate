@@ -183,15 +183,17 @@ async def conversation(
     app: Octomate, user: User, agent: DiscoveringAgent, address: ChannelAddress
 ) -> Conversation:
     thread = await app.threads.ensure(address, owner_id=user.id)
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=address.channel_tentacle_id,
-            chat_id=address.chat_id,
-            chat_type=address.chat_type,
-            channel_thread_id=address.channel_thread_id,
-            user_id=address.user_id,
-            sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=address.channel_tentacle_id,
+                chat_id=address.chat_id,
+                chat_type=address.chat_type,
+                channel_thread_id=address.channel_thread_id,
+                user_id=address.user_id,
+                sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
+            )
+        ]
     )
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     await app.threads.record_handoff(
@@ -239,15 +241,17 @@ async def test_participant_cannot_control_another_owners_conversation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bob = await a_user("bob")
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=address.channel_tentacle_id,
-            chat_type=address.chat_type,
-            chat_id=address.chat_id,
-            channel_thread_id=address.channel_thread_id,
-            user_id="bob",
-            sender=UserProfile(channel_user_id="bob", user_id=bob.id),
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=address.channel_tentacle_id,
+                chat_type=address.chat_type,
+                chat_id=address.chat_id,
+                channel_thread_id=address.channel_thread_id,
+                user_id="bob",
+                sender=UserProfile(channel_user_id="bob", user_id=bob.id),
+            )
+        ]
     )
     assert await app.threads.get(conversation.thread_id, user_id=bob.id) is not None
     app.dependency_overrides[current_user] = lambda: bob

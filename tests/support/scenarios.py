@@ -55,8 +55,8 @@ from octomate.schemas.deferred import (
 from octomate.schemas.segments import (
     CardData,
     CardSegment,
-    ImageData,
-    ImageSegment,
+    FileData,
+    FileSegment,
     MarkdownSegment,
     MessageSegment,
 )
@@ -164,8 +164,8 @@ def reply_segments(
     if image_file is not None:
         segments.insert(
             1,
-            ImageSegment(
-                data=ImageData(
+            FileSegment(
+                data=FileData(
                     file=image_file,
                     name="scenario.png",
                     summary="a scenario image",

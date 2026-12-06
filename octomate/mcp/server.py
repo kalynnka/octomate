@@ -17,7 +17,6 @@ from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from octomate_protocol.gateway import gateway_tool
 from pydantic import UUID7, Field, WithJsonSchema
 
-from octomate.capabilities.history import history_instructions
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager, McpUnavailable
@@ -30,7 +29,12 @@ from octomate.mcp.gateway import (
     gateway_mcp,
     handoff_instructions,
 )
-from octomate.mcp.history import HISTORY_NAMESPACE, HISTORY_TOOL_NAMES, history_mcp
+from octomate.mcp.history import (
+    HISTORY_NAMESPACE,
+    HISTORY_TOOL_NAMES,
+    history_instructions,
+    history_mcp,
+)
 from octomate.mcp.oauth import OAUTH_NAMESPACE, mount_oauth
 from octomate.mcp.projects import project_instructions, projects_mcp
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider, ToolSearch
@@ -59,7 +63,7 @@ DISABLE_MCP = "mcp_disable"
 
 
 def history_tool(name: str) -> str:
-    """A history tool's served name, from the capability's own."""
+    """A history tool's served name, from Inkling's established name."""
     return f"{HISTORY_NAMESPACE}_{HISTORY_TOOL_NAMES[name]}"
 
 
@@ -291,7 +295,7 @@ def proxy_mcp(
         user: User = Depends(resolve_owner),  # noqa: B008
     ) -> McpToolCatalog:
         try:
-            return await manager.catalog(user, namespace, refresh=True)
+            return await manager.catalog(user, namespace)
         except McpUnavailable as error:
             raise ToolError(str(error)) from error
         except (httpx2.HTTPError, MCPError, TimeoutError) as error:

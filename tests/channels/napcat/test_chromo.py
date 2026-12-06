@@ -12,15 +12,13 @@ from octomate.schemas.segments import (
     CardSegment,
     FileData,
     FileSegment,
-    ImageData,
-    ImageSegment,
     MarkdownSegment,
     MessageSegment,
     ReplySegment,
     TextSegment,
 )
 from octomate.tentacles.napcat import NapcatChromo
-from octomate.tentacles.napcat.schema import NapcatOutboundMessage
+from octomate.tentacles.napcat.schema import NapcatFileResource, NapcatOutboundMessage
 from octomate.types.json import JsonObject
 
 
@@ -67,12 +65,13 @@ async def test_napcat_chromo_decodes_group_message_segments() -> None:
         ReplySegment,
         TextSegment,
         AtSegment,
-        ImageSegment,
+        FileSegment,
     ]
     at_seg = event.segments[2]
     image_seg = event.segments[3]
     assert isinstance(at_seg, AtSegment)
-    assert isinstance(image_seg, ImageSegment)
+    assert isinstance(image_seg, FileSegment)
+    assert isinstance(image_seg.data, FileData)
     assert at_seg.data.user_id == "42"
     assert image_seg.data.file == "image-address"
 
@@ -188,7 +187,7 @@ async def test_napcat_chromo_outbound_segments_native_media(tmp_path: Path) -> N
     segments: list[MessageSegment] = [
         TextSegment(data={"text": "before"}),
         MarkdownSegment(data={"text": "and **after**"}),
-        ImageSegment(data=ImageData(file=str(image))),
+        FileSegment(data=FileData(file=str(image))),
         FileSegment(data=FileData(file=str(doc), name="report.pdf")),
         CardSegment(data=CardData(payload={})),
     ]
@@ -227,6 +226,45 @@ async def test_napcat_chromo_outbound_segments_missing_file_raises(
     chromo = NapcatChromo()
     missing = tmp_path / "gone.png"
 
-    segments: list[MessageSegment] = [ImageSegment(data=ImageData(file=str(missing)))]
+    segments: list[MessageSegment] = [FileSegment(data=FileData(file=str(missing)))]
     with pytest.raises(FileNotFoundError):
         await chromo.outbound_segments(segments)
+
+
+@pytest.mark.parametrize("message_type", ["private", "group"])
+async def test_napcat_decodes_files_with_native_id_and_chat_context(
+    message_type: str,
+) -> None:
+    event = await NapcatChromo().sip(
+        json.dumps(
+            {
+                "post_type": "message",
+                "message_type": message_type,
+                "message_id": 1001,
+                "user_id": 3003,
+                "group_id": 2002,
+                "message": [
+                    {"type": "text", "data": {"text": "read this"}},
+                    {
+                        "type": "file",
+                        "data": {
+                            "file": "report.pdf",
+                            "file_id": "file-key",
+                            "file_size": 42,
+                        },
+                    },
+                ],
+            }
+        )
+    )
+    assert event is not None
+    assert isinstance(event.segments[0], TextSegment)
+    assert event.segments[1] == FileSegment(
+        data=NapcatFileResource(
+            file="file-key",
+            name="report.pdf",
+            size=42,
+            user_id="3003",
+            group_id="2002" if message_type == "group" else None,
+        )
+    )

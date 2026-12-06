@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from io import BytesIO
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -16,6 +17,7 @@ from lark_oapi.api.im.v1 import (
     DeleteMessageResponse,
     GetChatMembersRequest,
     GetChatResponse,
+    GetMessageResourceResponse,
     ListChat,
     ListChatRequest,
     ListMember,
@@ -23,14 +25,50 @@ from lark_oapi.api.im.v1 import (
 from lark_oapi.api.im.v1.model.p2_im_message_receive_v1 import P2ImMessageReceiveV1
 from lark_oapi.core.http import Transport
 from lark_oapi.core.json import JSON
-from lark_oapi.core.model import BaseRequest, Config
+from lark_oapi.core.model import BaseRequest, Config, RawResponse
 from pydantic import SecretStr
 
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.segments import FileData
 from octomate.tentacles.lark import LarkTentacle
 from octomate.tentacles.lark.ink import SDK_AEXECUTE, LarkInk, pooled_aexecute, pools
-from octomate.tentacles.lark.schema import LarkOutboundMessage
+from octomate.tentacles.lark.schema import LarkImageResource, LarkOutboundMessage
 from tests.channels.lark.fakes import FakeLarkInk, lark_channel
+
+
+@pytest.mark.parametrize(
+    ("resource", "resource_type"),
+    [
+        (LarkImageResource(file="image-key"), "image"),
+        (FileData(file="file-key", name="scan.png"), "file"),
+        (FileData(file="document-key", name="report.pdf"), "file"),
+    ],
+)
+async def test_download_uses_native_resource_type_not_filename(
+    monkeypatch: pytest.MonkeyPatch, resource: FileData, resource_type: str
+) -> None:
+    ink = LarkInk("app", SecretStr("secret"))
+    assert ink.client.im is not None
+    response = GetMessageResourceResponse({"code": 0})
+    response.file = BytesIO(b"image")
+    response.file_name = "opaque-key"
+    response.raw = RawResponse()
+    response.raw.headers = {"content-type": "image/png"}
+    download = AsyncMock(return_value=response)
+    monkeypatch.setattr(ink.client.im.v1.message_resource, "aget", download)
+
+    upload = await ink.download_file(resource, "message-id")
+    try:
+        assert await upload.read() == b"image"
+        assert upload.content_type == "image/png"
+        download.assert_awaited_once()
+        assert download.await_args is not None
+        request = download.await_args.args[0]
+        assert request.message_id == "message-id"
+        assert request.file_key == resource.file
+        assert request.type == resource_type
+    finally:
+        await upload.close()
 
 
 async def test_group_name_reads_the_chat_name(monkeypatch: pytest.MonkeyPatch) -> None:

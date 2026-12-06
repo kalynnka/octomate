@@ -17,7 +17,6 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.toolsets import ApprovalRequiredToolset
 
-from octomate.capabilities.history import HISTORY_TOOLS, history_instructions
 from octomate.events import (
     SubagentActivityStatus,
     SubagentSettledEvent,
@@ -27,6 +26,7 @@ from octomate.mcp.gateway import (
     gateway_instructions,
     handoff_instructions,
 )
+from octomate.mcp.history import HISTORY_TOOLS, history_instructions
 from octomate.mcp.projects import project_instructions
 from octomate.mcp.server import history_tool, tentacle_instructions
 from octomate.mcp.todos import TODO_TOOL_NAMES, todo_instructions

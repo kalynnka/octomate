@@ -13,7 +13,7 @@ import pytest
 from uuid_utils.compat import uuid7
 
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import ImageData, ImageSegment
+from octomate.schemas.segments import FileData, FileSegment
 from octomate.schemas.thread import ThreadMessage
 from octomate.tentacles.discord import DiscordInk
 from octomate.tentacles.discord.schema import DiscordOutboundMessage
@@ -358,7 +358,7 @@ async def test_identity_user_lookup_dm_open_and_standalone_upload(
     assert opened_for == [101]
 
 
-async def test_download_image_returns_typed_media_and_closes_http(
+async def test_download_image_file_preserves_mime_and_closes_http(
     client: discord.Client,
 ) -> None:
     async def respond(request: httpx2.Request) -> httpx2.Response:
@@ -371,22 +371,23 @@ async def test_download_image_returns_typed_media_and_closes_http(
 
     http = httpx2.AsyncClient(transport=httpx2.MockTransport(respond))
     ink = DiscordInk(client, http=http)
-    segment = ImageSegment(
-        data=ImageData(
+    segment = FileSegment(
+        data=FileData(
             file="https://cdn.discordapp.com/signed/image.png?x=1",
             url="https://cdn.discordapp.com/signed/image.png?x=1",
             name="diagram.png",
         )
     )
 
-    image = await ink.download_image(segment, "700")
+    assert isinstance(segment.data, FileData)
+    image = await ink.download_file(segment.data, "700")
     await ink.__aexit__(None, None, None)
 
     assert image is not None
-    assert image.data == b"image"
-    assert image.file_name == "diagram.png"
+    assert await image.read() == b"image"
+    assert image.filename == "diagram.png"
     assert image.content_type == "image/png"
-    assert image.url == segment.data.url
+    await image.close()
     assert http.is_closed
 
 
@@ -854,3 +855,28 @@ async def test_a_server_the_requester_does_not_share_is_refused(
 ) -> None:
     with pytest.raises(ValueError, match="do not share"):
         await DiscordInk(client).list_addresses(REQUESTER, inside)
+
+
+async def test_download_file_retains_bytes_name_and_mime(
+    client: discord.Client,
+) -> None:
+    async def respond(request: httpx2.Request) -> httpx2.Response:
+        assert str(request.url) == "https://cdn.discordapp.com/report?token=1"
+        return httpx2.Response(
+            200, content=b"pdf", headers={"content-type": "application/pdf"}
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        ink = DiscordInk(client, http=http)
+        upload = await ink.download_file(
+            FileData(
+                file="https://cdn.discordapp.com/report?token=1", name="report.pdf"
+            ),
+            "700",
+        )
+        try:
+            assert await upload.read() == b"pdf"
+            assert upload.filename == "report.pdf"
+            assert upload.content_type == "application/pdf"
+        finally:
+            await upload.close()

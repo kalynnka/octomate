@@ -6,18 +6,31 @@ import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import BinaryIO
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, BinaryIO
 
 import opendal
-from anyio import to_thread
+from anyio import CancelScope, to_thread
+from anyio import Path as AsyncPath
 from fastapi import UploadFile
+from pydantic_ai.workspaces import LocalWorkspaceBackend
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
+from octomate.habitat.base import ManagedHabitat
+from octomate.habitat.reh.filesystem import RemoteFileSystem
+from octomate.habitat.reh.workspace import WorkspaceFileSystem
 from octomate.managers.base import Locks, Manager
-from octomate.schemas.files import File, FileVariant, FileVariantAdapter
+from octomate.schemas.files import (
+    File,
+    FileVariant,
+    FileVariantAdapter,
+    MaterializedFile,
+)
 from octomate.types.files import FileProviderName
+
+if TYPE_CHECKING:
+    from octomate.managers.habitat import Invocation
 
 
 class FileOffsetConflict(ValueError):
@@ -156,8 +169,11 @@ class FileManager(Manager, Locks[uuid.UUID]):
             copied_id = uuid7()
             copied = FileVariantAdapter.validate_python(
                 {
-                    **source.model_dump(exclude={"id", "created_at"}),
                     "id": copied_id,
+                    "owner_id": source.owner_id,
+                    "name": source.name,
+                    "size": source.size,
+                    "provider": source.provider,
                     "media_type": source.media_type
                     if media_type is None
                     else media_type,
@@ -224,8 +240,10 @@ class FileManager(Manager, Locks[uuid.UUID]):
             copied_id = uuid7()
             copied = FileVariantAdapter.validate_python(
                 {
-                    **source.model_dump(exclude={"id", "created_at"}),
                     "id": copied_id,
+                    "owner_id": source.owner_id,
+                    "name": source.name,
+                    "provider": source.provider,
                     "size": end,
                     "media_type": source.media_type
                     if media_type is None
@@ -303,6 +321,79 @@ class FileManager(Manager, Locks[uuid.UUID]):
             if len(data) != stored.size:
                 raise ValueError("Stored content size differs from file metadata")
             return data
+
+    async def materialize(
+        self, file_id: uuid.UUID, *, invocation: Invocation
+    ) -> MaterializedFile:
+        """Copy an owner-authorized file on demand and retain it for the thread.
+
+        A fresh directory beneath attachments/<thread-id> in the existing cache
+        volume holds each copy. Successful copies survive invocation completion;
+        only failed transfers are cleaned up. Thread archival is not implemented,
+        so there is currently no automatic reclamation of successful copies.
+        The project checkout and stored source are untouched. Managed habitats receive
+        bytes through RPC, without staging on core. Native habitats use their own
+        local filesystem. Callers needing provider uploads can read stored bytes
+        without calling this operation.
+
+        This is an owner-scoped internal operation. Callers must first authorize
+        conversation visibility; a file ID is not a conversation access grant.
+        Copies use whole-buffer filesystem I/O, as does the existing RPC client.
+        """
+        cache = invocation.workspace.cache
+        if cache is None or invocation.owner_id is None:
+            raise ValueError("File materialization requires an owned cache volume")
+        invocation.interruption.check()
+        stored = await self.get(file_id, owner_id=invocation.owner_id)
+        data = await self.read(file_id, owner_id=invocation.owner_id)
+        if len(data) != stored.size:
+            raise ValueError("Stored file changed while preparing materialization")
+        root = str(invocation.habitat.path(cache))
+        filesystem = (
+            WorkspaceFileSystem(invocation.habitat, root)
+            if isinstance(invocation.habitat, ManagedHabitat)
+            else LocalWorkspaceBackend(root)
+        )
+        root = await filesystem.realpath(root)
+        thread_directory = (
+            PurePosixPath(root) / "attachments" / str(invocation.thread_id)
+        )
+        if await filesystem.realpath(str(thread_directory)) != str(thread_directory):
+            raise PermissionError(
+                "Attachment directory resolves outside its allocation"
+            )
+        await filesystem.make_dir(str(thread_directory))
+        relative = (
+            PurePosixPath("attachments")
+            / str(invocation.thread_id)
+            / str(uuid7())
+            / stored.name
+        )
+        directory = str(PurePosixPath(root) / relative.parent)
+        if isinstance(invocation.habitat, ManagedHabitat):
+            await RemoteFileSystem(await invocation.habitat.rpc()).mkdir(directory)
+        else:
+            await AsyncPath(directory).mkdir()
+        materialized = MaterializedFile(
+            file=stored,
+            thread_id=invocation.thread_id,
+            volume_id=cache.id,
+            relative_path=relative,
+        )
+        try:
+            if await filesystem.realpath(directory) != directory:
+                raise PermissionError(
+                    "Attachment directory resolves outside its allocation"
+                )
+            invocation.interruption.check()
+            await filesystem.write_bytes(
+                str(PurePosixPath(directory) / stored.name), data
+            )
+            return materialized
+        except BaseException:
+            with CancelScope(shield=True):
+                await filesystem.remove(directory)
+            raise
 
     async def delete(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None

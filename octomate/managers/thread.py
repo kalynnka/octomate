@@ -4,13 +4,20 @@ handoffs, and history search."""
 from __future__ import annotations
 
 import uuid
+from asyncio import TaskGroup
 from datetime import UTC, datetime
 
 from arcanus import Cursor, Page, Relation
 from arcanus.expression import Expression
 from arcanus.materia.sqlalchemy import aliased, noload, selectinload
 from pydantic import UUID7, AwareDatetime
-from pydantic_ai.messages import FilePart, TextContent, TextPart
+from pydantic_ai.messages import (
+    BinaryContent,
+    FilePart,
+    TextContent,
+    TextPart,
+    UserContent,
+)
 from sqlalchemy import ColumnElement, and_, or_, select, union
 
 from octomate.config.agents import AgentRouteModelName
@@ -25,6 +32,8 @@ from octomate.events import (
 )
 from octomate.managers.base import Locks, Manager
 from octomate.managers.conversation import own_runs
+from octomate.managers.files import FileManager
+from octomate.managers.habitat import Invocation
 from octomate.managers.project import ProjectManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Impulse, Nerve, UserTopic
@@ -155,15 +164,22 @@ class ThreadManager(Manager, Locks[ThreadKey]):
     """Owns durable thread chat ledger persistence."""
 
     users: UserManager
+    files: FileManager
     projects: ProjectManager
     nerve: Nerve
 
     def __init__(
-        self, *, users: UserManager, projects: ProjectManager, nerve: Nerve
+        self,
+        *,
+        users: UserManager,
+        files: FileManager,
+        projects: ProjectManager,
+        nerve: Nerve,
     ) -> None:
         # Every ledger row references its sender's registry profile — the host
         # constructs this manager around its one identity registry.
         self.users = users
+        self.files = files
         self.projects = projects
         self.nerve = nerve
 
@@ -406,7 +422,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
     async def rename(self, thread: Thread, title: str | None) -> Thread:
         """Give the thread the name the runtime running it grabbed for itself.
 
-        Unlike the opening line `store_message` falls back to, this is a name for
+        Unlike the opening line `store_messages` falls back to, this is a name for
         the work rather than for how it was asked for, so it overwrites — and goes
         on overwriting, because the runtime revises it as the session goes on. A
         name with nothing in it is not one, and leaves the thread as it was.
@@ -646,8 +662,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             for impulse in impulses:
                 self.nerve.deliver(UserTopic(user_id), impulse)
 
-    async def store_message(self, message: ThreadMessage, thread: Thread) -> None:
-        """Persist a ledger row.
+    async def store_messages(
+        self, messages: list[ThreadMessage], thread: Thread
+    ) -> None:
+        """Persist an ordered batch of ledger rows in one transaction.
 
         The row is touched, not only appended to. `updated_at` fires on an update
         of the thread and writing to its ledger is not one, so a session being
@@ -658,22 +676,26 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         it. The listing carries no messages, so the first thing said is the only
         name a row has until a runtime grabs one of its own (`rename`).
         """
+        if not messages:
+            return
         async with async_session() as session:
-            session.add(message)
+            session.add_all(messages)
             row = await session.get(Thread, thread.id)
             if row is None:
                 raise ValueError(f"unknown thread {thread.id}")
             previous_title = row.title
             row.updated_at = datetime.now(UTC)
-            if (
-                row.title is None
-                and (
-                    row.kind not in {"group", "dm"} or row.parent_thread_id is not None
-                )
-                and message.direction == "inbound"
-                and message.actor_kind == "human"
-            ):
-                row.title = thread_title(message.message_text)
+            for message in messages:
+                if (
+                    row.title is None
+                    and (
+                        row.kind not in {"group", "dm"}
+                        or row.parent_thread_id is not None
+                    )
+                    and message.direction == "inbound"
+                    and message.actor_kind == "human"
+                ):
+                    row.title = thread_title(message.message_text)
             await session.commit()
         events: list[ThreadEvent] = [
             ThreadMessageRecordedEvent(
@@ -681,6 +703,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 message_id=message.id,
                 updated_at=row.updated_at,
             )
+            for message in messages
         ]
         if row.title != previous_title:
             events.append(
@@ -712,7 +735,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             artifact_id=artifact.id,
             artifact=Relation(artifact),
         )
-        await self.store_message(message, thread)
+        await self.store_messages([message], thread)
         return message
 
     async def record_command_outcome(
@@ -743,77 +766,133 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             ),
         )
 
-    async def record_inbound(
+    async def prepare_prompt(
         self,
-        event: MessageEvent,
+        prompt: str | None,
+        attachment_ids: list[uuid.UUID],
+        *,
+        invocation: Invocation,
+    ) -> str | list[UserContent] | None:
+        """Read images for SDK delivery; materialize other files for agent tools."""
+        if prompt is None or not attachment_ids:
+            return prompt
+        parts: list[UserContent] = [prompt]
+        for file_id in dict.fromkeys(attachment_ids):
+            stored = await self.files.get(file_id, owner_id=invocation.owner_id)
+            if stored.media_type.startswith("image/"):
+                data = await self.files.read(file_id, owner_id=invocation.owner_id)
+                parts.append(
+                    BinaryContent(
+                        data=data,
+                        media_type=stored.media_type,
+                        identifier=str(stored.id),
+                    )
+                )
+                continue
+            materialized = await self.files.materialize(file_id, invocation=invocation)
+            cache = invocation.workspace.cache
+            if cache is None:
+                raise ValueError("Attachment delivery requires a cache volume")
+            path = invocation.habitat.path(cache) / materialized.relative_path
+            parts.append(f"Attachment {stored.name} ({stored.media_type}): {path}")
+        return parts
+
+    async def record_inbounds(
+        self,
+        events: list[MessageEvent],
         *,
         actor_kind: ChannelActorKind = "human",
         agent_tentacle_id: str | None = None,
         happened_at: datetime | None = None,
-    ) -> ThreadMessage:
-        """Write the event to the thread's ledger, or hand back the row it is
-        already on.
+    ) -> list[ThreadMessage]:
+        """Record one ledger's input batch, returning one row per event in input order.
 
-        A platform re-sends a message when it misses an ack — Slack does — and the
-        second send is the same message, not a second one. Writing it twice would put
-        a duplicate in everyone's scroll-back, so one delivery is one row and asking
-        again is answered with the row that exists.
+        Existing deliveries and repeated IDs within the batch reuse their row.
+        New rows receive IDs in input order and commit together before publication.
+        Events without a platform message ID always create new rows. Concurrent
+        duplicate inserts still fail at the ledger's unique constraint.
 
-        Only a message the platform named can be recognised — an event with no
-        `message_id` is always recorded, because there is nothing to match it on.
-        Two deliveries racing this read both reach the insert, and the ledger's
-        unique key refuses the loser loudly rather than letting it through.
-
-        Recording is idempotent; answering is not. A caller that wakes a turn on
-        what it records asks `find_message` first, because a row that already exists
-        is a message somebody is already answering.
-
-        Swaps `event.sender` for its registry row as a side effect, so the
-        event's sender line resolves the owning identity via `event.sender.user`.
-
-        Pass `happened_at` only to overrule the event's own clock: a transcript replay
-        knows when the turn really happened, which a hook-built event cannot carry.
-        Left out, the event's clock is used, and failing that the moment it arrived —
-        the row is never undated, because an undated row has no place in the order.
+        Each event's sender is replaced with its registered profile. An explicit
+        happened_at overrides event timestamps; otherwise each event keeps its own
+        timestamp, or the current time when none was supplied. Recording is
+        idempotent for named messages; callers must separately prevent duplicate runs.
         """
-        sender = await self.users.ensure_profile(event.tentacle_id, event.sender)
-        # Swap in the registry row (owner eagerly loaded) so the event's sender
-        # line resolves `user:{username}` through `event.sender.user`.
-        event.sender = sender
-        thread = await self.ensure(
+        if not events:
+            return []
+        keys = [
             ThreadKey(
                 channel_tentacle_id=event.tentacle_id,
                 chat_type=event.chat_type,
                 chat_id=event.chat_id,
                 channel_thread_id=event.channel_thread_id,
-            ),
-            owner_id=sender.user_id if event.chat_type == "dm" else None,
-        )
-        platform_message_id = event.message_id or None
-        if platform_message_id is not None:
-            recorded = await self.find_message(
-                thread.id, platform_message_id, "inbound"
             )
-            if recorded is not None:
-                return recorded
-        if happened_at is None and event.timestamp > 0:
-            happened_at = datetime.fromtimestamp(event.timestamp, UTC)
-        message = ThreadMessage(
-            thread_id=thread.id,
-            platform_message_id=platform_message_id,
-            reply_id=event.reply_id,
-            happened_at=happened_at or datetime.now(UTC),
-            direction="inbound",
-            actor_kind=actor_kind,
-            user_id=event.user_id,
-            agent_tentacle_id=agent_tentacle_id,
-            sender_id=sender.id,
-            segments=event.segments,
-            message_text=message_text_from_segments(event.segments),
-            raw=event.raw,
+            for event in events
+        ]
+        if any(key != keys[0] for key in keys[1:]):
+            raise ValueError("An inbound batch must belong to one thread")
+        async with TaskGroup() as tasks:
+            profiles = [
+                tasks.create_task(
+                    self.users.ensure_profile(event.tentacle_id, event.sender)
+                )
+                for event in events
+            ]
+        for event, profile in zip(events, profiles, strict=True):
+            event.sender = profile.result()
+        thread = await self.ensure(
+            keys[0],
+            owner_id=events[0].sender.user_id if events[0].chat_type == "dm" else None,
         )
-        await self.store_message(message, thread)
-        return message
+        ids = [event.message_id for event in events if event.message_id]
+        recorded: dict[str, ThreadMessage] = {}
+        if ids:
+            async with async_session() as session:
+                rows = await session.list(
+                    ThreadMessage,
+                    limit=None,
+                    expressions=[
+                        ThreadMessage["thread_id"] == thread.id,
+                        ThreadMessage["platform_message_id"].in_(ids),
+                        ThreadMessage["direction"] == "inbound",
+                    ],
+                )
+            recorded = {
+                row.platform_message_id: row
+                for row in rows
+                if row.platform_message_id is not None
+            }
+        messages: list[ThreadMessage] = []
+        pending: list[ThreadMessage] = []
+        for event in events:
+            existing = recorded.get(event.message_id)
+            if existing is not None:
+                messages.append(existing)
+                continue
+            message = ThreadMessage(
+                thread_id=thread.id,
+                platform_message_id=event.message_id or None,
+                reply_id=event.reply_id,
+                happened_at=happened_at
+                or (
+                    datetime.fromtimestamp(event.timestamp, UTC)
+                    if event.timestamp > 0
+                    else datetime.now(UTC)
+                ),
+                direction="inbound",
+                actor_kind=actor_kind,
+                user_id=event.user_id,
+                agent_tentacle_id=agent_tentacle_id,
+                sender_id=event.sender.id,
+                segments=event.segments,
+                message_text=message_text_from_segments(event.segments),
+                raw=event.raw,
+            )
+            messages.append(message)
+            pending.append(message)
+            if event.message_id:
+                recorded[event.message_id] = message
+        await self.store_messages(pending, thread)
+        return messages
 
     async def record_outbound(
         self,
@@ -856,7 +935,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             message_text=message_text or message_text_from_segments(segments),
             raw=raw,
         )
-        await self.store_message(message, thread)
+        await self.store_messages([message], thread)
         return message
 
     async def mark_presented(
@@ -1223,33 +1302,36 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if inbound.happened_at != timestamp:
                 await self.redate_message(inbound, timestamp)
             return inbound
-        return await self.record_inbound(
-            MessageEvent(
-                tentacle_id=address.channel_tentacle_id,
-                message_id=message_id,
-                chat_id=address.chat_id,
-                chat_type=address.chat_type,
-                user_id=sender.channel_user_id,
-                sender=sender,
-                segments=[
-                    TextSegment(
-                        data={
-                            "text": text.content,
-                            "annotations": MessageAnnotations.model_validate(
-                                text.metadata["annotations"]
-                            ),
-                        }
-                    )
-                ]
-                if isinstance(text, TextContent)
-                else [TextSegment(data={"text": text})],
-            ),
+        [inbound] = await self.record_inbounds(
+            [
+                MessageEvent(
+                    tentacle_id=address.channel_tentacle_id,
+                    message_id=message_id,
+                    chat_id=address.chat_id,
+                    chat_type=address.chat_type,
+                    user_id=sender.channel_user_id,
+                    sender=sender,
+                    segments=[
+                        TextSegment(
+                            data={
+                                "text": text.content,
+                                "annotations": MessageAnnotations.model_validate(
+                                    text.metadata["annotations"]
+                                ),
+                            }
+                        )
+                    ]
+                    if isinstance(text, TextContent)
+                    else [TextSegment(data={"text": text})],
+                )
+            ],
             actor_kind=actor_kind,
             agent_tentacle_id=address.channel_tentacle_id
             if actor_kind == "agent"
             else None,
             happened_at=timestamp,
         )
+        return inbound
 
     async def bind_native_run(
         self,

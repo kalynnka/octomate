@@ -87,7 +87,8 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 source_run_id=signal.source_run_id,
                 source_model_message_id=signal.source_model_message_id,
             )
-            ctx.state.user_prompt = signal.user_prompt
+            ctx.state.user_messages = []
+            ctx.state.continuation_prompt = signal.user_prompt
             ctx.state.source_thread_address = signal.source_thread_address
             ctx.state.source_thread_message_ids = signal.source_thread_message_ids
             if not signal.record_handoff:
@@ -195,21 +196,12 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         source_target = ctx.deps.resolve_target(address)
         ctx.state.source_target = source_target
         ctx.state.trigger_message = self.signal.trigger_message
+        if ctx.state.trigger_message is None:
+            messages = await ctx.deps.thread_manager.record_inbounds(
+                self.signal.messages
+            )
+            ctx.state.trigger_message = messages[-1]
         ctx.state.user_profile = self.signal.messages[-1].sender
-        user_prompt = "\n\n".join(str(event) for event in self.signal.messages).strip()
-        ctx.state.user_prompt = user_prompt
-        if not user_prompt and self.signal.trigger_message is None:
-            reflex_logfire.info(
-                "awake short-circuit: empty prompt",
-                channel_id=address.channel_tentacle_id,
-                conversation_address=str(address),
-            )
-            return End(
-                ReflexResult(
-                    decision=None,
-                    target=source_target,
-                )
-            )
         return Route(agent_id=self.signal.agent_id)
 
     async def thread_operation(

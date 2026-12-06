@@ -11,8 +11,8 @@ import anyio
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import (
     AtSegment,
+    FileData,
     FileSegment,
-    ImageSegment,
     MarkdownSegment,
     MessageSegment,
     TextSegment,
@@ -81,16 +81,13 @@ class NapcatChromo(Chromo[str | bytes, NapcatOutboundMessage]):
                         onebot.append({"type": "text", "data": {"text": text}})
                 case AtSegment():
                     onebot.append({"type": "at", "data": {"qq": seg.data.user_id}})
-                case ImageSegment():
-                    file = await inline_base64(seg.data.path)
-                    onebot.append({"type": "image", "data": {"file": file}})
-                case FileSegment():
-                    data: JsonObject = {
-                        "file": await inline_base64(Path(seg.data.file))
-                    }
-                    if seg.data.name:
-                        data["name"] = seg.data.name
-                    onebot.append({"type": "file", "data": data})
+                case FileSegment(data=FileData() as file):
+                    data: JsonObject = {"file": await inline_base64(file.path)}
+                    if not file.is_image and file.name:
+                        data["name"] = file.name
+                    onebot.append(
+                        {"type": "image" if file.is_image else "file", "data": data}
+                    )
                 case _:
                     text = str(seg)
                     if text:

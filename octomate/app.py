@@ -66,6 +66,7 @@ def create_app() -> Octomate:
     logfire.configure(
         service_name=config.logfire.service_name,
         environment=config.logfire.environment,
+        distributed_tracing=config.logfire.distributed_tracing,
         send_to_logfire="if-token-present" if config.logfire.send_to_logfire else False,
         advanced=(
             logfire.AdvancedOptions(base_url=config.logfire.base_url)

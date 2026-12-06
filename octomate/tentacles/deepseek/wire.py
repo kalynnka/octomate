@@ -22,6 +22,14 @@ from octomate.types.json import JsonValue
 from octomate.types.permissions import PermissionMode
 
 
+class UploadReceipt(BaseModel):
+    """Session-scoped authority returned by the DSH attachment upload endpoint."""
+
+    model_config = PERMISSIVE
+
+    receipt_id: str
+
+
 class RpcReceipt(BaseModel):
     """Local receipt for a Remote event-result call."""
 
@@ -130,7 +138,9 @@ class RemoteEventsOpen(BaseModel):
     type: Literal["open"] = "open"
     stream_id: Literal["$events"] = "$events"
     endpoint: Literal["$events"] = "$events"
-    payload: EventStreamPayload = Field(default_factory=lambda: {"args": {}})
+    payload: EventStreamPayload = Field(
+        default_factory=lambda: EventStreamPayload(args={})
+    )
 
 
 class RemoteCancel(BaseModel):

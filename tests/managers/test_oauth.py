@@ -910,8 +910,10 @@ def provider(manager: OAuthManager, connector_id: str) -> Provider:
     host.mcp = McpManager(users=manager.users, cipher=manager.cipher, oauth=manager)
     host.deferred_actions = DeferredActionManager()
     host.nerves = Nerves()
-    host.threads = a_thread_manager(users=host.users, nerve=host.nerves.events)
     host.files = FileManager()
+    host.threads = a_thread_manager(
+        files=host.files, users=host.users, nerve=host.nerves.events
+    )
     host.artifacts = ArtifactManager(
         config=ArtifactConfig(), mcp=host.mcp, threads=host.threads, files=host.files
     )

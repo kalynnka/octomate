@@ -282,15 +282,15 @@ wheels = [
 
 [[package]]
 name = "arcanus"
-version = "0.1.6"
+version = "0.1.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bd/ad/48b6f9b7c43d3086c8dbab730b6de3252da2b2d5f740981c7ff2d8c6b4cb/arcanus-0.1.6.tar.gz", hash = "sha256:0eff4ab485e64f210af531ed060949bd8b54011c9a9d7c02a9d36153d12a641e", size = 386487, upload-time = "2026-12-03T17:46:40.425Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/43/3b/9de53b727a93fca688ecbf6d1bb40bb43c31b8924ad9e8fb8771d3477824/arcanus-0.1.7.tar.gz", hash = "sha256:18c4d79c5e03c8ad56354690cc5fa82ebdfffb53ad791c86e2374c5e22db1037", size = 396770, upload-time = "2026-12-05T07:09:55.506Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f4/f5/e57f02e20ea2729fd67f1befe88be6292996a20fc77a7dd16499a1f07876/arcanus-0.1.6-py3-none-any.whl", hash = "sha256:b60ec64894ad6baedfdea79d6cc1f6b96601f6756229f351f3ad75e28a4699f7", size = 70009, upload-time = "2026-12-03T17:46:39.005Z" },
+    { url = "https://files.pythonhosted.org/packages/86/0f/c9973fbdb6304bbf79cf005625afba2fccc705892fbf7be4c772e2061325/arcanus-0.1.7-py3-none-any.whl", hash = "sha256:888043ccd546daafcdbc6b694fb56cf47cd6cd6d120b17639ccae12fb5c2aef3", size = 72343, upload-time = "2026-12-05T07:09:54.157Z" },
 ]
 
 [[package]]
@@ -2104,12 +2104,6 @@ docs = [
     { name = "mkdocstrings", extra = ["python"] },
     { name = "ruff" },
 ]
-sandbox = [
-    { name = "agent-client-protocol" },
-    { name = "octomate-cli", extra = ["claude", "codex"] },
-    { name = "pydantic-ai-harness", extra = ["code-mode"] },
-    { name = "pydantic-ai-slim", extra = ["anthropic", "bedrock", "google", "mcp", "openai"] },
-]
 
 [package.metadata]
 requires-dist = [
@@ -2118,7 +2112,7 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "alembic", specifier = ">=1.15" },
     { name = "anyio", specifier = ">=4.11" },
-    { name = "arcanus", specifier = ">=0.1.6" },
+    { name = "arcanus", specifier = ">=0.1.7" },
     { name = "argon2-cffi", specifier = ">=25.1.0" },
     { name = "cachetools", specifier = ">=7.1.1,<8" },
     { name = "claude-agent-sdk", specifier = ">=0.2.187" },
@@ -2170,12 +2164,6 @@ docs = [
     { name = "mkdocs-material", specifier = ">=9.6,<10" },
     { name = "mkdocstrings", extras = ["python"], specifier = ">=0.30,<1" },
     { name = "ruff", specifier = "==0.16.4" },
-]
-sandbox = [
-    { name = "agent-client-protocol" },
-    { name = "octomate-cli", extras = ["claude", "codex"], editable = "cli" },
-    { name = "pydantic-ai-harness", extras = ["code-mode"] },
-    { name = "pydantic-ai-slim", extras = ["anthropic", "bedrock", "google", "mcp", "openai"] },
 ]
 
 [[package]]

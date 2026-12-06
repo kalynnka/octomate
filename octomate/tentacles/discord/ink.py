@@ -7,20 +7,20 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
-from pathlib import Path
+from io import BytesIO
 from typing import TypedDict
-from urllib.parse import urlparse
 
 import discord
 import httpx2
+from fastapi import UploadFile
+from starlette.datastructures import Headers
 
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import ImageSegment
+from octomate.schemas.segments import FileData
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.channel import (
     ChannelInk,
-    DownloadedImage,
 )
 from octomate.tentacles.discord.schema import (
     DiscordAddress,
@@ -82,24 +82,18 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
     async def upload_media(self, data: bytes) -> str | None:
         return None
 
-    async def download_image(
-        self,
-        seg: ImageSegment,
-        message_id: str,
-    ) -> DownloadedImage | None:
-        resource = seg.data.url or seg.data.file
-        if not resource:
-            return None
-        response = await self.http.get(resource)
+    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
+        response = await self.http.get(file.file)
         response.raise_for_status()
-        file_name = (
-            seg.data.name or Path(urlparse(resource).path).name or f"{message_id}.png"
-        )
-        return DownloadedImage(
-            data=response.content,
-            file_name=file_name,
-            content_type=response.headers.get("content-type", ""),
-            url=resource,
+        return UploadFile(
+            BytesIO(response.content),
+            filename=file.name,
+            headers=Headers(
+                {
+                    "content-type": file.media_type
+                    or response.headers.get("content-type", "application/octet-stream")
+                }
+            ),
         )
 
     async def resolve_channel(

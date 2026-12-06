@@ -24,7 +24,7 @@ dependencies = [
     "pydantic-graph>=2.20.0",
     "pydantic-ai-harness[code-mode]>=0.77.0",
     "watchfiles>=1.1.1",
-    "arcanus>=0.1.6",
+    "arcanus>=0.1.7",
     "sqlalchemy[aiosqlite]>=2.0.58",
     "uuid-utils>=0.9",
     "alembic>=1.15",
@@ -76,6 +76,7 @@ default-groups = "all"
 
 [tool.uv.workspace]
 members = ["cli", "protocol"]
+exclude = ["images/sandbox"]
 
 [tool.uv.sources]
 octomate-cli = { workspace = true }
@@ -112,12 +113,6 @@ select = [
 # written later that never earned the exemption.
 
 [dependency-groups]
-sandbox = [
-    "agent-client-protocol",
-    "octomate-cli[claude,codex]",
-    "pydantic-ai-slim[anthropic,bedrock,google,mcp,openai]",
-    "pydantic-ai-harness[code-mode]",
-]
 docs = [
     "griffe-pydantic>=1.3.1",
     "mkdocs>=1.6,<2",

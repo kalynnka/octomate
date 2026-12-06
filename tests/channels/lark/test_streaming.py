@@ -6,12 +6,15 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Literal
 
+import pytest
 from pydantic import TypeAdapter
 from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    OutputToolResultEvent,
     PartDeltaEvent,
     PartStartEvent,
     TextPart,
@@ -31,7 +34,7 @@ from octomate.events import (
     TodoCreatedEvent,
 )
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import CardData, CardSegment, ImageData, ImageSegment
+from octomate.schemas.segments import CardData, CardSegment, FileData, FileSegment
 from octomate.schemas.todos import Todo
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.lark.schema import LarkStreamCard
@@ -43,7 +46,7 @@ from tests.support.channels import (
 )
 from tests.support.scenarios import action_batch, batch_actions, mid_run_notice, play
 
-JsonObjectAdapter = TypeAdapter(JsonObject)
+JsonObjectAdapter = TypeAdapter[JsonObject](JsonObject)
 
 
 def _loaded_json_object(value: str) -> JsonObject:
@@ -160,7 +163,7 @@ async def test_lark_consume_renders_image_and_card_segments(
         StreamEvents[ChannelOutput] | AgentRunResultEvent[ChannelOutput]
     ]:
         yield ResultSegmentEvent(
-            segment=ImageSegment(data=ImageData(file=str(image_path)))
+            segment=FileSegment(data=FileData(file=str(image_path)))
         )
         yield ResultSegmentEvent(
             segment=CardSegment(data=CardData(payload={"header": {"title": "t"}}))
@@ -359,14 +362,14 @@ async def test_lark_answer_updates_coalesce_off_the_drive_loop() -> None:
             self.update_calls = 0
 
         async def update_stream_card(
-            self, card: object, *, content: str, sequence: int
+            self, card: LarkStreamCard, *, content: str, sequence: int
         ) -> bool:
             self.update_calls += 1
             if self.update_calls == 1:
                 self.update_started.set()
                 await self.release_update.wait()
             return await super().update_stream_card(
-                card,  # type: ignore[arg-type]
+                card,
                 content=content,
                 sequence=sequence,
             )
@@ -527,3 +530,32 @@ async def test_lark_subagents_own_cards_separate_from_parent_and_siblings() -> N
     assert "test result" in second_final
     assert "audit result" not in second_final
     assert patched_ids.count(parent_card_id) >= 1
+
+
+@pytest.mark.parametrize("event_type", [FunctionToolResultEvent, OutputToolResultEvent])
+@pytest.mark.parametrize(
+    "outcome", ["success", "failed", "retried", "denied", "interrupted"]
+)
+async def test_tool_result_outcome_controls_error_rendering(
+    event_type: type[FunctionToolResultEvent] | type[OutputToolResultEvent],
+    outcome: Literal["success", "failed", "retried", "denied", "interrupted"],
+) -> None:
+    ink = FakeLarkInk()
+    channel = lark_channel(ink)
+    address = ChannelAddress(
+        channel_tentacle_id="lark", chat_type="dm", chat_id="u1", user_id="u1"
+    )
+    async with channel.feelers.timeline.open(address) as state:
+        await state.tool_start(
+            FunctionToolCallEvent(ToolCallPart("lookup", {}, tool_call_id="call"))
+        )
+        await state.tool_end(
+            event_type(
+                ToolReturnPart(
+                    "lookup", "result detail", tool_call_id="call", outcome=outcome
+                )
+            )
+        )
+    content = ink.patched[-1][1]
+    assert "result detail" in content
+    assert ("(failed)" in content) == (outcome in {"failed", "retried"})

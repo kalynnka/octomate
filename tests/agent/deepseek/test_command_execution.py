@@ -80,16 +80,18 @@ async def scenario(
     user = await a_user()
     address = ChannelAddress(channel.id, "thread", str(user.id), str(user.id), "topic")
     thread = await app.threads.ensure(address, owner_id=user.id)
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=channel.id,
-            chat_type=address.chat_type,
-            chat_id=address.chat_id,
-            channel_thread_id=address.channel_thread_id,
-            user_id=address.user_id,
-            sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
-            segments=[TextSegment(data={"text": "Earlier prompt"})],
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=channel.id,
+                chat_type=address.chat_type,
+                chat_id=address.chat_id,
+                channel_thread_id=address.channel_thread_id,
+                user_id=address.user_id,
+                sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
+                segments=[TextSegment(data={"text": "Earlier prompt"})],
+            )
+        ]
     )
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     async with async_session() as session:

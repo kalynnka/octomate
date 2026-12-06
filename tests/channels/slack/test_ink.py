@@ -13,6 +13,7 @@ from slack_sdk.web.async_chat_stream import AsyncChatStream
 from slack_sdk.web.async_client import AsyncWebClient
 
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.segments import FileData, FileSegment
 from octomate.tentacles.slack.ink import SLACK_MARKDOWN_TEXT_LIMIT, SlackInk
 from octomate.tentacles.slack.schema import SlackOutboundMessage
 from tests.channels.slack.fakes import FakeSlackClient
@@ -188,3 +189,32 @@ async def test_slack_suggests_the_dm_a_dm_thread_sits_in() -> None:
 
     assert await ink.suggest_addresses(dm, in_dm) == [dm]
     assert await ink.suggest_addresses(dm, in_channel) == []
+
+
+@pytest.mark.parametrize("failed", [False, True])
+async def test_download_file_retains_platform_metadata(
+    monkeypatch: pytest.MonkeyPatch, failed: bool
+) -> None:
+    ink = SlackInk(SecretStr("test"))
+    download = AsyncMock(return_value=None if failed else (b"pdf", "opaque"))
+    monkeypatch.setattr(ink, "download_media", download)
+    segment = FileSegment(
+        data=FileData(
+            file="https://files/private",
+            name="report.pdf",
+            media_type="application/pdf",
+        )
+    )
+    assert isinstance(segment.data, FileData)
+    if failed:
+        with pytest.raises(ValueError, match="could not download"):
+            await ink.download_file(segment.data, "message")
+        return
+    upload = await ink.download_file(segment.data, "message")
+    try:
+        assert await upload.read() == b"pdf"
+        assert upload.filename == "report.pdf"
+        assert upload.content_type == "application/pdf"
+        download.assert_awaited_once_with("https://files/private")
+    finally:
+        await upload.close()

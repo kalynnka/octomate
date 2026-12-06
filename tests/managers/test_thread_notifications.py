@@ -87,8 +87,8 @@ async def test_first_participation_notifies_each_user_once_and_only_on_user_topi
         )
         assert held(first) == held(second) == held(other) == []
         for index, account in enumerate(("alice", "alice-alias", "bob", "visitor")):
-            message = await app.threads.record_inbound(
-                prompt(account, str(index), key=key)
+            [message] = await app.threads.record_inbounds(
+                [prompt(account, str(index), key=key)]
             )
             stored = await app.threads.get(thread.id, with_messages=False)
             assert stored is not None
@@ -102,7 +102,7 @@ async def test_first_participation_notifies_each_user_once_and_only_on_user_topi
             assert held(first) == [notification]
             assert held(second) == ([notification] if index >= 2 else [])
             assert held(other) == []
-        await app.threads.record_inbound(prompt("bob", "2", key=key))
+        await app.threads.record_inbounds([prompt("bob", "2", key=key)])
         assert held(first) == held(second) == []
         assert held(channel) == held(thread_stream) == []
         assert [row.id for row in await app.threads.list_threads(user_id=alice.id)] == [
@@ -138,15 +138,23 @@ async def test_first_participation_notifies_each_user_once_and_only_on_user_topi
         }
 
 
+@pytest.mark.parametrize("batch", [False, True])
 async def test_first_message_publishes_its_committed_title_and_timestamp(
     app: Octomate,
+    batch: bool,
 ) -> None:
     alice = await a_user("alice", profiles={"im": "alice"})
     async with app.nerves.events.subscribe(UserTopic(alice.id)) as live:
-        message = await app.threads.record_inbound(prompt("alice", "Opening title"))
-        stored = await app.threads.get(message.thread_id, with_messages=False)
+        opening = prompt("alice", "Opening title")
+        messages = await app.threads.record_inbounds(
+            [opening, prompt("alice", "Second message")] if batch else [opening]
+        )
+        stored = await app.threads.get(messages[0].thread_id)
         assert stored is not None
         assert stored.title == "Opening title"
+        assert {message.id for message in stored.messages} == {
+            message.id for message in messages
+        }
         assert held(live) == [
             Impulse(
                 ThreadMessageRecordedEvent(
@@ -154,7 +162,9 @@ async def test_first_message_publishes_its_committed_title_and_timestamp(
                     message_id=message.id,
                     updated_at=stored.updated_at,
                 )
-            ),
+            )
+            for message in messages
+        ] + [
             Impulse(
                 ThreadTitleChangedEvent(
                     thread_id=stored.id,
@@ -176,7 +186,7 @@ async def test_committed_listing_changes_notify_participants(
     ],
 ) -> None:
     alice = await a_user("alice", profiles={"im": "alice"})
-    message = await app.threads.record_inbound(prompt("alice", "opening"))
+    [message] = await app.threads.record_inbounds([prompt("alice", "opening")])
     thread = await app.threads.ensure(KEY, owner_id=alice.id)
     async with app.nerves.events.subscribe(UserTopic(alice.id)) as live:
         match change:
@@ -210,7 +220,7 @@ async def test_committed_listing_changes_notify_participants(
                     conversation_id=conversation.id,
                     intent=CommandIntent(command_id="review"),
                 )
-                await app.threads.store_message(receipt, thread)
+                await app.threads.store_messages([receipt], thread)
                 recorded = held(live)
                 assert len(recorded) == 1
                 assert isinstance(recorded[0].event, ThreadMessageRecordedEvent)
@@ -268,7 +278,7 @@ async def test_inherited_history_and_unlinked_profiles_do_not_receive_changes(
 ) -> None:
     alice = await a_user("alice", profiles={"im": "alice"})
     bob = await a_user("bob", profiles={"im": "bob"})
-    opening = await app.threads.record_inbound(prompt("alice", "opening"))
+    [opening] = await app.threads.record_inbounds([prompt("alice", "opening")])
     source = await app.conversations.ensure(
         opening.thread_id, agent_tentacle_id="agent"
     )
@@ -313,20 +323,22 @@ async def test_inherited_history_and_unlinked_profiles_do_not_receive_changes(
 
 async def test_subthreads_do_not_publish_listing_changes(app: Octomate) -> None:
     alice = await a_user("alice", profiles={"im": "alice"})
-    opening = await app.threads.record_inbound(prompt("alice", "opening"))
+    [opening] = await app.threads.record_inbounds([prompt("alice", "opening")])
     parent = await app.threads.ensure(
         ThreadKey(channel_tentacle_id="im", chat_type="group", chat_id="group")
     )
     async with app.nerves.events.subscribe(UserTopic(alice.id)) as live:
         child = await app.threads.open_sub_thread(parent)
-        await app.threads.store_message(
-            ThreadMessage(
-                thread_id=child.id,
-                sender_id=opening.sender_id,
-                direction="inbound",
-                actor_kind="human",
-                message_text="Child prompt",
-            ),
+        await app.threads.store_messages(
+            [
+                ThreadMessage(
+                    thread_id=child.id,
+                    sender_id=opening.sender_id,
+                    direction="inbound",
+                    actor_kind="human",
+                    message_text="Child prompt",
+                )
+            ],
             child,
         )
         await app.threads.rename(child, "Child title")
@@ -341,7 +353,7 @@ async def test_failed_commits_publish_nothing(
     app: Octomate, monkeypatch: pytest.MonkeyPatch, change: Literal["rename", "message"]
 ) -> None:
     alice = await a_user("alice", profiles={"im": "alice"})
-    opening = await app.threads.record_inbound(prompt("alice", "opening"))
+    [opening] = await app.threads.record_inbounds([prompt("alice", "opening")])
     thread = await app.threads.ensure(KEY)
     async with app.nerves.events.subscribe(UserTopic(alice.id)) as live:
         with monkeypatch.context() as patch:
@@ -353,13 +365,15 @@ async def test_failed_commits_publish_nothing(
             operation = (
                 app.threads.rename(thread, "Uncommitted")
                 if change == "rename"
-                else app.threads.store_message(
-                    ThreadMessage(
-                        thread_id=thread.id,
-                        sender_id=opening.sender_id,
-                        direction="inbound",
-                        actor_kind="human",
-                    ),
+                else app.threads.store_messages(
+                    [
+                        ThreadMessage(
+                            thread_id=thread.id,
+                            sender_id=opening.sender_id,
+                            direction="inbound",
+                            actor_kind="human",
+                        )
+                    ],
                     thread,
                 )
             )

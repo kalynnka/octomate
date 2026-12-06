@@ -67,16 +67,18 @@ async def test_driven_app_survives_its_session_and_reuses_the_owned_viewer(
         user_id="alice",
     )
     thread = await host.threads.enter(address, owner_id=owner.id)
-    await host.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="im",
-            chat_type=address.chat_type,
-            chat_id=address.chat_id,
-            channel_thread_id=address.channel_thread_id,
-            user_id=address.user_id,
-            sender=profile,
-            segments=[TextSegment(data={"text": "Show the weather"})],
-        )
+    await host.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="im",
+                chat_type=address.chat_type,
+                chat_id=address.chat_id,
+                channel_thread_id=address.channel_thread_id,
+                user_id=address.user_id,
+                sender=profile,
+                segments=[TextSegment(data={"text": "Show the weather"})],
+            )
+        ]
     )
     conversation = await host.conversations.ensure(thread.id, agent_tentacle_id="codex")
     host.gateway.register(

@@ -122,16 +122,18 @@ async def test_participant_can_read_but_cannot_control_the_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bob = await a_user("bob")
-    await case.app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=case.thread.channel_tentacle_id,
-            chat_type=case.thread.chat_type,
-            chat_id=case.thread.chat_id,
-            channel_thread_id=case.thread.channel_thread_id,
-            user_id="bob",
-            sender=UserProfile(channel_user_id="bob", user_id=bob.id),
-            segments=[TextSegment(data={"text": "A participant's message"})],
-        )
+    await case.app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=case.thread.channel_tentacle_id,
+                chat_type=case.thread.chat_type,
+                chat_id=case.thread.chat_id,
+                channel_thread_id=case.thread.channel_thread_id,
+                user_id="bob",
+                sender=UserProfile(channel_user_id="bob", user_id=bob.id),
+                segments=[TextSegment(data={"text": "A participant's message"})],
+            )
+        ]
     )
     [conversation] = await case.app.conversations.for_thread(case.thread.id)
     batch = await case.app.deferred_actions.create_batch(
@@ -239,17 +241,21 @@ async def test_inherited_chat_does_not_grant_access_to_a_private_fork(
     case: Case, client: httpx2.AsyncClient
 ) -> None:
     visitor = await a_user("bob", profiles={"trunkline": "bob", "lark": "ou_bob"})
-    inherited = await case.app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="trunkline",
-            chat_type=case.thread.chat_type,
-            chat_id=case.thread.chat_id,
-            channel_thread_id=case.thread.channel_thread_id,
-            message_id="inherited",
-            user_id="bob",
-            sender=UserProfile(channel_user_id="bob", user_id=visitor.id, name="Bob"),
-            segments=[TextSegment(data={"text": "inherited context"})],
-        )
+    [inherited] = await case.app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="trunkline",
+                chat_type=case.thread.chat_type,
+                chat_id=case.thread.chat_id,
+                channel_thread_id=case.thread.channel_thread_id,
+                message_id="inherited",
+                user_id="bob",
+                sender=UserProfile(
+                    channel_user_id="bob", user_id=visitor.id, name="Bob"
+                ),
+                segments=[TextSegment(data={"text": "inherited context"})],
+            )
+        ]
     )
     source = (await case.app.conversations.for_thread(case.thread.id))[0]
     destination = await case.app.threads.ensure(
@@ -270,17 +276,19 @@ async def test_inherited_chat_does_not_grant_access_to_a_private_fork(
     await case.app.threads.record_fork(
         source, destination, sender=owner, title="Private continuation"
     )
-    private = await case.app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="trunkline",
-            chat_type=destination.chat_type,
-            chat_id=destination.chat_id,
-            channel_thread_id=destination.channel_thread_id,
-            message_id="private",
-            user_id=str(case.owner.id),
-            sender=owner,
-            segments=[TextSegment(data={"text": "confidential continuation"})],
-        )
+    [private] = await case.app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="trunkline",
+                chat_type=destination.chat_type,
+                chat_id=destination.chat_id,
+                channel_thread_id=destination.channel_thread_id,
+                message_id="private",
+                user_id=str(case.owner.id),
+                sender=owner,
+                segments=[TextSegment(data={"text": "confidential continuation"})],
+            )
+        ]
     )
     path = f"/api/trunkline/threads/{destination.id}"
     for suffix in ("", "/messages", "/conversations", "/operations"):
@@ -337,21 +345,23 @@ async def test_teleport_creates_independent_owned_destination(
             )
         )
     await case.app.threads.rename(case.thread, "Radio check")
-    await case.app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id="trunkline",
-            chat_type=case.thread.chat_type,
-            chat_id=case.thread.chat_id,
-            channel_thread_id=case.thread.channel_thread_id,
-            message_id="radio-check",
-            user_id=str(case.owner.id),
-            sender=UserProfile(
-                channel_user_id=str(case.owner.id),
-                user_id=case.owner.id,
-                name=case.owner.name,
-            ),
-            segments=[TextSegment(data={"text": "radio check"})],
-        )
+    await case.app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="trunkline",
+                chat_type=case.thread.chat_type,
+                chat_id=case.thread.chat_id,
+                channel_thread_id=case.thread.channel_thread_id,
+                message_id="radio-check",
+                user_id=str(case.owner.id),
+                sender=UserProfile(
+                    channel_user_id=str(case.owner.id),
+                    user_id=case.owner.id,
+                    name=case.owner.name,
+                ),
+                segments=[TextSegment(data={"text": "radio check"})],
+            )
+        ]
     )
     source = (await case.app.conversations.for_thread(case.thread.id))[0]
     case.agent.models["opus"] = "picked-model"
@@ -1133,16 +1143,20 @@ async def test_execution_details_require_the_owner(
     viewer: Literal["owner", "participant", "stranger", "unowned"],
 ) -> None:
     participant = await a_user("participant")
-    await case.app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=case.thread.channel_tentacle_id,
-            chat_type=case.thread.chat_type,
-            chat_id=case.thread.chat_id,
-            channel_thread_id=case.thread.channel_thread_id,
-            user_id="participant",
-            sender=UserProfile(channel_user_id="participant", user_id=participant.id),
-            segments=[TextSegment(data={"text": "Public participant message"})],
-        )
+    await case.app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=case.thread.channel_tentacle_id,
+                chat_type=case.thread.chat_type,
+                chat_id=case.thread.chat_id,
+                channel_thread_id=case.thread.channel_thread_id,
+                user_id="participant",
+                sender=UserProfile(
+                    channel_user_id="participant", user_id=participant.id
+                ),
+                segments=[TextSegment(data={"text": "Public participant message"})],
+            )
+        ]
     )
     [conversation] = await case.app.conversations.for_thread(case.thread.id)
     await case.app.conversations.record_external_run(

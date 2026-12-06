@@ -18,6 +18,7 @@ from pydantic import (
 from typing_extensions import TypedDict
 
 from octomate.schemas.deferred import DeferredQuestion
+from octomate.schemas.segments import FileData
 from octomate.schemas.user import UserProfile
 from octomate.types.json import JsonObject
 
@@ -69,6 +70,67 @@ class LarkTextContent(BaseModel):
 
 class LarkImageContent(BaseModel):
     image_key: str
+
+
+class LarkPostText(BaseModel):
+    tag: Literal["text"] = "text"
+    text: str = ""
+
+
+class LarkPostLink(BaseModel):
+    tag: Literal["a"] = "a"
+    href: str = ""
+
+
+class LarkPostMention(BaseModel):
+    tag: Literal["at"] = "at"
+    user_id: str = ""
+    user_name: str = ""
+
+
+class LarkPostImage(BaseModel):
+    tag: Literal["img"] = "img"
+    image_key: str = ""
+
+
+class LarkUnsupportedPostElement(BaseModel):
+    tag: str = ""
+
+
+def lark_post_element_kind(
+    value: JsonObject
+    | LarkPostText
+    | LarkPostLink
+    | LarkPostMention
+    | LarkPostImage
+    | LarkUnsupportedPostElement,
+) -> str:
+    tag = value.get("tag") if isinstance(value, dict) else value.tag
+    return (
+        tag
+        if isinstance(tag, str) and tag in {"text", "a", "at", "img"}
+        else "unsupported"
+    )
+
+
+class LarkPostContent(BaseModel):
+    title: str = ""
+    content: list[
+        list[
+            Annotated[
+                Annotated[LarkPostText, Tag("text")]
+                | Annotated[LarkPostLink, Tag("a")]
+                | Annotated[LarkPostMention, Tag("at")]
+                | Annotated[LarkPostImage, Tag("img")]
+                | Annotated[LarkUnsupportedPostElement, Tag("unsupported")],
+                Discriminator(lark_post_element_kind),
+            ]
+        ]
+    ]
+
+
+class LarkImageResource(FileData):
+    """A native image key, downloaded with the Lark image resource type."""
 
 
 class LarkCardReferenceData(TypedDict):
@@ -224,7 +286,7 @@ class LarkCardBody(TypedDict):
 class LarkCard(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)
+    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)  # type: ignore[ty:incompatible-mutable-override]
     header: LarkCardHeader | None = None
     schema_version: Literal["2.0"] = Field(default="2.0", alias="schema")
     config: LarkStreamingConfig | None = None
@@ -234,7 +296,7 @@ class LarkCard(BaseModel):
 class LarkLegacyCard(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)
+    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)  # type: ignore[ty:incompatible-mutable-override]
     header: LarkCardHeader | None = None
     elements: list[LarkCardElement]
 

@@ -32,8 +32,6 @@ from octomate.schemas.deferred import (
 from octomate.schemas.segments import (
     FileData,
     FileSegment,
-    ImageData,
-    ImageSegment,
     MarkdownSegment,
 )
 from octomate.tentacles.discord import DiscordTentacle
@@ -167,8 +165,8 @@ async def test_discord_renders_native_attachments(
                         MarkdownSegment(
                             data={"text": "## Native attachments\nImage and file."}
                         ),
-                        ImageSegment(
-                            data=ImageData(
+                        FileSegment(
+                            data=FileData(
                                 file=scenario_image,
                                 name="scenario.png",
                                 summary="Discord live replay image",

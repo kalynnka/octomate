@@ -3,25 +3,27 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from io import BytesIO
 from typing import Self
 
 import aiohttp
 import httpx2
+from fastapi import UploadFile
 from pydantic import SecretStr
 from slack_sdk.errors import SlackApiError
 from slack_sdk.models.messages.chunk import Chunk
 from slack_sdk.web.async_chat_stream import AsyncChatStream
 from slack_sdk.web.async_client import AsyncWebClient
+from starlette.datastructures import Headers
 
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import ImageSegment
+from octomate.schemas.segments import FileData
 from octomate.telemetry import slack_logfire
 from octomate.tentacles.channel import (
     ChannelInk,
-    DownloadedImage,
 )
 from octomate.tentacles.feelers.output import IMMessageID, MarkdownChunker
 from octomate.tentacles.slack.schema import (
@@ -203,7 +205,8 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
             )
             return None
         channel = resp.get("channel") or {}
-        return channel.get("id") or None
+        channel_id = channel.get("id")
+        return channel_id if isinstance(channel_id, str) and channel_id else None
 
     async def get_user_profile(self, user_id: str) -> SlackUserProfile:
         try:
@@ -226,7 +229,8 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
         try:
             resp = await self.client.files_upload_v2(content=data, filename="image.png")
             file_info = resp.get("file", {})
-            return file_info.get("permalink") or file_info.get("url_private")
+            url = file_info.get("permalink") or file_info.get("url_private")
+            return url if isinstance(url, str) else None
         except Exception:
             logger.warning("SlackInk: upload_media failed", exc_info=True)
             return None
@@ -251,19 +255,18 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
             logger.warning("SlackInk: download_media failed", exc_info=True)
             return None
 
-    async def download_image(
-        self,
-        seg: ImageSegment,
-        message_id: str,
-    ) -> DownloadedImage | None:
-        resource_id = seg.data.url or seg.data.file
-        if not resource_id:
-            return None
-        result = await self.download_media(resource_id)
+    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
+        result = await self.download_media(file.file)
         if result is None:
-            return None
-        data, file_name = result
-        return DownloadedImage(data=data, file_name=file_name)
+            raise ValueError("Slack could not download the attached file")
+        data, name = result
+        return UploadFile(
+            BytesIO(data),
+            filename=file.name or name,
+            headers=Headers(
+                {"content-type": file.media_type or "application/octet-stream"}
+            ),
+        )
 
     async def send_message(
         self,
@@ -298,7 +301,10 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
                     if thread_ts:
                         kwargs["thread_ts"] = thread_ts
                     resp = await self.client.chat_postMessage(**kwargs)
-                    first_msg_id = first_msg_id or resp.get("ts")
+                    message_id = resp.get("ts")
+                    first_msg_id = first_msg_id or (
+                        message_id if isinstance(message_id, str) else None
+                    )
             except Exception:
                 logger.warning("SlackInk: send_message failed", exc_info=True)
             if not reply_in_thread:
@@ -357,7 +363,7 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
         recipient_user_id: str | None = None,
         recipient_team_id: str | None = None,
         task_display_mode: str | None = None,
-    ) -> AsyncIterator[AsyncChatStream]:
+    ) -> AsyncGenerator[AsyncChatStream]:
         stream = await self.start_stream(
             channel,
             thread_ts,
@@ -384,7 +390,8 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
             await self.append_stream(stream, markdown_text)
             markdown_text = None
         resp = await stream.stop(markdown_text=markdown_text)
-        return resp.get("ts")
+        message_id = resp.get("ts")
+        return message_id if isinstance(message_id, str) else None
 
     async def stream_markdown(
         self,
@@ -425,11 +432,12 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
             thread_ts=thread_ts,
         )
         file_info = resp.get("file", {})
-        return (
+        file_id = (
             file_info.get("permalink")
             or file_info.get("url_private")
             or resp.get("file_id")
         )
+        return file_id if isinstance(file_id, str) else None
 
     async def upload_markdown_file(
         self,
@@ -449,11 +457,12 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
             thread_ts=thread_ts,
         )
         file_info = resp.get("file", {})
-        return (
+        file_id = (
             file_info.get("permalink")
             or file_info.get("url_private")
             or resp.get("file_id")
         )
+        return file_id if isinstance(file_id, str) else None
 
     async def update_message(
         self,

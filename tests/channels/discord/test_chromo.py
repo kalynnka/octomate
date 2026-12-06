@@ -11,9 +11,8 @@ from octomate.schemas.segments import (
     AtSegment,
     FileData,
     FileSegment,
-    ImageData,
-    ImageSegment,
     MarkdownSegment,
+    MessageSegment,
     ReplySegment,
     TextSegment,
 )
@@ -101,14 +100,22 @@ async def test_discord_chromo_decodes_reply_mentions_and_images_in_order() -> No
         TextSegment,
         AtSegment,
         TextSegment,
-        ImageSegment,
+        FileSegment,
+        FileSegment,
     ]
     first_mention = event.segments[2]
     second_mention = event.segments[4]
-    image_segment = event.segments[-1]
+    image_segment = event.segments[-2]
+    file_segment = event.segments[-1]
+    assert isinstance(file_segment, FileSegment)
+    assert isinstance(file_segment.data, FileData)
+    assert file_segment.data.file == document.url
+    assert file_segment.data.name == "report.pdf"
+    assert file_segment.data.media_type == "application/pdf"
     assert isinstance(first_mention, AtSegment)
     assert isinstance(second_mention, AtSegment)
-    assert isinstance(image_segment, ImageSegment)
+    assert isinstance(image_segment, FileSegment)
+    assert isinstance(image_segment.data, FileData)
     assert (first_mention.data.user_id, first_mention.data.name) == ("101", "Alice")
     assert (second_mention.data.user_id, second_mention.data.name) == ("102", "Bob")
     assert event.text_parts()[-1] == " after <@&900> @everyone"
@@ -169,10 +176,10 @@ async def test_discord_chromo_preserves_native_files_and_intentional_mentions(
 ) -> None:
     image = tmp_path / "image.png"
     document = tmp_path / "report.pdf"
-    segments = [
+    segments: list[MessageSegment] = [
         MarkdownSegment(data={"text": f"{'x' * 2000}<@900>"}),
         AtSegment(data=AtData(user_id="42", name="Octomate")),
-        ImageSegment(data=ImageData(file=str(image))),
+        FileSegment(data=FileData(file=str(image))),
         FileSegment(data=FileData(file=str(document), name="report.pdf")),
     ]
 

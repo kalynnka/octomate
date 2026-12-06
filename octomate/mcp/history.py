@@ -1,10 +1,7 @@
-"""The history tools as MCP: the thread ledger of the person a session speaks
-for, served beside the spells.
+"""User-scoped thread history served through MCP.
 
-A family of its own on the one server, mounted under the `history` namespace.
-Every return is text and bounded — a page of at most `HISTORY_PAGE_LIMIT`
-messages, each clipped to `HISTORY_LINE_CHARS` — because these runtimes have none
-of the spill bands that catch an oversized return for Inkling.
+Search and page visible messages across the caller's linked accounts. Responses
+are bounded text previews; model-ledger messages are not exposed.
 """
 
 from __future__ import annotations
@@ -19,10 +16,8 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.transforms import Namespace
 from pydantic import Field
 
-from octomate.capabilities.history import HistoryCapability
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.thread import ThreadManager
-from octomate.mcp.base import capability_contract
 from octomate.schemas.thread import ChannelActorKind, ThreadMessage
 
 HISTORY_NAMESPACE = "history"
@@ -33,13 +28,41 @@ HISTORY_LINE_CHARS = 400
 # for something it cannot have and should know.
 HISTORY_PAGE_LIMIT = 50
 
-# The served names, keyed by the capability's own tool names: one instruction
-# template renders both, and this server's namespace supplies the `history_` half.
+# Inkling keeps its established tool names while MCP serves the shorter names
+# under the history namespace.
 HISTORY_TOOL_NAMES: dict[str, str] = {
     "search_thread_history": "search",
     "read_thread_history_before": "read_before",
     "read_thread_history_after": "read_after",
 }
+
+
+HISTORY_INSTRUCTION_TEMPLATE = """\
+## Searching history
+
+Thread history is what people, bots, and agents visibly said — in this thread, and
+in every other thread the person you are answering has spoken in, on any of their
+linked accounts. Messages that did not wake you are there too.
+
+- `{search_thread_history}` searches all of it for English terms, requiring every
+  term and ranking the best lexical matches first. It accepts an optional actor
+  kind. Prefer it when the user refers to what was said, here or elsewhere.
+- `{read_thread_history_before}` and `{read_thread_history_after}` page a thread
+  around a search hit, or around a `#msg:<id>` handle a brief cited.
+"""
+
+HISTORY_TOOLS: tuple[str, ...] = (
+    "search_thread_history",
+    "read_thread_history_before",
+    "read_thread_history_after",
+)
+
+
+def history_instructions(tool_name: Callable[[str], str]) -> str:
+    """The history instruction, each tool rendered by the caller's own naming."""
+    return HISTORY_INSTRUCTION_TEMPLATE.format(
+        **{name: tool_name(name) for name in HISTORY_TOOLS}
+    )
 
 
 def history_mcp(
@@ -67,7 +90,6 @@ def history_mcp(
 
     @mcp.tool(
         name=HISTORY_TOOL_NAMES["search_thread_history"],
-        description=capability_contract(HistoryCapability.search_thread_history),
         annotations={"readOnlyHint": True},
     )
     async def search_thread_history(
@@ -82,6 +104,21 @@ def history_mcp(
         # Depends declares injection; FastMCP resolves it separately for each call.
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
+        """Find visible thread messages matching every English term in `query`,
+        with related word forms matched by stemming, across every thread the person
+        you are answering has spoken in — this one, their direct messages, other
+        chats, on any of their linked accounts. Optionally restrict to an actor kind
+        such as "human", "agent", "bot", or "system". Best lexical match first,
+        newest first when scores tie. Use a hit's id to page its local context.
+
+        Returns text previews, at most 50 messages per call.
+        Each formatted line, including identifiers and header, is clipped after
+        400 characters and marked with an ellipsis when clipped. Use the leading
+        row id or #msg:<id> handle as message_id for paging. Before/after tools
+        exclude the anchor and read adjacent messages; they do not retrieve the
+        clipped remainder of a message. These tools do not expose a full-message
+        read operation over MCP.
+        """
         try:
             rows = await thread_manager.search_chat_messages(
                 session.user_profile, query, actor_kind=actor_kind, limit=page(limit)
@@ -100,7 +137,6 @@ def history_mcp(
 
     @mcp.tool(
         name=HISTORY_TOOL_NAMES["read_thread_history_before"],
-        description=capability_contract(HistoryCapability.read_thread_history_before),
         annotations={"readOnlyHint": True},
     )
     async def read_thread_history_before(
@@ -118,6 +154,18 @@ def history_mcp(
         ] = 10,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
+        """The visible thread messages immediately preceding `message_id` in its
+        thread, oldest first. `message_id` is a row id or a `#msg:<id>` handle, as
+        a search hit or a brief shows it; a message outside this person's history
+        is refused. The anchor itself is excluded.
+
+        Returns text previews, at most 50 messages per call.
+        Each formatted line, including identifiers and header, is clipped after
+        400 characters and marked with an ellipsis when clipped. Use the leading
+        row id or #msg:<id> handle as message_id for paging. Paging reads adjacent
+        messages, not the clipped remainder of a message. These tools do not
+        expose a full-message read operation over MCP.
+        """
         found = await anchor(session, message_id)
         rows = await thread_manager.chat_messages_before(
             found.thread_id, found.id, limit=page(limit)
@@ -134,7 +182,6 @@ def history_mcp(
 
     @mcp.tool(
         name=HISTORY_TOOL_NAMES["read_thread_history_after"],
-        description=capability_contract(HistoryCapability.read_thread_history_after),
         annotations={"readOnlyHint": True},
     )
     async def read_thread_history_after(
@@ -152,6 +199,18 @@ def history_mcp(
         ] = 10,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
+        """The visible thread messages immediately following `message_id` in its
+        thread, oldest first. `message_id` is a row id or a `#msg:<id>` handle, as
+        a search hit or a brief shows it; a message outside this person's history
+        is refused. The anchor itself is excluded.
+
+        Returns text previews, at most 50 messages per call.
+        Each formatted line, including identifiers and header, is clipped after
+        400 characters and marked with an ellipsis when clipped. Use the leading
+        row id or #msg:<id> handle as message_id for paging. Paging reads adjacent
+        messages, not the clipped remainder of a message. These tools do not
+        expose a full-message read operation over MCP.
+        """
         found = await anchor(session, message_id)
         rows = await thread_manager.chat_messages_after(
             found.thread_id, found.id, limit=page(limit)

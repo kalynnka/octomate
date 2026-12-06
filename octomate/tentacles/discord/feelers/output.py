@@ -18,7 +18,6 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
     AtSegment,
     FileSegment,
-    ImageSegment,
     MessageSegment,
 )
 from octomate.tentacles.discord.chromo import DiscordChromo
@@ -63,7 +62,7 @@ class DiscordTimelineState(TimelineState):
     answer_batcher: TextStreamBatcher
     ask_questions: QuestionFeeler
     approvals: ApprovalFeeler
-    oauth: OAuthFeeler
+    oauth: OAuthFeeler[DiscordOutboundMessage]
     deferred_actions: DeferredActionManager
 
     message_id: IMMessageID | None = None
@@ -163,7 +162,7 @@ class DiscordTimelineState(TimelineState):
                     f"<@{segment.data.user_id}>",
                     mentioned_user_id=segment.data.user_id,
                 )
-            case ImageSegment() | FileSegment():
+            case FileSegment():
                 await self.finish_text()
                 if self.render_error is not None:
                     raise self.render_error
@@ -258,7 +257,7 @@ class DiscordTimelineFeeler(TimelineFeeler):
         stream_config: ChannelStreamConfig,
         ask_questions: QuestionFeeler,
         approvals: ApprovalFeeler,
-        oauth: OAuthFeeler,
+        oauth: OAuthFeeler[DiscordOutboundMessage],
         deferred_actions: DeferredActionManager,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:

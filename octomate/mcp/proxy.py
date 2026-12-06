@@ -26,7 +26,7 @@ from fastmcp.server.transforms.search import RegexSearchTransform
 from fastmcp.tools import Tool, ToolResult
 from fastmcp.tools.base import InputRequiredToolResult
 from fastmcp.tools.tool_transform import forward_raw
-from fastmcp.utilities.versions import VersionSpec, version_sort_key
+from fastmcp.utilities.versions import VersionSpec
 from mcp.client.extension import advertise
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ToolAnnotations
@@ -239,13 +239,14 @@ class InstalledMcpProvider(Provider):
             request = None
         # FastMCP enumerates an unnamespaced mount after a foreign tool lookup misses.
         # That internal lookup must not refresh unrelated upstream catalogs.
-        refresh = request is None or request._srctx.method == "tools/list"
         if request is not None and request._srctx.method == "tools/call":
             params = request._srctx.params
             name = params.get("name") if params is not None else None
-            if name == SEARCH_MCP_TOOLS:
-                refresh = True
-            elif isinstance(name, str) and parse_hashed_backend_name(name) is None:
+            if (
+                isinstance(name, str)
+                and name != SEARCH_MCP_TOOLS
+                and parse_hashed_backend_name(name) is None
+            ):
                 instances = [
                     instance
                     for instance in instances
@@ -254,13 +255,13 @@ class InstalledMcpProvider(Provider):
 
         async def discover(instance: Mcp) -> list[Tool]:
             try:
-                catalog = await self.manager.catalog(
+                provider = await self.manager.provide(
                     scope,
-                    mcp_id=instance.id,
-                    refresh=refresh,
+                    instance,
                     mode=self.client_mode,
                     supports_mcp_apps=self.supports_mcp_apps,
                 )
+                tools = await provider.list_tools()
             except McpUnavailable:
                 return []
             except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
@@ -271,13 +272,7 @@ class InstalledMcpProvider(Provider):
                     error,
                 )
                 return []
-            tools = [
-                self.proxy_tool(
-                    instance,
-                    ProxyTool.from_mcp_tool(partial(self.client, instance.id), tool),
-                )
-                for tool in catalog.tools
-            ]
+            tools = [self.proxy_tool(instance, tool) for tool in tools]
             return list(
                 await Namespace(installation_prefix(instance.namespace)).list_tools(
                     tools
@@ -306,38 +301,37 @@ class InstalledMcpProvider(Provider):
             if not name.startswith(prefix):
                 continue
             upstream_name = name.removeprefix(prefix)
-            catalog = await self.manager.catalog(
+            provider = await self.manager.provide(
                 scope,
-                mcp_id=instance.id,
+                instance,
                 mode=self.client_mode,
                 supports_mcp_apps=self.supports_mcp_apps,
             )
-            matches = [
-                ProxyTool.from_mcp_tool(partial(self.client, instance.id), tool)
-                for tool in catalog.tools
-                if tool.name == upstream_name
-            ]
-            if version is not None:
-                matches = [tool for tool in matches if version.matches(tool.version)]
-            if not matches:
+            proxy = await provider.get_tool(upstream_name, version=version)
+            if proxy is None:
                 continue
-            tool = self.proxy_tool(instance, max(matches, key=version_sort_key))
+            tool = self.proxy_tool(instance, proxy)
             resolved.append(tool.model_copy(update={"name": name}))
         if len(resolved) > 1:
             raise ToolError(f"Ambiguous MCP tool name: {name}")
         return resolved[0] if resolved else None
 
     async def _get_tool_by_hash(self, tool_hash: str, tool_name: str) -> Tool | None:
-        matches = [
-            tool
-            for tool in await self._list_tools()
-            if is_app_tool_with_identity(tool, tool_hash)
-        ]
-        if not matches:
-            return None
-        if len({tool.name for tool in matches}) > 1:
+        scope = await self.resolve_session()
+        matches = []
+        for instance in await self.installations(scope):
+            provider = await self.manager.provide(
+                scope,
+                instance,
+                mode=self.client_mode,
+                supports_mcp_apps=self.supports_mcp_apps,
+            )
+            tool = await provider.get_tool_by_hash(tool_hash, tool_name)
+            if tool is not None:
+                matches.append(self.proxy_tool(instance, tool))
+        if len(matches) > 1:
             raise ToolError(f"Ambiguous MCP app tool: {tool_name}")
-        return max(matches, key=version_sort_key)
+        return matches[0] if matches else None
 
     async def _list_resources(self) -> list[Resource]:
         try:

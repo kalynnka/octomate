@@ -41,6 +41,7 @@ from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces import WorkspaceManager
+from octomate.mcp.artifacts import ArtifactMcpMiddleware
 from octomate.mcp.base import KnownBearers
 from octomate.mcp.gateway import served_session
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
@@ -205,7 +206,6 @@ class Octomate(FastAPI):
         self.mcp = McpManager(
             users=self.users,
             cipher=self.oauth.cipher,
-            idle_timeout=self.config.mcp_pool.idle_timeout,
             oauth=self.oauth,
         )
         volumes = VolumeManager(host_storage=HostStorageManager())
@@ -214,7 +214,10 @@ class Octomate(FastAPI):
             volumes=volumes,
         )
         self.threads = ThreadManager(
-            users=self.users, projects=self.projects, nerve=self.nerves.events
+            users=self.users,
+            files=self.files,
+            projects=self.projects,
+            nerve=self.nerves.events,
         )
         self.skills = SkillManager(files=self.files)
         self.habitats = {
@@ -335,12 +338,12 @@ class Octomate(FastAPI):
             # one still pending would be lost: it is refused as expired instead.
             await self.deferred_actions.expire_live()
             async with (
+                self.mcp.http_transport,
                 # Starlette runs no lifespan for a mounted app, and the MCP
                 # transport's task group lives in that lifespan; the endpoint
                 # answers only inside it. Outermost, so the server is up
                 # before any tentacle starts and down after the last stops.
                 self.fastmcp.lifespan(self.fastmcp),
-                self.mcp.lifespan(),
             ):
                 try:
                     yield {"octomate": self}
@@ -410,6 +413,7 @@ class Octomate(FastAPI):
             conversations=self.conversations,
             skills=self.skills,
         )
+        octoate_mcp.add_middleware(ArtifactMcpMiddleware(self.artifacts))
         return octoate_mcp.http_app(path="/mcp")
 
     def build_middleware_stack(self) -> ASGIApp:
@@ -419,6 +423,7 @@ class Octomate(FastAPI):
         from octomate.authorization import discovery_router
         from octomate.authorization import router as authorization_router
         from octomate.commands import command_router
+        from octomate.files import file_router
         from octomate.habitats import habitat_router
         from octomate.mcp.routes import mcp_router
         from octomate.oauth.design import design_router
@@ -436,6 +441,7 @@ class Octomate(FastAPI):
             self.include_router(authorization_router)
             self.include_router(discovery_router)
         self.include_router(command_router)
+        self.include_router(file_router)
         self.include_router(habitat_router)
         self.include_router(mcp_router)
         self.include_router(project_router)

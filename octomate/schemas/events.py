@@ -86,4 +86,4 @@ class MessageEvent(BaseModel):
 
     def to_content_parts(self) -> list[UserContent]:
         header = f"{self.display_name} ({self.sender_label}) #msg:{self.message_id}: "
-        return [header] + [seg.to_content() for seg in self.segments]
+        return [header] + [seg.content for seg in self.segments]

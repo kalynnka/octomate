@@ -7,12 +7,11 @@ Type variables:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from abc import ABC, abstractmethod
+from asyncio import TaskGroup
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -21,10 +20,9 @@ from typing import (
     Self,
 )
 
-import anyio
+from fastapi import UploadFile
 from opentelemetry import trace
 from pydantic_ai.tools import DeferredToolRequests
-from uuid_utils.compat import uuid7
 
 from octomate.config.channels import (
     ChannelConfig,
@@ -38,7 +36,12 @@ from octomate.config.channels import (
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.segments import ImageSegment, MessageSegment
+from octomate.schemas.segments import (
+    FileData,
+    FileSegment,
+    MessageSegment,
+    StoredFileData,
+)
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.signals import UserMessageSignal
@@ -59,7 +62,6 @@ from octomate.tentacles.feelers.output import (
 )
 from octomate.tentacles.feelers.status import PlainTextStatusFeeler
 from octomate.tentacles.siphon import Siphon
-from octomate.utils import guess_image_ext
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -91,17 +93,6 @@ class ChannelSurfaces:
 
     sub_thread: bool = False
     direct_message: bool = False
-
-
-@dataclass(frozen=True)
-class DownloadedImage:
-    """An inbound image an ink fetched from the platform: its bytes and file name,
-    with the content type and source URL when known."""
-
-    data: bytes
-    file_name: str
-    content_type: str = ""
-    url: str | None = None
 
 
 class Chromo[RawT, MessageT](
@@ -158,13 +149,9 @@ class ChannelInk[MessageT](ABC):
     async def upload_media(self, data: bytes) -> str | None:
         """Upload media bytes and return a platform address or URL."""
 
-    @abstractmethod
-    async def download_image(
-        self,
-        seg: ImageSegment,
-        message_id: str,
-    ) -> DownloadedImage | None:
-        """Download an inbound image segment."""
+    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
+        """Download a platform resource with its filename and MIME type."""
+        raise NotImplementedError("This channel does not support file downloads")
 
     @abstractmethod
     async def send_message(
@@ -237,7 +224,6 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
     messages are encoded by Chromo and sent by the configured ink implementation.
     """
 
-    FILES_ROOT: ClassVar[Path] = Path(".octomate/files")
     # Whether a top-level DM continues its session or opens a task thread.
     dm_strategy: ClassVar[DMStrategy] = "continuous"
     # How inbound messages are routed, not what the bot can open:
@@ -364,7 +350,6 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
             event.tentacle_id = self.id
             event.self_id = self.self_profile.channel_user_id
             event.sender = await self.get_user_profile(event.user_id)
-            await self.submerge(event)
             address = ChannelAddress(
                 channel_tentacle_id=self.id,
                 chat_type=event.chat_type,
@@ -412,7 +397,8 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                     address,
                 )
                 return
-            thread_message = await self.octomate.threads.record_inbound(event)
+            await self.submerge(event)
+            [thread_message] = await self.octomate.threads.record_inbounds([event])
             if (
                 thread.kind != "group"
                 and thread.owner_id is not None
@@ -642,36 +628,29 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         return profile
 
     async def submerge(self, event: MessageEvent) -> None:
-        pending = [seg for seg in event.segments if isinstance(seg, ImageSegment)]
+        pending = [
+            (segment, segment.data)
+            for segment in event.segments
+            if isinstance(segment, FileSegment) and isinstance(segment.data, FileData)
+        ]
         if not pending:
             return
-        save = self.den(event)
-        message_id = str(event.message_id)
-        await anyio.Path(save).mkdir(parents=True, exist_ok=True)
-        async with asyncio.TaskGroup() as tg:
-            for seg in pending:
-                tg.create_task(self.absorb(seg, save, message_id))
+        sender = await self.octomate.users.ensure_profile(self.id, event.sender)
+        event.sender = sender
 
-    async def absorb(self, seg: ImageSegment, save_dir: Path, message_id: str) -> None:
-        """Download one inbound image to save_dir and rewrite seg.data.file."""
-        try:
-            image = await self.ink.download_image(seg, message_id)
-            if image is None:
-                return
-            ext = guess_image_ext(image.content_type, image.file_name)
-            file_path = save_dir / f"{uuid7().hex}{ext}"
-            await anyio.Path(file_path).write_bytes(image.data)
-            seg.data.file = str(file_path.resolve())
-            if image.url is not None:
-                seg.data.url = image.url
-        except Exception:
-            logger.warning(
-                "Channel %s: failed to download image", self.id, exc_info=True
-            )
+        async def store_attachment(segment: FileSegment, resource: FileData) -> None:
+            upload = await self.ink.download_file(resource, str(event.message_id))
+            try:
+                stored = await self.octomate.files.write(
+                    upload, owner_id=sender.user_id
+                )
+            finally:
+                await upload.close()
+            segment.data = StoredFileData(file_id=stored.id)
 
-    def den(self, event: MessageEvent) -> Path:
-        subdir = event.user_id if event.chat_type == "dm" else event.chat_id
-        return self.FILES_ROOT / self.id / subdir
+        async with TaskGroup() as tasks:
+            for segment, resource in pending:
+                tasks.create_task(store_attachment(segment, resource))
 
 
 def build_channel(

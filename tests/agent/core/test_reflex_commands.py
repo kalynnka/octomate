@@ -89,16 +89,18 @@ async def scenario(
     user = await a_user()
     address = ChannelAddress("im", "thread", "chat", "user", "thread")
     thread = await app.threads.ensure(address, owner_id=user.id)
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=channel.id,
-            chat_type=address.chat_type,
-            chat_id=address.chat_id,
-            channel_thread_id=address.channel_thread_id,
-            user_id=address.user_id,
-            sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
-            segments=[TextSegment(data={"text": "Earlier chat context"})],
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=channel.id,
+                chat_type=address.chat_type,
+                chat_id=address.chat_id,
+                channel_thread_id=address.channel_thread_id,
+                user_id=address.user_id,
+                sender=UserProfile(channel_user_id=address.user_id, user_id=user.id),
+                segments=[TextSegment(data={"text": "Earlier chat context"})],
+            )
+        ]
     )
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     await app.threads.record_handoff(
@@ -141,7 +143,7 @@ async def test_admission_refuses_a_participant_before_graph_side_effects(
         sender=sender,
         segments=[TextSegment(data={"text": "Keep this for the owner's next call"})],
     )
-    recorded = await app.threads.record_inbound(message)
+    [recorded] = await app.threads.record_inbounds([message])
     before = await app.threads.get(conversation.thread_id, user_id=bob.id)
     assert before is not None
     decision = SummonDecision(
@@ -594,17 +596,19 @@ async def test_a_commands_events_reach_its_trunkline_thread(
         user_id=str(signal.context.user_id),
     )
     thread = await app.threads.ensure(address, owner_id=signal.context.user_id)
-    await app.threads.record_inbound(
-        MessageEvent(
-            tentacle_id=channel.id,
-            chat_type=address.chat_type,
-            chat_id=address.chat_id,
-            channel_thread_id=address.channel_thread_id,
-            user_id=address.user_id,
-            sender=UserProfile(
-                channel_user_id=address.user_id, user_id=signal.context.user_id
-            ),
-        )
+    await app.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id=channel.id,
+                chat_type=address.chat_type,
+                chat_id=address.chat_id,
+                channel_thread_id=address.channel_thread_id,
+                user_id=address.user_id,
+                sender=UserProfile(
+                    channel_user_id=address.user_id, user_id=signal.context.user_id
+                ),
+            )
+        ]
     )
     conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
     await app.threads.record_handoff(
