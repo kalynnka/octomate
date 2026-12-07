@@ -48,7 +48,9 @@ async def test_frontend_uses_the_enabled_channels_static_directory(
         index = await client.get("/")
         asset = await client.get("/app.js")
         health = await client.get("/api/trunkline/health")
-        mcp = await client.post("/octomate/mcp")
+        mcp = await client.post("/mcp", follow_redirects=True)
+        assert [response.status_code for response in mcp.history] == [307]
+        assert str(mcp.url) == "http://test/mcp/"
     assert index.status_code == (200 if enabled and static_dir is not None else 404)
     assert asset.status_code == index.status_code
     if enabled and static_dir is not None:

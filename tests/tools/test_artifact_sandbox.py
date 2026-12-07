@@ -20,7 +20,7 @@ from octomate.schemas.artifacts import ArtifactSandboxPolicy
         "/api/artifacts/config",
         "/docs",
         "/openapi.json",
-        "/octomate/mcp",
+        "/mcp",
         "/assets/app.js",
     ],
 )

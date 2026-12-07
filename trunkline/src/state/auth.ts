@@ -5,6 +5,7 @@
  * login page with a word on why.
  */
 import { create } from 'zustand'
+import { finishMcpAuthorization, setMcpUser } from '@/lib/api/mcp'
 import {
   ApiError,
   changePassword,
@@ -68,6 +69,7 @@ export const useAuth = create<AuthState>()((set, get) => {
   // the first visit's 401 is the login page being the right answer.
   onSessionLost(() => {
     if (get().status !== 'signed-in') return
+    setMcpUser(null)
     set({
       status: 'signed-out',
       user: null,
@@ -104,8 +106,11 @@ export const useAuth = create<AuthState>()((set, get) => {
       actions.takeEntryLink()
       try {
         const user = await fetchMe()
+        setMcpUser(user.id)
+        await finishMcpAuthorization()
         set({ status: 'signed-in', user, relay: 'ok' })
       } catch (error) {
+        setMcpUser(null)
         set({ status: 'signed-out', user: null, relay: relayOf(error) })
       }
     },
@@ -114,6 +119,8 @@ export const useAuth = create<AuthState>()((set, get) => {
       try {
         await login({ username, password })
         const user = await fetchMe()
+        setMcpUser(user.id)
+        await finishMcpAuthorization()
         set({ status: 'signed-in', user, notice: null, relay: 'ok' })
       } catch (error) {
         set({ relay: relayOf(error) })
@@ -124,6 +131,7 @@ export const useAuth = create<AuthState>()((set, get) => {
     async register(body) {
       try {
         const user = await register(body)
+        setMcpUser(user.id)
         set({ status: 'signed-in', user, notice: null, relay: 'ok', invitation: '' })
       } catch (error) {
         set({ relay: relayOf(error) })
@@ -133,6 +141,7 @@ export const useAuth = create<AuthState>()((set, get) => {
 
     async signOut() {
       await logout()
+      setMcpUser(null)
       // The address names what this operator had open; the next boots into their own.
       history.replaceState(null, '', '/')
       set({ status: 'signed-out', user: null, page: 'login', notice: null })
@@ -140,6 +149,7 @@ export const useAuth = create<AuthState>()((set, get) => {
 
     async changePassword(body) {
       await changePassword(body)
+      setMcpUser(null)
       set({
         status: 'signed-out', user: null, page: 'login',
         notice: 'Password changed. Sign in with your new password.',

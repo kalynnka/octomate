@@ -16,6 +16,7 @@ from mcp.types import (
     CallToolRequest,
     CallToolRequestParams,
     CallToolResult,
+    CompleteRequest,
     ListPromptsRequest,
     ListPromptsResult,
     ListResourcesRequest,
@@ -78,19 +79,53 @@ async def app_connection(
     artifact: str | None = None,
     token: str = "app-token",
     authorized: bool = True,
+    oauth: bool = False,
 ) -> AsyncGenerator[tuple[Client[StreamableHttpTransport], Requests]]:
     if case.host.auth is None:
         case.host.auth = AuthManager(auth_config())
     case.host.bearers.auth = case.host.auth
-    if authorized:
+    path = OCTOMATE_MCP_PATH
+    headers = {
+        "Authorization": f"Bearer {token}",
+        ARTIFACT_HEADER: artifact or str(case.artifact.id),
+    }
+    if oauth:
+        case.host.auth.config.oauth_issuer_url = AnyHttpUrl(ORIGIN)
+        case.host.dependency_overrides.clear()
+        password = SecretStr("Test password1!")
+        async with async_session() as database:
+            owner = await database.get(User, case.user.id)
+            assert owner is not None
+            owner.password_hash = await case.host.auth.hash_password(password)
+            await database.commit()
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=case.host), base_url=ORIGIN
+        ) as browser:
+            response = await browser.post(
+                "/api/auth/login",
+                json={
+                    "username": case.user.username,
+                    "password": password.get_secret_value(),
+                },
+                headers={"X-Octomate-Request": "1"},
+            )
+            assert response.status_code == 204
+            client_id = await register(browser, scope="mcp")
+            ticket = await start(
+                browser, client_id, resource=f"{ORIGIN}{path}", scope="mcp"
+            )
+            code = await approve(browser, ticket, str(case.user.id))
+            issued = await exchange(
+                browser, client_id, code, resource=f"{ORIGIN}{path}"
+            )
+            assert issued.status_code == 200, issued.text
+            headers["Authorization"] = f"Bearer {issued.json()['access_token']}"
+    elif authorized:
         await a_api_key(case.user, token, scopes=["mcp"])
     origin = case.host.auth.config.oauth_issuer_url or "https://console.example"
     transport = StreamableHttpTransport(
-        f"{str(origin).rstrip('/')}{OCTOMATE_MCP_PATH}",
-        headers={
-            "Authorization": f"Bearer {token}",
-            ARTIFACT_HEADER: artifact or str(case.artifact.id),
-        },
+        f"{str(origin).rstrip('/')}{path}",
+        headers=headers,
         httpx_client_factory=into(httpx2.ASGITransport(app=case.host)),
     )
     async with (
@@ -106,8 +141,9 @@ async def app_connection(
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
+@pytest.mark.parametrize("oauth", [False, True])
 async def test_app_uses_standard_mcp_for_discovery_calls_resources_and_prompts(
-    saved_app: SavedApp, mode: Literal["legacy", "auto"]
+    saved_app: SavedApp, mode: Literal["legacy", "auto"], oauth: bool
 ) -> None:
     case = saved_app
     calls: list[str] = []
@@ -141,7 +177,7 @@ async def test_app_uses_standard_mcp_for_discovery_calls_resources_and_prompts(
     def describe(value: str) -> str:
         return f"Describe {value}"
 
-    async with app_connection(case, mode=mode) as (client, requests):
+    async with app_connection(case, mode=mode, oauth=oauth) as (client, requests):
         tools = await client.list_tools()
         assert [tool.name for tool in tools] == ["refresh"]
         assert calls == []
@@ -167,6 +203,7 @@ async def test_app_uses_standard_mcp_for_discovery_calls_resources_and_prompts(
 
 
 @pytest.mark.parametrize(("message", "result_type"), REQUESTS)
+@pytest.mark.parametrize("oauth", [False, True])
 @pytest.mark.parametrize(
     "state",
     [
@@ -191,6 +228,7 @@ async def test_app_requests_reject_unavailable_sources(
     | ListPromptsRequest,
     result_type: type[Result],
     state: str,
+    oauth: bool,
 ) -> None:
     case = saved_app
     artifact_id = str(case.artifact.id)
@@ -264,13 +302,17 @@ async def test_app_requests_reject_unavailable_sources(
                     )
                 )
             await session.commit()
-    async with app_connection(case, artifact=artifact_id) as (client, requests):
+    async with app_connection(case, artifact=artifact_id, oauth=oauth) as (
+        client,
+        requests,
+    ):
         with pytest.raises(MCPError, match="Artifact installation unavailable"):
             await client.session.send_request(message, result_type)
         assert requests.methods == []
 
 
 @pytest.mark.parametrize(("message", "result_type"), REQUESTS)
+@pytest.mark.parametrize("oauth", [False, True])
 async def test_app_rechecks_authorization_after_an_allowed_request(
     saved_app: SavedApp,
     message: ListToolsRequest
@@ -280,6 +322,7 @@ async def test_app_rechecks_authorization_after_an_allowed_request(
     | ReadResourceRequest
     | ListPromptsRequest,
     result_type: type[Result],
+    oauth: bool,
 ) -> None:
     case = saved_app
 
@@ -287,7 +330,7 @@ async def test_app_rechecks_authorization_after_an_allowed_request(
     def refresh() -> str:
         return "updated"
 
-    async with app_connection(case) as (client, requests):
+    async with app_connection(case, oauth=oauth) as (client, requests):
         await client.session.send_request(message, result_type)
         before = list(requests.methods)
         await case.host.mcp.disable(case.user.id, case.source.installation_id)
@@ -314,6 +357,49 @@ async def test_old_rest_operations_are_not_exposed(saved_app: SavedApp) -> None:
             f"{saved_app.url}/mcp/tools/call", json={"name": "refresh"}
         )
         assert response.status_code == 404
+
+
+async def test_mcp_does_not_accept_browser_cookies(saved_app: SavedApp) -> None:
+    case = saved_app
+    async with app_connection(case, oauth=True) as (_, requests):
+        assert case.host.auth is not None
+        tokens = await case.host.auth.login(
+            case.user.username, SecretStr("Test password1!")
+        )
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=case.host), base_url=ORIGIN
+        ) as browser:
+            response = await browser.post(
+                f"{OCTOMATE_MCP_PATH}/",
+                headers={
+                    "Cookie": f"octomate_access={tokens.access_token.get_secret_value()}",
+                    "X-Octomate-Request": "1",
+                    ARTIFACT_HEADER: str(case.artifact.id),
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={"jsonrpc": "2.0", "id": 10, "method": "tools/list"},
+            )
+        assert response.status_code == 401
+        assert "Bearer" in response.headers["www-authenticate"]
+        assert requests.methods == []
+
+
+async def test_scoped_oauth_refuses_non_app_methods(saved_app: SavedApp) -> None:
+    async with app_connection(saved_app, oauth=True) as (app, requests):
+        with pytest.raises(MCPError, match="MCP app method unavailable"):
+            await app.session.send_request(
+                CompleteRequest.model_validate(
+                    {
+                        "method": "completion/complete",
+                        "params": {
+                            "ref": {"type": "ref/prompt", "name": "describe"},
+                            "argument": {"name": "value", "value": ""},
+                        },
+                    }
+                ),
+                Result,
+            )
+        assert requests.methods == []
 
 
 async def test_sdk_follows_upstream_catalog_pages(saved_app: SavedApp) -> None:
@@ -366,7 +452,7 @@ async def test_artifact_header_does_not_bypass_mcp_authentication(
         ) as client,
     ):
         response = await client.post(
-            OCTOMATE_MCP_PATH,
+            f"{OCTOMATE_MCP_PATH}/",
             headers=headers,
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         )
@@ -470,7 +556,7 @@ async def test_artifact_connection_uses_the_existing_mcp_oauth_audience(
         ) as client,
     ):
         response = await client.post(
-            OCTOMATE_MCP_PATH,
+            f"{OCTOMATE_MCP_PATH}/",
             headers={
                 "Authorization": f"Bearer {token}",
                 ARTIFACT_HEADER: str(case.artifact.id),

@@ -49,6 +49,7 @@ from typing_extensions import TypedDict
 from octomate.auth import browser_request, current_user
 from octomate.dependencies import auth_manager
 from octomate.managers.auth import AuthManager, InvalidCredentials, InvalidOAuthScopes
+from octomate.mcp.base import OCTOMATE_MCP_PATH
 from octomate.schemas.authorization import (
     OAuthAuthorization,
     OAuthClient,
@@ -142,7 +143,7 @@ def issuer(manager: Annotated[AuthManager, Depends(auth_manager)]) -> str:
 
 
 def resource_scopes(origin: str, resource: str) -> list[OAuthScope]:
-    if resource == f"{origin}/octomate/mcp":
+    if resource == f"{origin}{OCTOMATE_MCP_PATH}":
         return ["mcp"]
     if resource == f"{origin}/api":
         return ["hooks", "acp", "api:read", "api:write"]
@@ -224,7 +225,7 @@ async def metadata(origin: Annotated[str, Depends(issuer)]) -> OAuthMetadata:
 async def resource_metadata(
     path: str, origin: Annotated[str, Depends(issuer)]
 ) -> ProtectedResourceMetadata:
-    resource = f"{origin}/{path}"
+    resource = f"{origin}/{path.removesuffix('/')}"
     scopes = resource_scopes(origin, resource)
     if not scopes:
         raise HTTPException(404, "Unknown OAuth resource")

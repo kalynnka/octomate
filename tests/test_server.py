@@ -66,7 +66,7 @@ async def test_hooks_and_mcp_serve_during_tentacle_entry_and_exit(
                     assert response.json() == {"ok": True}
                 async with Client(
                     StreamableHttpTransport(
-                        f"{url}/octomate/mcp",
+                        f"{url}/mcp",
                         headers={"Authorization": "Bearer test-token"},
                         httpx_client_factory=lambda headers=None, timeout=None, auth=None, follow_redirects=False: (
                             httpx2.AsyncClient(

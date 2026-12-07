@@ -21,9 +21,9 @@ from octomate.schemas.authorization import (
     OAuthToken,
 )
 from octomate.schemas.user import User
-from octomate.types.auth import ApiKeyScope
+from octomate.types.auth import OAuthScope
 
-RESOURCE = "https://octomate.test/octomate/mcp"
+RESOURCE = "https://octomate.test/mcp"
 TICKET = SecretStr("browser-consent-ticket")
 
 
@@ -358,7 +358,7 @@ async def test_refresh_cannot_widen_a_narrowed_generation(
     auth: AuthManager,
     client: OAuthClient,
     issued: OAuthToken,
-    scopes: list[ApiKeyScope],
+    scopes: list[OAuthScope],
 ) -> None:
     assert issued.refresh_token is not None
     narrowed = await auth.refresh_oauth_token(

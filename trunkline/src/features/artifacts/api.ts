@@ -9,6 +9,7 @@ export type ArtifactView = {
 } & ({
   artifact: { id: string; title: string } & {
     kind: 'mcp_app'
+    source: { kind: 'installed' } | { kind: 'captured' }
     invocation: {
       tool?: Tool | null
       arguments: Record<string, unknown>

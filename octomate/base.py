@@ -16,7 +16,7 @@ from typing import Any, TypeVar
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastmcp.server.http import StarletteWithLifespan
 from pydantic import SecretStr
 from rich.color import Color
@@ -44,7 +44,7 @@ from octomate.managers.workspaces import WorkspaceManager
 from octomate.mcp.artifacts import ArtifactMcpMiddleware
 from octomate.mcp.base import KnownBearers
 from octomate.mcp.gateway import served_session
-from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_mcp
+from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME, octomate_mcp
 from octomate.nerve import AgentTopic, Nerves
 from octomate.reflex import ActiveReflex
 from octomate.schemas.base import sqlalchemy_materia
@@ -399,11 +399,8 @@ class Octomate(FastAPI):
 
     @cached_property
     def fastmcp(self) -> StarletteWithLifespan:
-        # A mounted app rather than a router: the MCP transport speaks all three
-        # methods on one path, reads and writes the stream itself, and carries
-        # its own bearer check — the deployment's known bearers, the same
-        # credentials and principals as the hook routers, which locks the
-        # endpoint outright until a user is registered.
+        # MCP owns its streaming HTTP requests and bearer enforcement. Its ASGI
+        # endpoint shares a single lifespan with Octomate.
         octoate_mcp = octomate_mcp(
             served_session(self),
             self.threads,
@@ -414,7 +411,7 @@ class Octomate(FastAPI):
             skills=self.skills,
         )
         octoate_mcp.add_middleware(ArtifactMcpMiddleware(self.artifacts))
-        return octoate_mcp.http_app(path="/mcp")
+        return octoate_mcp.http_app(path="/")
 
     def build_middleware_stack(self) -> ASGIApp:
         # The router imports the dependency providers, which import Octomate.
@@ -460,7 +457,15 @@ class Octomate(FastAPI):
         if authorization_enabled or callback_enabled:
             self.include_router(design_router)
 
-        self.mount(f"/{OCTOMATE_SERVER_NAME}", self.fastmcp, name=OCTOMATE_SERVER_NAME)
+        self.mount(OCTOMATE_MCP_PATH, self.fastmcp, name=OCTOMATE_SERVER_NAME)
+        self.add_route(
+            OCTOMATE_MCP_PATH,
+            lambda request: RedirectResponse(
+                request.url.replace(path=f"{request.url.path}/"), status_code=307
+            ),
+            methods=["GET", "POST", "DELETE"],
+            include_in_schema=False,
+        )
 
         for channel in self.channels.values():
             if (

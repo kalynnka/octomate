@@ -84,7 +84,7 @@ def test_install_migrates_to_connector_and_starts_native_login(
     assert manifest["name"] == mcp.CONNECTOR_PACKAGE
     assert manifest["dsh"]["bundle"]["patch"] == "./cordis.patch.yml"
     row = yaml.safe_load((bundle / "cordis.patch.yml").read_text())[0]["insert"][0]
-    assert row["config"] == {"url": "https://core.test/octomate/mcp"}
+    assert row["config"] == {"url": "https://core.test/mcp"}
     assert (bundle / "index.mjs").is_file()
     shown = runner.invoke(app, ["deepseek", "mcp", "show", "--home", str(tmp_path)])
     assert shown.exit_code == 0
@@ -357,7 +357,7 @@ def test_reinstall_updates_changed_connector_files(
     }
     if change == "url":
         row = yaml.safe_load(changed_path.read_text())[0]["insert"][0]
-        assert row["config"]["url"] == "https://other.test/octomate/mcp"
+        assert row["config"]["url"] == "https://other.test/mcp"
     else:
         assert changed_path.read_bytes() == expected
 

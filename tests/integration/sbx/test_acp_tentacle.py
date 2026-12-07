@@ -229,7 +229,7 @@ async def test_turns_stream_resume_and_use_guest_paths(
             assert request["cwd"] == str(invocation.cwd)
             assert (
                 request["mcpServers"][0]["url"]
-                == "https://host.docker.internal:9443/octomate/mcp"
+                == "https://host.docker.internal:9443/mcp"
             )
             reply = next(item for item in messages if item.get("id") == "permission")
             assert reply["result"]["outcome"] == {"outcome": "cancelled"}

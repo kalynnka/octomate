@@ -3082,7 +3082,7 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
             "personal-octomate": {"enabled": False},
             "octomate_driven": {
                 "enabled": True,
-                "url": f"http://{url_host}:8123/octomate/mcp",
+                "url": f"http://{url_host}:8123/mcp",
                 "http_headers": {
                     "Authorization": driven_headers(thread_call)["Authorization"],
                     "X-Octomate-Conversation": str(conversation.id),
@@ -3399,7 +3399,7 @@ async def test_a_registered_gateway_uses_the_default_served_endpoint(
         "mcp_servers": {
             "octomate_driven": {
                 "enabled": True,
-                "url": "http://127.0.0.1:8000/octomate/mcp",
+                "url": "http://127.0.0.1:8000/mcp",
                 "http_headers": {
                     "Authorization": driven_headers(thread_call)["Authorization"],
                     "X-Octomate-Conversation": str(conversation.id),
@@ -3481,7 +3481,7 @@ async def test_a_teleport_mid_turn_interrupts_it_and_ends_it_as_a_deferral(
         headers = TypeAdapter(dict[str, str]).validate_python(driven["http_headers"])
         assert headers["Authorization"].startswith("Bearer ")
         assert headers["X-Octomate-Conversation"] == str(conversation.id)
-        assert driven["url"] == "http://127.0.0.1:8123/octomate/mcp"
+        assert driven["url"] == "http://127.0.0.1:8123/mcp"
         assert driven["tools"] == {"gateway_teleport": {"approval_mode": "prompt"}}
         assert isinstance(client, FakeCodex)
         assert client.transport.thread_opened is not None

@@ -1,4 +1,4 @@
-"""Octomate serving its MCP server: one endpoint, `/octomate/mcp`, behind the
+"""Octomate serving its MCP server: one endpoint, `/mcp`, behind the
 registered users' scoped API tokens, so a deployment with
 no registered user serves it locked outright.
 
@@ -295,7 +295,16 @@ async def test_a_bare_deployment_is_served_locked() -> None:
                 json=LIST_TOOLS,
                 headers={"Accept": "application/json, text/event-stream"},
             )
+            assert response.status_code == 307
+            assert response.headers["location"] == "http://octomate/mcp/"
+            response = await http.post(
+                response.headers["location"],
+                json=LIST_TOOLS,
+                headers={"Accept": "application/json, text/event-stream"},
+            )
             assert response.status_code == 401
+            assert OCTOMATE_MCP_PATH == "/mcp"
+            assert (await http.post("/octomate/mcp")).status_code == 404
 
 
 @pytest.mark.parametrize(
@@ -312,7 +321,9 @@ async def test_the_server_refuses_an_unauthenticated_call(
     async with (
         served() as (_, app),
         httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), base_url="http://octomate"
+            transport=httpx2.ASGITransport(app=app),
+            base_url="http://octomate",
+            follow_redirects=True,
         ) as http,
     ):
         response = await http.post(

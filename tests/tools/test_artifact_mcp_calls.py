@@ -155,8 +155,9 @@ async def test_metadata_cannot_select_an_unlisted_model_only_version(
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
+@pytest.mark.parametrize("oauth", [False, True])
 async def test_protocol_cancellation_reaches_upstream_and_keeps_connection_usable(
-    saved_app: SavedApp, mode: Literal["legacy", "auto"]
+    saved_app: SavedApp, mode: Literal["legacy", "auto"], oauth: bool
 ) -> None:
     case = saved_app
     started, cancelled = asyncio.Event(), asyncio.Event()
@@ -176,7 +177,7 @@ async def test_protocol_cancellation_reaches_upstream_and_keeps_connection_usabl
 
     async with (
         asyncio.timeout(10),
-        app_connection(case, mode=mode) as (client, _),
+        app_connection(case, mode=mode, oauth=oauth) as (client, _),
         asyncio.TaskGroup() as group,
     ):
         pending = group.create_task(client.call_tool_mcp("wait", {}))

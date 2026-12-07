@@ -323,7 +323,7 @@ def octomate_mcp(
                 token_verifier=bearers,
                 authorization_servers=[issuer],
                 base_url=issuer,
-                resource_base_url=f"{str(issuer).rstrip('/')}/{OCTOMATE_SERVER_NAME}",
+                resource_base_url=f"{str(issuer).rstrip('/')}{OCTOMATE_MCP_PATH}",
                 scopes_supported=["mcp"],
             )
     mcp = FastMCP(

@@ -26,7 +26,7 @@ from octomate.oauth.design import design_router
 from octomate.schemas.authorization import OAuthAuthorization, OAuthClient, OAuthGrant
 
 ORIGIN = "https://octomate.test"
-RESOURCE = f"{ORIGIN}/octomate/mcp"
+RESOURCE = f"{ORIGIN}/mcp"
 REDIRECT = "http://127.0.0.1:54321/callback?keep=yes"
 VERIFIER = "v" * 43
 CHALLENGE = (
@@ -79,7 +79,9 @@ async def register(client: httpx2.AsyncClient, *, scope: str = "mcp") -> str:
     )
     assert response.status_code == 201, response.text
     assert "client_secret" not in response.json()
-    return response.json()["client_id"]
+    client_id = response.json()["client_id"]
+    assert isinstance(client_id, str)
+    return client_id
 
 
 async def start(client: httpx2.AsyncClient, client_id: str, **overrides: str) -> str:
@@ -117,7 +119,9 @@ async def sign_in(client: httpx2.AsyncClient, auth: AuthManager) -> str:
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()["id"]
+    user_id = response.json()["id"]
+    assert isinstance(user_id, str)
+    return user_id
 
 
 async def approve(client: httpx2.AsyncClient, ticket: str, user_id: str) -> str:
@@ -127,7 +131,9 @@ async def approve(client: httpx2.AsyncClient, ticket: str, user_id: str) -> str:
         json={"ticket": ticket, "expected_user_id": user_id, "approve": True},
     )
     assert response.status_code == 200, response.text
-    callback = parse_qs(urlsplit(response.json()["redirect_uri"]).query)
+    redirect = response.json()["redirect_uri"]
+    assert isinstance(redirect, str)
+    callback = parse_qs(urlsplit(redirect).query)
     assert callback["state"] == ["client-state"]
     assert callback["keep"] == ["yes"]
     assert callback["iss"] == [f"{ORIGIN}/"]
@@ -163,15 +169,20 @@ async def test_discovery_uses_configured_origin_not_host_header(
     assert data["code_challenge_methods_supported"] == ["S256"]
     assert data["token_endpoint_auth_methods_supported"] == ["none"]
     for path, scopes in [
-        ("octomate/mcp", ["mcp"]),
+        ("mcp", ["mcp"]),
         ("api", ["hooks", "acp", "api:read", "api:write"]),
     ]:
         metadata = await browser.get(f"/.well-known/oauth-protected-resource/{path}")
         assert metadata.json()["resource"] == f"{ORIGIN}/{path}"
         assert metadata.json()["scopes_supported"] == scopes
         assert metadata.json()["authorization_servers"] == [data["issuer"]]
+        trailing = await browser.get(f"/.well-known/oauth-protected-resource/{path}/")
+        assert trailing.json() == metadata.json()
     assert (
         await browser.get("/.well-known/oauth-protected-resource/unknown")
+    ).status_code == 404
+    assert (
+        await browser.get("/.well-known/oauth-protected-resource/octomate/mcp")
     ).status_code == 404
 
 
@@ -289,6 +300,7 @@ async def test_registration_rejects_unsupported_metadata(
     ("override", "error"),
     [
         ({"resource": "https://other.test/mcp"}, "invalid_target"),
+        ({"resource": f"{ORIGIN}/octomate/mcp"}, "invalid_target"),
         ({"scope": "hooks"}, "invalid_scope"),
         ({"code_challenge_method": "plain"}, "invalid_request"),
         ({"code_challenge": "short"}, "invalid_request"),
@@ -620,6 +632,15 @@ async def test_project_mounts_protocol_only_when_configured(
         assert (await client.get("/api/oauth/consent")).status_code == 404
         style = await client.get("/oauth/design/lonetrail.css")
         assert style.status_code == (200 if enabled or callback_enabled else 404)
+        mcp = await client.post("/mcp", follow_redirects=True)
+        assert mcp.status_code == 401
+        assert [response.status_code for response in mcp.history] == [307]
+        if enabled:
+            challenge = mcp.headers["www-authenticate"]
+            metadata_url = challenge.split('resource_metadata="', 1)[1].split('"', 1)[0]
+            metadata = await client.get(metadata_url)
+            assert metadata.status_code == 200
+            assert metadata.json()["resource"] == RESOURCE
 
 
 async def test_concurrent_approval_and_denial_make_one_decision(
