@@ -88,6 +88,8 @@ async def destination(
                 data = args[1]
                 assert isinstance(data, bytes)
                 target.write_bytes(data)
+            case "readFile":
+                return target.read_bytes()
             case "delete":
                 await LocalWorkspaceBackend(guest).remove(str(target))
             case _:

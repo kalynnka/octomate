@@ -438,8 +438,16 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     def workspace_capabilities(
         self, invocation: Invocation
     ) -> list[AgentCapability[None]]:
-        """Use upstream file-tool patterns to restrict access to the selected trees."""
+        """Allow project edits and read-only access to this thread's attachments."""
         roots = [str(invocation.cwd), *map(str, invocation.additional_dirs)]
+        cache = invocation.workspace.cache
+        attachments = (
+            invocation.habitat.path(cache) / "attachments" / str(invocation.thread_id)
+            if cache is not None and invocation.owner_id is not None
+            else None
+        )
+        if attachments is not None:
+            roots.append(str(attachments))
         root = Path(commonpath(roots))
         patterns = (
             [
@@ -450,28 +458,31 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                     escape(str(Path(path).relative_to(root))) + "/**",
                 )
             ]
-            if invocation.additional_dirs
+            if len(roots) > 1 and str(root) not in roots
             else []
         )
+        filesystem = FileSystem[None](root_dir=root, allowed_patterns=patterns)
+        if attachments is not None:
+            relative = escape(str(attachments.relative_to(root)))
+            filesystem.read_only_patterns = [
+                *filesystem.read_only_patterns,
+                relative,
+                relative + "/**",
+            ]
         return [
             HabitatWorkspace[None](invocation),
             *(
                 [
                     Capability[None](
-                        id="workspace-projects", instructions=invocation.project_context
+                        id="workspace-projects",
+                        instructions=invocation.project_context,
                     )
                 ]
                 if invocation.additional_dirs
                 else []
             ),
             RepoContext[None](expose_inventory_tool=True),
-            Toolset(
-                ApprovalRequiredToolset(
-                    wrapped=FileSystem[None](
-                        root_dir=root, allowed_patterns=patterns
-                    ).get_toolset()
-                )
-            ),
+            Toolset(ApprovalRequiredToolset(wrapped=filesystem.get_toolset())),
             Toolset(
                 ApprovalRequiredToolset(
                     wrapped=Shell[None](
