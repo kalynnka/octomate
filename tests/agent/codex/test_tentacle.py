@@ -2991,6 +2991,7 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
         "octomate": {
             "url": "https://owner.example/mcp",
             "http_headers": {"Authorization": "Bearer owner"},
+            "tool_timeout_sec": None,
         },
         "personal-octomate": {"command": "local-mcp"},
     }
@@ -3078,8 +3079,12 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
     assert FakeCodex.turn_calls[0].approval_mode == expected
     assert thread_call.config == {
         "mcp_servers": {
-            "octomate": {"enabled": False},
-            "personal-octomate": {"enabled": False},
+            "octomate": {
+                "url": "https://owner.example/mcp",
+                "http_headers": {"Authorization": "Bearer owner"},
+                "enabled": False,
+            },
+            "personal-octomate": {"command": "local-mcp", "enabled": False},
             "octomate_driven": {
                 "enabled": True,
                 "url": f"http://{url_host}:8123/mcp",
@@ -3118,14 +3123,63 @@ async def test_a_turn_without_a_octomate_session_launches_clean(
     assert config is not None
     assert config.config_overrides == (*codex_ink.DRIVEN_CONFIG_OVERRIDES,)
     [thread_call] = FakeCodex.thread_calls
-    assert thread_call.config == {"mcp_servers": {"owner": {"enabled": False}}}
+    assert thread_call.config == {
+        "mcp_servers": {"owner": {"url": "https://owner.example/mcp", "enabled": False}}
+    }
     assert "OCTOMATE_MCP_TOKEN" not in (config.env or {})
 
 
+@pytest.mark.parametrize("with_bearer", [False, True])
+async def test_managed_habitat_preserves_local_mcp_configuration(
+    monkeypatch: pytest.MonkeyPatch, with_bearer: bool
+) -> None:
+    client = SharedCodex(
+        CodexSdkConfig(),
+        AsyncMock(return_value={}),
+        instrument=False,
+        habitat=Mock(spec=ManagedHabitat, core_url="http://core.test:8000"),
+    )
+    local_servers = {
+        "drawio": {"url": "https://mcp.example/app", "enabled": True},
+        "local": {"command": "local-mcp", "enabled": False},
+    }
+    request = AsyncMock(
+        return_value=ConfigReadResponse.model_validate(
+            {
+                "config": {
+                    "mcp_servers": local_servers,
+                    "permissions": {"octomate-workspace": codex_ink.WORKSPACE_PROFILE},
+                },
+                "origins": {},
+            }
+        )
+    )
+    monkeypatch.setattr(client._client, "request", request)
+    tentacle = _tentacle(FakeConversationManager())
+    config = await tentacle.ink.thread_config(
+        "/project", SecretStr("caller") if with_bearer else None, uuid7(), client=client
+    )
+    servers = config["mcp_servers"]
+    assert isinstance(servers, dict)
+    assert set(servers) == ({"octomate_driven"} if with_bearer else set())
+    if with_bearer:
+        driven = servers["octomate_driven"]
+        assert isinstance(driven, dict)
+        assert driven["url"] == "http://core.test:8000/mcp"
+        assert driven["enabled"] is True
+
+
+@pytest.mark.parametrize("managed", [False, True])
 async def test_local_config_cannot_claim_the_driven_mcp_name(
     monkeypatch: pytest.MonkeyPatch,
+    managed: bool,
 ) -> None:
-    client = SharedCodex(CodexSdkConfig(), AsyncMock(return_value={}), instrument=False)
+    client = SharedCodex(
+        CodexSdkConfig(),
+        AsyncMock(return_value={}),
+        instrument=False,
+        habitat=Mock(spec=ManagedHabitat) if managed else None,
+    )
     request = AsyncMock(
         return_value=ConfigReadResponse.model_validate(
             {

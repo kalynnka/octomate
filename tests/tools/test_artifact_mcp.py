@@ -370,7 +370,7 @@ async def test_mcp_does_not_accept_browser_cookies(saved_app: SavedApp) -> None:
             transport=httpx2.ASGITransport(app=case.host), base_url=ORIGIN
         ) as browser:
             response = await browser.post(
-                f"{OCTOMATE_MCP_PATH}/",
+                OCTOMATE_MCP_PATH,
                 headers={
                     "Cookie": f"octomate_access={tokens.access_token.get_secret_value()}",
                     "X-Octomate-Request": "1",
@@ -452,7 +452,7 @@ async def test_artifact_header_does_not_bypass_mcp_authentication(
         ) as client,
     ):
         response = await client.post(
-            f"{OCTOMATE_MCP_PATH}/",
+            OCTOMATE_MCP_PATH,
             headers=headers,
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         )
@@ -556,7 +556,7 @@ async def test_artifact_connection_uses_the_existing_mcp_oauth_audience(
         ) as client,
     ):
         response = await client.post(
-            f"{OCTOMATE_MCP_PATH}/",
+            OCTOMATE_MCP_PATH,
             headers={
                 "Authorization": f"Bearer {token}",
                 ARTIFACT_HEADER: str(case.artifact.id),

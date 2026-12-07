@@ -283,7 +283,9 @@ async def test_a_provider_adds_the_link_tools_and_lists_nothing_of_its_own() -> 
     ]
 
 
-async def test_a_bare_deployment_is_served_locked() -> None:
+@pytest.mark.parametrize("host", ["octomate", "127.0.0.1:8000"])
+@pytest.mark.parametrize("query", ["", "?probe=a%2Fb"])
+async def test_a_bare_deployment_is_served_locked(host: str, query: str) -> None:
     # No registered user: the endpoint still exists, and nothing at all opens
     # it — every bearer there is names a person, and none is registered.
     async with served() as (_, app):
@@ -291,18 +293,12 @@ async def test_a_bare_deployment_is_served_locked() -> None:
             transport=httpx2.ASGITransport(app=app), base_url="http://octomate"
         ) as http:
             response = await http.post(
-                OCTOMATE_MCP_PATH,
+                f"{OCTOMATE_MCP_PATH}{query}",
                 json=LIST_TOOLS,
-                headers={"Accept": "application/json, text/event-stream"},
-            )
-            assert response.status_code == 307
-            assert response.headers["location"] == "http://octomate/mcp/"
-            response = await http.post(
-                response.headers["location"],
-                json=LIST_TOOLS,
-                headers={"Accept": "application/json, text/event-stream"},
+                headers={"Accept": "application/json, text/event-stream", "Host": host},
             )
             assert response.status_code == 401
+            assert "location" not in response.headers
             assert OCTOMATE_MCP_PATH == "/mcp"
             assert (await http.post("/octomate/mcp")).status_code == 404
 

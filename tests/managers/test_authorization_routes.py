@@ -634,7 +634,7 @@ async def test_project_mounts_protocol_only_when_configured(
         assert style.status_code == (200 if enabled or callback_enabled else 404)
         mcp = await client.post("/mcp", follow_redirects=True)
         assert mcp.status_code == 401
-        assert [response.status_code for response in mcp.history] == [307]
+        assert mcp.history == []
         if enabled:
             challenge = mcp.headers["www-authenticate"]
             metadata_url = challenge.split('resource_metadata="', 1)[1].split('"', 1)[0]

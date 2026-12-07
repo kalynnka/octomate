@@ -16,11 +16,12 @@ from typing import Any, TypeVar
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from fastmcp.server.http import StarletteWithLifespan
 from pydantic import SecretStr
 from rich.color import Color
 from rich.style import Style
+from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from octomate.config.base import OctomateConfig
@@ -411,7 +412,7 @@ class Octomate(FastAPI):
             skills=self.skills,
         )
         octoate_mcp.add_middleware(ArtifactMcpMiddleware(self.artifacts))
-        return octoate_mcp.http_app(path="/")
+        return octoate_mcp.http_app(path=OCTOMATE_MCP_PATH)
 
     def build_middleware_stack(self) -> ASGIApp:
         # The router imports the dependency providers, which import Octomate.
@@ -457,14 +458,14 @@ class Octomate(FastAPI):
         if authorization_enabled or callback_enabled:
             self.include_router(design_router)
 
-        self.mount(OCTOMATE_MCP_PATH, self.fastmcp, name=OCTOMATE_SERVER_NAME)
-        self.add_route(
-            OCTOMATE_MCP_PATH,
-            lambda request: RedirectResponse(
-                request.url.replace(path=f"{request.url.path}/"), status_code=307
-            ),
-            methods=["GET", "POST", "DELETE"],
-            include_in_schema=False,
+        self.router.routes.append(
+            Route(
+                OCTOMATE_MCP_PATH,
+                self.fastmcp,
+                methods=["GET", "POST", "DELETE"],
+                name=OCTOMATE_SERVER_NAME,
+                include_in_schema=False,
+            )
         )
 
         for channel in self.channels.values():
