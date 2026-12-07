@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import ChannelConfig
+from octomate.config import ChannelConfig, OctomateConfig
 from octomate.config.agents import DeepseekConfig
 from octomate.database import async_session
 from octomate.events import ActionBatchEvent, RunReadyEvent
@@ -55,6 +55,7 @@ from octomate.tentacles.deepseek import base as deepseek_base
 from octomate.tentacles.deepseek import ink as deepseek_ink
 from octomate.tentacles.deepseek.client import DeepseekApiClient
 from octomate.tentacles.deepseek.ink import DeepseekConnection
+from octomate.tentacles.deepseek.schema import DeepseekMcpConnection
 from octomate.tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
     MuxFrame,
@@ -74,7 +75,7 @@ from tests.support.managers import (
     RecordingSuspender,
 )
 from tests.support.nerve import interrupt_and_wait, kick_and_wait
-from tests.support.users import a_user, an_owned_profile
+from tests.support.users import a_user, an_owned_profile, auth_config
 
 KEY = ChannelAddress(
     channel_tentacle_id="im", chat_type="dm", chat_id="alice", user_id="alice"
@@ -141,6 +142,7 @@ class FakeDeepseekProcess:
         settings_home: Path | None = None,
         habitat: SbxHabitat | None = None,
         env: dict[str, str] | None = None,
+        mcp: DeepseekMcpConnection | None = None,
     ) -> None:
         self.executable = executable
         self.port = port
@@ -148,6 +150,7 @@ class FakeDeepseekProcess:
         self.dsh_home = dsh_home
         self.ready_timeout = ready_timeout
         self.browser_url = browser_url
+        self.mcp = mcp
 
     async def start(self) -> HttpUrl:
         FakeDeepseekProcess.started.append(self)
@@ -381,6 +384,45 @@ async def wait_for_pending(
 ) -> UUID7:
     await asyncio.wait_for(suspender.put_up.wait(), timeout=5)
     return next(iter(tentacle.pendings))
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+async def test_driven_mcp_binds_the_current_owner_and_conversation(
+    monkeypatch: pytest.MonkeyPatch, in_memory_engine: AsyncEngine, gateway: bool
+) -> None:
+    patch_gateway(monkeypatch)
+    FakeDeepseekApi.reset(turn_events("done"))
+    host = Octomate(config=OctomateConfig(auth=auth_config()))
+    owner = await a_user("alice")
+    thread = await host.threads.enter(KEY, owner_id=owner.id)
+    agent = DeepseekTentacle(
+        host,
+        auth=host.auth,
+        habitats=host.habitats["native"],
+        config=DeepseekConfig(gateway=gateway),
+    )
+    async with agent:
+        async with invocation_for(
+            agent, conversation_address=KEY, thread_id=thread.id, owner_id=owner.id
+        ) as invocation:
+            result = await agent.run(
+                "work", conversation_address=KEY, invocation=invocation
+            )
+            assert result.output == "done"
+            core, driven = FakeDeepseekProcess.started
+            assert core.mcp is None
+            if not gateway:
+                assert driven.mcp is None
+                return
+            assert driven.mcp is not None
+            assert driven.mcp.conversation_id == invocation.conversation.id
+            assert driven.mcp.url == f"{invocation.habitat.core_url}/mcp"
+            assert (
+                await host.bearers.owner(
+                    driven.mcp.bearer.get_secret_value(), scope="mcp"
+                )
+                == owner.username
+            )
 
 
 def interaction_octomate(

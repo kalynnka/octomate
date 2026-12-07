@@ -6,13 +6,14 @@ import os
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
 import anyio
 import httpx2
 import pytest
-from pydantic import HttpUrl
+from pydantic import HttpUrl, SecretStr
 from uuid_utils.compat import uuid7
 from websockets.asyncio.client import ClientConnection
 
@@ -24,6 +25,7 @@ from octomate.tentacles.deepseek import ink as ink_module
 from octomate.tentacles.deepseek.client import DeepseekApiClient
 from octomate.tentacles.deepseek.ink import DeepseekInk
 from octomate.tentacles.deepseek.process import DeepseekProcess
+from octomate.tentacles.deepseek.schema import DeepseekMcpConnection
 from octomate.tentacles.deepseek.wire import MuxFrame
 from tests.habitat.agents.test_claude import executable as executable
 from tests.habitat.test_contracts import IMAGE
@@ -185,13 +187,42 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
         assert replacement is not connections[0]
         assert processes[-1].dsh_home == tmp_path / ".dsh"
         conversation_id = uuid7()
-        moving = await ink.acquire(
-            first, home=tmp_path, conversation_id=conversation_id, session_id="moving"
+        mcp = DeepseekMcpConnection(
+            url=f"{first.core_url}/mcp",
+            conversation_id=conversation_id,
+            bearer=SecretStr("owner-runtime-token"),
         )
+        moving = await ink.acquire(
+            first,
+            home=tmp_path,
+            conversation_id=conversation_id,
+            session_id="moving",
+            mcp=mcp,
+        )
+        peer_mcp = replace(mcp, conversation_id=uuid7())
         peer = await ink.acquire(
-            first, home=tmp_path, conversation_id=uuid7(), session_id="peer"
+            first,
+            home=tmp_path,
+            conversation_id=peer_mcp.conversation_id,
+            session_id="peer",
+            mcp=peer_mcp,
+        )
+        assert processes[-2].mcp == mcp
+        assert processes[-1].mcp == peer_mcp
+        assert (
+            await ink.acquire(
+                first, home=tmp_path, conversation_id=conversation_id, mcp=mcp
+            )
+            is moving
         )
         await moving.subscribe("moving")
+        with pytest.raises(ValueError, match="MCP identity"):
+            await ink.acquire(
+                first,
+                home=tmp_path,
+                conversation_id=conversation_id,
+                mcp=replace(mcp, bearer=SecretStr("replacement-token")),
+            )
         with pytest.raises(ValueError, match="active"):
             await ink.acquire(
                 second,
@@ -201,7 +232,11 @@ async def test_pool_reuses_each_habitat_routes_sessions_and_releases_resources(
             )
         await moving.unsubscribe("moving")
         moved = await ink.acquire(
-            second, home=tmp_path, conversation_id=conversation_id, session_id="moving"
+            second,
+            home=tmp_path,
+            conversation_id=conversation_id,
+            session_id="moving",
+            mcp=replace(mcp, url=f"{second.core_url}/mcp"),
         )
         assert not moving.running
         assert moved.running
