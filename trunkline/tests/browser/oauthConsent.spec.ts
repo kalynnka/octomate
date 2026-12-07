@@ -3,7 +3,7 @@ import type { ApiOAuthConsent } from '../../src/lib/api/auth'
 
 const alice = { id: 'alice-id', username: 'alice', name: 'Alice', nickname: null }
 const details: ApiOAuthConsent = {
-  client_name: 'Native harness', redirect_uri: 'http://127.0.0.1:5174/native-callback',
+  consent_required: true, client_name: 'Native harness', redirect_uri: 'http://127.0.0.1:5174/native-callback',
   resource: 'https://octomate.test/mcp', scopes: ['mcp'], user_id: alice.id, username: alice.username,
 }
 

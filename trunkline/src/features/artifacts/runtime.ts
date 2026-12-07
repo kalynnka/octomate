@@ -3,7 +3,7 @@ import { JSONRPCMessageSchema } from '@modelcontextprotocol/core'
 import { AppBridge, McpUiHostContextSchema, type McpUiHostContext, type McpUiStyles } from '@modelcontextprotocol/ext-apps/app-bridge'
 import sansFont from '/fonts/PlusJakartaSans.woff2?inline'
 import monoFont from '/fonts/FiraCode-400-latin.woff2?inline'
-import { mcpFetch } from '@/lib/api/mcp'
+import { mcpFetch, mcpServerUrl } from '@/lib/api/mcp'
 import type { ArtifactView } from './api'
 
 /** Resolve host tokens and embed bundled fonts without widening sandbox network access. */
@@ -197,10 +197,7 @@ export function mountArtifact(
     ? new Client({ name: 'Octomate', version: '1' }, {
       capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
     }) : null
-  const server = client ? new StreamableHTTPClientTransport(
-    new URL('/mcp', window.location.origin),
-    { fetch: mcpFetch, requestInit: { headers: { 'X-Octomate-Artifact': artifact.id } } },
-  ) : null
+  let server: StreamableHTTPClientTransport | undefined
   const bridge = new AppBridge(client, { name: 'Octomate', version: '1' }, {
     sandbox: { csp: resource?.ui.csp ?? {}, permissions: {} },
     openLinks: {}, downloadFile: {}, logging: {},
@@ -430,7 +427,12 @@ export function mountArtifact(
   bridge.onerror = () => fail('The artifact connection failed.')
   iframe.onerror = () => fail('The artifact sandbox could not be loaded.')
   void (async () => {
-    if (client && server) {
+    if (client) {
+      const url = await mcpServerUrl()
+      if (disposed) return
+      server = new StreamableHTTPClientTransport(url, {
+        fetch: mcpFetch, requestInit: { headers: { 'X-Octomate-Artifact': artifact.id } },
+      })
       await client.connect(server, { signal: lifetime.signal })
       if (disposed) { await client.close(); return }
       const capabilities = client.getServerCapabilities()

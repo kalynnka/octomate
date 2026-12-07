@@ -294,6 +294,7 @@ export async function confirmLinkProfile(token: string, expectedUserId: string):
 
 export interface ApiOAuthConsent {
   client_name: string
+  consent_required: boolean
   redirect_uri: string
   resource: string
   scopes: OAuthScope[]
@@ -310,9 +311,9 @@ export async function inspectOAuthConsent(ticket: string): Promise<ApiOAuthConse
   return (await res.json()) as ApiOAuthConsent
 }
 
-export async function decideOAuthConsent(ticket: string, userId: string, approve: boolean): Promise<string> {
+export async function decideOAuthConsent(ticket: string, userId: string, approve: boolean, automatic = false): Promise<string> {
   const res = await apiFetch('/oauth/consent/decide', {
-    method: 'POST', json: { ticket, expected_user_id: userId, approve },
+    method: 'POST', json: { ticket, expected_user_id: userId, approve, ...(automatic ? { automatic: true } : {}) },
   })
   if (!res.ok) {
     if (res.status === 400) throw new ApiError(400, 'Authorization failed. Start again from your application.')

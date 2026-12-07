@@ -21,6 +21,7 @@ from fastmcp.server.http import StarletteWithLifespan
 from pydantic import SecretStr
 from rich.color import Color
 from rich.style import Style
+from starlette.middleware.cors import CORSMiddleware
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -418,7 +419,7 @@ class Octomate(FastAPI):
         # The router imports the dependency providers, which import Octomate.
         from octomate.artifacts import ArtifactSandbox, artifact_router
         from octomate.auth import auth_router
-        from octomate.authorization import discovery_router
+        from octomate.authorization import AuthorizationCors, discovery_router
         from octomate.authorization import router as authorization_router
         from octomate.commands import command_router
         from octomate.files import file_router
@@ -458,11 +459,33 @@ class Octomate(FastAPI):
         if authorization_enabled or callback_enabled:
             self.include_router(design_router)
 
+        cors_origins = (
+            self.auth.config.oauth_client_origins if self.auth is not None else []
+        )
+        mcp_app: ASGIApp = self.fastmcp
+        if cors_origins:
+            mcp_app = CORSMiddleware(
+                mcp_app,
+                allow_origins=cors_origins,
+                allow_methods=["GET", "POST", "DELETE"],
+                allow_headers=[
+                    "Authorization",
+                    "MCP-Protocol-Version",
+                    "Mcp-Session-Id",
+                    "X-Octomate-Artifact",
+                    "Last-Event-ID",
+                ],
+                expose_headers=[
+                    "WWW-Authenticate",
+                    "Mcp-Session-Id",
+                    "MCP-Protocol-Version",
+                ],
+            )
         self.router.routes.append(
             Route(
                 OCTOMATE_MCP_PATH,
-                self.fastmcp,
-                methods=["GET", "POST", "DELETE"],
+                mcp_app,
+                methods=["GET", "POST", "DELETE", "OPTIONS"],
                 name=OCTOMATE_SERVER_NAME,
                 include_in_schema=False,
             )
@@ -480,7 +503,15 @@ class Octomate(FastAPI):
                 )
                 break
 
+        app = super().build_middleware_stack()
+        if cors_origins:
+            app = AuthorizationCors(
+                app,
+                allow_origins=cors_origins,
+                allow_methods=["GET", "POST"],
+                allow_headers=["MCP-Protocol-Version"],
+            )
         return ArtifactSandbox(
-            super().build_middleware_stack(),
+            app,
             origin=self.config.artifacts.sandbox_origin,
         )

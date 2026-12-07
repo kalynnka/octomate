@@ -88,6 +88,44 @@ async def test_mcp_challenge_discovers_root_metadata(
     assert issuer.json()["authorization_endpoint"] == f"{ORIGIN}/oauth/authorize"
 
 
+@pytest.mark.parametrize(
+    "origin", ["https://console.test", "https://sandbox.test", "null"]
+)
+async def test_mcp_transport_cors_keeps_authentication_and_origin_boundaries(
+    host: Octomate, browser: httpx2.AsyncClient, origin: str
+) -> None:
+    assert host.auth is not None
+    host.auth.config.oauth_ui_url = AnyHttpUrl("https://console.test")
+    allowed = origin == "https://console.test"
+    for method in ["GET", "POST", "DELETE"]:
+        response = await browser.options(
+            "/mcp",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": method,
+                "Access-Control-Request-Headers": (
+                    "authorization,content-type,mcp-protocol-version,"
+                    "mcp-session-id,x-octomate-artifact,last-event-id"
+                ),
+            },
+        )
+        assert response.status_code == (200 if allowed else 400)
+        assert response.headers.get("access-control-allow-origin") == (
+            origin if allowed else None
+        )
+        assert "access-control-allow-credentials" not in response.headers
+    response = await browser.post("/mcp", json=LIST_TOOLS, headers={"Origin": origin})
+    assert response.status_code == 401
+    assert response.headers.get("access-control-allow-origin") == (
+        origin if allowed else None
+    )
+    if allowed:
+        exposed = response.headers["access-control-expose-headers"].lower()
+        assert "www-authenticate" in exposed
+        assert "mcp-session-id" in exposed
+        assert "mcp-protocol-version" in exposed
+
+
 async def test_oauth_consent_opens_owners_tools_and_revocation_closes_them(
     host: Octomate, browser: httpx2.AsyncClient
 ) -> None:

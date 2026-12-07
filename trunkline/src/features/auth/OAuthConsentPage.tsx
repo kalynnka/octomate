@@ -27,10 +27,17 @@ export function OAuthConsentPage({ ticket }: { ticket: string }) {
   useEffect(() => {
     if (!ticket) return
     let active = true
-    void inspectOAuthConsent(ticket).then(
-      details => { if (active) setPending(details) },
-      caught => { if (active) setError(refusalText(caught) ?? 'The server did not answer. Try again from your application.') },
-    )
+    void inspectOAuthConsent(ticket).then(async details => {
+      if (!active) return
+      if (details.consent_required !== false) {
+        setPending(details)
+        return
+      }
+      const redirect = await decideOAuthConsent(ticket, details.user_id, true, true)
+      if (active) window.location.assign(redirect)
+    }).catch(caught => {
+      if (active) setError(refusalText(caught) ?? 'The server did not answer. Try again from your application.')
+    })
     return () => { active = false }
   }, [ticket])
 
@@ -57,7 +64,7 @@ export function OAuthConsentPage({ ticket }: { ticket: string }) {
   }
 
   return (
-    <AuthPage title="Authorize access" sub="Review this request before continuing." width={480}>
+    <AuthPage title={pending ? 'Authorize access' : 'Connecting application'} sub={pending ? 'Review this request before continuing.' : 'Verifying access to your account.'} width={480}>
       {!pending && !error && <p role="status" style={{ ...serif(13), color: 'var(--fg-2)' }}>Loading request…</p>}
       {pending && <>
         <dl className="trk-profile-info" style={{ marginTop: 16 }}>

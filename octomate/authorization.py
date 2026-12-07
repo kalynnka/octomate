@@ -25,8 +25,7 @@ import hashlib
 import hmac
 import secrets
 from datetime import UTC, datetime
-from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from typing import Annotated, ClassVar, Literal, NotRequired
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -44,9 +43,12 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
 )
+from starlette.middleware.cors import CORSMiddleware
+from starlette.types import Receive, Scope, Send
 from typing_extensions import TypedDict
 
 from octomate.auth import browser_request, current_user
+from octomate.config.auth import redirect_matches, valid_redirect
 from octomate.dependencies import auth_manager
 from octomate.managers.auth import AuthManager, InvalidCredentials, InvalidOAuthScopes
 from octomate.mcp.base import OCTOMATE_MCP_PATH
@@ -63,6 +65,27 @@ NO_STORE = {
     "Pragma": "no-cache",
     "Referrer-Policy": "no-referrer",
 }
+
+
+class AuthorizationCors(CORSMiddleware):
+    """Expose OAuth client endpoints without exposing browser consent or sessions."""
+
+    paths: ClassVar[frozenset[str]] = frozenset(
+        {
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-protected-resource/api",
+            f"/.well-known/oauth-protected-resource{OCTOMATE_MCP_PATH}",
+            "/oauth/register",
+            "/oauth/token",
+            "/oauth/revoke",
+        }
+    )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"].rstrip("/") in self.paths:
+            await super().__call__(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
 
 
 class Registration(BaseModel):
@@ -134,6 +157,7 @@ class ConsentBody(TypedDict):
 class DecisionBody(ConsentBody):
     expected_user_id: UUID7
     approve: bool
+    automatic: NotRequired[bool]
 
 
 def issuer(manager: Annotated[AuthManager, Depends(auth_manager)]) -> str:
@@ -152,45 +176,6 @@ def resource_scopes(origin: str, resource: str) -> list[OAuthScope]:
 
 def oauth_error(error: str) -> JSONResponse:
     return JSONResponse({"error": error}, status_code=400, headers=NO_STORE)
-
-
-def valid_redirect(uri: str) -> bool:
-    try:
-        parsed = urlsplit(uri)
-        _ = parsed.port
-    except ValueError:
-        return False
-    if (
-        "#" in uri
-        or parsed.username is not None
-        or parsed.password is not None
-        or any(c.isspace() or ord(c) < 32 for c in uri)
-        or "\\" in uri
-    ):
-        return False
-    return bool(parsed.hostname) and (
-        parsed.scheme == "https"
-        or (
-            parsed.scheme == "http"
-            and parsed.hostname in {"127.0.0.1", "::1", "localhost"}
-        )
-    )
-
-
-def redirect_matches(requested: str, registered: str) -> bool:
-    if requested == registered:
-        return True
-    # Native clients may choose an ephemeral loopback port (RFC 8252 section 7.3).
-    if not valid_redirect(requested):
-        return False
-    actual, expected = urlsplit(requested), urlsplit(registered)
-    return (
-        actual.scheme == expected.scheme == "http"
-        and actual.hostname == expected.hostname
-        and actual.hostname in {"127.0.0.1", "::1"}
-        and actual.path == expected.path
-        and actual.query == expected.query
-    )
 
 
 router = APIRouter(
@@ -319,6 +304,9 @@ async def authorize(
         )
     except ValidationError:
         return body.refuse("invalid_scope", redirect, origin)
+    configured = manager.config.oauth_clients.get(client.id)
+    if configured is not None and body.resource not in configured.resources:
+        return body.refuse("invalid_target", redirect, origin)
     if not scopes or not set(scopes) <= set(client.scopes) & set(allowed):
         return body.refuse("invalid_scope", redirect, origin)
     ticket = SecretStr(secrets.token_urlsafe(32))
@@ -369,6 +357,7 @@ async def inspect_consent(
     return JSONResponse(
         {
             "client_name": client.name,
+            "consent_required": manager.oauth_consent_required(pending),
             "redirect_uri": pending.redirect_uri,
             "resource": pending.resource,
             "scopes": pending.scopes,
@@ -391,6 +380,12 @@ async def decide_consent(
             409, "Your signed-in account changed. Review the request again."
         )
     try:
+        if body.get("automatic", False):
+            pending = await manager.get_oauth_authorization(body["ticket"])
+            if manager.oauth_consent_required(pending):
+                raise HTTPException(
+                    409, "Authorization policy changed. Review the request again."
+                )
         pending = (
             await manager.approve_oauth_authorization(user.id, body["ticket"])
             if body["approve"]

@@ -41,8 +41,11 @@ async function mockViews(page: Page, options: { html?: string; htmlArtifact?: bo
   // Unmocked API calls must never reach a developer's running Octomate server.
   await page.route((url) => url.pathname.startsWith('/api/') || url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/.well-known/') || url.pathname === '/mcp', (route) => route.fulfill({ status: 404, json: { detail: 'Unmocked test API' } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } }))
+  await page.route('**/.well-known/oauth-protected-resource/mcp', route => route.fulfill({ json: {
+    resource: `${parentOrigin}/mcp`, authorization_servers: [parentOrigin + '/'], scopes_supported: ['mcp'],
+  } }))
   let session = 0
-  await page.route(/\/mcp$/, async route => {
+  await page.route(url => url.pathname === '/mcp', async route => {
     const request = route.request()
     if (request.method() === 'GET') return route.fulfill({ status: 405 })
     if (request.method() === 'DELETE') return route.fulfill({ status: 204 })
@@ -86,26 +89,37 @@ async function mockViews(page: Page, options: { html?: string; htmlArtifact?: bo
   return reads
 }
 
-async function mockOAuthMetadata(page: Page) {
+async function mockOAuthMetadata(page: Page, apiOrigin: string) {
   await page.route('**/.well-known/oauth-protected-resource/mcp', route => route.fulfill({ json: {
-    resource: `${parentOrigin}/mcp`, authorization_servers: [parentOrigin + '/'], scopes_supported: ['mcp'],
+    resource: `${apiOrigin}/mcp`, authorization_servers: [apiOrigin + '/'], scopes_supported: ['mcp'],
   } }))
   await page.route('**/.well-known/oauth-authorization-server', route => route.fulfill({ json: {
-    issuer: parentOrigin + '/', authorization_endpoint: `${parentOrigin}/oauth/authorize`,
-    token_endpoint: `${parentOrigin}/oauth/token`, registration_endpoint: `${parentOrigin}/oauth/register`,
+    issuer: apiOrigin + '/', authorization_endpoint: `${apiOrigin}/oauth/authorize`,
+    token_endpoint: `${apiOrigin}/oauth/token`, registration_endpoint: `${apiOrigin}/oauth/register`,
     response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
     token_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'],
     authorization_response_iss_parameter_supported: true, scopes_supported: ['mcp'],
   } }))
 }
 
-for (const outcome of ['allow', 'deny', 'wrong-state', 'wrong-issuer'] as const) {
-  test(`Trunkline MCP OAuth completes through the renderer: ${outcome}`, async ({ page }) => {
+for (const [apiOrigin, outcome] of [parentOrigin, 'http://127.0.0.1:8766'].flatMap(apiOrigin =>
+  (['allow', 'deny', 'account-changed', 'wrong-state', 'wrong-issuer'] as const).map(outcome => [apiOrigin, outcome] as const),
+)) {
+  test(`Trunkline MCP OAuth completes through the renderer: ${outcome} at ${apiOrigin}`, async ({ page }) => {
     await mockViews(page, { authorize: true })
-    await mockOAuthMetadata(page)
+    await mockOAuthMetadata(page, apiOrigin)
+    const connected: string[] = []
+    page.on('request', request => { if (new URL(request.url()).pathname === '/mcp' && request.method() === 'POST') connected.push(new URL(request.url()).origin) })
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     let authorization: URL | undefined
+    let approvals = 0
+    const registeredId = process.env.VITE_MCP_CLIENT_ID ?? 'registered-host'
+    const preRegistered = outcome !== 'deny' || !!process.env.VITE_MCP_CLIENT_ID
+    if (preRegistered) await page.addInitScript(({ clientId, issuer }) => {
+      sessionStorage.setItem('octomate.mcp.user', 'owner')
+      sessionStorage.setItem('octomate.mcp.client', JSON.stringify({ client_id: clientId, issuer }))
+    }, { clientId: registeredId, issuer: apiOrigin + '/' })
     let exchanges = 0
     let registrations = 0
     await page.route('**/oauth/register', route => {
@@ -116,18 +130,23 @@ for (const outcome of ['allow', 'deny', 'wrong-state', 'wrong-issuer'] as const)
     })
     await page.route('**/oauth/authorize?*', route => {
       authorization = new URL(route.request().url())
-      expect(authorization.searchParams.get('resource')).toBe(`${parentOrigin}/mcp`)
+      expect(authorization.searchParams.get('resource')).toBe(`${apiOrigin}/mcp`)
       expect(authorization.searchParams.get('code_challenge_method')).toBe('S256')
-      return route.fulfill({ status: 302, headers: { Location: '/auth/authorize#ticket=test-ticket' } })
+      expect(authorization.searchParams.get('client_id')).toBe(preRegistered ? registeredId : 'trunkline')
+      return route.fulfill({ status: 302, headers: { Location: `${parentOrigin}/auth/authorize#ticket=test-ticket` } })
     })
     await page.route('**/oauth/consent/inspect', route => route.fulfill({ json: {
-      client_name: 'Trunkline', redirect_uri: `${parentOrigin}/auth/mcp/callback`, resource: `${parentOrigin}/mcp`, scopes: ['mcp'], user_id: 'owner', username: 'owner',
+      client_name: 'Trunkline', consent_required: outcome === 'deny',
+      redirect_uri: `${parentOrigin}/auth/mcp/callback`, resource: `${apiOrigin}/mcp`, scopes: ['mcp'], user_id: 'owner', username: 'owner',
     } }))
     await page.route('**/oauth/consent/decide', route => {
-      expect(route.request().postDataJSON()).toMatchObject({ ticket: 'test-ticket', expected_user_id: 'owner', approve: outcome !== 'deny' })
+      approvals++
+      expect(route.request().headers()['x-octomate-request']).toBe('1')
+      expect(route.request().postDataJSON()).toEqual({ ticket: 'test-ticket', expected_user_id: 'owner', approve: outcome !== 'deny', ...(outcome === 'deny' ? {} : { automatic: true }) })
+      if (outcome === 'account-changed') return route.fulfill({ status: 409, json: { detail: 'Your signed-in account changed. Review the request again.' } })
       const callback = new URL('/auth/mcp/callback', parentOrigin)
       callback.searchParams.set('state', outcome === 'wrong-state' ? 'wrong' : authorization!.searchParams.get('state')!)
-      callback.searchParams.set('iss', outcome === 'wrong-issuer' ? 'https://other.example/' : parentOrigin + '/')
+      callback.searchParams.set('iss', outcome === 'wrong-issuer' ? 'https://other.example/' : apiOrigin + '/')
       callback.searchParams.set(outcome === 'deny' ? 'error' : 'code', outcome === 'deny' ? 'access_denied' : 'test-code')
       return route.fulfill({ json: { redirect_uri: callback.href } })
     })
@@ -135,28 +154,40 @@ for (const outcome of ['allow', 'deny', 'wrong-state', 'wrong-issuer'] as const)
       exchanges++
       const params = new URLSearchParams(route.request().postData()!)
       expect(params.get('grant_type')).toBe('authorization_code')
-      expect(params.get('resource')).toBe(`${parentOrigin}/mcp`)
+      expect(params.get('resource')).toBe(`${apiOrigin}/mcp`)
       expect(params.get('code')).toBe('test-code')
       expect(createHash('sha256').update(params.get('code_verifier')!).digest('base64url')).toBe(authorization!.searchParams.get('code_challenge'))
       return route.fulfill({ json: { access_token: 'test-access', token_type: 'Bearer', refresh_token: 'test-refresh', scope: 'mcp' } })
     })
     await page.goto('/work/artifacts/app-a')
-    await expect(page.getByRole('heading', { name: 'Authorize access' })).toBeVisible()
-    await page.getByRole('button', { name: outcome === 'deny' ? 'Deny' : 'Allow access', exact: true }).click()
-    await expect(page).toHaveURL(`${parentOrigin}/work/artifacts/app-a`)
+    if (outcome === 'deny') {
+      await expect(page.getByRole('heading', { name: 'Authorize access' })).toBeVisible()
+      await page.getByRole('button', { name: 'Deny', exact: true }).click()
+    }
     if (outcome === 'allow') {
       const app = await contentFrame(page, 'app-a')
       await app.evaluate("window.send('tools/call', { name: 'refresh' }, 'refresh')")
       await expect.poll(() => app.evaluate('window.replies.refresh?.result.structuredContent.label')).toBe('app-a')
       expect(exchanges).toBe(1)
+      expect(connected.length).toBeGreaterThan(0)
+      expect(new Set(connected)).toEqual(new Set([apiOrigin]))
       await page.reload()
       await contentFrame(page, 'app-a')
-      expect(registrations).toBe(1)
+      expect(registrations).toBe(0)
+      expect(approvals).toBe(1)
+      await page.evaluate(() => sessionStorage.clear())
+      await page.reload()
+      await contentFrame(page, 'app-a')
+      expect(registrations).toBe(0)
+      expect(approvals).toBe(2)
+      await page.screenshot({ path: `/private/tmp/trunkline-first-party-${new URL(apiOrigin).port}.png` })
     } else {
       await expect(page.getByRole('alert')).toBeVisible()
       expect(exchanges).toBe(0)
       expect(await page.evaluate(() => sessionStorage.getItem('octomate.mcp.tokens'))).toBeNull()
     }
+    if (outcome !== 'account-changed') await expect(page).toHaveURL(`${parentOrigin}/work/artifacts/app-a`)
+    await expect(page.getByRole('heading', { name: 'Authorize access' })).toHaveCount(0)
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(errors).toEqual([])
   })
@@ -883,7 +914,7 @@ for (const listChanged of [false, true]) {
   test(`catalog notifications follow server support (${listChanged}) and stay within each App`, async ({ page }) => {
     await mockViews(page, { listChanged })
     const methods = ['notifications/tools/list_changed', 'notifications/resources/list_changed', 'notifications/prompts/list_changed']
-    await page.route(/\/mcp$/, async route => {
+    await page.route(url => url.pathname === '/mcp', async route => {
       const request = route.request()
       if (request.method() !== 'POST') return route.fallback()
       const { id, method } = request.postDataJSON()
@@ -916,7 +947,7 @@ test('App cancellation and teardown cancel server work and close only that conne
   const pending: Route[] = []
   const cancelled: number[] = []
   const closed: string[] = []
-  await page.route(/\/mcp$/, async route => {
+  await page.route(url => url.pathname === '/mcp', async route => {
     const request = route.request()
     if (request.method() === 'DELETE') closed.push(request.headers()['mcp-session-id'])
     if (request.method() !== 'POST') return route.fallback()
@@ -956,13 +987,13 @@ test('concurrent MCP calls share OAuth refresh and server errors reach each App'
   let refreshes = 0
   let calls = 0
   const expired: Route[] = []
-  await mockOAuthMetadata(page)
+  await mockOAuthMetadata(page, parentOrigin)
   await page.route('**/oauth/token', route => {
     refreshes++
     expect(new URLSearchParams(route.request().postData()!).get('grant_type')).toBe('refresh_token')
     return route.fulfill({ json: { access_token: 'renewed-access', token_type: 'Bearer', refresh_token: 'renewed-refresh', scope: 'mcp' } })
   })
-  await page.route('**/mcp', async route => {
+  await page.route(url => url.pathname === '/mcp', async route => {
     const request = route.request()
     if (request.method() !== 'POST') return route.fallback()
     const { id, method } = request.postDataJSON()
@@ -990,7 +1021,7 @@ test('concurrent MCP calls share OAuth refresh and server errors reach each App'
 test('failed MCP initialization stays behind an error and a removed card never starts its sandbox', async ({ page }) => {
   await mockViews(page)
   let initialize: Route | undefined
-  await page.route('**/mcp', route => {
+  await page.route(url => url.pathname === '/mcp', route => {
     if (route.request().headers()['x-octomate-artifact'] === 'row-a') return route.fulfill({ status: 403 })
     initialize = route
   })

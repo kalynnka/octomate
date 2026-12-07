@@ -1,9 +1,19 @@
-import { auth, UnauthorizedError, type OAuthClientProvider, type OAuthDiscoveryState, type StoredOAuthClientInformation, type StoredOAuthTokens } from '@modelcontextprotocol/client'
+import { auth, UnauthorizedError, type OAuthClientProvider, type OAuthClientInformationContext, type OAuthDiscoveryState, type StoredOAuthClientInformation, type StoredOAuthTokens } from '@modelcontextprotocol/client'
 import { OAuthClientInformationSchema, OAuthMetadataSchema, OAuthTokensSchema, OAuthProtectedResourceMetadataSchema } from '@modelcontextprotocol/core'
 
 const prefix = 'octomate.mcp.'
 const clientSchema = OAuthClientInformationSchema.extend({ issuer: OAuthMetadataSchema.shape.issuer.optional() })
 const tokenSchema = OAuthTokensSchema.extend({ issuer: OAuthMetadataSchema.shape.issuer.optional() })
+let endpoint: Promise<URL> | undefined
+
+/** Discover the deployment's canonical MCP endpoint through the trusted host. */
+export function mcpServerUrl(): Promise<URL> {
+  endpoint ??= fetch('/.well-known/oauth-protected-resource/mcp', { credentials: 'omit' }).then(async response => {
+    if (!response.ok) throw new Error('MCP discovery is unavailable.')
+    return new URL(OAuthProtectedResourceMetadataSchema.parse(await response.json()).resource)
+  })
+  return endpoint
+}
 
 /** A first-party OAuth client shared by Trunkline's MCP connections in this tab. */
 class BrowserMcpAuth implements OAuthClientProvider {
@@ -28,7 +38,14 @@ class BrowserMcpAuth implements OAuthClientProvider {
     if (!this.active) throw new Error('The signed-in account changed during MCP authorization.')
     sessionStorage.setItem(prefix + key, value)
   }
-  clientInformation() {
+  clientInformation(context?: OAuthClientInformationContext) {
+    const clientId: string | undefined = import.meta.env.VITE_MCP_CLIENT_ID
+    const issuer: string | undefined = import.meta.env.VITE_MCP_ISSUER_URL
+    if (clientId || issuer) {
+      if (!clientId || !issuer) throw new Error('Configure both VITE_MCP_CLIENT_ID and VITE_MCP_ISSUER_URL.')
+      if (context && context.issuer !== issuer) throw new Error('The configured MCP client belongs to a different authorization server.')
+      return { client_id: clientId, issuer }
+    }
     const value = this.read('client')
     return value ? clientSchema.parse(JSON.parse(value)) : undefined
   }
@@ -77,10 +94,10 @@ class BrowserMcpAuth implements OAuthClientProvider {
     for (const key of keys) sessionStorage.removeItem(prefix + key)
   }
   authorize(callback?: { authorizationCode: string; iss?: string }) {
-    this.pending ??= auth(this, {
-      serverUrl: new URL('/mcp', window.location.origin), scope: 'mcp', ...callback,
+    this.pending ??= mcpServerUrl().then(serverUrl => auth(this, {
+      serverUrl, scope: 'mcp', ...callback,
       fetchFn: (input, init) => fetch(input, { ...init, credentials: 'omit' }),
-    }).then(result => {
+    })).then(result => {
       if (!this.active) throw new Error('The signed-in account changed during MCP authorization.')
       if (result !== 'AUTHORIZED') throw new UnauthorizedError('Complete MCP authorization to open this App.')
     }).finally(() => { this.pending = undefined })
