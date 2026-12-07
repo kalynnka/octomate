@@ -327,8 +327,8 @@ class FileManager(Manager, Locks[uuid.UUID]):
     ) -> MaterializedFile:
         """Copy an owner-authorized file on demand and retain it for the thread.
 
-        A fresh directory beneath attachments/<thread-id> in the existing environments
-        volume holds each copy. Successful copies survive invocation completion;
+        A fresh directory beneath <thread-id> in the attachments volume holds each
+        copy. Successful copies survive invocation completion;
         only failed transfers are cleaned up. Thread archival is not implemented,
         so there is currently no automatic reclamation of successful copies.
         The project checkout and stored source are untouched. Managed habitats receive
@@ -340,37 +340,34 @@ class FileManager(Manager, Locks[uuid.UUID]):
         conversation visibility; a file ID is not a conversation access grant.
         Copies use whole-buffer filesystem I/O, as does the existing RPC client.
         """
-        environments = invocation.workspace.environments
-        if environments is None or invocation.owner_id is None:
+        attachments = invocation.workspace.attachments
+        if (
+            attachments is None
+            or invocation.attachments is None
+            or invocation.owner_id is None
+        ):
             raise ValueError(
-                "File materialization requires an owned environments volume"
+                "File materialization requires an owned attachments volume"
             )
         invocation.interruption.check()
         stored = await self.get(file_id, owner_id=invocation.owner_id)
         data = await self.read(file_id, owner_id=invocation.owner_id)
         if len(data) != stored.size:
             raise ValueError("Stored file changed while preparing materialization")
-        root = str(invocation.habitat.path(environments))
+        root = str(invocation.habitat.path(attachments))
         filesystem = (
             WorkspaceFileSystem(invocation.habitat, root)
             if isinstance(invocation.habitat, ManagedHabitat)
             else LocalWorkspaceBackend(root)
         )
         root = await filesystem.realpath(root)
-        thread_directory = (
-            PurePosixPath(root) / "attachments" / str(invocation.thread_id)
-        )
+        thread_directory = invocation.attachments
         if await filesystem.realpath(str(thread_directory)) != str(thread_directory):
             raise PermissionError(
                 "Attachment directory resolves outside its allocation"
             )
         await filesystem.make_dir(str(thread_directory))
-        relative = (
-            PurePosixPath("attachments")
-            / str(invocation.thread_id)
-            / str(uuid7())
-            / stored.name
-        )
+        relative = PurePosixPath(str(invocation.thread_id)) / str(uuid7()) / stored.name
         directory = str(PurePosixPath(root) / relative.parent)
         if isinstance(invocation.habitat, ManagedHabitat):
             await RemoteFileSystem(await invocation.habitat.rpc()).mkdir(directory)
@@ -379,7 +376,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         materialized = MaterializedFile(
             file=stored,
             thread_id=invocation.thread_id,
-            volume_id=environments.id,
+            volume_id=attachments.id,
             relative_path=relative,
         )
         try:

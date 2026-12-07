@@ -58,7 +58,12 @@ async def inkling_habitat(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         host_path=tmp_path,
-        mounts={"home": PurePosixPath(tmp_path), "environments": None, "working": {}},
+        mounts={
+            "home": PurePosixPath(tmp_path),
+            "environments": None,
+            "attachments": None,
+            "working": {},
+        },
     )
     try:
         yield habitat

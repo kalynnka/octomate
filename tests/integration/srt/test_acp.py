@@ -2,10 +2,13 @@
 
 import json
 from collections.abc import AsyncGenerator
+from io import BytesIO
 from pathlib import Path
 
+import anyio
 import pytest
 from acp import schema
+from fastapi import UploadFile
 from pydantic import JsonValue, SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -91,13 +94,17 @@ async def test_terminal_cannot_read_sibling_storage(client: AcpWorkspace) -> Non
     assert "Operation not permitted" in output.output
 
 
-@pytest.mark.parametrize("callback", ["fs/write_text_file", "terminal/create"])
+@pytest.mark.parametrize(
+    "callback", ["fs/read_text_file", "fs/write_text_file", "terminal/create"]
+)
+@pytest.mark.parametrize("cold", [False, True], ids=["retained", "cold"])
 async def test_independent_tentacle_negotiates_and_serves_callbacks(
     habitat: SrtHabitat,
     custom_provider: AcpProvider,
     tmp_path: Path,
     in_memory_engine: AsyncEngine,
     callback: str,
+    cold: bool,
 ) -> None:
     app = Octomate(config=OctomateConfig(auth=auth_config()))
     app.volumes.host_storage.root = tmp_path / "volumes"
@@ -124,6 +131,11 @@ async def test_independent_tentacle_negotiates_and_serves_callbacks(
             channel_thread_id=uuid7().hex,
         )
     )
+    attachment = await app.files.write(
+        UploadFile(BytesIO(b"retained ACP attachment"), filename="notes.txt"),
+        owner_id=user.id,
+    )
+    attachment_path = ""
     try:
         async with agent:
             for method in ("session/new", "session/load"):
@@ -134,15 +146,37 @@ async def test_independent_tentacle_negotiates_and_serves_callbacks(
                     owner_id=sender.user_id,
                 ) as invocation:
                     proof = Path(invocation.cwd) / "proof"
-                    custom_provider.env["ACP_TEST_PATH"] = SecretStr(str(proof))
-                    result = await agent.run(
+                    prompt = await app.threads.prepare_prompt(
                         "Run the scripted client callback",
+                        [attachment.id]
+                        if callback.startswith("fs/") and method == "session/new"
+                        else [],
+                        invocation=invocation,
+                    )
+                    if callback.startswith("fs/") and method == "session/new":
+                        assert isinstance(prompt, list)
+                        attachment_path = str(prompt[-1]).split(": ", 1)[1]
+                    custom_provider.env["ACP_TEST_PATH"] = SecretStr(
+                        attachment_path if callback.startswith("fs/") else str(proof)
+                    )
+                    result = await agent.run(
+                        prompt,
                         invocation=invocation,
                         conversation_address=thread.key.address(sender.channel_user_id),
                         interactive=False,
                     )
                     if callback == "fs/write_text_file":
-                        assert proof.read_text() == "client file"
+                        assert (
+                            await anyio.Path(attachment_path).read_text()
+                            == "client file"
+                        )
+                        assert (
+                            await app.files.read(attachment.id, owner_id=user.id)
+                            == b"retained ACP attachment"
+                        )
+                        custom_provider.env["ACP_TEST_CALLBACK"] = SecretStr(
+                            "fs/read_text_file"
+                        )
                 assert result.output == "custom harness answer"
                 records = [
                     json.loads(line)["message"]
@@ -157,11 +191,19 @@ async def test_independent_tentacle_negotiates_and_serves_callbacks(
                 }
                 assert capabilities["terminal"]
                 assert any(record.get("method") == method for record in records)
-                response = next(
+                response = [
                     record for record in records if record.get("id") == "permission"
-                )
+                ][-1]
                 assert "error" not in response
+                if callback == "fs/read_text_file":
+                    assert response["result"]["content"] == "retained ACP attachment"
+                if callback == "fs/write_text_file" and method == "session/load":
+                    assert response["result"]["content"] == "client file"
                 if callback == "terminal/create":
                     assert response["result"]["terminalId"]
+                if cold and method == "session/new":
+                    for residence in app.habitats["native"].residences.values():
+                        await app.habitats["native"].stop(residence)
+                        assert residence.status.phase == "stopped"
     finally:
         await app.habitats["native"].close()

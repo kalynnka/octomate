@@ -45,6 +45,7 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
         mounts={
             "home": PurePosixPath("/guest/home"),
             "environments": PurePosixPath("/guest/environments"),
+            "attachments": PurePosixPath("/guest/attachments"),
             "working": {
                 volume.id: PurePosixPath("/guest") / volume.path.name
                 for volume in volumes
@@ -63,11 +64,17 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
                 additional_volumes=[additional],
             ),
         )
+        assert invocation.attachments == PurePosixPath("/guest/attachments") / str(
+            thread_id
+        )
+        assert invocation.additional_dirs == [habitat.path(additional)]
+        assert habitat.writable_dirs == [PurePosixPath("/guest/environments")]
         assert invocation.cwd == habitat.path(primary)
         assert invocation.home == PurePosixPath("/guest/home")
         assert invocation.writable_dirs == [
             habitat.path(additional),
             PurePosixPath("/guest/environments"),
+            PurePosixPath("/guest/attachments") / str(thread_id),
         ]
         assert habitat.environment == {
             "HOME": "/guest/home",
@@ -274,6 +281,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
         mounts={
             "home": PurePosixPath("/volumes/home"),
             "environments": PurePosixPath("/volumes/environments"),
+            "attachments": None,
             "working": {},
         },
     )
@@ -359,6 +367,7 @@ async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
         mounts={
             "home": PurePosixPath(workspaces.root(uuid7()) / "home"),
             "environments": None,
+            "attachments": None,
             "working": {},
         },
     )

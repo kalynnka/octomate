@@ -83,7 +83,7 @@ def test_volume_paths_and_invocation_context_are_guest_local(
     )
     assert invocation.cwd == PurePosixPath("/volumes/tree") / trees[0].path.name
     assert invocation.additional_dirs == [
-        PurePosixPath("/volumes/tree") / trees[1].path.name
+        PurePosixPath("/volumes/tree") / trees[1].path.name,
     ]
     assert invocation.home == PurePosixPath("/volumes") / home_path
     assert invocation.habitat.environment == {
@@ -236,6 +236,7 @@ def sandbox(tmp_path: Path) -> SbxHabitat:
         mounts={
             "home": PurePosixPath(tmp_path / "root" / "home"),
             "environments": None,
+            "attachments": None,
             "working": {},
         },
     )
@@ -497,6 +498,7 @@ async def test_missing_sbx_has_an_actionable_error(
         mounts={
             "home": PurePosixPath(tmp_path / "root" / "home"),
             "environments": None,
+            "attachments": None,
             "working": {},
         },
     )
@@ -520,7 +522,12 @@ async def test_published_service_uses_assigned_loopback_port_and_unpublishes(
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         host_path=tmp_path,
-        mounts={"home": PurePosixPath(tmp_path), "environments": None, "working": {}},
+        mounts={
+            "home": PurePosixPath(tmp_path),
+            "environments": None,
+            "attachments": None,
+            "working": {},
+        },
     )
 
     async def consume() -> None:

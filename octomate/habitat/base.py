@@ -39,6 +39,7 @@ class Mounts(TypedDict):
 
     home: PurePosixPath | None
     environments: PurePosixPath | None
+    attachments: PurePosixPath | None
     working: dict[UUID7, PurePosixPath]
 
 
@@ -53,7 +54,12 @@ class Habitat(ABC):
     config: BaseHabitatConfig  # This environment's settings, including core access.
 
     mounts: Mounts = field(
-        default_factory=lambda: Mounts(home=None, environments=None, working={}),
+        default_factory=lambda: Mounts(
+            home=None,
+            environments=None,
+            attachments=None,
+            working={},
+        ),
         repr=False,
     )  # Shared owner storage and each project's or chat's independent working volume.
 
@@ -118,7 +124,7 @@ class Habitat(ABC):
     def path(self, volume: Volume) -> Path | PurePosixPath:
         """The volume location visible to the harness in this environment."""
         usage = volume.usage
-        if usage in ("home", "environments"):
+        if usage in ("home", "environments", "attachments"):
             return self.mounts[usage] or volume.path
         return self.mounts["working"].get(volume.id, volume.path)
 
@@ -127,7 +133,7 @@ class Habitat(ABC):
         for volume in volumes:
             path = PurePosixPath(self.path(volume))
             usage = volume.usage
-            if usage in ("home", "environments"):
+            if usage in ("home", "environments", "attachments"):
                 self.mounts[usage] = path
         await self.start()
         if not volumes:
@@ -160,7 +166,7 @@ class Habitat(ABC):
                 raise OSError(f"Could not mount volume directory: {result.stderr}")
             path = PurePosixPath(result.stdout.strip())
             usage = volume.usage
-            if usage in ("home", "environments"):
+            if usage in ("home", "environments", "attachments"):
                 self.mounts[usage] = path
             else:
                 self.mounts["working"][volume.id] = path
@@ -169,7 +175,7 @@ class Habitat(ABC):
     async def start(self) -> None:
         """Make provider execution available; native execution needs no runtime.
 
-        prepare supplies home/environments paths before calling this hook, then mounts
+        prepare supplies shared volume paths before calling this hook, then mounts
         every requested volume before returning. Reused runtimes remain usable.
         """
 

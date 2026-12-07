@@ -34,7 +34,12 @@ def habitat(tmp_path: Path, executable: str = "sbx") -> SbxHabitat:
         config=SbxHabitatConfig(image=IMAGE, executable=executable),
         user_id=uuid7(),
         host_path=tmp_path,
-        mounts={"home": PurePosixPath(tmp_path), "environments": None, "working": {}},
+        mounts={
+            "home": PurePosixPath(tmp_path),
+            "environments": None,
+            "attachments": None,
+            "working": {},
+        },
     )
 
 

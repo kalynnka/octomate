@@ -175,8 +175,10 @@ async def test_with_nothing_declared_claude_runs_in_a_workspace_of_its_own() -> 
     assert home is not None
     assert options.cwd == str(workspace.path)
     assert workspace.environments is not None
+    assert workspace.attachments is not None
     assert options.add_dirs == [
         str(workspace.environments.path),
+        str(workspace.attachments.path / str(thread.id)),
         str(home.path / ".claude/memory"),
     ]
 
@@ -379,9 +381,11 @@ async def test_claude_and_codex_receive_every_selected_checkout(tmp_path: Path) 
     assert options.cwd == str(workspace.path)
     assert workspace.home is not None
     assert workspace.environments is not None
+    assert workspace.attachments is not None
     assert options.add_dirs == [
         additional,
         str(workspace.environments.path),
+        str(workspace.attachments.path / str(thread.id)),
         str(workspace.home.path / ".claude/memory"),
     ]
     assert await codex_run(octomate, thread) == str(workspace.path)
@@ -394,6 +398,7 @@ async def test_claude_and_codex_receive_every_selected_checkout(tmp_path: Path) 
                 ":workspace_roots": {".": "write"},
                 additional: "write",
                 str(workspace.environments.path): "write",
+                str(workspace.attachments.path / str(thread.id)): "write",
             }
         }
     }

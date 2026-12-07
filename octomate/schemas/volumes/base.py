@@ -46,7 +46,7 @@ class Volume(BaseTransmuter):
     usage: VolumeUsage | None = Field(
         default=None,
         frozen=True,
-        description="Optional application use: temporary chat directory, user memory, dependency environments or agent home.",
+        description="Optional application use: temporary chat directory, user memory, dependency environments, attachment copies or agent home.",
     )
     ephemeral: bool = Field(
         default=False,

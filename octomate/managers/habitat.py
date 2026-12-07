@@ -111,9 +111,20 @@ class Invocation:
         return self.habitat.mounts["home"]
 
     @property
+    def attachments(self) -> PurePosixPath | None:
+        """Writable attachment copies belonging to this thread inside the habitat."""
+        root = self.habitat.mounts["attachments"]
+        return root / str(self.thread_id) if root is not None else None
+
+    @property
     def writable_dirs(self) -> list[Path | PurePosixPath]:
-        """This run's additional projects and the habitat's shared writable storage."""
-        return [*self.additional_dirs, *self.habitat.writable_dirs]
+        """Extra projects, shared dependencies and this thread's attachment copies."""
+        attachments = self.attachments
+        return [
+            *self.additional_dirs,
+            *self.habitat.writable_dirs,
+            *([attachments] if attachments is not None else []),
+        ]
 
     @property
     def cwd(self) -> Path | PurePosixPath:

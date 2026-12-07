@@ -46,6 +46,7 @@ async def invocation(executable: Path, tmp_path: Path) -> AsyncGenerator[Invocat
             mounts={
                 "home": PurePosixPath(tmp_path),
                 "environments": None,
+                "attachments": None,
                 "working": {},
             },
         ),

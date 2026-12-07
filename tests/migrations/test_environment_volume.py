@@ -53,7 +53,7 @@ def legacy_cache(
                     json.dumps({"kind": "host-directory", "path": str(storage_path)}),
                     usage,
                 )
-                for usage in ("cache", "home", "memory", None)
+                for usage in ("cache", "attachments", "home", "memory", None)
             ],
         )
     return database, config, volume_id, cache
@@ -80,7 +80,7 @@ def test_environment_rename_preserves_storage_and_owner_uniqueness(
         assert db.execute(
             "SELECT count(*) FROM volumes WHERE usage = 'cache'"
         ).fetchone() == (0,)
-        for usage in ("environments", "home", "memory"):
+        for usage in ("environments", "attachments", "home", "memory"):
             with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
                 db.execute(
                     "INSERT INTO volumes (id, owner_id, storage, usage, ephemeral, created_at, last_used_at) "

@@ -5,11 +5,13 @@ import json
 import os
 from base64 import b64decode
 from contextlib import AsyncExitStack
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import UploadFile
 from octomate_protocol.deepseek import OkResult
 from openai_codex import CodexConfig
 from openai_codex.generated.v2_all import FsReadFileResponse
@@ -21,6 +23,7 @@ from octomate.config import OctomateConfig
 from octomate.config.agents import DeepseekConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
+from octomate.habitat.sbx.base import published_ports_adapter
 from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
@@ -29,7 +32,6 @@ from octomate.tentacles.codex.client import SharedCodex
 from octomate.tentacles.deepseek import DeepseekTentacle
 from tests.integration.sbx import a_home_volume, cli_pids, expire_idle, remove_sandbox
 from tests.support.invocations import invocation_for
-from tests.support.managers import a_project, a_registry
 from tests.support.users import a_user, auth_config
 
 
@@ -67,7 +69,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     ).read_text()
     fixture = fixture.replace(
         "printf OCTOMATE_SMOKE",
-        "uname -s; printf habitat-proof > proof.txt; cat proof.txt",
+        "uname -s; printf habitat-proof > proof.txt; cat proof.txt; xargs cat < attachment-path.txt > attachment-read.txt",
     )
     host = Octomate(
         config=OctomateConfig(
@@ -93,14 +95,16 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
     settings = "agent-default-model:\n  provider: octomate-test\n  model: mock\n"
     (core_home / "settings.yaml").write_text(settings)
     address = ChannelAddress("im", "thread", "dsh-owner", user_id="dsh-owner")
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    project = a_project(project_root, name="dsh-habitat", owner_id=owner.id)
-    host.workspaces.projects = await a_registry(project)
+    project = await host.projects.create(owner.id, name="dsh-habitat")
     thread = await host.threads.ensure(
         ThreadKey.model_validate(address),
         project=project,
         owner_id=project.owner_id,
+    )
+
+    stored = await host.files.write(
+        UploadFile(BytesIO(b"retained-attachment-proof"), filename="notes.txt"),
+        owner_id=owner.id,
     )
 
     # The same configured overlay path exists independently in core and each VM.
@@ -201,6 +205,13 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                     assert (
                         invocation.workspace.path / "proof.txt"
                     ).read_text() == "habitat-proof"
+                if turn == 0:
+                    prepared = await host.threads.prepare_prompt(
+                        prompt, [stored.id], invocation=invocation
+                    )
+                    assert isinstance(prepared, list)
+                    path = str(prepared[-1]).split(": ", 1)[1]
+                    (invocation.workspace.path / "attachment-path.txt").write_text(path)
                 result = await tentacle.run(
                     prompt,
                     conversation_address=address,
@@ -208,6 +219,9 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                     model="octomate-test:mock",
                 )
                 assert result.output == "Octomate Remote API works"
+                assert (
+                    invocation.workspace.path / "attachment-read.txt"
+                ).read_text() == "retained-attachment-proof"
                 assert (
                     invocation.workspace.path / "proof.txt"
                 ).read_text() == "habitat-proof"
@@ -241,6 +255,12 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
         assert not list(core_home.glob("sessions/**/*"))
         assert await cli_pids(sandbox, argument_pattern=".*/ds[h]") == pids
     assert not await cli_pids(sandbox, argument_pattern=".*/ds[h]")
+    [binding] = published_ports_adapter.validate_json(
+        await sandbox.control("ports", sandbox.id, "--json")
+    )
+    assert sandbox.reh.ready is not None
+    assert sandbox.reh.ready.result() == f"ws://127.0.0.1:{binding.host_port}"
+    await sandbox.stop_reh()
     assert json.loads(await sandbox.control("ports", sandbox.id, "--json")) == []
 
 

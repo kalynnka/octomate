@@ -2858,7 +2858,7 @@ async def test_expired_user_key_is_replaced_once_and_applied_to_each_thread(
             )
             assert interrupted.external_id not in tentacle.ink.thread_bindings
 
-        async def run_turn(thread_id: UUID7) -> None:
+        async def run_turn(thread_id: UUID7) -> str | None:
             async with invocation_for(
                 tentacle,
                 conversation_address=KEY,
@@ -2869,7 +2869,11 @@ async def test_expired_user_key_is_replaced_once_and_applied_to_each_thread(
                     "again", conversation_address=KEY, invocation=invocation
                 )
 
-        await asyncio.gather(*(run_turn(thread_id) for thread_id in thread_ids))
+                return invocation.habitat.environment.get("OCTOMATE_ENVIRONMENTS_DIR")
+
+        environments = await asyncio.gather(
+            *(run_turn(thread_id) for thread_id in thread_ids)
+        )
         current = await tentacle.runtime_api_key(profile.user_id)
         assert current is not None
         assert current.bearer is not None
@@ -2894,13 +2898,13 @@ async def test_expired_user_key_is_replaced_once_and_applied_to_each_thread(
             assert driven_headers(call)["Authorization"] == (
                 f"Bearer {current.bearer.get_secret_value()}"
             )
-        for thread_id in thread_ids:
+        for thread_id, environment in zip(thread_ids, environments, strict=True):
             stored = await conversations.ensure(thread_id, agent_tentacle_id="codex")
             assert stored.external_id is not None
             assert tentacle.ink.thread_bindings[stored.external_id] == (
                 stored.id,
                 current.runtime_nonce,
-                invocation.habitat.environment.get("OCTOMATE_ENVIRONMENTS_DIR"),
+                environment,
             )
     assert (
         await octomate.auth.authenticate_api_key(current.bearer, scope="mcp")

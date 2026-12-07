@@ -1,4 +1,4 @@
-"""Compose project storage and owner home/environments volumes for a run."""
+"""Compose project storage and owner home, environments and attachment volumes for a run."""
 
 from __future__ import annotations
 
@@ -72,6 +72,7 @@ class WorkspaceManager(Manager):
             environments = tasks.create_task(
                 self.volumes.slot(owner_id, "environments")
             )
+            attachments = tasks.create_task(self.volumes.slot(owner_id, "attachments"))
             home = tasks.create_task(self.volumes.slot(owner_id, "home"))
             project_tasks = [
                 tasks.create_task(self.volumes.resolve(await item.volume))
@@ -92,6 +93,7 @@ class WorkspaceManager(Manager):
             additional_volumes=project_volumes[1:],
             worktree=worktree,
             environments=environments.result(),
+            attachments=attachments.result(),
             home=home.result(),
         )
 

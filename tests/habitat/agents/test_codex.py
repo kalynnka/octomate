@@ -276,6 +276,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SbxHabitat:
         mounts={
             "home": PurePosixPath(tmp_path / "home"),
             "environments": None,
+            "attachments": None,
             "working": {},
         },
     )

@@ -395,7 +395,13 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
     )
     home.mkdir()
     environments.mkdir()
-    async with habitat.scope(workspace) as scoped:
+    attachments = habitat.host_path / "attachments"
+    thread_attachments = attachments / str(uuid7())
+    thread_attachments.mkdir(parents=True)
+    habitat.mounts["attachments"] = PurePosixPath(attachments)
+    async with habitat.scope(
+        workspace, additional_dirs=(thread_attachments,)
+    ) as scoped:
         assert scoped.environment["HOME"] == str(habitat.mounts["home"])
         assert scoped.environment["OCTOMATE_ENVIRONMENTS_DIR"] == str(
             habitat.mounts["environments"]
@@ -408,6 +414,8 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
         writable = [entry["path"] for entry in policy["filesystem"]["allowWrite"]]
         assert str(habitat.mounts["home"]) in writable
         assert str(habitat.mounts["environments"]) in writable
+        assert str(thread_attachments) in writable
+        assert str(attachments) not in writable
         assert str(habitat.host_path) not in writable
     assert home.is_dir()
     assert environments.is_dir()

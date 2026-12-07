@@ -33,6 +33,9 @@ class Workspace:
     environments: Volume | None = (
         None  # The registered owner's dependency environments.
     )
+    attachments: Volume | None = (
+        None  # The registered owner's thread attachment copies.
+    )
     home: Volume | None = None  # The registered owner's persistent agent home.
 
     def __post_init__(self) -> None:
@@ -50,7 +53,7 @@ class Workspace:
             *self.additional_volumes,
             *(
                 volume
-                for volume in (self.environments, self.home)
+                for volume in (self.environments, self.attachments, self.home)
                 if volume is not None
             ),
         ]

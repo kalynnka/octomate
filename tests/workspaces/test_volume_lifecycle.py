@@ -21,7 +21,7 @@ from octomate.types.volumes import VolumeUsage
 from tests.support.users import a_user
 
 
-@pytest.mark.parametrize("usage", ["environments", "home"])
+@pytest.mark.parametrize("usage", ["environments", "attachments", "home"])
 async def test_loaded_volume_prepares_and_retains_its_storage(
     in_memory_engine: AsyncEngine, tmp_path: Path, usage: VolumeUsage
 ) -> None:

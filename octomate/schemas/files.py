@@ -155,7 +155,7 @@ class MaterializedFile:
 
     file: FileVariant  # Stored metadata; the copy never replaces the stored content.
     thread_id: uuid.UUID  # Thread authorized to resolve this handle across runs.
-    volume_id: uuid.UUID  # Cache volume containing the retained copy.
+    volume_id: uuid.UUID  # Attachments volume containing the retained copy.
     relative_path: PurePosixPath  # Location beneath the volume's habitat-visible root.
 
     def __post_init__(self) -> None:
