@@ -1,4 +1,4 @@
-import { test, expect, type Page, type WebSocketRoute } from '@playwright/test'
+import { test, expect, type Page, type Route } from '@playwright/test'
 import type { ApiFile, ApiThread, ApiThreadMessage, DirectiveBody } from '../../src/lib/api/events'
 
 const timestamp = '2026-12-07T08:00:00Z'
@@ -16,12 +16,9 @@ async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<vo
   const contents = new Map<string, Uint8Array>()
   const messages: ApiThreadMessage[] = []
   const errors: string[] = []
-  let stream: WebSocketRoute | undefined
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
-  await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
-    if (new URL(socket.url()).searchParams.has('thread_key')) stream = socket
-  })
+  await page.routeWebSocket(url => url.pathname.startsWith('/api/trunkline/live') && !url.searchParams.has('thread_key'), () => {})
   await page.context().route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -54,9 +51,7 @@ async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<vo
         direction: 'inbound', actor_kind: 'human', agent_tentacle_id: null, sender: null,
         segments: [{ type: 'text', data: { text: body.text } }, ...(body.attachment_ids ?? []).map(id => ({ type: 'file', data: { file_id: id } }))],
         created_at: timestamp, message_text: body.text })
-      stream!.send(JSON.stringify({ event_kind: 'reflex_awake' }))
-      stream!.send(JSON.stringify({ event_kind: 'part_start', index: 0, part: { part_kind: 'text', content: 'Received attachments' } }))
-      return route.fulfill({ status: 202 })
+      return route.fulfill({ response: await route.fetch() })
     }
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: options.viewerPath ?? '/artifacts', sandbox_origin: options.sandboxOrigin === undefined ? 'http://127.0.0.1:8765' : options.sandboxOrigin } })
@@ -345,6 +340,12 @@ const interactiveHtml = `<style>body{padding:24px}button{padding:12px}</style><h
 <p id="count">0</p><button onclick="document.querySelector('#count').textContent = Number(document.querySelector('#count').textContent) + 1">Add one</button>`
 
 test('HTML attachments reuse the sandbox in a popup and a standalone tab', async ({ page }) => {
+  const fontRequests: Route[] = []
+  let holdFonts = false
+  await page.context().route('https://fonts.googleapis.com/**', route => {
+    if (holdFonts) { fontRequests.push(route); return }
+    return route.fulfill({ contentType: 'text/css', body: '' })
+  })
   const state = await scenario(page, { viewerPath: '/work/artifacts' })
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'report.html', mimeType: 'text/html', buffer: Buffer.from(interactiveHtml) })
   await expect(page.getByLabel('Attachments', { exact: true })).toContainText('Ready')
@@ -354,6 +355,7 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await inner.getByRole('button', { name: 'Add one' }).click()
   await expect(inner.locator('#count')).toHaveText('1')
+  const blockedRequest = page.waitForEvent('console', { predicate: message => message.type() === 'error' && message.text().includes("connect-src 'none'") })
   const sandbox = await inner.locator('body').evaluate(async () => {
     let parentBlocked = false, storageBlocked = false, networkBlocked = false
     try { void window.parent.document } catch { parentBlocked = true }
@@ -362,6 +364,7 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
     return { parentBlocked, storageBlocked, networkBlocked }
   })
   expect(sandbox).toEqual({ parentBlocked: true, storageBlocked: true, networkBlocked: true })
+  const blockedRequestError = (await blockedRequest).text()
   await dialog.getByRole('button', { name: 'Source' }).click()
   await expect(dialog.locator('pre')).toHaveText(interactiveHtml)
   await expect(dialog.locator('pre .hljs-attr').first()).toBeVisible()
@@ -383,8 +386,13 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   await expect(saved.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await saved.getByRole('button', { name: 'Add one' }).click()
   await expect(saved.locator('#count')).toHaveText('1')
+  holdFonts = true
   await popup.reload()
   await expect(saved.locator('#count')).toHaveText('0')
+  await expect.poll(() => popup.evaluate(() => document.readyState)).toBe('complete')
+  await expect.poll(() => fontRequests.length).toBeGreaterThan(0)
+  holdFonts = false
+  await Promise.all(fontRequests.map(route => route.fulfill({ contentType: 'text/css', body: '' })))
   await expect(popup.locator('main > a, main h1, main nav')).toHaveCount(0)
   await expect(popup.getByRole('link', { name: 'Download' })).toHaveCount(0)
   await expect(popup.locator('main > .trk-html-preview > .trk-artifact-stage > dialog')).toHaveCSS('height', '720px')
@@ -407,11 +415,12 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   await dialog.getByRole('button', { name: 'Close preview' }).click()
   await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
   await expect.poll(() => state.sent.length).toBe(1)
+  await expect(page.locator('#trk-chatlog').getByText('Received attachments', { exact: true })).toBeVisible()
   await page.reload()
   await page.getByRole('button', { name: 'Preview report.html' }).click()
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await expect(dialog.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/files\/.*\/content$/)
-  expect(state.errors.filter(error => !(error.includes('https://outside.invalid/private') && error.includes("connect-src 'none'")))).toEqual([])
+  expect(new Set(state.errors)).toEqual(new Set([blockedRequestError]))
 })
 
 for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {
@@ -462,6 +471,7 @@ test('HTML thumbnails render in the sandbox and open the full preview', async ({
   await expect(inner.getByRole('heading', { name: 'Weekly report' })).toBeVisible()
   await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
   await expect.poll(() => state.sent.length).toBe(1)
+  await expect(page.locator('#trk-chatlog').getByText('Received attachments', { exact: true })).toBeVisible()
   await page.reload()
   await expect(inner.getByRole('heading', { name: 'Weekly report' })).toBeVisible()
   expect(state.errors).toEqual([])
