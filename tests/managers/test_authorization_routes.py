@@ -16,7 +16,8 @@ from uuid_utils.compat import uuid7
 from octomate.auth import auth_router
 from octomate.authorization import discovery_router, router
 from octomate.base import Octomate
-from octomate.config.auth import AuthConfig
+from octomate.config.artifacts import ArtifactConfig
+from octomate.config.auth import AuthConfig, OAuthClientConfig
 from octomate.config.base import OctomateConfig
 from octomate.config.oauth import OAuthConfig
 from octomate.database import async_session
@@ -26,7 +27,7 @@ from octomate.oauth.design import design_router
 from octomate.schemas.authorization import OAuthAuthorization, OAuthClient, OAuthGrant
 
 ORIGIN = "https://octomate.test"
-RESOURCE = f"{ORIGIN}/octomate/mcp"
+RESOURCE = f"{ORIGIN}/mcp"
 REDIRECT = "http://127.0.0.1:54321/callback?keep=yes"
 VERIFIER = "v" * 43
 CHALLENGE = (
@@ -79,7 +80,9 @@ async def register(client: httpx2.AsyncClient, *, scope: str = "mcp") -> str:
     )
     assert response.status_code == 201, response.text
     assert "client_secret" not in response.json()
-    return response.json()["client_id"]
+    client_id = response.json()["client_id"]
+    assert isinstance(client_id, str)
+    return client_id
 
 
 async def start(client: httpx2.AsyncClient, client_id: str, **overrides: str) -> str:
@@ -117,7 +120,9 @@ async def sign_in(client: httpx2.AsyncClient, auth: AuthManager) -> str:
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()["id"]
+    user_id = response.json()["id"]
+    assert isinstance(user_id, str)
+    return user_id
 
 
 async def approve(client: httpx2.AsyncClient, ticket: str, user_id: str) -> str:
@@ -127,7 +132,9 @@ async def approve(client: httpx2.AsyncClient, ticket: str, user_id: str) -> str:
         json={"ticket": ticket, "expected_user_id": user_id, "approve": True},
     )
     assert response.status_code == 200, response.text
-    callback = parse_qs(urlsplit(response.json()["redirect_uri"]).query)
+    redirect = response.json()["redirect_uri"]
+    assert isinstance(redirect, str)
+    callback = parse_qs(urlsplit(redirect).query)
     assert callback["state"] == ["client-state"]
     assert callback["keep"] == ["yes"]
     assert callback["iss"] == [f"{ORIGIN}/"]
@@ -163,16 +170,426 @@ async def test_discovery_uses_configured_origin_not_host_header(
     assert data["code_challenge_methods_supported"] == ["S256"]
     assert data["token_endpoint_auth_methods_supported"] == ["none"]
     for path, scopes in [
-        ("octomate/mcp", ["mcp"]),
+        ("mcp", ["mcp"]),
         ("api", ["hooks", "acp", "api:read", "api:write"]),
     ]:
         metadata = await browser.get(f"/.well-known/oauth-protected-resource/{path}")
         assert metadata.json()["resource"] == f"{ORIGIN}/{path}"
         assert metadata.json()["scopes_supported"] == scopes
         assert metadata.json()["authorization_servers"] == [data["issuer"]]
+        trailing = await browser.get(f"/.well-known/oauth-protected-resource/{path}/")
+        assert trailing.json() == metadata.json()
     assert (
         await browser.get("/.well-known/oauth-protected-resource/unknown")
     ).status_code == 404
+    assert (
+        await browser.get("/.well-known/oauth-protected-resource/octomate/mcp")
+    ).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "redirect",
+    [
+        "https://console.test/auth/mcp/callback",
+        "https://another-host.test/oauth/callback",
+    ],
+)
+async def test_pre_registered_clients_use_shared_authorization_without_consent(
+    browser: httpx2.AsyncClient, auth: AuthManager, redirect: str
+) -> None:
+    client_id = uuid7()
+    auth.config.oauth_clients[client_id] = OAuthClientConfig(
+        name="Trusted host",
+        redirect_uris=[redirect],
+        scopes=["mcp"],
+        resources=[RESOURCE],
+        require_consent=False,
+    )
+    user_id = await sign_in(browser, auth)
+    ticket = await start(browser, str(client_id), redirect_uri=redirect)
+    inspected = await browser.post(
+        "/oauth/consent/inspect", headers=BROWSER_HEADERS, json={"ticket": ticket}
+    )
+    assert inspected.json()["consent_required"] is False
+    approved = await browser.post(
+        "/oauth/consent/decide",
+        headers=BROWSER_HEADERS,
+        json={
+            "ticket": ticket,
+            "expected_user_id": user_id,
+            "approve": True,
+            "automatic": True,
+        },
+    )
+    assert approved.status_code == 200, approved.text
+    callback = urlsplit(approved.json()["redirect_uri"])
+    assert f"{callback.scheme}://{callback.netloc}{callback.path}" == redirect
+    params = parse_qs(callback.query)
+    assert params["state"] == ["client-state"]
+    assert params["iss"] == [f"{ORIGIN}/"]
+    code = params["code"][0]
+    assert (
+        await exchange(
+            browser, str(client_id), code, redirect_uri=redirect, code_verifier="x" * 43
+        )
+    ).status_code == 400
+    issued = await exchange(browser, str(client_id), code, redirect_uri=redirect)
+    assert issued.status_code == 200, issued.text
+    principal = await auth.authenticate_oauth_token(
+        SecretStr(issued.json()["access_token"]), resource=RESOURCE, scope="mcp"
+    )
+    assert principal is not None
+    assert str(principal.user_id) == user_id
+    assert principal.scopes == ["mcp"]
+    assert (
+        await exchange(browser, str(client_id), code, redirect_uri=redirect)
+    ).status_code == 400
+    restarted = AuthManager(auth.config)
+    assert (await restarted.get_oauth_client(client_id)) is not None
+    async with async_session() as session:
+        assert len(await session.list(OAuthClient)) == 1
+
+
+@pytest.mark.parametrize("require_consent", [False, True])
+async def test_browser_authorization_ticket_without_navigation(
+    browser: httpx2.AsyncClient, auth: AuthManager, require_consent: bool
+) -> None:
+    client_id = uuid7()
+    redirect = "https://console.test/auth/mcp/callback"
+    auth.config.oauth_clients[client_id] = OAuthClientConfig(
+        name="Console",
+        redirect_uris=[redirect],
+        scopes=["mcp"],
+        resources=[RESOURCE],
+        require_consent=require_consent,
+    )
+    params = {
+        "client_id": str(client_id),
+        "redirect_uri": redirect,
+        "response_type": "code",
+        "code_challenge": CHALLENGE,
+        "code_challenge_method": "S256",
+        "resource": RESOURCE,
+        "state": "silent-state",
+    }
+    anonymous = await browser.post(
+        "/oauth/authorize", params=params, headers=BROWSER_HEADERS
+    )
+    assert anonymous.status_code == 401
+    user_id = await sign_in(browser, auth)
+    unguarded = await browser.post("/oauth/authorize", params=params)
+    assert unguarded.status_code == 403
+    prepared = await browser.post(
+        "/oauth/authorize", params=params, headers=BROWSER_HEADERS
+    )
+    assert prepared.status_code == 200, prepared.text
+    assert "location" not in prepared.headers
+    assert prepared.headers["cache-control"] == "no-store"
+    ticket = prepared.json()["ticket"]
+    inspected = await browser.post(
+        "/oauth/consent/inspect", headers=BROWSER_HEADERS, json={"ticket": ticket}
+    )
+    assert inspected.json()["consent_required"] == require_consent
+    approved = await browser.post(
+        "/oauth/consent/decide",
+        headers=BROWSER_HEADERS,
+        json={
+            "ticket": ticket,
+            "expected_user_id": user_id,
+            "approve": True,
+            "automatic": True,
+        },
+    )
+    if require_consent:
+        assert approved.status_code == 409
+        return
+    assert approved.status_code == 200
+    callback = parse_qs(urlsplit(approved.json()["redirect_uri"]).query)
+    assert callback["state"] == ["silent-state"]
+    assert callback["iss"] == [f"{ORIGIN}/"]
+    code = callback["code"][0]
+    assert (
+        await exchange(
+            browser, str(client_id), code, redirect_uri=redirect, code_verifier="x" * 43
+        )
+    ).status_code == 400
+    issued = await exchange(browser, str(client_id), code, redirect_uri=redirect)
+    assert issued.status_code == 200
+    principal = await auth.authenticate_oauth_token(
+        SecretStr(issued.json()["access_token"]), resource=RESOURCE, scope="mcp"
+    )
+    assert principal is not None
+    assert str(principal.user_id) == user_id
+    assert (
+        await exchange(browser, str(client_id), code, redirect_uri=redirect)
+    ).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("response_type", "token", "unsupported_response_type"),
+        ("code_challenge_method", "plain", "invalid_request"),
+        ("scope", "api:write", "invalid_scope"),
+        ("resource", "https://other.test/mcp", "invalid_target"),
+    ],
+)
+async def test_browser_authorization_errors_do_not_redirect(
+    browser: httpx2.AsyncClient, auth: AuthManager, field: str, value: str, error: str
+) -> None:
+    client_id = await register(browser)
+    await sign_in(browser, auth)
+    response = await browser.post(
+        "/oauth/authorize",
+        headers=BROWSER_HEADERS,
+        params={
+            "client_id": client_id,
+            "redirect_uri": REDIRECT,
+            "response_type": "code",
+            "code_challenge": CHALLENGE,
+            "code_challenge_method": "S256",
+            "resource": RESOURCE,
+            "scope": "mcp",
+            field: value,
+        },
+    )
+    assert response.status_code == 400
+    assert response.json() == {"error": error}
+    assert "location" not in response.headers
+
+
+async def test_dynamic_registration_cannot_claim_trusted_client_policy(
+    browser: httpx2.AsyncClient, auth: AuthManager
+) -> None:
+    client_id = uuid7()
+    redirect = "https://console.test/callback"
+    auth.config.oauth_clients[client_id] = OAuthClientConfig(
+        name="Trusted host",
+        redirect_uris=[redirect],
+        scopes=["mcp"],
+        resources=[RESOURCE],
+        require_consent=False,
+    )
+    response = await browser.post(
+        "/oauth/register",
+        json={
+            "client_id": str(client_id),
+            "client_name": "Trusted host",
+            "redirect_uris": [redirect],
+            "require_consent": False,
+        },
+    )
+    assert response.status_code == 201
+    registered_id = response.json()["client_id"]
+    assert registered_id != str(client_id)
+    user_id = await sign_in(browser, auth)
+    ticket = await start(browser, registered_id, redirect_uri=redirect)
+    inspected = await browser.post(
+        "/oauth/consent/inspect", headers=BROWSER_HEADERS, json={"ticket": ticket}
+    )
+    assert inspected.json()["consent_required"] is True
+    denied = await browser.post(
+        "/oauth/consent/decide",
+        headers=BROWSER_HEADERS,
+        json={
+            "ticket": ticket,
+            "expected_user_id": user_id,
+            "approve": True,
+            "automatic": True,
+        },
+    )
+    assert denied.status_code == 409
+    approved = await browser.post(
+        "/oauth/consent/decide",
+        headers=BROWSER_HEADERS,
+        json={
+            "ticket": ticket,
+            "expected_user_id": user_id,
+            "approve": True,
+        },
+    )
+    assert approved.status_code == 200
+
+
+async def test_configured_client_registration_is_shared_between_managers(
+    auth: AuthManager,
+) -> None:
+    client_id = uuid7()
+    configured = OAuthClientConfig(
+        name="Trusted host",
+        redirect_uris=["https://console.test/callback"],
+        scopes=["mcp"],
+        resources=[RESOURCE],
+    )
+    auth.config.oauth_clients[client_id] = configured
+    other = AuthManager(auth.config)
+    async with asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(auth.get_oauth_client(client_id))
+        second = tasks.create_task(other.get_oauth_client(client_id))
+    for result in (first.result(), second.result()):
+        assert result is not None
+        assert result.id == client_id
+    configured.name = "Renamed host"
+    configured.scopes = ["api:read"]
+    configured.redirect_uris = ["https://other.test/callback"]
+    updated = await other.get_oauth_client(client_id)
+    assert updated is not None
+    assert updated.name == configured.name
+    assert updated.scopes == configured.scopes
+    assert updated.redirect_uris == configured.redirect_uris
+    async with async_session() as session:
+        assert len(await session.list(OAuthClient)) == 1
+
+
+@pytest.mark.parametrize(
+    "change", ["removed", "consent", "callback", "scope", "resource", "account"]
+)
+async def test_automatic_consent_rechecks_current_policy_and_account(
+    browser: httpx2.AsyncClient, auth: AuthManager, change: str
+) -> None:
+    client_id = uuid7()
+    redirect = "https://console.test/callback"
+    configured = OAuthClientConfig(
+        name="Trusted host",
+        redirect_uris=[redirect],
+        scopes=["mcp"],
+        resources=[RESOURCE],
+        require_consent=False,
+    )
+    auth.config.oauth_clients[client_id] = configured
+    user_id = await sign_in(browser, auth)
+    ticket = await start(browser, str(client_id), redirect_uri=redirect)
+    inspected = await browser.post(
+        "/oauth/consent/inspect", headers=BROWSER_HEADERS, json={"ticket": ticket}
+    )
+    assert inspected.json()["consent_required"] is False
+    if change == "removed":
+        del auth.config.oauth_clients[client_id]
+    elif change == "consent":
+        configured.require_consent = True
+    elif change == "callback":
+        configured.redirect_uris = ["https://other.test/callback"]
+    elif change == "scope":
+        configured.scopes = ["api:read"]
+    elif change == "resource":
+        configured.resources = [f"{ORIGIN}/api"]
+    response = await browser.post(
+        "/oauth/consent/decide",
+        headers=BROWSER_HEADERS,
+        json={
+            "ticket": ticket,
+            "expected_user_id": str(uuid7()) if change == "account" else user_id,
+            "approve": True,
+            "automatic": True,
+        },
+    )
+    assert response.status_code == 409
+    if change in {"callback", "scope", "resource"}:
+        manual = await browser.post(
+            "/oauth/consent/decide",
+            headers=BROWSER_HEADERS,
+            json={
+                "ticket": ticket,
+                "expected_user_id": user_id,
+                "approve": True,
+            },
+        )
+        assert manual.status_code == 400
+    async with async_session() as session:
+        assert await session.list(OAuthGrant) == []
+
+
+@pytest.mark.parametrize(
+    "redirect",
+    [
+        "http://localhost/callback",
+        "http://127.0.0.1/callback",
+        "https://host.test/callback#fragment",
+        "https://user@host.test/callback",
+    ],
+)
+def test_trusted_clients_require_safe_https_callbacks(redirect: str) -> None:
+    with pytest.raises(ValidationError):
+        OAuthClientConfig(
+            name="Host",
+            redirect_uris=[redirect],
+            scopes=["mcp"],
+            resources=[RESOURCE],
+            require_consent=False,
+        )
+
+
+async def test_configured_client_resources_are_restricted(
+    browser: httpx2.AsyncClient, auth: AuthManager
+) -> None:
+    client_id = uuid7()
+    auth.config.oauth_clients[client_id] = OAuthClientConfig(
+        name="API host",
+        redirect_uris=[REDIRECT],
+        scopes=["api:read", "mcp"],
+        resources=[f"{ORIGIN}/api"],
+    )
+    response = await browser.get(
+        "/oauth/authorize",
+        params={
+            "client_id": str(client_id),
+            "redirect_uri": REDIRECT,
+            "response_type": "code",
+            "resource": RESOURCE,
+            "scope": "mcp",
+            "code_challenge": CHALLENGE,
+            "code_challenge_method": "S256",
+        },
+    )
+    assert response.status_code == 302
+    assert parse_qs(urlsplit(response.headers["location"]).query)["error"] == [
+        "invalid_target"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("callback", "origin"),
+    [
+        ("https://another-host.test:443/callback", "https://another-host.test"),
+        ("https://another-host.test:8443/callback", "https://another-host.test:8443"),
+    ],
+)
+async def test_configured_browser_clients_share_oauth_and_mcp_cors(
+    auth: AuthManager, callback: str, origin: str
+) -> None:
+    auth.config.oauth_clients[uuid7()] = OAuthClientConfig(
+        name="Another host",
+        redirect_uris=[callback],
+        scopes=["mcp"],
+        resources=[RESOURCE],
+    )
+    app = Octomate(config=OctomateConfig(auth=auth.config))
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+    ) as client:
+        for path in ["/oauth/token", "/mcp"]:
+            preflight = await client.options(
+                path,
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                },
+            )
+            assert preflight.status_code == 200
+            assert preflight.headers["access-control-allow-origin"] == origin
+            assert "access-control-allow-credentials" not in preflight.headers
+        refused = await client.post("/mcp", headers={"Origin": origin})
+        assert refused.status_code == 401
+        assert refused.headers["access-control-allow-origin"] == origin
+        for path in ["/oauth/authorize", "/oauth/consent/decide", "/api/auth/me"]:
+            preflight = await client.options(
+                path,
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                },
+            )
+            assert "access-control-allow-origin" not in preflight.headers
 
 
 async def test_complete_flow_refresh_and_revocation(
@@ -289,6 +706,7 @@ async def test_registration_rejects_unsupported_metadata(
     ("override", "error"),
     [
         ({"resource": "https://other.test/mcp"}, "invalid_target"),
+        ({"resource": f"{ORIGIN}/octomate/mcp"}, "invalid_target"),
         ({"scope": "hooks"}, "invalid_scope"),
         ({"code_challenge_method": "plain"}, "invalid_request"),
         ({"code_challenge": "short"}, "invalid_request"),
@@ -620,6 +1038,131 @@ async def test_project_mounts_protocol_only_when_configured(
         assert (await client.get("/api/oauth/consent")).status_code == 404
         style = await client.get("/oauth/design/lonetrail.css")
         assert style.status_code == (200 if enabled or callback_enabled else 404)
+        mcp = await client.post("/mcp", follow_redirects=True)
+        assert mcp.status_code == 401
+        assert mcp.history == []
+        if enabled:
+            challenge = mcp.headers["www-authenticate"]
+            metadata_url = challenge.split('resource_metadata="', 1)[1].split('"', 1)[0]
+            metadata = await client.get(metadata_url)
+            assert metadata.status_code == 200
+            assert metadata.json()["resource"] == RESOURCE
+
+
+@pytest.mark.parametrize("ui_origin", [None, "https://console.test"])
+async def test_project_allows_oauth_client_cors(
+    auth: AuthManager, ui_origin: str | None
+) -> None:
+    auth.config.oauth_ui_url = AnyHttpUrl(ui_origin) if ui_origin else None
+    origin = ui_origin or ORIGIN
+    app = Octomate(config=OctomateConfig(auth=auth.config))
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app),
+        base_url=ORIGIN,
+        headers={"Origin": origin},
+    ) as client:
+        for path, method in [
+            ("/.well-known/oauth-authorization-server", "GET"),
+            ("/.well-known/oauth-protected-resource/mcp", "GET"),
+            ("/.well-known/oauth-protected-resource/api", "GET"),
+            ("/oauth/register", "POST"),
+            ("/oauth/token", "POST"),
+            ("/oauth/revoke", "POST"),
+        ]:
+            preflight = await client.options(
+                path,
+                headers={
+                    "Access-Control-Request-Method": method,
+                    "Access-Control-Request-Headers": "mcp-protocol-version,content-type",
+                },
+            )
+            assert preflight.status_code == 200
+            assert preflight.headers["access-control-allow-origin"] == origin
+            assert "access-control-allow-credentials" not in preflight.headers
+            response = await client.request(method, path)
+            assert response.status_code == (200 if method == "GET" else 400)
+            assert response.headers["access-control-allow-origin"] == origin
+            assert "Origin" in response.headers["vary"]
+            assert "access-control-allow-credentials" not in response.headers
+
+        client_id = await register(client)
+        # Browser consent uses same-origin requests through the Trunkline proxy.
+        client.headers.pop("Origin")
+        user_id = await sign_in(client, auth)
+        ticket = await start(client, client_id)
+        code = await approve(client, ticket, user_id)
+        client.headers["Origin"] = origin
+        response = await exchange(client, client_id, code)
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == origin
+        assert response.json()["token_type"].lower() == "bearer"
+
+
+@pytest.mark.parametrize(
+    "origin", ["https://untrusted.test", "https://sandbox.test", "null"]
+)
+async def test_project_denies_other_oauth_client_origins(
+    auth: AuthManager, origin: str
+) -> None:
+    auth.config.oauth_ui_url = AnyHttpUrl("https://console.test")
+    app = Octomate(config=OctomateConfig(auth=auth.config))
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app),
+        base_url=ORIGIN,
+        headers={"Origin": origin},
+    ) as client:
+        preflight = await client.options(
+            "/oauth/token", headers={"Access-Control-Request-Method": "POST"}
+        )
+        assert preflight.status_code == 400
+        assert "access-control-allow-origin" not in preflight.headers
+        metadata = await client.get("/.well-known/oauth-authorization-server")
+        assert metadata.status_code == 200
+        assert "access-control-allow-origin" not in metadata.headers
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/oauth/authorize",
+        "/oauth/consent",
+        "/oauth/consent/decide",
+        "/api/auth/me",
+    ],
+)
+async def test_project_keeps_browser_endpoints_outside_oauth_cors(
+    auth: AuthManager, path: str
+) -> None:
+    app = Octomate(config=OctomateConfig(auth=auth.config))
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+    ) as client:
+        preflight = await client.options(
+            path,
+            headers={"Origin": ORIGIN, "Access-Control-Request-Method": "POST"},
+        )
+        assert preflight.status_code == 405
+        assert "access-control-allow-origin" not in preflight.headers
+        response = await client.get(path, headers={"Origin": ORIGIN})
+        assert "access-control-allow-origin" not in response.headers
+
+
+async def test_sandbox_host_does_not_serve_oauth_cors(auth: AuthManager) -> None:
+    app = Octomate(
+        config=OctomateConfig(
+            auth=auth.config,
+            artifacts=ArtifactConfig(sandbox_origin=AnyHttpUrl("https://sandbox.test")),
+        )
+    )
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="https://sandbox.test"
+    ) as client:
+        response = await client.options(
+            "/oauth/token",
+            headers={"Origin": ORIGIN, "Access-Control-Request-Method": "POST"},
+        )
+        assert response.status_code == 404
+        assert "access-control-allow-origin" not in response.headers
 
 
 async def test_concurrent_approval_and_denial_make_one_decision(

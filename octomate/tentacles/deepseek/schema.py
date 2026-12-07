@@ -1,9 +1,10 @@
 """Configuration supplied to the DeepSeek harness process."""
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired
 
-from pydantic import Field, RootModel
+from pydantic import UUID7, Field, RootModel, SecretStr
 from typing_extensions import TypedDict
 
 
@@ -81,8 +82,29 @@ class WorkspacePlugin(TypedDict):
     config: WorkspaceConfig
 
 
-class WorkspaceInsertPatch(TypedDict):
-    insert: list[WorkspacePlugin]
+@dataclass(frozen=True)
+class DeepseekMcpConnection:
+    url: str  # MCP endpoint reachable from the driven runtime.
+    conversation_id: UUID7  # Core-owned conversation bound to this process.
+    bearer: SecretStr = field(repr=False)  # Current owner's runtime credential.
+
+
+class McpClientConfig(TypedDict):
+    serverName: Literal["octomate"]
+    transport: Literal["streamable-http"]
+    url: str
+    headers: dict[str, str]
+    failOnStartupError: Literal[True]
+
+
+class McpClientPlugin(TypedDict):
+    id: Literal["octomate-mcp"]
+    name: Literal["@deepseek-ai/dsh-mcp-client"]
+    config: McpClientConfig
+
+
+class DrivenInsertPatch(TypedDict):
+    insert: list[WorkspacePlugin | McpClientPlugin]
 
 
 class ApprovalConfig(TypedDict):
@@ -145,7 +167,7 @@ class DrivenConfigPatch(
                 | PresetRegistryPatch,
                 Field(discriminator="id"),
             ]
-            | WorkspaceInsertPatch
+            | DrivenInsertPatch
         ]
     ]
 ):

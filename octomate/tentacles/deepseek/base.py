@@ -69,6 +69,7 @@ from octomate.events import (
     RunReadyEvent,
 )
 from octomate.managers.habitat import Invocation
+from octomate.mcp.base import OCTOMATE_MCP_PATH
 from octomate.nerve import Impulse
 from octomate.prompts import tagged
 from octomate.schemas.commands import (
@@ -99,6 +100,7 @@ from octomate.tentacles.deepseek.compactions import DeepseekCompactions
 from octomate.tentacles.deepseek.hooks import DeepseekHookInput
 from octomate.tentacles.deepseek.ingest import DeepseekHookIngest
 from octomate.tentacles.deepseek.ink import DeepseekInk, TurnFrame
+from octomate.tentacles.deepseek.schema import DeepseekMcpConnection
 from octomate.tentacles.deepseek.tailer import DeepseekEventTailer
 from octomate.tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
@@ -1015,12 +1017,21 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         deepseek_model = model.model_name if isinstance(model, Model) else model
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
+        mcp = None
+        key = await self.runtime_api_key(invocation.owner_id) if self.gateway else None
+        if key is not None and key.bearer is not None:
+            mcp = DeepseekMcpConnection(
+                url=f"{invocation.habitat.core_url}{OCTOMATE_MCP_PATH}",
+                conversation_id=conversation.id,
+                bearer=key.bearer,
+            )
         connection = await self.ink.acquire(
             invocation.habitat,
             home=invocation.home,
             env=invocation.environment,
             conversation_id=conversation.id,
             session_id=conversation.external_id,
+            mcp=mcp,
         )
         client = connection.client
         if output_type is not None:
@@ -1111,6 +1122,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         env=invocation.environment,
                         conversation_id=conversation.id,
                         session_id=session_id,
+                        mcp=mcp,
                     )
                 async with self.driving(session_id):
                     if deepseek_model is not None:

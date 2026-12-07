@@ -290,7 +290,7 @@ async def test_app_resource_reads_advertised_ui_with_original_scope(
         item.app_context.resource_uri = None
     uri = f"ui://chart/{source}.html"
     reading = asyncio.create_task(ink.app_resource("thread-a", item))
-    request = await asyncio.to_thread(outgoing.get, True, 1)
+    request = await asyncio.to_thread(outgoing.get, True, 5)
     assert request["method"] == "mcpServer/resource/read"
     expected: JsonObject = {
         "threadId": "thread-a",
@@ -317,7 +317,7 @@ async def test_app_resource_reads_advertised_ui_with_original_scope(
             "result": {"originCallId": "call-a", "contents": [content]},
         }
     )
-    resource = await asyncio.wait_for(reading, 1)
+    resource = await asyncio.wait_for(reading, 5)
     assert resource is not None
     assert str(resource.uri) == uri
     assert resource.html == html

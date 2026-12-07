@@ -33,8 +33,11 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from pydantic import HttpUrl, SecretStr
 
 from octomate.habitat import HostedHabitat, WorkspaceHabitat
+from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.tentacles.deepseek.schema import (
+    DeepseekMcpConnection,
     DrivenConfigPatch,
+    McpClientPlugin,
     WorkspaceConfig,
     WorkspacePlugin,
 )
@@ -92,6 +95,7 @@ class DeepseekProcess:
     browser_url: HttpUrl | None = None
     habitat: HostedHabitat | WorkspaceHabitat | None = None
     env: dict[str, str] = field(default_factory=dict)
+    mcp: DeepseekMcpConnection | None = field(default=None, repr=False)
     guest_task: asyncio.Task[None] | None = field(default=None, init=False)
     guest_stop: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     process: asyncio.subprocess.Process | None = field(default=None, init=False)
@@ -449,13 +453,34 @@ class DeepseekProcess:
                 },
             ]
         )
+        if self.mcp is not None:
+            patch.root.append(
+                {
+                    "insert": [
+                        {
+                            "id": "octomate-mcp",
+                            "name": "@deepseek-ai/dsh-mcp-client",
+                            "config": {
+                                "serverName": "octomate",
+                                "transport": "streamable-http",
+                                "url": self.mcp.url,
+                                "headers": {
+                                    "Authorization": f"Bearer {self.mcp.bearer.get_secret_value()}",
+                                    CONVERSATION_HEADER: str(self.mcp.conversation_id),
+                                },
+                                "failOnStartupError": True,
+                            },
+                        }
+                    ]
+                }
+            )
         if isinstance(self.habitat, WorkspaceHabitat):
             habitat = self.habitat
             executable = shutil.which(self.executable)
             if executable is None:
                 raise RuntimeError("Configured DSH executable was not found")
             plugin = Path(__file__).with_name("workspace.mjs")
-            plugins: list[WorkspacePlugin] = []
+            plugins: list[WorkspacePlugin | McpClientPlugin] = []
             for entry in patch.root:
                 if "insert" in entry:
                     continue

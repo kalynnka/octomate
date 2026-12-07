@@ -851,6 +851,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         },
     }
     assert "--add-dir" not in info.argv
-    assert "--setting-sources=" in info.argv
+    assert "--strict-mcp-config" not in info.argv
+    assert "--setting-sources=user,project,local" in info.argv
     with pytest.raises(ProcessLookupError):
         os.kill(info.pid, 0)

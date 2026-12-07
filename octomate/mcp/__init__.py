@@ -1,4 +1,4 @@
-"""What Octomate serves as MCP: one FastMCP server at `/octomate/mcp` behind the
+"""What Octomate serves as MCP: one FastMCP server at `/mcp` behind the
 deployment's known bearers, composed in `server` from a module per tool family —
 `gateway` for the routing spells, `history` for the thread ledger, `oauth` for
 linking a person's accounts with the providers whose tools the server proxies.

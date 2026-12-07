@@ -634,7 +634,7 @@ async def test_verification_checks_protected_mcp_and_console_routes(
     def hello() -> str:
         return "hello"
 
-    api = server.http_app(path="/octomate/mcp", stateless_http=True)
+    api = server.http_app(path="/mcp", stateless_http=True)
 
     async def console(request: Request) -> Response:
         assert request.url.hostname == host

@@ -11,13 +11,15 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from pydantic import HttpUrl
+from pydantic import HttpUrl, SecretStr
+from uuid_utils.compat import uuid7
 
 from octomate.tentacles.deepseek.process import (
     NO_OPEN,
     DeepseekProcess,
     HarnessOptionUnsupportedError,
 )
+from octomate.tentacles.deepseek.schema import DeepseekMcpConnection
 
 PORT = 3080
 BASE_URL = HttpUrl(f"http://127.0.0.1:{PORT}")
@@ -121,6 +123,45 @@ async def test_launches_with_patch_before_web_app_options(
             NO_OPEN,
         ]
     ]
+
+
+async def test_mcp_credentials_live_only_in_the_private_driven_patch(
+    tmp_path: Path,
+) -> None:
+    binary, argv = fake_dsh(tmp_path)
+    dsh = process(binary, tmp_path, [])
+    conversation_id = uuid7()
+    dsh.mcp = DeepseekMcpConnection(
+        url="http://core.test/mcp",
+        conversation_id=conversation_id,
+        bearer=SecretStr("runtime-test-token"),
+    )
+    try:
+        await dsh.start()
+        assert dsh.runtime_home is not None
+        private_patch = Path(dsh.runtime_home.name) / "driven.json"
+        entries = json.loads(private_patch.read_text())
+        [plugin] = [entry["insert"][0] for entry in entries if "insert" in entry]
+        assert plugin == {
+            "id": "octomate-mcp",
+            "name": "@deepseek-ai/dsh-mcp-client",
+            "config": {
+                "serverName": "octomate",
+                "transport": "streamable-http",
+                "url": "http://core.test/mcp",
+                "headers": {
+                    "Authorization": "Bearer runtime-test-token",
+                    "X-Octomate-Conversation": str(conversation_id),
+                },
+                "failOnStartupError": True,
+            },
+        }
+        assert "runtime-test-token" not in argv.read_text()
+        assert "runtime-test-token" not in repr(dsh)
+        assert not (dsh.dsh_home / "cordis.patch.yml").exists()
+    finally:
+        await dsh.stop()
+    assert not private_patch.exists()
 
 
 async def test_child_does_not_inherit_server_settings(

@@ -1,4 +1,4 @@
-"""Octomate serving its MCP server: one endpoint, `/octomate/mcp`, behind the
+"""Octomate serving its MCP server: one endpoint, `/mcp`, behind the
 registered users' scoped API tokens, so a deployment with
 no registered user serves it locked outright.
 
@@ -283,7 +283,9 @@ async def test_a_provider_adds_the_link_tools_and_lists_nothing_of_its_own() -> 
     ]
 
 
-async def test_a_bare_deployment_is_served_locked() -> None:
+@pytest.mark.parametrize("host", ["octomate", "127.0.0.1:8000"])
+@pytest.mark.parametrize("query", ["", "?probe=a%2Fb"])
+async def test_a_bare_deployment_is_served_locked(host: str, query: str) -> None:
     # No registered user: the endpoint still exists, and nothing at all opens
     # it — every bearer there is names a person, and none is registered.
     async with served() as (_, app):
@@ -291,11 +293,14 @@ async def test_a_bare_deployment_is_served_locked() -> None:
             transport=httpx2.ASGITransport(app=app), base_url="http://octomate"
         ) as http:
             response = await http.post(
-                OCTOMATE_MCP_PATH,
+                f"{OCTOMATE_MCP_PATH}{query}",
                 json=LIST_TOOLS,
-                headers={"Accept": "application/json, text/event-stream"},
+                headers={"Accept": "application/json, text/event-stream", "Host": host},
             )
             assert response.status_code == 401
+            assert "location" not in response.headers
+            assert OCTOMATE_MCP_PATH == "/mcp"
+            assert (await http.post("/octomate/mcp")).status_code == 404
 
 
 @pytest.mark.parametrize(
@@ -312,7 +317,9 @@ async def test_the_server_refuses_an_unauthenticated_call(
     async with (
         served() as (_, app),
         httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), base_url="http://octomate"
+            transport=httpx2.ASGITransport(app=app),
+            base_url="http://octomate",
+            follow_redirects=True,
         ) as http,
     ):
         response = await http.post(
