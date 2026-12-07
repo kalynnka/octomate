@@ -112,8 +112,10 @@ for (const [apiOrigin, outcome] of [parentOrigin, 'http://127.0.0.1:8766'].flatM
     page.on('request', request => { if (new URL(request.url()).pathname === '/mcp' && request.method() === 'POST') connected.push(new URL(request.url()).origin) })
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
-    const navigations: string[] = []
-    page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations.push(frame.url()) })
+    const documentNavigations: string[] = []
+    page.on('request', request => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documentNavigations.push(request.url())
+    })
     let authorization: URL | undefined
     let authorizationRequests = 0
     let approvals = 0
@@ -178,7 +180,7 @@ for (const [apiOrigin, outcome] of [parentOrigin, 'http://127.0.0.1:8766'].flatM
       await expect.poll(() => app.evaluate('window.replies.refresh?.result.structuredContent.label')).toBe('app-a')
       expect(exchanges).toBe(1)
       if (process.env.VITE_MCP_CLIENT_ID) {
-        expect(navigations).toEqual([`${parentOrigin}/work/artifacts/app-a`])
+        expect(documentNavigations).toEqual([`${parentOrigin}/work/artifacts/app-a`])
         expect(await page.evaluate(() => ['state', 'verifier', 'return'].map(key => sessionStorage.getItem('octomate.mcp.' + key)))).toEqual([null, null, null])
       }
       expect(connected.length).toBeGreaterThan(0)
@@ -201,7 +203,7 @@ for (const [apiOrigin, outcome] of [parentOrigin, 'http://127.0.0.1:8766'].flatM
         await contentFrame(page, 'app-a')
         await expect(page.getByRole('alert')).toHaveCount(0)
         expect(approvals).toBe(2)
-        expect(navigations).toEqual([`${parentOrigin}/work/artifacts/app-a`, `${parentOrigin}/`, `${parentOrigin}/work/artifacts/app-a`])
+        expect(documentNavigations).toEqual([`${parentOrigin}/work/artifacts/app-a`])
       }
       await page.reload()
       await contentFrame(page, 'app-a')

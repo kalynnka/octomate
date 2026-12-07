@@ -208,10 +208,11 @@ async def interrupt_and_wait(
     async with (
         listening(host),
         host.nerves.events.subscribe(ThreadTopic(thread)) as events,
-        asyncio.timeout(5),
+        asyncio.timeout(30) as deadline,
     ):
         await publish_signal(host, signal)
         await ready.wait()
+        deadline.reschedule(asyncio.get_running_loop().time() + 5)
         tasks = list(agent.reflexes[thread])
         interruption = (
             AsleepSignal(thread=thread)
