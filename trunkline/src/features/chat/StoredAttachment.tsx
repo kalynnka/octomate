@@ -7,5 +7,5 @@ export function StoredAttachment({ id }: { id: string }) {
   if (!data) return <span role={isError ? 'alert' : 'status'}>{isError ? 'Attachment unavailable' : 'Loading attachment…'}</span>
   const url = `/api/files/${encodeURIComponent(id)}/content`
   return <AttachmentCard name={data.name} mediaType={data.media_type} url={url} fileId={id}
-    note={`${new Intl.NumberFormat().format(data.size)} bytes`} />
+    note={data.media_type.startsWith('image/') ? undefined : `${new Intl.NumberFormat().format(data.size)} bytes`} />
 }

@@ -126,6 +126,15 @@ test('creating a project from the new-thread picker selects it, supports worktre
 
 test('settings projects panel creates, edits, archives, restores, and deletes projects', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
+  await page.addInitScript(() => {
+    document.addEventListener('animationstart', event => {
+      const row = event.target
+      if (!(row instanceof HTMLTableRowElement)) return
+      const phase = row.hasAttribute('data-exiting') ? 'exit' : 'entry'
+      document.documentElement.setAttribute(`data-table-${phase}`, event.animationName)
+      if (phase === 'exit') document.documentElement.setAttribute('data-table-exit-inert', String(row.inert))
+    })
+  })
   const managed: ApiProjectInfo[] = [
     { id: 'proj-1', volume_id: 'vol-1', name: 'arcanus', description: 'ORM persistence', enabled: true },
     { id: 'proj-2', volume_id: 'vol-2', name: 'octoverse', description: null, enabled: true },
@@ -240,6 +249,7 @@ test('settings projects panel creates, edits, archives, restores, and deletes pr
   expect(deletedIds).toEqual(['proj-3'])
   await expect(panel.getByText('legacy', { exact: true })).toHaveCount(0)
   const archivedRow = panel.locator('tr', { hasText: 'arcanus-core' })
+  await expect(panel.getByText('Deleted legacy.', { exact: true })).toHaveCount(0)
   await expect(archivedRow).toBeVisible()
   await archivedRow.getByRole('button', { name: 'Restore', exact: true }).click()
   expect(patches.at(-1)).toEqual({ id: 'proj-1', body: { enabled: true } })
@@ -254,6 +264,11 @@ test('settings projects panel creates, edits, archives, restores, and deletes pr
   await createDialog.getByRole('button', { name: 'Create project', exact: true }).click()
   await expect(createDialog).toHaveCount(0)
   await expect(panel.getByText('mora', { exact: true })).toBeVisible()
+  const reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
+  await expect(page.locator('html')).toHaveAttribute('data-table-entry', reduced ? 'lt-fade-in' : 'lt-fade-up')
+  await expect(page.locator('html')).toHaveAttribute('data-table-exit', 'lt-fade-out')
+  await expect(page.locator('html')).toHaveAttribute('data-table-exit-inert', 'true')
+  await expect(panel.locator('tr[data-entering], tr[data-exiting]')).toHaveCount(0)
   await page.screenshot({ path: '/private/tmp/trk-settings-projects.png' })
 
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)

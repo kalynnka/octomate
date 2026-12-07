@@ -36,7 +36,7 @@ def threads(files: FileManager) -> ThreadManager:
     return a_thread_manager(files=files, users=UserManager(), nerve=Nerve())
 
 
-async def test_core_reads_images_without_materialization(
+async def test_core_materializes_images_and_delivers_them_inline(
     files: FileManager,
     threads: ThreadManager,
     destination: tuple[Invocation, Path],
@@ -47,14 +47,29 @@ async def test_core_reads_images_without_materialization(
         "describe", [stored.id, stored.id], invocation=invocation
     )
     assert isinstance(prompt, list)
+    copied = list(attachments.glob("*/*/*"))
+    assert len(copied) == 1
+    assert copied[0].read_bytes() == bytes(range(256)) * 1024
+    assert invocation.workspace.attachments is not None
+    expected = invocation.habitat.path(invocation.workspace.attachments) / copied[
+        0
+    ].relative_to(attachments)
     assert prompt == [
         "describe",
+        f"Attachment {stored.name} ({stored.media_type}): {expected}",
         BinaryContent(data=bytes(range(256)) * 1024, media_type="image/png"),
     ]
-    assert not list(attachments.iterdir())
+    assert expected.parent.parent == invocation.attachments
+    assert invocation.attachments in invocation.writable_dirs
+    copied[0].write_bytes(b"edited image")
+    assert await files.read(stored.id, owner_id=invocation.owner_id) == (
+        bytes(range(256)) * 1024
+    )
+    assert not invocation.workspace.attachments.path.exists()
     assert (
         await threads.prepare_prompt(None, [stored.id], invocation=invocation) is None
     )
+    assert list(attachments.glob("*/*/*")) == copied
 
 
 async def test_filesystem_delivery_resolves_the_path_inside_the_habitat(

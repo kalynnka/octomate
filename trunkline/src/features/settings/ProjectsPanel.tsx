@@ -17,11 +17,9 @@ import { useConsole } from '@/state/console'
 function ProjectAvailability({
   project,
   onChanged,
-  onDeleted,
 }: {
   project: ApiProjectInfo
   onChanged: (updated: ApiProjectInfo) => void
-  onDeleted: (project: ApiProjectInfo) => void
 }) {
   const [arming, setArming] = useState<'archive' | 'delete' | null>(null)
   const [busy, setBusy] = useState<'archive' | 'restore' | 'delete' | null>(null)
@@ -72,7 +70,6 @@ function ProjectAvailability({
       await deleteProject(project.id)
       void queryClient.invalidateQueries({ queryKey: ['projects'] })
       void queryClient.invalidateQueries({ queryKey: ['managed-projects'] })
-      onDeleted(project)
     } catch (caught) {
       setError(refusalText(caught) ?? 'Could not delete this project.')
     } finally {
@@ -199,7 +196,6 @@ export function ProjectsPanel() {
           <ProjectAvailability
             project={project}
             onChanged={(updated) => setNotice(updated.enabled ? `Restored ${updated.name}.` : `Archived ${updated.name}. Its files and thread bindings are retained.`)}
-            onDeleted={(deleted) => setNotice(`Deleted ${deleted.name}.`)}
           />
         </div>
       ),

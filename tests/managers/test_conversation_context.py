@@ -346,19 +346,27 @@ async def test_history_is_explicit_and_limits_the_database_read(
     ]
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        ModelRequest(parts=[UserPromptPart("runtime")]),
+        ModelResponse(parts=[TextPart("runtime")]),
+    ],
+)
 async def test_runtime_context_validates_serializes_and_revalidates(
     conversation: Conversation,
+    message: ModelRequest | ModelResponse,
 ) -> None:
     adapter = TypeAdapter(Conversation)
     runtime = adapter.validate_python(
         {
             "thread_id": conversation.thread_id,
             "agent_tentacle_id": "inkling",
-            "messages": [{"kind": "request", "parts": [UserPromptPart("runtime")]}],
+            "messages": [{"kind": message.kind, "parts": message.parts}],
             "new_message_index": "1",
         }
     )
-    assert isinstance(runtime.messages[0], ModelRequest)
+    assert isinstance(runtime.messages[0], type(message))
     assert runtime.new_message_index == 1
     provider = runtime.__transmuter_provided__
     assert provider is not None

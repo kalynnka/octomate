@@ -773,12 +773,18 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         *,
         invocation: Invocation,
     ) -> str | list[UserContent] | None:
-        """Read images for SDK delivery; materialize other files for agent tools."""
+        """Materialize attachments for agent tools and also deliver images inline."""
         if prompt is None or not attachment_ids:
             return prompt
         parts: list[UserContent] = [prompt]
         for file_id in dict.fromkeys(attachment_ids):
-            stored = await self.files.get(file_id, owner_id=invocation.owner_id)
+            materialized = await self.files.materialize(file_id, invocation=invocation)
+            stored = materialized.file
+            attachments = invocation.workspace.attachments
+            if attachments is None:
+                raise ValueError("Attachment delivery requires an attachments volume")
+            path = invocation.habitat.path(attachments) / materialized.relative_path
+            parts.append(f"Attachment {stored.name} ({stored.media_type}): {path}")
             if stored.media_type.startswith("image/"):
                 data = await self.files.read(file_id, owner_id=invocation.owner_id)
                 parts.append(
@@ -788,13 +794,6 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                         identifier=str(stored.id),
                     )
                 )
-                continue
-            materialized = await self.files.materialize(file_id, invocation=invocation)
-            attachments = invocation.workspace.attachments
-            if attachments is None:
-                raise ValueError("Attachment delivery requires an attachments volume")
-            path = invocation.habitat.path(attachments) / materialized.relative_path
-            parts.append(f"Attachment {stored.name} ({stored.media_type}): {path}")
         return parts
 
     async def record_inbounds(

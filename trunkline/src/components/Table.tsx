@@ -23,14 +23,28 @@ function Row<R>({
   row,
   columns,
   pad,
+  entering,
+  exiting,
+  onSettled,
 }: {
   row: R
   columns: TableColumn<R>[]
   pad: string
+  entering: boolean
+  exiting: boolean
+  onSettled: () => void
 }) {
   const [hover, setHover] = useState(false)
   return (
     <tr
+      className="trk-table-row"
+      data-entering={entering ? '' : undefined}
+      data-exiting={exiting ? '' : undefined}
+      inert={exiting}
+      aria-hidden={exiting || undefined}
+      onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget) onSettled()
+      }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={{
@@ -78,6 +92,23 @@ export function Table<R>({
   rowKey: (row: R) => string
 }) {
   const pad = dense ? '7px 8px' : '11px 14px'
+  const [display, setDisplay] = useState(() => ({
+    source: rows,
+    entries: rows.map(row => ({ key: rowKey(row), row, entering: false, exiting: false })),
+  }))
+  if (display.source !== rows) {
+    const previous = new Map(display.entries.map(entry => [entry.key, entry]))
+    const keys = new Set(rows.map(rowKey))
+    const entries = rows.map(row => {
+      const key = rowKey(row)
+      const prior = previous.get(key)
+      return { key, row, entering: prior ? prior.entering || prior.exiting : true, exiting: false }
+    })
+    display.entries.forEach((entry, index) => {
+      if (!keys.has(entry.key)) entries.splice(index, 0, { ...entry, entering: false, exiting: true })
+    })
+    setDisplay({ source: rows, entries })
+  }
   return (
     <div className={`trk-table-scroll ${className ?? ''}`} tabIndex={0}>
       <table style={{ borderCollapse: 'separate', borderSpacing: 0, width: '100%' }}>
@@ -108,10 +139,17 @@ export function Table<R>({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <Row key={rowKey(row)} row={row} columns={columns} pad={pad} />
+          {display.entries.map((entry) => (
+            <Row key={entry.key} row={entry.row} columns={columns} pad={pad}
+              entering={entry.entering} exiting={entry.exiting}
+              onSettled={() => setDisplay(current => ({
+                ...current,
+                entries: current.entries.flatMap(item => item.key !== entry.key ? [item]
+                  : item.exiting ? [] : [{ ...item, entering: false }]),
+              }))}
+            />
           ))}
-          {rows.length === 0 && (
+          {display.entries.length === 0 && (
             <tr>
               <td
                 colSpan={columns.length}

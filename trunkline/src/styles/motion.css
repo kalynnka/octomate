@@ -22,6 +22,12 @@
 @keyframes lt-fade-in  { from { opacity: 0; } to { opacity: 1; } }
 @keyframes lt-fade-out { from { opacity: 1; } to { opacity: 0; } }
 @keyframes lt-fade-up  { from { opacity: 0; transform: translateY(var(--entry-rise, 8px)); } to { opacity: 1; transform: none; } }
+.trk-table-row[data-entering] { --entry-rise: 4px; animation: lt-fade-up var(--motion-base) var(--ease-out) both; }
+.trk-table-row[data-exiting] { animation: lt-fade-out var(--motion-fast) var(--ease-out) both; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .trk-table-row[data-entering] { animation: lt-fade-in 80ms var(--ease-out) both; }
+  .trk-table-row[data-exiting] { animation-duration: 80ms; }
+}
 @keyframes lt-sheen    { to { transform: translateX(100%); } }
 @keyframes lt-rec-pulse{ 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 
