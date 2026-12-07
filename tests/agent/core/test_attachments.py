@@ -1,18 +1,29 @@
 """Stored attachments are prepared in the receiving harness's invocation."""
 
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 from fastapi import UploadFile
 from pydantic_ai import BinaryContent
+from pydantic_ai.capabilities import Toolset
+from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.toolsets import ApprovalRequiredToolset
+from pydantic_ai_harness.file_system import FileSystemToolset
+from uuid_utils.compat import uuid7
 
+from octomate import Octomate
+from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.files import FileManager
 from octomate.managers.habitat import Invocation
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.files import FileVariant
+from octomate.tentacles.inkling import InklingTentacle
+from octomate.tentacles.inkling.workspace import HabitatWorkspaceBackend
+from tests.agent.inkling.test_project_context import Scripted
 from tests.managers.test_file_materialization import destination as destination
 from tests.managers.test_file_materialization import files as files
 from tests.managers.test_file_materialization import stored as stored
@@ -85,3 +96,79 @@ async def test_attachment_ids_do_not_grant_access_to_another_owner(
     with pytest.raises(FileNotFoundError):
         await threads.prepare_prompt("read", [foreign.id], invocation=invocation)
     assert not list(cache.iterdir())
+
+
+async def test_inkling_file_tools_read_only_the_owning_threads_attachments(
+    files: FileManager,
+    threads: ThreadManager,
+    destination: tuple[Invocation, Path],
+) -> None:
+    invocation, cache = destination
+    project = (
+        cache.parents[1] / str(invocation.cwd).removeprefix("/")
+        if isinstance(invocation.habitat, SbxHabitat)
+        else Path(invocation.cwd)
+    )
+    project.mkdir(parents=True)
+    document = await files.write(
+        UploadFile(BytesIO(b"attachment contents"), filename="notes.txt"),
+        owner_id=invocation.owner_id,
+    )
+    prompt = await threads.prepare_prompt("read", [document.id], invocation=invocation)
+    assert isinstance(prompt, list)
+    assert isinstance(prompt[1], str)
+    path = prompt[1].split(": ", 1)[1]
+    host = Octomate()
+    tentacle = InklingTentacle(
+        "inkling",
+        host,
+        auth=host.auth,
+        habitats=host.habitats["native"],
+        agent=Scripted().agent(),
+    )
+    assert invocation.workspace.cache is not None
+    cache_root = invocation.habitat.path(invocation.workspace.cache)
+    foreign = cache / "attachments" / str(uuid7()) / "secret.txt"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("other thread")
+    (project / "escape").symlink_to(foreign.relative_to(project, walk_up=True))
+    (project / "attachment").symlink_to(
+        next(cache.glob("attachments/*/*/notes.txt")).relative_to(project, walk_up=True)
+    )
+    (project / ".env").write_text("protected")
+    for current in (invocation, replace(invocation, id=uuid7())):
+        capability = tentacle.workspace_capabilities(current)[2]
+        assert isinstance(capability, Toolset)
+        assert isinstance(capability.toolset, ApprovalRequiredToolset)
+        tools = capability.toolset.wrapped
+        assert isinstance(tools, FileSystemToolset)
+        backend = HabitatWorkspaceBackend(current)
+        assert "attachment contents" in await tools.read_file(path, workspace=backend)
+        for target in (path, str(current.cwd / "attachment")):
+            with pytest.raises(ModelRetry, match="protected"):
+                await tools.write_file(target, "overwrite", workspace=backend)
+            with pytest.raises(ModelRetry, match="protected"):
+                await tools.edit_file(target, "contents", "changed", workspace=backend)
+        with pytest.raises(ModelRetry, match="protected"):
+            await tools.create_directory(
+                str(Path(path).parent / "new"), workspace=backend
+            )
+        for target in (
+            str(cache_root / foreign.relative_to(cache)),
+            str(cache_root / "unrelated.txt"),
+            str(current.cwd / "escape"),
+        ):
+            with pytest.raises(ModelRetry, match="allowed pattern"):
+                await tools.read_file(target, workspace=backend)
+        with pytest.raises(ModelRetry, match="protected"):
+            await tools.write_file(
+                str(current.cwd / ".env"), "overwrite", workspace=backend
+            )
+        await tools.write_file(
+            "project.txt", "project remains writable", workspace=backend
+        )
+        assert (project / "project.txt").read_text() == "project remains writable"
+    assert (
+        await files.read(document.id, owner_id=invocation.owner_id)
+        == b"attachment contents"
+    )
