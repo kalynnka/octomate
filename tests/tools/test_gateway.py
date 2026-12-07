@@ -24,7 +24,6 @@ from octomate.managers.gateway import (
 )
 from octomate.managers.mcp import McpManager
 from octomate.managers.skills import SkillManager
-from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.mcp.gateway import gateway_instructions, handoff_instructions
 from octomate.mcp.server import octomate_mcp
@@ -47,6 +46,7 @@ from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import (
     FakeConversationManager,
     FakeThreadManager,
+    a_thread_manager,
     a_workspace_manager,
     fixed_session,
 )
@@ -1252,7 +1252,7 @@ async def test_a_native_call_binds_only_an_owned_session_its_caller_wrote(
     """Uploaded history requires ownership as well as ledger participation."""
     owner = await a_user("luhui")
     users = UserManager()
-    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=users)
+    threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=users)
     profile = await users.native_profile("claude", "luhui")
     assert profile is not None
     written = await threads.ensure(

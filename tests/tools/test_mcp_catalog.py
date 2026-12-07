@@ -11,12 +11,12 @@ from octomate.config.mcp import BareMcpConfig, OAuthMcpConfig
 from octomate.config.mcp.base import DeviceFlowConfig
 from octomate.managers.mcp import McpUnavailable
 from octomate.mcp.proxy import installation_prefix
-from octomate.mcp.server import LIST_MCPS, tentacles_mcp
+from octomate.mcp.server import LIST_MCPS
 from octomate.schemas.mcp import BearerMcp, McpInstallRequest, NoAuthMcp, OAuthMcp
 from octomate.tentacles.github import GithubTentacle
 from octomate.tentacles.mcp import BareMcpTentacle, OAuthMcpTentacle, build_mcp
 from tests.support.managers import fixed_session
-from tests.support.mcp import discover
+from tests.support.mcp import discover, tentacles_mcp
 from tests.support.users import a_user
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream
 from tests.tools.test_mcp_manager import connected
@@ -120,7 +120,8 @@ async def test_configured_github_is_an_owner_installed_mcp_preset(suffix: str) -
 @pytest.mark.parametrize("suffix", ["", "/", "/readonly", "?query=1", "#fragment"])
 def test_generic_oauth_does_not_select_github_from_its_url(suffix: str) -> None:
     host = Octomate(oauth_encryption_key=ENCRYPTION_KEY)
-    config = OAuthMcpConfig(
+    config: OAuthMcpConfig = OAuthMcpConfig(
+        type="oauth",
         url=AnyHttpUrl(GithubTentacle.upstream + suffix),
         client_id="application",
         flows=[

@@ -1,4 +1,4 @@
-"""Thread project selection is owned, atomic, and fixed after binding."""
+"""Thread project selection is owned and atomic, with a fixed primary binding."""
 
 import asyncio
 from pathlib import Path
@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
 from octomate.managers.files import FileManager
-from octomate.managers.thread import BindRefusal, ThreadManager
+from octomate.managers.project import BindRefusal
+from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.project import Project
@@ -34,9 +35,11 @@ async def selection(
             root=tmp_path / "github",
         ),
     ]
-    await a_registry(*projects)
+    registry = await a_registry(*projects)
     return (
-        ThreadManager(files=FileManager(), users=UserManager(), nerve=Nerve()),
+        ThreadManager(
+            files=FileManager(), projects=registry, users=UserManager(), nerve=Nerve()
+        ),
         ThreadKey(channel_tentacle_id="test", chat_type="thread", chat_id="projects"),
         projects,
     )
@@ -65,6 +68,7 @@ async def test_selection_round_trips_through_thread_reads(
         await manager.get(thread.id),
         await manager.get(key, with_messages=False),
         await manager.ensure(key, project=projects[1], owner_id=PROJECT_OWNER_ID),
+        await manager.ensure(key, additional_projects=[projects[0]]),
         *(await manager.list_threads()),
     ]
     for loaded in reads:
@@ -82,6 +86,80 @@ async def test_selection_round_trips_through_thread_reads(
     assert [p.id for p in await reloaded.additional_projects] == [
         p.id for p in projects[1:]
     ]
+
+
+@pytest.mark.parametrize("replacement", [[], [1], [2], [2, 1]])
+async def test_additional_projects_can_be_replaced_without_rebinding(
+    selection: tuple[ThreadManager, ThreadKey, list[Project]],
+    replacement: list[int],
+) -> None:
+    manager, key, projects = selection
+    thread = await manager.ensure(
+        key,
+        project=projects[0],
+        additional_projects=[projects[1]],
+        owner_id=PROJECT_OWNER_ID,
+    )
+    updated = await manager.set_additional_projects(
+        thread, [projects[index] for index in replacement]
+    )
+    stored = await manager.get(thread.id)
+    assert stored is not None
+    for read in (updated, stored):
+        assert read.project_id == projects[0].id
+        assert [item.id for item in await read.additional_projects] == sorted(
+            projects[index].id for index in replacement
+        )
+
+
+@pytest.mark.parametrize("invalid", ["foreign", "disabled", "missing"])
+async def test_replacing_additional_projects_validates_persisted_ownership(
+    selection: tuple[ThreadManager, ThreadKey, list[Project]], invalid: str
+) -> None:
+    manager, key, projects = selection
+    thread = await manager.ensure(
+        key,
+        project=projects[0],
+        additional_projects=[projects[1]],
+        owner_id=PROJECT_OWNER_ID,
+    )
+    if invalid == "foreign":
+        other = await a_user("other")
+        foreign = a_project(Path("foreign"), owner_id=other.id)
+        await a_registry(foreign)
+        projects[2] = foreign.model_copy(update={"owner_id": PROJECT_OWNER_ID})
+    async with async_session() as session:
+        project = await session.get(Project, projects[2].id)
+        assert project is not None
+        match invalid:
+            case "disabled":
+                project.enabled = False
+            case "missing":
+                await session.delete(project)
+        await session.commit()
+    with pytest.raises(FileNotFoundError, match="Project not found"):
+        await manager.set_additional_projects(thread, [projects[2]])
+    stored = await manager.get(thread.id)
+    assert stored is not None
+    assert stored.project_id == projects[0].id
+    assert [item.id for item in await stored.additional_projects] == [projects[1].id]
+
+
+@pytest.mark.parametrize("replacement", [[0], [1, 1]])
+async def test_replacing_additional_projects_refuses_duplicates(
+    selection: tuple[ThreadManager, ThreadKey, list[Project]],
+    replacement: list[int],
+) -> None:
+    manager, key, projects = selection
+    thread = await manager.ensure(key, project=projects[0], owner_id=PROJECT_OWNER_ID)
+    with pytest.raises(ValueError, match="duplicates"):
+        await manager.set_additional_projects(
+            thread, [projects[index] for index in replacement]
+        )
+    stored = await manager.get(thread.id)
+    assert stored is not None
+    assert stored.project_id == projects[0].id
+    assert not await stored.additional_projects
 
 
 @pytest.mark.parametrize("bind", [False, True])

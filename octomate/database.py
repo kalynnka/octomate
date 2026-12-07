@@ -2,11 +2,14 @@
 JSON codecs and per-connection pragmas it is built with."""
 
 from functools import cache
+from typing import cast
 
+import aiosqlite
 from arcanus.materia.sqlalchemy import AsyncSession
 from pydantic import JsonValue
 from pydantic_core import from_json, to_json
 from sqlalchemy import event
+from sqlalchemy.engine import AdaptedConnection
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
@@ -23,7 +26,7 @@ def json_serializer(value: JsonValue) -> str:
 
 
 def json_deserializer(value: str | bytes) -> JsonValue:
-    return from_json(value)
+    return cast(JsonValue, from_json(value))
 
 
 def create_engine(url: str) -> AsyncEngine:
@@ -57,6 +60,12 @@ def create_engine(url: str) -> AsyncEngine:
             parses the schema's `ON DELETE CASCADE` clauses and then ignores them.
             It is per-connection, so it belongs here rather than in a migration.
             """
+            if isinstance(dbapi_connection, AdaptedConnection) and isinstance(
+                connection := dbapi_connection.driver_connection, aiosqlite.Connection
+            ):
+                # Reuse shutdown's future so close() cannot queue work after stop().
+                # Remove when https://github.com/omnilib/aiosqlite/pull/404 is released.
+                connection.stop = cache(connection.stop)
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")

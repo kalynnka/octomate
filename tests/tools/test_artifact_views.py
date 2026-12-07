@@ -507,7 +507,7 @@ async def test_invalid_resources_return_safe_errors(
         response = await client.get(case.url)
         assert response.status_code == 502
         assert response.headers["cache-control"] == "no-store"
-        assert response.json() == {"detail": "MCP app resource could not be loaded"}
+        assert response.json() == {"detail": "MCP app request failed"}
         read.assert_awaited_once_with(case.artifact.invocation.resource_uri)
         assert "tools/call" not in requests.methods
 

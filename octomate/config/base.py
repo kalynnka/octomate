@@ -58,7 +58,6 @@ from octomate.config.mcp import (
     OAuthMcpConfig,
 )
 from octomate.config.mcp.base import AuthorizationCodeFlowConfig
-from octomate.config.mcp.pool import McpPoolConfig
 from octomate.config.oauth import OAuthConfig
 from octomate.config.observability import LogfireConfig, LoggingConfig
 from octomate.config.providers import ProvidersConfig
@@ -110,7 +109,6 @@ class OctomateConfig(BaseSettings):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     logfire: LogfireConfig = Field(default_factory=LogfireConfig)
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
-    mcp_pool: McpPoolConfig = Field(default_factory=McpPoolConfig)
     oauth: OAuthConfig = Field(default_factory=OAuthConfig)
     auth: AuthConfig | None = Field(
         default=None,

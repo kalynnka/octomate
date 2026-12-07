@@ -48,8 +48,8 @@ test('settings navigation has one Profile section for the account and linked cha
   const buttons = html.match(/<button\b[^>]*>.*?<\/button>/g) ?? []
   const active = buttons.filter((button) => button.includes('aria-current="page"'))
   assert.equal(active.length, 1)
-  assert.ok(active[0].includes('>Profile</span>'))
-  assert.equal((html.match(/>Profile<\/span>/g) ?? []).length, 1)
+  assert.ok(active[0].includes('>Profiles</span>'))
+  assert.equal((html.match(/>Profiles<\/span>/g) ?? []).length, 1)
   assert.doesNotMatch(html, />Channels<\/span>/)
 })
 
@@ -65,6 +65,20 @@ test('habitats have their own settings page and are absent from the dashboard', 
   const dashboard = render()
   assert.match(dashboard, /Settings \/ Dashboard/)
   assert.doesNotMatch(dashboard, /aria-label="Your habitats"/)
+})
+
+test('projects have their own settings page in settings navigation', () => {
+  useConsole.getInitialState().mgmtSec = 'projects'
+  const navigation = renderToStaticMarkup(createElement(SettingsRail))
+  const active = navigation.match(/<button\b[^>]*aria-current="page"[^>]*>.*?<\/button>/g) ?? []
+  assert.equal(active.length, 1)
+  assert.match(active[0], />Projects<\/span>/)
+  for (const category of ['Overview', 'Workspace', 'Capabilities', 'Account', 'Preferences']) {
+    assert.ok(navigation.includes(`>${category}</div>`), `Missing settings category: ${category}`)
+  }
+  const page = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
+  assert.match(page, /Settings \/ Projects/)
+  assert.match(page, /aria-label="Your projects"/)
 })
 
 test('Profile offers native OAuth channels without requiring an installed MCP', () => {

@@ -89,7 +89,9 @@ async def test_archive_and_restore_preserve_work_and_control_new_bindings(
     work = project.root / "uncommitted.txt"
     work.write_text("keep this work")
 
-    threads = ThreadManager(files=FileManager(), users=UserManager(), nerve=Nerve())
+    threads = ThreadManager(
+        files=FileManager(), projects=projects, users=UserManager(), nerve=Nerve()
+    )
     existing = await threads.ensure(
         ThreadKey(channel_tentacle_id="test", chat_type="thread", chat_id="existing"),
         project=project,

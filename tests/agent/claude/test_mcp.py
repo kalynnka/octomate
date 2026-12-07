@@ -253,7 +253,7 @@ async def test_sdk_discovers_and_calls_provider_tools_through_fixed_helpers(
     assert profile is not None
     await install_tentacle(tentacle, profile)
     session = a_turn(user_profile=profile)
-    async with upstream_of(upstream) as transport, tentacle.octomate.mcp.lifespan():
+    async with upstream_of(upstream) as transport:
         tentacle.octomate.mcp.httpx_client_factory = into(transport)
         server = octomate_mcp(
             fixed_session(session),
@@ -276,8 +276,8 @@ async def test_sdk_discovers_and_calls_provider_tools_through_fixed_helpers(
             "answer",
             "refuse",
         }
-        answered = await tools["personal-provider_answer"].handler({})
-        refused = await tools["personal-provider_refuse"].handler({})
+        answered = await tools["personal_provider_answer"].handler({})
+        refused = await tools["personal_provider_refuse"].handler({})
 
     assert the_text(answered) == "answered"
     assert calls == ["Bearer key"]

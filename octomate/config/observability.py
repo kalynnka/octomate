@@ -53,6 +53,11 @@ class LogfireConfig(BaseModel):
     service_name: str = "octomate"
     environment: str = "development"
     send_to_logfire: bool = False
+    distributed_tracing: bool = Field(
+        default=True,
+        description="Accept incoming trace context so core, habitat, and MCP spans "
+        "share a trace. Disable to start new traces at this service boundary.",
+    )
     base_url: str | None = Field(
         default=None,
         description="Ingest base URL override: a reverse proxy that forwards to "

@@ -14,7 +14,7 @@ from fastmcp.server.dependencies import get_context
 from mcp.shared.exceptions import MCPError
 from mcp.types import ToolListChangedNotification
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
-from octomate_protocol.gateway import GATEWAY_NAMESPACE, gateway_tool
+from octomate_protocol.gateway import gateway_tool
 from pydantic import UUID7, Field, WithJsonSchema
 
 from octomate.managers.conversation import ConversationManager
@@ -26,15 +26,20 @@ from octomate.mcp.base import OCTOMATE_MCP_PATH as OCTOMATE_MCP_PATH
 from octomate.mcp.base import OCTOMATE_SERVER_NAME, KnownBearers
 from octomate.mcp.gateway import (
     gateway_instructions,
+    gateway_mcp,
     handoff_instructions,
-    mount_gateway,
 )
-from octomate.mcp.history import HISTORY_TOOL_NAMES, history_instructions, mount_history
+from octomate.mcp.history import (
+    HISTORY_NAMESPACE,
+    HISTORY_TOOL_NAMES,
+    history_instructions,
+    history_mcp,
+)
 from octomate.mcp.oauth import OAUTH_NAMESPACE, mount_oauth
 from octomate.mcp.projects import project_instructions, projects_mcp
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider, ToolSearch
 from octomate.mcp.skills import skills_mcp
-from octomate.mcp.todos import mount_todos, todo_instructions
+from octomate.mcp.todos import todo_instructions, todos_mcp
 from octomate.nerve import Nerves
 from octomate.schemas.mcp import (
     McpInstallRequest,
@@ -47,7 +52,6 @@ from octomate.schemas.mcp import (
 from octomate.schemas.user import User
 from octomate.types.oauth import HttpsUrl
 
-HISTORY_NAMESPACE = "history"
 TENTACLES_SERVER_NAME = "tentacles"
 LIST_MCP_TOOLS = "mcp_list_tools"
 LIST_MCPS = "mcp_list_servers"
@@ -114,18 +118,16 @@ def octomate_instructions() -> str:
     )
 
 
-def tentacles_mcp(
+def proxy_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
     *,
     manager: McpManager,
 ) -> FastMCP:
-    """Serve discovery, calls, and authorization for the current user's MCPs."""
+    """Serve Octomate's installation management and authorization tools."""
     mcp = FastMCP(
         name=TENTACLES_SERVER_NAME,
         instructions=tentacle_instructions(),
     )
-    mcp.add_provider(InstalledMcpProvider(manager, resolve_session))
-    mcp.add_transform(ToolSearch())
 
     async def resolve_owner(
         # Depends declares injection; FastMCP resolves it separately for each call.
@@ -293,7 +295,7 @@ def tentacles_mcp(
         user: User = Depends(resolve_owner),  # noqa: B008
     ) -> McpToolCatalog:
         try:
-            return await manager.catalog(user, namespace, refresh=True)
+            return await manager.catalog(user, namespace)
         except McpUnavailable as error:
             raise ToolError(str(error)) from error
         except (httpx2.HTTPError, MCPError, TimeoutError) as error:
@@ -312,7 +314,7 @@ def octomate_mcp(
     conversations: ConversationManager,
     skills: SkillManager,
 ) -> FastMCP:
-    """Compose the gateway, history, and user-scoped MCP tools over one session resolver."""
+    """Expose internal Octomate tools and owned MCP installations through one gateway."""
     auth: AuthProvider | None = bearers
     if bearers is not None and bearers.auth is not None:
         issuer = bearers.auth.config.oauth_issuer_url
@@ -329,19 +331,16 @@ def octomate_mcp(
         instructions=octomate_instructions(),
         auth=auth,
     )
-    gateway = FastMCP(GATEWAY_NAMESPACE)
-    mount_gateway(
-        gateway, resolve_session, thread_manager, nerves, conversations=conversations
+    mcp.mount(
+        gateway_mcp(
+            resolve_session, thread_manager, nerves, conversations=conversations
+        ),
     )
-    mcp.mount(gateway, namespace=GATEWAY_NAMESPACE)
-    mcp.mount(projects_mcp(resolve_session), namespace="projects")
-    history = FastMCP(HISTORY_NAMESPACE)
-    mount_history(history, resolve_session, thread_manager)
-    mcp.mount(history, namespace=HISTORY_NAMESPACE)
-    todos = FastMCP("todos")
-    mount_todos(todos, resolve_session)
-    mcp.mount(todos)
-    # Installed tools and management helpers already carry their served names.
-    mcp.mount(tentacles_mcp(resolve_session, manager=manager))
+    mcp.mount(projects_mcp(resolve_session))
+    mcp.mount(history_mcp(resolve_session, thread_manager))
+    mcp.mount(todos_mcp(resolve_session))
+    mcp.mount(proxy_mcp(resolve_session, manager=manager))
     mcp.mount(skills_mcp(resolve_session, manager=skills))
+    mcp.add_provider(InstalledMcpProvider(manager, resolve_session))
+    mcp.add_transform(ToolSearch())
     return mcp

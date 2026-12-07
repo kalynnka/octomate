@@ -13,11 +13,14 @@ from typing import Annotated
 from fastmcp import FastMCP
 from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
+from fastmcp.server.transforms import Namespace
 from pydantic import Field
 
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.thread import ThreadManager
 from octomate.schemas.thread import ChannelActorKind, ThreadMessage
+
+HISTORY_NAMESPACE = "history"
 
 # Each line includes the message identifiers and header as well as its text.
 HISTORY_LINE_CHARS = 400
@@ -62,14 +65,14 @@ def history_instructions(tool_name: Callable[[str], str]) -> str:
     )
 
 
-def mount_history(
-    mcp: FastMCP,
+def history_mcp(
     resolve_session: Callable[[], Awaitable[OctomateSession]],
     thread_manager: ThreadManager,
-) -> None:
-    """Register the history tools on `mcp`, every call reading as the person the
+) -> FastMCP:
+    """Create an MCP server for history, every call reading as the person the
     session `resolve_session` returns speaks for — a driven turn's user, or the
     registered person a native session's bearer named."""
+    mcp = FastMCP(HISTORY_NAMESPACE, transforms=[Namespace(HISTORY_NAMESPACE)])
 
     async def anchor(session: OctomateSession, handle: str) -> ThreadMessage:
         try:
@@ -221,3 +224,5 @@ def mount_history(
             )
             or "(no messages)"
         )
+
+    return mcp

@@ -27,12 +27,13 @@ from tests.agent.inkling.test_project_context import Scripted
 from tests.managers.test_file_materialization import destination as destination
 from tests.managers.test_file_materialization import files as files
 from tests.managers.test_file_materialization import stored as stored
+from tests.support.managers import a_thread_manager
 from tests.support.users import a_user
 
 
 @pytest.fixture
 def threads(files: FileManager) -> ThreadManager:
-    return ThreadManager(files=files, users=UserManager(), nerve=Nerve())
+    return a_thread_manager(files=files, users=UserManager(), nerve=Nerve())
 
 
 async def test_core_reads_images_without_materialization(

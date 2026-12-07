@@ -37,7 +37,12 @@ async def test_promotion_preserves_the_active_directory_and_resumes_after_restar
     outcome: Literal["normal", "failure", "cancel"],
 ) -> None:
     owner = await a_user()
-    threads = ThreadManager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    threads = ThreadManager(
+        files=FileManager(),
+        projects=workspaces.projects,
+        nerve=Nerve(),
+        users=UserManager(),
+    )
     thread = await threads.ensure(
         ThreadKey(channel_tentacle_id="test", chat_type="thread", chat_id="task"),
         owner_id=owner.id,

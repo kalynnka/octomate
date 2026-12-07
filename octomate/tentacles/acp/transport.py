@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import socket
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -25,6 +26,9 @@ if TYPE_CHECKING:
     from anyio.abc import ByteStream
 
     from octomate.tentacles.acp.client import AcpClientHandler
+
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -51,7 +55,9 @@ async def stdio_connection(
     if cwd is None:
         raise ValueError("Habitat ACP connections require a guest working directory")
     async with (
-        habitat.resident(command, *args, workdir=cwd, env=env) as stream,
+        habitat.resident(
+            command, *args, workdir=cwd, env=env, stderr=logger.warning
+        ) as stream,
         stream_connection(stream, handler) as connection,
     ):
         yield connection

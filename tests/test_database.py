@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event
 
+import aiosqlite
 import anyio
 import pytest
 from pydantic import ValidationError
@@ -25,6 +28,7 @@ def test_every_datetime_column_uses_the_aware_mapping() -> None:
         for column in table.c:
             assert not isinstance(column.type, DateTime), str(column)
             if isinstance(column.type, UTCDateTime):
+                assert isinstance(column.type.impl, DateTime)
                 assert column.type.impl.timezone
 
 
@@ -128,6 +132,41 @@ async def test_concurrent_sessions_get_their_own_connections(
             tasks.start_soon(touch)
 
     assert len(set(connections)) == 4
+
+
+async def test_sqlite_stop_during_close_finishes(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = Event()
+
+    def hold() -> int:
+        loop.call_soon_threadsafe(started.set)
+        if not release.wait(5):
+            raise TimeoutError("SQLite worker was not released")
+        return 1
+
+    async with in_memory_engine.connect() as connection:
+        raw = await connection.get_raw_connection()
+        driver = raw.driver_connection
+        assert isinstance(driver, aiosqlite.Connection)
+        await driver.create_function("hold", 0, hold)
+        busy = asyncio.ensure_future(driver.execute("SELECT hold()"))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            closing = asyncio.create_task(driver.close())
+            await asyncio.sleep(0)
+            stopped = driver.stop()
+            release.set()
+            await busy
+            await asyncio.wait_for(closing, 5)
+            if stopped is not None:
+                await asyncio.wait_for(stopped, 5)
+        finally:
+            release.set()
+            await busy
+            await connection.invalidate()
 
 
 @pytest.mark.parametrize("iteration", [0, 1])

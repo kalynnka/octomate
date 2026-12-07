@@ -44,7 +44,7 @@ from octomate.types.threads import (
 )
 
 if TYPE_CHECKING:
-    from octomate.schemas.messages import ModelRequest, ModelResponse
+    from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
 
 # The kinds that are a piece of work, and so can carry a project. A DM or a group chat
 # outlives every project in it, and the binding is frozen.
@@ -186,6 +186,16 @@ class ThreadMessage(BaseTransmuter):
             f" #msg:{self.platform_message_id}" if self.platform_message_id else ""
         )
         return f"{display_name} ({ids}){platform_id}:\n{text}"
+
+    def __lt__(
+        self, other: ModelMessage | ModelRequest | ModelResponse | ThreadMessage
+    ) -> bool:
+        return self.id < other.id
+
+    def __gt__(
+        self, other: ModelMessage | ModelRequest | ModelResponse | ThreadMessage
+    ) -> bool:
+        return self.id > other.id
 
     def __str__(self) -> str:
         """One line of a page: the row id, the `#msg:<id>` handle a brief cites,

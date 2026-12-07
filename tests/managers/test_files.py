@@ -199,8 +199,7 @@ async def test_upload_metadata_and_complete_content(
     in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator, max_size: int
 ) -> None:
     upload = UploadFile(
-        # Pyright is wrong about runtime: UploadFile explicitly supports spooled files.
-        SpooledTemporaryFile(max_size=max_size),  # pyright: ignore[reportArgumentType]
+        SpooledTemporaryFile(max_size=max_size),  # type: ignore[ty:invalid-argument-type]
         filename="notes.md",
         headers=Headers({"content-type": "Text/Markdown; charset=utf-8"}),
         size=999,

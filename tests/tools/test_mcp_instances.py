@@ -19,7 +19,6 @@ from octomate.mcp.server import (
     INSTALL_MCP,
     LIST_MCPS,
     UNINSTALL_MCP,
-    tentacles_mcp,
 )
 from octomate.schemas.mcp import McpServerSummary
 from octomate.schemas.user import UserProfile
@@ -28,6 +27,7 @@ from octomate.tentacles.mcp import BareMcpTentacle
 from tests.channels.slack.test_mcp import into
 from tests.support.agents import FakeAgent
 from tests.support.managers import fixed_session
+from tests.support.mcp import tentacles_mcp
 from tests.support.users import a_api_key, a_user, auth_config
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn, an_upstream, upstream_of
 from tests.tools.test_mcp_manager import install_request
@@ -91,17 +91,14 @@ async def test_served_endpoint_uses_authenticated_owner_and_sees_new_installs(
                 )
                 assert (await bob_client.call_tool(LIST_MCPS, {})).data == []
                 with pytest.raises(ToolError, match="Unknown tool"):
-                    await bob_client.call_tool("personal-research_answer", {})
-                result = await alice_client.call_tool("personal-research_answer", {})
+                    await bob_client.call_tool("personal_research_answer", {})
+                result = await alice_client.call_tool("personal_research_answer", {})
                 assert isinstance(result.content[0], TextContent)
                 assert result.content[0].text == "answered"
-                assert {key.user_id for key in host.mcp.clients} == {alice.id}
                 for tool in (ENABLE_MCP, DISABLE_MCP, UNINSTALL_MCP):
                     with pytest.raises(ToolError, match="unavailable"):
                         await bob_client.call_tool(tool, {"mcp_id": str(instance.id)})
-                assert {key.user_id for key in host.mcp.clients} == {alice.id}
                 await alice_client.call_tool(DISABLE_MCP, {"mcp_id": str(instance.id)})
-                assert not host.mcp.clients
                 listed = await alice_client.call_tool(LIST_MCPS, {})
                 assert listed.structured_content is not None
                 [disabled] = TypeAdapter(list[McpServerSummary]).validate_python(
@@ -109,13 +106,12 @@ async def test_served_endpoint_uses_authenticated_owner_and_sees_new_installs(
                 )
                 assert disabled.enabled is False
                 with pytest.raises(ToolError, match="Unknown tool"):
-                    await alice_client.call_tool("personal-research_answer", {})
+                    await alice_client.call_tool("personal_research_answer", {})
                 await alice_client.call_tool(ENABLE_MCP, {"mcp_id": str(instance.id)})
-                await alice_client.call_tool("personal-research_answer", {})
+                await alice_client.call_tool("personal_research_answer", {})
                 await alice_client.call_tool(
                     UNINSTALL_MCP, {"mcp_id": str(instance.id)}
                 )
-                assert host.mcp.clients == {}
                 assert (await alice_client.call_tool(LIST_MCPS, {})).data == []
     assert calls == ["Bearer alice-provider-secret"] * 2
 
@@ -162,12 +158,11 @@ async def test_upstream_tool_errors_are_retries_in_inkling(
 
     async with upstream_of(upstream) as transport:
         host.mcp.httpx_client_factory = into(transport)
-        async with host.mcp.lifespan():
-            tools = await toolset.get_tools(context)
-            with pytest.raises(ModelRetry, match="Provider refused"):
-                await toolset.call_tool(
-                    "personal-research_refuse",
-                    {},
-                    context,
-                    tools["personal-research_refuse"],
-                )
+        tools = await toolset.get_tools(context)
+        with pytest.raises(ModelRetry, match="Provider refused"):
+            await toolset.call_tool(
+                "personal_research_refuse",
+                {},
+                context,
+                tools["personal_research_refuse"],
+            )

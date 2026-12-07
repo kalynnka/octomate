@@ -3,10 +3,11 @@
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx2
 import pytest
-from arcanus import Page
+from arcanus import Page, Relation
 from fastmcp import Client
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
@@ -19,9 +20,10 @@ from octomate.config import OctomateConfig
 from octomate.database import async_session
 from octomate.managers.gateway import OctomateSession
 from octomate.mcp.projects import project_instructions
-from octomate.schemas.project import ProjectInfo, ProjectSummary
-from octomate.schemas.thread import ThreadKey
+from octomate.schemas.project import Project, ProjectInfo, ProjectSummary
+from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.user import User
+from octomate.schemas.volumes import Volume
 from tests.channels.trunkline.test_oauth import NativeConnection
 from tests.channels.trunkline.test_oauth import connected as connected
 from tests.support.agents import FakeAgent
@@ -148,7 +150,75 @@ async def test_project_metadata_is_shared_but_archival_is_owner_only(
         restored.json()
     ).model_dump(mode="json")
     assert (project.root / "uncommitted").read_text() == "keep"
-    assert (await clients.http.delete(f"/api/projects/{info.id}")).status_code == 405
+    assert (await clients.http.delete(f"/api/projects/{info.id}")).status_code == 409
+    assert (
+        await clients.http.patch(f"/api/projects/{info.id}", json={"enabled": False})
+    ).status_code == 200
+    assert (await clients.http.delete(f"/api/projects/{info.id}")).status_code == 204
+    assert (await clients.http.get(f"/api/projects/{info.id}")).status_code == 404
+    assert not project.root.exists()
+    async with async_session() as session:
+        assert await session.get(Volume, info.volume_id) is None
+
+
+async def test_project_delete_protects_in_use_and_external_directories(
+    clients: Clients, tmp_path: Path
+) -> None:
+    created = await clients.http.post("/api/projects", json={"name": "ephemeral-check"})
+    assert created.status_code == 201
+    info = ProjectInfo.model_validate(created.json())
+    project = await clients.app.projects.get(clients.user.id, project_id=info.id)
+    assert project is not None
+    (project.root / "work.txt").write_text("active")
+    thread = await clients.app.threads.ensure(
+        ThreadKey(
+            channel_tentacle_id="trunkline",
+            chat_type="thread",
+            chat_id=str(clients.user.id),
+            channel_thread_id="delete-check",
+        ),
+        project=project,
+        owner_id=clients.user.id,
+    )
+    assert (
+        await clients.http.patch(f"/api/projects/{info.id}", json={"enabled": False})
+    ).status_code == 200
+    volume = await clients.app.volumes.resolve(await project.volume)
+    async with volume():
+        busy = await clients.http.delete(f"/api/projects/{info.id}")
+        assert busy.status_code == 409
+        assert (project.root / "work.txt").read_text() == "active"
+    deleted = await clients.http.delete(f"/api/projects/{info.id}")
+    assert deleted.status_code == 204
+    assert not project.root.exists()
+    async with async_session() as session:
+        reloaded = await session.get(Thread, thread.id)
+        assert reloaded is not None
+        assert reloaded.project_id is None
+        assert await session.get(Volume, info.volume_id) is None
+    assert (await clients.http.delete(f"/api/projects/{uuid7()}")).status_code == 404
+
+    external_dir = tmp_path / "host-checkout"
+    external_dir.mkdir()
+    (external_dir / "keep.txt").write_text("external")
+    external_volume = Volume(
+        owner_id=clients.user.id,
+        storage=clients.app.volumes.host_storage.get(external_dir),
+    )
+    external_project = Project(
+        owner_id=clients.user.id,
+        volume_id=external_volume.id,
+        volume=Relation(external_volume),
+        name="external-ref",
+        enabled=False,
+    )
+    async with async_session() as session:
+        session.add(external_project)
+        await session.commit()
+    assert (
+        await clients.http.delete(f"/api/projects/{external_project.id}")
+    ).status_code == 204
+    assert (external_dir / "keep.txt").read_text() == "external"
 
 
 async def test_mcp_creation_and_rest_update_use_arcanus_partial_schema(

@@ -16,6 +16,7 @@ from pydantic_ai.workspaces import (
 
 from octomate.habitat.reh.client import RpcValue
 from octomate.habitat.reh.commands import RemoteCommands
+from octomate.habitat.reh.process import RehProcess
 from tests.habitat.test_reh_process import TerminalPeer
 from tests.habitat.test_reh_process import peer as peer
 
@@ -154,6 +155,42 @@ async def test_stdin_is_closed_and_signal_is_negative(commands: RemoteCommands) 
         [sys.executable, "-c", "import os,signal; os.kill(os.getpid(),signal.SIGTERM)"]
     )
     assert result.exit_code == -signal.SIGTERM
+
+
+async def test_output_backpressure_does_not_block_stdin_close(
+    commands: RemoteCommands, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output_ready = asyncio.Event()
+    dispatch = RehProcess.dispatch
+    send_eof = RehProcess.send_eof
+    chunks = 0
+
+    async def dispatch_output(process: RehProcess, line: str) -> None:
+        nonlocal chunks
+        if '"type":"stdout"' in line:
+            chunks += 1
+            if chunks > process.output.maxsize:
+                output_ready.set()
+        await dispatch(process, line)
+
+    async def close_after_output(process: RehProcess) -> None:
+        await output_ready.wait()
+        await send_eof(process)
+
+    monkeypatch.setattr(RehProcess, "dispatch", dispatch_output)
+    monkeypatch.setattr(RehProcess, "send_eof", close_after_output)
+    with anyio.fail_after(5):
+        result = await commands.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys,time; "
+                "[(print('output', flush=True), time.sleep(0.01)) for _ in range(32)]; "
+                "print(repr(sys.stdin.read()))",
+            ]
+        )
+    assert result.exit_code == 0
+    assert result.stdout == "output\n" * 32 + "''\n"
 
 
 async def test_cancellation_reaps_child(
