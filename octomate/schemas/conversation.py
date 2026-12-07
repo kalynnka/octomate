@@ -19,6 +19,7 @@ from pydantic import (
     UUID7,
     ConfigDict,
     Field,
+    SerializeAsAny,
     ValidateAs,
     with_config,
 )
@@ -257,10 +258,12 @@ class Conversation(Transmuter, PydanticConversation):
     )
 
     runs: RelationCollection[AgentRun | ExternalAgentRun] = Relationships()
-    messages: Annotated[
-        list[PydanticModelMessage],
-        ValidateAs(list[ModelRequest | ModelResponse], lambda messages: messages),
-        Transient,
+    messages: SerializeAsAny[
+        Annotated[
+            list[PydanticModelMessage],
+            ValidateAs(list[ModelRequest | ModelResponse], lambda messages: messages),
+            Transient,
+        ]
     ] = Field(
         default_factory=list,
         description="Effective context populated by ConversationManager.get with with_messages=True; an ordinary list, not a persistence relationship.",

@@ -227,6 +227,21 @@ const serverColumns: TableColumn<ApiMcp>[] = [
   },
 ]
 
+const builtinMcps = [
+  { id: 'gateway', name: 'Gateway', description: 'Route conversations, send messages, and coordinate agents.' },
+  { id: 'projects', name: 'Projects', description: 'Discover and manage your project workspaces.' },
+  { id: 'history', name: 'History', description: 'Search and read conversation history.' },
+  { id: 'todos', name: 'Todos', description: 'Track tasks and their dependencies.' },
+  { id: 'tentacles', name: 'MCP management', description: 'Discover, install, and authorize MCP integrations.' },
+  { id: 'skills', name: 'Skills', description: 'Discover and read your installed skills.' },
+]
+
+const builtinColumns: TableColumn<(typeof builtinMcps)[number]>[] = [
+  { key: 'name', label: 'Name', mono: true, width: '24%', render: mcp => <strong>{mcp.name}</strong> },
+  { key: 'description', label: 'Description', render: mcp => mcp.description },
+  { key: 'status', label: 'Status', mono: true, width: '16%', render: () => <span title="Included with Octomate; cannot be disabled or removed">Built-in</span> },
+]
+
 const tentacleColumns: TableColumn<ApiMcpTentacle>[] = [
   {
     key: 'name',
@@ -468,7 +483,7 @@ type McpView = 'installed' | 'tentacles'
 export function SettingsPage() {
   const mgmtSec = useConsole((s) => s.mgmtSec)
   const { goChat } = useConsole((s) => s.actions)
-  const [mcpView, setMcpView] = useState<McpView>('tentacles')
+  const [mcpView, setMcpView] = useState<McpView>('installed')
   const [installSource, setInstallSource] = useState<ApiMcpTentacle | 'custom' | null>(null)
   const [authorization, setAuthorization] = useState<ApiMcp | null>(null)
   const [installed, setInstalled] = useState<ApiMcp | null>(null)
@@ -548,7 +563,7 @@ export function SettingsPage() {
   const count =
     mgmtSec === 'agents' ? agents?.length
       : mgmtSec === 'projects' ? activeProjectsTotal
-        : mgmtSec === 'mcp' ? (mcpView === 'installed' ? servers?.length : tentacles?.length)
+        : mgmtSec === 'mcp' ? (mcpView === 'installed' ? servers && servers.length + builtinMcps.length : tentacles?.length)
           : mgmtSec === 'skills' ? skillsQuery.data?.length : undefined
   const menu =
     mgmtSec === 'agents' ? `${routeCount ?? '—'} Routes`
@@ -594,8 +609,8 @@ export function SettingsPage() {
               <div style={{ maxWidth: 360, flexShrink: 0, marginBottom: 16 }}>
                 <BracketTabs
                   tabs={[
-                    { id: 'tentacles', label: 'Tentacles' },
                     { id: 'installed', label: 'Installed' },
+                    { id: 'tentacles', label: 'Tentacles' },
                   ]}
                   current={mcpView}
                   onPick={setMcpView}
@@ -603,7 +618,7 @@ export function SettingsPage() {
               </div>
               <p className="trk-settings-note">
                 {mcpView === 'installed'
-                  ? 'These MCPs belong to you. Each namespace identifies a separate installation, including multiple workspaces from the same service.'
+                  ? 'Your MCP installations and the built-in tools included with Octomate.'
                   : 'Connect integrated apps to your account and use their tools in your conversations.'}
               </p>
               {installed && (
@@ -628,19 +643,24 @@ export function SettingsPage() {
                 setInstalled(null)
                 setInstallSource('custom')
               }}>+ Install MCP</button>
-              {mcpView === 'installed' ? (servers ? (
-                <Table
-                  key="installed"
-                  className="trk-mcp-tab trk-mcp-tab-installed"
-                  columns={installedColumns}
-                  rows={servers}
-                  rowKey={(m) => m.id}
-                  dense
-                  empty="You have not installed any MCPs."
-                />
-              ) : (
-                <Awaiting note={serversQuery.isError ? 'Could not load installed MCPs.' : 'Loading installed MCPs…'} />
-              )) : (tentacles ? (
+              {mcpView === 'installed' ? (
+                <div className="trk-settings-scroll trk-mcp-tab trk-mcp-tab-installed">
+                  {servers ? (
+                    <Table
+                      key="installed"
+                      columns={installedColumns}
+                      rows={servers}
+                      rowKey={(m) => m.id}
+                      dense
+                      empty="You have not installed any MCPs."
+                    />
+                  ) : (
+                    <Awaiting note={serversQuery.isError ? 'Could not load installed MCPs.' : 'Loading installed MCPs…'} />
+                  )}
+                  <p className="trk-settings-note">Built-in tools are included with Octomate and cannot be disabled or removed.</p>
+                  <Table columns={builtinColumns} rows={builtinMcps} rowKey={mcp => mcp.id} dense />
+                </div>
+              ) : (tentacles ? (
                 <Table
                   key="tentacles"
                   className="trk-mcp-tab"

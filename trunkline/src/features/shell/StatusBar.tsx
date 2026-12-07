@@ -100,6 +100,7 @@ export function StatusBar() {
         background: 'var(--panel)',
         color: 'var(--on-panel)',
         boxSizing: 'border-box',
+        borderBottom: '2px solid var(--color-accent)',
         display: 'flex',
         alignItems: 'stretch',
         ...mono(9, 500),
@@ -138,7 +139,6 @@ export function StatusBar() {
             flexShrink: 0,
             whiteSpace: 'nowrap',
             fontWeight: 700,
-            boxShadow: 'inset 0 -2px 0 var(--color-accent)',
           }}
         >
           <TextSwap>{`#${selChannel}`}</TextSwap>

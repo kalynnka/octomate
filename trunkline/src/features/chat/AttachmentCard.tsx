@@ -31,23 +31,25 @@ export function AttachmentCard({ name, mediaType, url, fileId, note, failed, onR
   }, [html, url])
   const image = mediaType.startsWith('image/')
   const video = mediaType.startsWith('video/')
-  return <div className="trk-attachment" data-draft={onRemove ? '' : undefined}>
-    <button type="button" className="trk-attachment-open" aria-label={`Preview ${name}`} disabled={!url} onClick={() => setOpen(true)}>
+  return <div className="trk-attachment" data-draft={onRemove ? '' : undefined} data-image={image ? '' : undefined}>
+    <button type="button" className="trk-attachment-open" aria-label={`Preview ${name}`} title={name} disabled={!url} onClick={() => setOpen(true)}>
       <span ref={thumbnail} className="trk-attachment-thumb" data-html={html ? '' : undefined}>
         {url && image && !thumbnailFailed ? <img src={url} alt={name} loading="lazy" onError={() => setThumbnailFailed(true)} />
           : url && video && !thumbnailFailed ? <video src={url} muted playsInline preload="metadata" aria-label={name} onError={() => setThumbnailFailed(true)} />
             : <Icon name="file" size={24} />}
         {video && <span className="trk-attachment-play" aria-hidden="true">▶</span>}
       </span>
-      <span className="trk-attachment-caption"><span className="trk-attachment-name">{name}</span>
+      {(!image || note) && <span className="trk-attachment-caption">{!image && <span className="trk-attachment-name">{name}</span>}
         {note && <small role={onRemove ? failed ? 'alert' : 'status' : undefined}>{note}</small>}
-      </span>
+      </span>}
     </button>
     {html && url && visible && !open && <span className="trk-attachment-html" inert aria-hidden="true">
       <Suspense fallback={null}><HtmlFilePreview name={name} url={url} thumbnail /></Suspense>
     </span>}
     {onRemove && <button type="button" className="trk-copy-button trk-attachment-remove" aria-label={`Remove ${name}`} onClick={onRemove}><Icon name="close" size={14} /></button>}
-    {open && <Suspense fallback={<span role="status">Opening preview…</span>}>
+    {open && <Suspense fallback={<span className="trk-attachment-loading" role="status" aria-label="Loading preview">
+      <span className="lt-dots" aria-hidden="true"><i /><i /><i /></span>
+    </span>}>
       {image ? <ImagePreview name={name} mediaType={mediaType} url={url} onClose={() => setOpen(false)} />
         : <FilePreview name={name} mediaType={mediaType} url={url} fileId={fileId} onClose={() => setOpen(false)} />}
     </Suspense>}
@@ -66,5 +68,5 @@ export function DraftAttachment({ attachment, onRemove }: { attachment: Attachme
   const stored = attachment.content?.find(part => part.type === 'file' && part.sourceType === 'id')
   const status = attachment.status
   return <AttachmentCard name={attachment.name} mediaType={attachment.contentType ?? ''} url={url} fileId={stored?.type === 'file' ? stored.data : undefined} onRemove={onRemove}
-    failed={status.type === 'incomplete'} note={status.type === 'running' ? 'Uploading…' : status.type === 'incomplete' ? status.message : 'Ready'} />
+    failed={status.type === 'incomplete'} note={status.type === 'running' ? 'Uploading…' : status.type === 'incomplete' ? status.message : attachment.contentType?.startsWith('image/') ? undefined : 'Ready'} />
 }
