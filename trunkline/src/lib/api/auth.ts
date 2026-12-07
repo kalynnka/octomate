@@ -302,6 +302,12 @@ export interface ApiOAuthConsent {
   username: string
 }
 
+export async function requestOAuthConsent(params: URLSearchParams): Promise<string> {
+  const res = await apiFetch(`/oauth/authorize?${params}`, { method: 'POST' })
+  if (!res.ok) return refuse(res)
+  return ((await res.json()) as { ticket: string }).ticket
+}
+
 export async function inspectOAuthConsent(ticket: string): Promise<ApiOAuthConsent> {
   const res = await apiFetch('/oauth/consent/inspect', { method: 'POST', json: { ticket } })
   if (!res.ok) {

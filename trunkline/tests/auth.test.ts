@@ -24,6 +24,7 @@ before(async () => {
   } })
   server = await createServer({
     root: fileURLToPath(new URL('../', import.meta.url)),
+    mode: 'test',
     server: { middlewareMode: true, watch: null, ws: false },
     appType: 'custom',
   })
@@ -149,6 +150,46 @@ test('restoring another account discards the previous MCP credentials', async ()
   assert.equal(sessionStorage.getItem('octomate.mcp.verifier'), null)
 })
 
+test('closing an old MCP connection after logout does not start authorization', async () => {
+  setMcpUser(user.id)
+  const connectionFetch = mcpFetch()
+  setMcpUser(null)
+  const fetch = mock.method(globalThis, 'fetch', async () => {
+    throw new Error('Unexpected authorization request after logout')
+  })
+  await assert.rejects(connectionFetch('https://octomate.test/mcp', { method: 'DELETE' }), /account changed/)
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('an old MCP connection cannot borrow credentials after a new login', async () => {
+  setMcpUser(user.id)
+  const connectionFetch = mcpFetch()
+  setMcpUser(null)
+  setMcpUser('next-user')
+  sessionStorage.setItem('octomate.mcp.tokens', JSON.stringify({ access_token: 'next-access', token_type: 'Bearer' }))
+  const fetch = mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }))
+  for (const method of ['POST', 'DELETE']) {
+    await assert.rejects(connectionFetch('https://octomate.test/mcp', { method }), /account changed/)
+  }
+  assert.equal(fetch.mock.callCount(), 0)
+  const response = await mcpFetch()('https://octomate.test/mcp', { method: 'POST' })
+  assert.equal(response.status, 204)
+  assert.equal(new Headers(fetch.mock.calls[0].arguments[1]?.headers).get('Authorization'), 'Bearer next-access')
+})
+
+test('MCP teardown does not refresh an expired token or authorize without one', async () => {
+  setMcpUser(user.id)
+  const connectionFetch = mcpFetch()
+  const fetch = mock.method(globalThis, 'fetch', async () => new Response(null, { status: 401 }))
+  await assert.rejects(connectionFetch('https://octomate.test/mcp', { method: 'DELETE' }), /session has ended/)
+  assert.equal(fetch.mock.callCount(), 0)
+  sessionStorage.setItem('octomate.mcp.tokens', JSON.stringify({ access_token: 'expired', token_type: 'Bearer', refresh_token: 'refresh' }))
+  const response = await connectionFetch('https://octomate.test/mcp', { method: 'DELETE' })
+  assert.equal(response.status, 401)
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls[0].arguments[0], 'https://octomate.test/mcp')
+})
+
 test('an OAuth refresh finishing after account change cannot overwrite the new credentials', async () => {
   const origin = 'http://127.0.0.1:5174'
   browser.window = { location: { hash: '', pathname: '/', search: '', origin } }
@@ -166,10 +207,11 @@ test('an OAuth refresh finishing after account change cannot overwrite the new c
   let started!: () => void
   const refreshing = new Promise<void>(resolve => { started = resolve })
   mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    if (String(input).endsWith('/.well-known/oauth-protected-resource/mcp')) return Response.json({ resource: origin + '/mcp', authorization_servers: [origin + '/'] })
     if (String(input).endsWith('/oauth/token')) { started(); return response }
     return new Response(null, { status: 401 })
   })
-  const pending = mcpFetch(origin + '/mcp', { method: 'POST', body: '{}' })
+  const pending = mcpFetch()(origin + '/mcp', { method: 'POST', body: '{}' })
   await refreshing
   setMcpUser('next-user')
   sessionStorage.setItem('octomate.mcp.tokens', 'new credentials')

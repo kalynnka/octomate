@@ -108,8 +108,12 @@ class AuthorizationRequest(BaseModel):
     scope: str | None = None
     resource: str
 
-    def refuse(self, error: str, redirect: str, origin: str) -> RedirectResponse:
+    def refuse(
+        self, error: str, redirect: str, origin: str, *, interactive: bool = True
+    ) -> Response:
         """Return errors only after the caller has validated the redirect binding."""
+        if not interactive:
+            return oauth_error(error)
         return RedirectResponse(
             construct_redirect_uri(
                 redirect,
@@ -262,11 +266,14 @@ async def register(
 
 
 @router.get("/authorize")
+@router.post("/authorize", dependencies=[Depends(current_user)])
 async def authorize(
     request: Request,
     manager: Annotated[AuthManager, Depends(auth_manager)],
 ) -> Response:
+    """Start OAuth, returning a ticket to same-origin browser POST requests."""
     origin = issuer(manager)
+    interactive = request.method == "GET"
     params = request.query_params
     if any(len(params.getlist(key)) != 1 for key in params):
         return oauth_error("invalid_request")
@@ -285,7 +292,9 @@ async def authorize(
     ):
         return oauth_error("invalid_request")
     if body.response_type != "code":
-        return body.refuse("unsupported_response_type", redirect, origin)
+        return body.refuse(
+            "unsupported_response_type", redirect, origin, interactive=interactive
+        )
     if (
         body.code_challenge_method != "S256"
         or len(body.code_challenge) != 43
@@ -294,21 +303,21 @@ async def authorize(
             for c in body.code_challenge
         )
     ):
-        return body.refuse("invalid_request", redirect, origin)
+        return body.refuse("invalid_request", redirect, origin, interactive=interactive)
     allowed = resource_scopes(origin, body.resource)
     if not allowed:
-        return body.refuse("invalid_target", redirect, origin)
+        return body.refuse("invalid_target", redirect, origin, interactive=interactive)
     try:
         scopes = SCOPES.validate_python(
             body.scope.split(" ") if body.scope is not None else client.scopes
         )
     except ValidationError:
-        return body.refuse("invalid_scope", redirect, origin)
+        return body.refuse("invalid_scope", redirect, origin, interactive=interactive)
     configured = manager.config.oauth_clients.get(client.id)
     if configured is not None and body.resource not in configured.resources:
-        return body.refuse("invalid_target", redirect, origin)
+        return body.refuse("invalid_target", redirect, origin, interactive=interactive)
     if not scopes or not set(scopes) <= set(client.scopes) & set(allowed):
-        return body.refuse("invalid_scope", redirect, origin)
+        return body.refuse("invalid_scope", redirect, origin, interactive=interactive)
     ticket = SecretStr(secrets.token_urlsafe(32))
     pending = OAuthAuthorization(
         client_id=client.id,
@@ -322,6 +331,8 @@ async def authorize(
         expires_at=datetime.now(UTC) + manager.config.oauth_authorization_lifetime,
     )
     await manager.create_oauth_authorization(pending)
+    if not interactive:
+        return JSONResponse({"ticket": ticket.get_secret_value()}, headers=NO_STORE)
     return RedirectResponse(
         f"{origin}/oauth/consent#ticket={ticket.get_secret_value()}",
         status_code=302,

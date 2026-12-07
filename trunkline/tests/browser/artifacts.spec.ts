@@ -112,11 +112,14 @@ for (const [apiOrigin, outcome] of [parentOrigin, 'http://127.0.0.1:8766'].flatM
     page.on('request', request => { if (new URL(request.url()).pathname === '/mcp' && request.method() === 'POST') connected.push(new URL(request.url()).origin) })
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
+    const navigations: string[] = []
+    page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations.push(frame.url()) })
     let authorization: URL | undefined
+    let authorizationRequests = 0
     let approvals = 0
     const registeredId = process.env.VITE_MCP_CLIENT_ID ?? 'registered-host'
     const preRegistered = outcome !== 'deny' || !!process.env.VITE_MCP_CLIENT_ID
-    if (preRegistered) await page.addInitScript(({ clientId, issuer }) => {
+    if (preRegistered && !process.env.VITE_MCP_CLIENT_ID) await page.addInitScript(({ clientId, issuer }) => {
       sessionStorage.setItem('octomate.mcp.user', 'owner')
       sessionStorage.setItem('octomate.mcp.client', JSON.stringify({ client_id: clientId, issuer }))
     }, { clientId: registeredId, issuer: apiOrigin + '/' })
@@ -129,10 +132,15 @@ for (const [apiOrigin, outcome] of [parentOrigin, 'http://127.0.0.1:8766'].flatM
       return route.fulfill({ status: 201, json: { ...metadata, client_id: 'trunkline' } })
     })
     await page.route('**/oauth/authorize?*', route => {
+      authorizationRequests++
       authorization = new URL(route.request().url())
       expect(authorization.searchParams.get('resource')).toBe(`${apiOrigin}/mcp`)
       expect(authorization.searchParams.get('code_challenge_method')).toBe('S256')
       expect(authorization.searchParams.get('client_id')).toBe(preRegistered ? registeredId : 'trunkline')
+      if (route.request().method() === 'POST') {
+        expect(route.request().headers()['x-octomate-request']).toBe('1')
+        return route.fulfill({ json: { ticket: 'test-ticket' } })
+      }
       return route.fulfill({ status: 302, headers: { Location: `${parentOrigin}/auth/authorize#ticket=test-ticket` } })
     })
     await page.route('**/oauth/consent/inspect', route => route.fulfill({ json: {
@@ -169,17 +177,41 @@ for (const [apiOrigin, outcome] of [parentOrigin, 'http://127.0.0.1:8766'].flatM
       await app.evaluate("window.send('tools/call', { name: 'refresh' }, 'refresh')")
       await expect.poll(() => app.evaluate('window.replies.refresh?.result.structuredContent.label')).toBe('app-a')
       expect(exchanges).toBe(1)
+      if (process.env.VITE_MCP_CLIENT_ID) {
+        expect(navigations).toEqual([`${parentOrigin}/work/artifacts/app-a`])
+        expect(await page.evaluate(() => ['state', 'verifier', 'return'].map(key => sessionStorage.getItem('octomate.mcp.' + key)))).toEqual([null, null, null])
+      }
       expect(connected.length).toBeGreaterThan(0)
       expect(new Set(connected)).toEqual(new Set([apiOrigin]))
+      if (process.env.VITE_MCP_CLIENT_ID) {
+        await page.route('**/api/auth/logout', route => route.fulfill({ status: 204 }))
+        await page.route('**/api/auth/login', route => route.fulfill({ status: 204 }))
+        await page.evaluate(async modulePath => {
+          const { useAuth } = await import(modulePath)
+          await useAuth.getState().actions.signOut()
+          history.replaceState(null, '', '/work/artifacts/app-a')
+        }, '/src/state/auth.ts')
+        await expect(page.getByRole('heading', { name: 'Sign in.', exact: true })).toBeVisible()
+        await expect(page.locator('iframe[title="app-a"]')).toHaveCount(0)
+        expect(approvals).toBe(1)
+        expect(authorizationRequests).toBe(1)
+        await page.locator('input[name="username"]').fill('owner')
+        await page.locator('input[name="password"]').fill('Test password1!')
+        await page.getByRole('button', { name: 'Sign in →' }).click()
+        await contentFrame(page, 'app-a')
+        await expect(page.getByRole('alert')).toHaveCount(0)
+        expect(approvals).toBe(2)
+        expect(navigations).toEqual([`${parentOrigin}/work/artifacts/app-a`, `${parentOrigin}/`, `${parentOrigin}/work/artifacts/app-a`])
+      }
       await page.reload()
       await contentFrame(page, 'app-a')
       expect(registrations).toBe(0)
-      expect(approvals).toBe(1)
+      expect(approvals).toBe(process.env.VITE_MCP_CLIENT_ID ? 2 : 1)
       await page.evaluate(() => sessionStorage.clear())
       await page.reload()
       await contentFrame(page, 'app-a')
       expect(registrations).toBe(0)
-      expect(approvals).toBe(2)
+      expect(approvals).toBe(process.env.VITE_MCP_CLIENT_ID ? 3 : 2)
       await page.screenshot({ path: `/private/tmp/trunkline-first-party-${new URL(apiOrigin).port}.png` })
     } else {
       await expect(page.getByRole('alert')).toBeVisible()
@@ -381,7 +413,7 @@ for (const htmlArtifact of [false, true]) {
       await expect(skeleton).toBeVisible()
       await expect(card.locator('.trk-artifact-stage')).toHaveAttribute('aria-busy', 'true')
       await expect(card.locator('.trk-artifact-frame')).toHaveAttribute('inert', '')
-      await expect(card.locator('.trk-artifact-frame')).toHaveCSS('visibility', 'hidden')
+      await expect(card.locator('.trk-artifact-frame')).toHaveCSS('opacity', '0')
       await card.screenshot({ path: test.info().outputPath('artifact-loading.png') })
       releaseSandbox()
       await expect(skeleton).toHaveCount(0)
@@ -668,6 +700,31 @@ test('an app that reports its height opens from the placeholder straight to that
   expect(Math.max(...heights)).toBe(300)
   expect(heights).toEqual([...heights].sort((a, b) => a - b))
 })
+
+for (const width of [1280, 390]) {
+  test(`App document sizing does not inherit the initial iframe height at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const result = "document.querySelector('#result').textContent = data.params.structuredContent.label;"
+    const html = appHtml.replace(result, `${result} requestAnimationFrame(() => send('ui/notifications/size-changed', { height: document.documentElement.scrollHeight }));`).replace('</body>', `
+      <div id="toolbar">Viewer controls</div>
+      <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 8px; }
+        #result { height: 320px; background: #222; color: white; }
+        #toolbar { height: 40px; margin-top: 10px; }
+        @media (max-width: 420px) { #toolbar { height: 80px; } }
+      </style></body>`)
+    await mockViews(page, { html })
+    await page.goto('/tests/browser/harness.html')
+    const app = await contentFrame(page)
+    const frame = page.locator('iframe[title="row-a"]')
+    const expected = width === 390 ? 426 : 386
+    await expect(frame).toHaveCSS('height', `${expected}px`)
+    expect(await app.locator('body').evaluate(el => el.getBoundingClientRect().height)).toBe(expected)
+    await expect(page.locator('#pm-row-a .trk-artifact-frame')).toHaveCSS('border-radius', '0px')
+    await page.locator('#pm-row-a').screenshot({ path: `/private/tmp/artifact-sizing-${width}.png` })
+  })
+}
 
 test('resize is bounded, theme is updated, and removing cards tears down frames', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 })

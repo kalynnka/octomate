@@ -1,5 +1,6 @@
 import { auth, UnauthorizedError, type OAuthClientProvider, type OAuthClientInformationContext, type OAuthDiscoveryState, type StoredOAuthClientInformation, type StoredOAuthTokens } from '@modelcontextprotocol/client'
 import { OAuthClientInformationSchema, OAuthMetadataSchema, OAuthTokensSchema, OAuthProtectedResourceMetadataSchema } from '@modelcontextprotocol/core'
+import { decideOAuthConsent, inspectOAuthConsent, requestOAuthConsent } from './auth'
 
 const prefix = 'octomate.mcp.'
 const clientSchema = OAuthClientInformationSchema.extend({ issuer: OAuthMetadataSchema.shape.issuer.optional() })
@@ -20,6 +21,7 @@ class BrowserMcpAuth implements OAuthClientProvider {
   active = true
   pending?: Promise<void>
   failure?: Error
+  authorizationResponse?: URL
 
   get redirectUrl() { return `${window.location.origin}/auth/mcp/callback` }
   get clientMetadata() {
@@ -82,10 +84,30 @@ class BrowserMcpAuth implements OAuthClientProvider {
       resourceMetadata: resource ? OAuthProtectedResourceMetadataSchema.parse(JSON.parse(resource)) : undefined,
     } : undefined
   }
-  redirectToAuthorization(url: URL) {
+  async redirectToAuthorization(url: URL) {
     if (!this.active) throw new Error('The signed-in account changed during MCP authorization.')
+    if (import.meta.env.VITE_MCP_CLIENT_ID) {
+      const ticket = await requestOAuthConsent(url.searchParams)
+      const details = await inspectOAuthConsent(ticket)
+      if (details.consent_required === false) {
+        const userId = this.read('user')
+        if (!userId) throw new Error('Sign in before authorizing MCP access.')
+        this.authorizationResponse = new URL(await decideOAuthConsent(ticket, userId, true, true))
+        return
+      }
+      url = new URL('/auth/authorize', window.location.origin)
+      url.hash = new URLSearchParams({ ticket }).toString()
+    }
     this.write('return', window.location.href)
     window.location.assign(url)
+  }
+  callbackParameters(url: URL) {
+    const params = url.searchParams
+    if (url.origin + url.pathname !== this.redirectUrl || !params.get('state') || params.get('state') !== this.read('state')) throw new Error('The MCP authorization response did not match this tab. Reload to try again.')
+    if (params.has('error')) throw new Error('MCP access was not authorized. Reload to try again.')
+    const authorizationCode = params.get('code')
+    if (!authorizationCode) throw new Error('The MCP authorization response did not include a code.')
+    return { authorizationCode, iss: params.get('iss') ?? undefined }
   }
   invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery') {
     if (!this.active) return
@@ -94,10 +116,21 @@ class BrowserMcpAuth implements OAuthClientProvider {
     for (const key of keys) sessionStorage.removeItem(prefix + key)
   }
   authorize(callback?: { authorizationCode: string; iss?: string }) {
-    this.pending ??= mcpServerUrl().then(serverUrl => auth(this, {
-      serverUrl, scope: 'mcp', ...callback,
-      fetchFn: (input, init) => fetch(input, { ...init, credentials: 'omit' }),
-    })).then(result => {
+    this.pending ??= mcpServerUrl().then(async serverUrl => {
+      const options = {
+        serverUrl, scope: 'mcp', ...callback,
+        fetchFn: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, { ...init, credentials: 'omit' }),
+      }
+      let result = await auth(this, options)
+      if (this.authorizationResponse) {
+        const response = this.authorizationResponse
+        this.authorizationResponse = undefined
+        try {
+          result = await auth(this, { ...options, ...this.callbackParameters(response) })
+        } finally {
+          if (this.active) for (const key of ['state', 'verifier']) sessionStorage.removeItem(prefix + key)
+        }
+      }
       if (!this.active) throw new Error('The signed-in account changed during MCP authorization.')
       if (result !== 'AUTHORIZED') throw new UnauthorizedError('Complete MCP authorization to open this App.')
     }).finally(() => { this.pending = undefined })
@@ -123,16 +156,12 @@ export function finishMcpAuthorization(): Promise<void> {
   if (completing) return completing
   if (window.location.pathname !== '/auth/mcp/callback') return Promise.resolve()
   const current = provider
-  const params = new URLSearchParams(window.location.search)
+  const callback = new URL(window.location.href)
   const returnUrl = new URL(current.read('return') ?? '/', window.location.origin)
   history.replaceState(null, '', returnUrl.origin === window.location.origin ? returnUrl.href : '/')
   completing = (async () => {
     try {
-      if (!params.get('state') || params.get('state') !== current.read('state')) throw new Error('The MCP authorization response did not match this tab. Reload to try again.')
-      if (params.has('error')) throw new Error('MCP access was not authorized. Reload to try again.')
-      const code = params.get('code')
-      if (!code) throw new Error('The MCP authorization response did not include a code.')
-      await current.authorize({ authorizationCode: code, iss: params.get('iss') ?? undefined })
+      await current.authorize(current.callbackParameters(callback))
     } catch (error) {
       current.failure = new UnauthorizedError(error instanceof Error ? error.message : 'MCP authorization failed.')
     } finally {
@@ -144,21 +173,27 @@ export function finishMcpAuthorization(): Promise<void> {
   return completing
 }
 
-/** Supply bearer credentials and serialize refresh-token rotation across connections. */
-export async function mcpFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+/** Bind a connection to its account and share refresh-token rotation across connections. */
+export function mcpFetch(): (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> {
   const current = provider
-  if (current.failure) throw current.failure
-  if (!current.tokens()) await current.authorize()
-  const send = () => {
-    if (!current.active) throw new Error('The signed-in account changed.')
-    const headers = new Headers(init.headers)
-    headers.set('Authorization', `Bearer ${current.tokens()!.access_token}`)
-    return fetch(input, { ...init, headers, credentials: 'omit' })
+  return async (input, init = {}) => {
+    if (current.failure) throw current.failure
+    const terminating = (init.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase() === 'DELETE'
+    if (!current.tokens()) {
+      if (terminating) throw new UnauthorizedError('The MCP session has ended.')
+      await current.authorize()
+    }
+    const send = () => {
+      if (!current.active) throw new Error('The signed-in account changed.')
+      const headers = new Headers(init.headers)
+      headers.set('Authorization', `Bearer ${current.tokens()!.access_token}`)
+      return fetch(input, { ...init, headers, credentials: 'omit' })
+    }
+    const previous = current.tokens()!.access_token
+    let response = await send()
+    if (response.status !== 401 || terminating) return response
+    if (current.tokens()?.access_token === previous) await current.authorize()
+    response = await send()
+    return response
   }
-  const previous = current.tokens()!.access_token
-  let response = await send()
-  if (response.status !== 401) return response
-  if (current.tokens()?.access_token === previous) await current.authorize()
-  response = await send()
-  return response
 }

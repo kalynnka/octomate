@@ -173,7 +173,7 @@ export function mountArtifact(
   let actions: HTMLDivElement | undefined
   let cancelAction: (() => void) | undefined
   const lifetime = new AbortController()
-  let requestedHeight = artifact.kind === 'html' ? 1 : 480
+  let requestedHeight = 1
   const log = container.closest<HTMLElement>('#trk-chatlog')
   let scrollAnchor: { edge: 'top' | 'bottom'; position: number } | undefined
   for (const event of ['wheel', 'touchmove', 'pointerdown']) {
@@ -220,6 +220,10 @@ export function mountArtifact(
     window.clearTimeout(reveal)
     reveal = window.setTimeout(() => {
       reveal = undefined
+      if (!sized && artifact.kind === 'mcp_app') {
+        requestedHeight = 480
+        updateDimensions()
+      }
       onReady()
     }, Math.max(0, Math.min(wait, revealBy - performance.now())))
   }
@@ -431,7 +435,7 @@ export function mountArtifact(
       const url = await mcpServerUrl()
       if (disposed) return
       server = new StreamableHTTPClientTransport(url, {
-        fetch: mcpFetch, requestInit: { headers: { 'X-Octomate-Artifact': artifact.id } },
+        fetch: mcpFetch(), requestInit: { headers: { 'X-Octomate-Artifact': artifact.id } },
       })
       await client.connect(server, { signal: lifetime.signal })
       if (disposed) { await client.close(); return }

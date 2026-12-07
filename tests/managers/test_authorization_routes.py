@@ -250,6 +250,114 @@ async def test_pre_registered_clients_use_shared_authorization_without_consent(
         assert len(await session.list(OAuthClient)) == 1
 
 
+@pytest.mark.parametrize("require_consent", [False, True])
+async def test_browser_authorization_ticket_without_navigation(
+    browser: httpx2.AsyncClient, auth: AuthManager, require_consent: bool
+) -> None:
+    client_id = uuid7()
+    redirect = "https://console.test/auth/mcp/callback"
+    auth.config.oauth_clients[client_id] = OAuthClientConfig(
+        name="Console",
+        redirect_uris=[redirect],
+        scopes=["mcp"],
+        resources=[RESOURCE],
+        require_consent=require_consent,
+    )
+    params = {
+        "client_id": str(client_id),
+        "redirect_uri": redirect,
+        "response_type": "code",
+        "code_challenge": CHALLENGE,
+        "code_challenge_method": "S256",
+        "resource": RESOURCE,
+        "state": "silent-state",
+    }
+    anonymous = await browser.post(
+        "/oauth/authorize", params=params, headers=BROWSER_HEADERS
+    )
+    assert anonymous.status_code == 401
+    user_id = await sign_in(browser, auth)
+    unguarded = await browser.post("/oauth/authorize", params=params)
+    assert unguarded.status_code == 403
+    prepared = await browser.post(
+        "/oauth/authorize", params=params, headers=BROWSER_HEADERS
+    )
+    assert prepared.status_code == 200, prepared.text
+    assert "location" not in prepared.headers
+    assert prepared.headers["cache-control"] == "no-store"
+    ticket = prepared.json()["ticket"]
+    inspected = await browser.post(
+        "/oauth/consent/inspect", headers=BROWSER_HEADERS, json={"ticket": ticket}
+    )
+    assert inspected.json()["consent_required"] == require_consent
+    approved = await browser.post(
+        "/oauth/consent/decide",
+        headers=BROWSER_HEADERS,
+        json={
+            "ticket": ticket,
+            "expected_user_id": user_id,
+            "approve": True,
+            "automatic": True,
+        },
+    )
+    if require_consent:
+        assert approved.status_code == 409
+        return
+    assert approved.status_code == 200
+    callback = parse_qs(urlsplit(approved.json()["redirect_uri"]).query)
+    assert callback["state"] == ["silent-state"]
+    assert callback["iss"] == [f"{ORIGIN}/"]
+    code = callback["code"][0]
+    assert (
+        await exchange(
+            browser, str(client_id), code, redirect_uri=redirect, code_verifier="x" * 43
+        )
+    ).status_code == 400
+    issued = await exchange(browser, str(client_id), code, redirect_uri=redirect)
+    assert issued.status_code == 200
+    principal = await auth.authenticate_oauth_token(
+        SecretStr(issued.json()["access_token"]), resource=RESOURCE, scope="mcp"
+    )
+    assert principal is not None
+    assert str(principal.user_id) == user_id
+    assert (
+        await exchange(browser, str(client_id), code, redirect_uri=redirect)
+    ).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("response_type", "token", "unsupported_response_type"),
+        ("code_challenge_method", "plain", "invalid_request"),
+        ("scope", "api:write", "invalid_scope"),
+        ("resource", "https://other.test/mcp", "invalid_target"),
+    ],
+)
+async def test_browser_authorization_errors_do_not_redirect(
+    browser: httpx2.AsyncClient, auth: AuthManager, field: str, value: str, error: str
+) -> None:
+    client_id = await register(browser)
+    await sign_in(browser, auth)
+    response = await browser.post(
+        "/oauth/authorize",
+        headers=BROWSER_HEADERS,
+        params={
+            "client_id": client_id,
+            "redirect_uri": REDIRECT,
+            "response_type": "code",
+            "code_challenge": CHALLENGE,
+            "code_challenge_method": "S256",
+            "resource": RESOURCE,
+            "scope": "mcp",
+            field: value,
+        },
+    )
+    assert response.status_code == 400
+    assert response.json() == {"error": error}
+    assert "location" not in response.headers
+
+
 async def test_dynamic_registration_cannot_claim_trusted_client_policy(
     browser: httpx2.AsyncClient, auth: AuthManager
 ) -> None:
@@ -473,7 +581,7 @@ async def test_configured_browser_clients_share_oauth_and_mcp_cors(
         refused = await client.post("/mcp", headers={"Origin": origin})
         assert refused.status_code == 401
         assert refused.headers["access-control-allow-origin"] == origin
-        for path in ["/oauth/consent/decide", "/api/auth/me"]:
+        for path in ["/oauth/authorize", "/oauth/consent/decide", "/api/auth/me"]:
             preflight = await client.options(
                 path,
                 headers={
