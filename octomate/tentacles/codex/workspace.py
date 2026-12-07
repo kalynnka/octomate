@@ -40,7 +40,7 @@ async def execution(
     async with owner.scope(
         Path(invocation.cwd),
         read_only=sandbox == Sandbox.read_only,
-        additional_dirs=tuple(Path(path) for path in invocation.additional_dirs),
+        additional_dirs=tuple(Path(path) for path in invocation.writable_dirs),
         read_paths=(binary.parent,),
     ) as habitat:
         token = token_urlsafe(32)

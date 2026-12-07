@@ -21,7 +21,7 @@ from octomate.types.volumes import VolumeUsage
 from tests.support.users import a_user
 
 
-@pytest.mark.parametrize("usage", ["cache", "home"])
+@pytest.mark.parametrize("usage", ["environments", "attachments", "home"])
 async def test_loaded_volume_prepares_and_retains_its_storage(
     in_memory_engine: AsyncEngine, tmp_path: Path, usage: VolumeUsage
 ) -> None:
@@ -62,8 +62,10 @@ async def test_mounting_open_volumes_preserves_existing_state(
     home = Volume(
         owner_id=owner_id, usage="home", storage=HostDirectory(tmp_path / "home")
     )
-    cache = Volume(
-        owner_id=owner_id, usage="cache", storage=HostDirectory(tmp_path / "cache")
+    environments = Volume(
+        owner_id=owner_id,
+        usage="environments",
+        storage=HostDirectory(tmp_path / "environments"),
     )
     habitat = NativeHabitat()
     async with home():
@@ -71,10 +73,10 @@ async def test_mounting_open_volumes_preserves_existing_state(
         transcript = home.path / "session.jsonl"
         transcript.write_text("retained history")
 
-    async with home(), cache():
-        await habitat.prepare(home, cache)
+    async with home(), environments():
+        await habitat.prepare(home, environments)
 
-        assert cache.path.is_dir()
+        assert environments.path.is_dir()
         assert transcript.read_text() == "retained history"
 
 
@@ -94,26 +96,35 @@ async def test_mount_preparation_uses_only_the_habitat_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     volume = Volume(
-        owner_id=uuid7(), usage="home", storage=HostDirectory(tmp_path / "unmounted")
+        owner_id=uuid7(),
+        usage="environments",
+        storage=HostDirectory(tmp_path / "unmounted"),
     )
     habitat = NativeHabitat()
-    monkeypatch.setattr(habitat, "path", lambda volume: PurePosixPath("/guest/home"))
+    monkeypatch.setattr(
+        habitat, "path", lambda volume: PurePosixPath("/guest/environments")
+    )
     run = AsyncMock(
-        return_value=CommandResult(stdout="/guest/home\n", stderr="", exit_code=0)
+        return_value=CommandResult(
+            stdout="/guest/environments\n", stderr="", exit_code=0
+        )
     )
     monkeypatch.setattr(habitat, "run", run)
 
     await habitat.prepare(volume)
 
     run.assert_awaited_once()
-    command = run.call_args.args[0]
+    command = run.await_args_list[0].args[0]
     assert command[4:] == [
-        "/guest/home",
+        "/guest/environments",
         "/guest/.mounts",
         f"/guest/.mounts/{volume.id}",
     ]
-    assert run.call_args.kwargs["workdir"] == "/guest/home"
-    assert habitat.mounts["home"] == PurePosixPath("/guest/home")
+    assert all(
+        call.kwargs["workdir"] == "/guest/environments" for call in run.await_args_list
+    )
+    assert habitat.mounts["environments"] == PurePosixPath("/guest/environments")
+    assert habitat.environment["OCTOMATE_ENVIRONMENTS_DIR"] == "/guest/environments"
     assert not volume.path.exists()
 
 

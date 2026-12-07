@@ -21,9 +21,12 @@
     "highlight.js": "^11.12.0",
     "katex": "^0.19.1",
     "markdown-it": "^15.0.3",
+    "pdfjs-dist": "6.5.438",
     "pele": "^1.12.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
+    "react-pdf": "^11.1.0",
+    "yet-another-react-lightbox": "^3.33.1",
     "zustand": "^5.0.14"
   },
   "devDependencies": {
@@ -34,6 +37,7 @@
     "@vitejs/plugin-react": "^6.0.4",
     "oxlint": "^1.75.0",
     "typescript": "~6.0.2",
-    "vite": "^8.2.4"
+    "vite": "^8.2.4",
+    "vite-plugin-static-copy": "^4.1.1"
   }
 }

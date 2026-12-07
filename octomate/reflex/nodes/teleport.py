@@ -185,7 +185,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 cwd=invocation.cwd,
                 habitat=invocation.habitat,
                 home=invocation.home,
-                env=invocation.environment,
+                env=invocation.habitat.environment,
             )
             if source_conversation is not None:
                 carry = (

@@ -6,11 +6,13 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime
 from functools import cached_property
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
 import httpx2
 import pytest
+from fastapi import UploadFile
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
@@ -52,9 +54,11 @@ from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.oauth import OAuthConnection
 from octomate.schemas.segments import (
+    FileSegment,
     MessageSegment,
     ReplyData,
     ReplySegment,
+    StoredFileData,
     TextSegment,
 )
 from octomate.schemas.thread import ThreadKey
@@ -831,6 +835,89 @@ async def test_directive_records_chat_ledger(
     assert [message.message_text for message in inbound] == ["hi there"]
     assert [message.message_text for message in outbound] == ["all done!"]
     assert thread.active_agent_tentacle_id == "inkling"
+
+
+@pytest.mark.parametrize(
+    ("text", "image_only"), [("inspect these", False), ("", False), ("", True)]
+)
+async def test_uploaded_attachments_survive_directive_dispatch_and_history(
+    octomate: Octomate, text: str, image_only: bool
+) -> None:
+    agent, _ = build_scripted_agent(["done"])
+    await _register(octomate, agent)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://test",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        ids: list[str] = []
+        for name, content, media_type in (
+            ("notes.txt", b"exact file contents", "text/plain"),
+            ("image.png", b"image contents", "image/png"),
+        ):
+            if image_only and media_type != "image/png":
+                continue
+            uploaded = await client.post(
+                "/api/files", files={"file": (name, content, media_type)}
+            )
+            assert uploaded.status_code == 201, uploaded.text
+            file_id = uploaded.json()["id"]
+            ids.append(file_id)
+            assert (
+                await client.get(f"/api/files/{file_id}/content")
+            ).content == content
+        response = await _send(
+            client, octomate, "thread-1", {"text": text, "attachment_ids": ids}
+        )
+        assert response.status_code == 202, response.text
+        thread = await a_loaded_thread(octomate.threads, _console_address())
+        inbound = next(m for m in thread.messages if m.direction == "inbound")
+        assert [
+            str(segment.data.file_id)
+            for segment in inbound.segments
+            if isinstance(segment, FileSegment)
+            and isinstance(segment.data, StoredFileData)
+        ] == ids
+        assert any(m.direction == "outbound" for m in thread.messages)
+        if not image_only:
+            assert any(
+                "exact file contents" == path.read_text()
+                for path in octomate.volumes.host_storage.root.glob(
+                    "**/attachments/**/notes.txt"
+                )
+            )
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+async def test_directive_refuses_unavailable_attachments_before_dispatch(
+    octomate: Octomate, foreign: bool
+) -> None:
+    agent, _ = build_scripted_agent(["must not run"])
+    await _register(octomate, agent)
+    file_id = uuid7()
+    if foreign:
+        owner = await a_user("other-attachment-owner")
+        stored = await octomate.files.write(
+            UploadFile(BytesIO(b"private"), filename="private.txt"), owner_id=owner.id
+        )
+        file_id = stored.id
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://test",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        response = await client.post(
+            "/api/trunkline/threads/refused/messages",
+            json={"text": "", "attachment_ids": [str(file_id)]},
+        )
+    assert response.status_code == 422
+    assert "attachment is unavailable" in response.text
+    assert (
+        await octomate.threads.get(
+            ThreadKey.model_validate(_console_address("refused"))
+        )
+        is None
+    )
 
 
 async def test_directive_quotes_an_earlier_message(octomate: Octomate) -> None:

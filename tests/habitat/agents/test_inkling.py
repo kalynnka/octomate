@@ -58,7 +58,12 @@ async def inkling_habitat(
         config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
         user_id=uuid7(),
         host_path=tmp_path,
-        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
+        mounts={
+            "home": PurePosixPath(tmp_path),
+            "environments": None,
+            "attachments": None,
+            "working": {},
+        },
     )
     try:
         yield habitat
@@ -120,7 +125,7 @@ async def test_approved_project_tools_run_in_the_habitat(
                     core if isinstance(inkling_habitat, HostedHabitat) else guest
                 ),
             ),
-            cache=Volume(
+            environments=Volume(
                 owner_id=inkling_habitat.user_id,
                 storage=HostDirectory(
                     core if isinstance(inkling_habitat, HostedHabitat) else guest

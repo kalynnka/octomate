@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from pydantic import UUID7
@@ -11,6 +11,7 @@ from uuid_utils.compat import uuid7
 from octomate.config.habitat import NativeHabitatConfig
 from octomate.database import async_session
 from octomate.habitat import NativeHabitat
+from octomate.habitat.base import Habitat
 from octomate.managers.habitat import Invocation
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.schemas.conversation import ChannelAddress, Conversation
@@ -19,6 +20,16 @@ from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
 from octomate.tentacles.agent import AgentTentacle
+
+
+async def prepare_mounts(habitat: Habitat, *volumes: Volume) -> None:
+    """Record mounted paths when a test replaces runtime preparation."""
+    for volume in volumes:
+        path = PurePosixPath(habitat.path(volume))
+        if volume.usage in ("home", "environments"):
+            habitat.mounts[volume.usage] = path
+        else:
+            habitat.mounts["working"][volume.id] = path
 
 
 def a_native_invocation(conversation: Conversation, cwd: Path) -> Invocation:

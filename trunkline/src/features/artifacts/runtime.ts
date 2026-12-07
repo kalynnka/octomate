@@ -4,7 +4,7 @@ import { AppBridge, McpUiHostContextSchema, type McpUiHostContext, type McpUiSty
 import sansFont from '/fonts/PlusJakartaSans.woff2?inline'
 import monoFont from '/fonts/FiraCode-400-latin.woff2?inline'
 import { mcpFetch, mcpServerUrl } from '@/lib/api/mcp'
-import type { ArtifactView } from './api'
+import type { ArtifactView, HtmlPreviewView } from './api'
 
 /** Resolve host tokens and embed bundled fonts without widening sandbox network access. */
 function artifactAppearance() {
@@ -131,13 +131,14 @@ export class ArtifactTransport implements Transport {
 /** Own one iframe/bridge lifetime, replaying saved data only after initialization. */
 export function mountArtifact(
   container: HTMLDialogElement,
-  view: ArtifactView,
+  view: ArtifactView | HtmlPreviewView,
   onReady: () => void,
   onError: (message: string) => void,
   onClosed: () => void,
 ): () => void {
   const origin = new URL(view.sandbox_origin).origin
-  const artifact = view.artifact
+  const artifact = 'artifact' in view ? view.artifact : undefined
+  const titleText = 'title' in view ? view.title : view.artifact.title
   const resource = 'resource' in view ? view.resource : undefined
   const html = 'html' in view ? view.html : resource?.html
   if (html == null) {
@@ -149,7 +150,7 @@ export function mountArtifact(
     return () => {}
   }
   const iframe = document.createElement('iframe')
-  iframe.title = view.artifact.title
+  iframe.title = titleText
   iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin')
   iframe.setAttribute('allow', "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; fullscreen 'none'")
   iframe.referrerPolicy = 'no-referrer'
@@ -158,7 +159,7 @@ export function mountArtifact(
   toolbar.className = 'trk-artifact-header'
   toolbar.hidden = true
   const title = document.createElement('strong')
-  title.textContent = view.artifact.title
+  title.textContent = titleText
   const exit = document.createElement('button')
   exit.type = 'button'
   exit.textContent = 'Back to inline'
@@ -191,9 +192,9 @@ export function mountArtifact(
   let hostContext: McpUiHostContext = {
     ...artifactAppearance(), displayMode, availableDisplayModes: ['inline', 'fullscreen'],
     containerDimensions: dimensions(), platform: 'web', locale: navigator.language,
-    ...(artifact.kind === 'mcp_app' && artifact.invocation.tool ? { toolInfo: { tool: artifact.invocation.tool } } : {}),
+    ...(artifact?.kind === 'mcp_app' && artifact.invocation.tool ? { toolInfo: { tool: artifact.invocation.tool } } : {}),
   }
-  const client = artifact.kind === 'mcp_app' && artifact.source.kind === 'installed'
+  const client = artifact?.kind === 'mcp_app' && artifact.source.kind === 'installed'
     ? new Client({ name: 'Octomate', version: '1' }, {
       capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
     }) : null
@@ -220,7 +221,7 @@ export function mountArtifact(
     window.clearTimeout(reveal)
     reveal = window.setTimeout(() => {
       reveal = undefined
-      if (!sized && artifact.kind === 'mcp_app') {
+      if (!sized && artifact?.kind === 'mcp_app') {
         requestedHeight = 480
         updateDimensions()
       }
@@ -264,7 +265,7 @@ export function mountArtifact(
     initialized = true
     updateAppearance()
     void (async () => {
-      if (artifact.kind === 'mcp_app') {
+      if (artifact?.kind === 'mcp_app') {
         await bridge.sendToolInput({ arguments: artifact.invocation.arguments })
         if (disposed) return
         await bridge.sendToolResult(artifact.invocation.result)
@@ -279,7 +280,7 @@ export function mountArtifact(
     if (!initialized || disposed || height == null || !Number.isFinite(height)) return
     sized = true
     if (reveal !== undefined) settle(120)
-    const nextHeight = Math.min(1000, Math.max(artifact.kind === 'html' ? 1 : 100, Math.ceil(height)))
+    const nextHeight = Math.min(1000, Math.max(artifact?.kind !== 'mcp_app' ? 1 : 100, Math.ceil(height)))
     if (nextHeight === requestedHeight) return
     if (log && displayMode === 'inline' && document.activeElement === iframe) {
       const bounds = container.getBoundingClientRect()
@@ -421,7 +422,7 @@ export function mountArtifact(
     if (!initialized || disposed) return
     const log = ['error', 'critical', 'alert', 'emergency'].includes(level) ? console.error
       : level === 'warning' ? console.warn : level === 'debug' ? console.debug : console.info
-    log(`[Artifact ${view.artifact.id}${logger ? ` / ${logger}` : ''}]`, data)
+    log(`[Artifact ${artifact?.id ?? titleText}${logger ? ` / ${logger}` : ''}]`, data)
   })
   bridge.addEventListener('requestteardown', () => {
     if (!initialized || disposed) return
@@ -431,7 +432,7 @@ export function mountArtifact(
   bridge.onerror = () => fail('The artifact connection failed.')
   iframe.onerror = () => fail('The artifact sandbox could not be loaded.')
   void (async () => {
-    if (client) {
+    if (artifact?.kind === 'mcp_app' && client) {
       const url = await mcpServerUrl()
       if (disposed) return
       server = new StreamableHTTPClientTransport(url, {

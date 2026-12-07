@@ -5,7 +5,7 @@ export default defineConfig({
   workers: 1,
   use: { browserName: 'firefox', headless: true, baseURL: 'http://127.0.0.1:5174' },
   webServer: [
-    { command: 'pnpm dev --port 5174 --strictPort', url: 'http://127.0.0.1:5174', reuseExistingServer: false },
+    { command: 'pnpm dev --config vite.browser.config.ts --port 5174 --strictPort', url: 'http://127.0.0.1:5174', reuseExistingServer: false },
     {
       command: '../.venv/bin/python -m uvicorn tests.support.artifact_browser:app --app-dir .. --host 127.0.0.1 --port 8765',
       url: 'http://127.0.0.1:8765/artifacts/sandbox.js', reuseExistingServer: false,

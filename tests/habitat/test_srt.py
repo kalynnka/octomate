@@ -196,7 +196,7 @@ async def test_policy_denies_other_storage_and_host_environment(
         policy = json.loads((Path(habitat.settings.name) / "settings.json").read_text())
         assert policy["filesystem"]["denyRead"] == ["/"]
         writable = (
-            [habitat.environment()[key] for key in ("HOME", "TMPDIR")]
+            [habitat.environment[key] for key in ("HOME", "TMPDIR")]
             if read_only
             else [str(habitat.host_path)]
         )
@@ -207,9 +207,9 @@ async def test_policy_denies_other_storage_and_host_environment(
         assert policy["network"]["allowedDomains"] == []
         assert policy["network"]["deniedDomains"] == denied_domains
         assert policy["network"]["strictAllowlist"] is False
-        assert "OPERATOR_SECRET" not in habitat.environment()
-        assert Path(habitat.environment()["HOME"]).is_relative_to(habitat.host_path)
-        assert Path(habitat.environment()["TMPDIR"]).is_relative_to(habitat.host_path)
+        assert "OPERATOR_SECRET" not in habitat.environment
+        assert Path(habitat.environment["HOME"]).is_relative_to(habitat.host_path)
+        assert Path(habitat.environment["TMPDIR"]).is_relative_to(habitat.host_path)
         settings = Path(habitat.settings.name)
         assert not settings.is_relative_to(habitat.host_path)
     finally:
@@ -334,7 +334,7 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
             assert isinstance(scoped, SrtHabitat)
             assert scoped.settings is not None
             settings = Path(scoped.settings.name)
-            temporary = Path(scoped.environment()["HOME"]).parent
+            temporary = Path(scoped.environment["HOME"]).parent
             policy = json.loads((settings / "settings.json").read_text())
             writable = [entry["path"] for entry in policy["filesystem"]["allowWrite"]]
             assert (str(workspace) in writable) is not read_only
@@ -389,21 +389,36 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
     monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
     workspace = habitat.host_path / "work"
     workspace.mkdir(parents=True)
-    home, cache = habitat.host_path / "home", habitat.host_path / "cache"
-    habitat.mounts.update(home=PurePosixPath(home), cache=PurePosixPath(cache))
+    home, environments = habitat.host_path / "home", habitat.host_path / "environments"
+    habitat.mounts.update(
+        home=PurePosixPath(home), environments=PurePosixPath(environments)
+    )
     home.mkdir()
-    cache.mkdir()
-    async with habitat.scope(workspace) as scoped:
-        assert scoped.environment()["HOME"] == str(habitat.mounts["home"])
+    environments.mkdir()
+    attachments = habitat.host_path / "attachments"
+    thread_attachments = attachments / str(uuid7())
+    thread_attachments.mkdir(parents=True)
+    habitat.mounts["attachments"] = PurePosixPath(attachments)
+    async with habitat.scope(
+        workspace, additional_dirs=(thread_attachments,)
+    ) as scoped:
+        assert scoped.environment["HOME"] == str(habitat.mounts["home"])
+        assert scoped.environment["OCTOMATE_ENVIRONMENTS_DIR"] == str(
+            habitat.mounts["environments"]
+        )
+        assert scoped.environment["UV_CACHE_DIR"] == str(environments / "uv")
+        assert scoped.environment["TMPDIR"] != habitat.environment["TMPDIR"]
         assert isinstance(scoped, SrtHabitat)
         assert scoped.settings is not None
         policy = json.loads((Path(scoped.settings.name) / "settings.json").read_text())
         writable = [entry["path"] for entry in policy["filesystem"]["allowWrite"]]
         assert str(habitat.mounts["home"]) in writable
-        assert str(habitat.mounts["cache"]) in writable
+        assert str(habitat.mounts["environments"]) in writable
+        assert str(thread_attachments) in writable
+        assert str(attachments) not in writable
         assert str(habitat.host_path) not in writable
     assert home.is_dir()
-    assert cache.is_dir()
+    assert environments.is_dir()
 
 
 @pytest.mark.parametrize("escape", ["workspace", "state", "additional"])

@@ -154,9 +154,13 @@ async def test_different_threads_get_independent_worktrees(
     assert (projects[0].root / "tracked").read_text() == projects[0].name
     async with async_session() as session:
         volumes = await session.list(Volume)
-    assert (
-        len(volumes) == len(projects) + 2
-    )  # Project volumes and the owner's home/cache.
+    assert len(volumes) == len(projects) + 3
+    assert {volume.usage for volume in volumes} == {
+        None,
+        "home",
+        "environments",
+        "attachments",
+    }
     assert all(volume.thread_id is None for volume in volumes)
 
 

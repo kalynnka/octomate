@@ -342,7 +342,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     return message.actor_kind === 'agent' ? botLabel(message.agent_tentacle_id) : message.sender?.name
   }
   const textOf = (message: ApiThreadMessage): string => {
-    if (!message.segments.some((segment) => segment.type === 'at')) return message.message_text ?? ''
+    if (!message.segments.some((segment) => segment.type === 'at' || segment.type === 'file')) return message.message_text ?? ''
     return message.segments.map((segment) => {
       if (segment.type === 'at') {
         const id = String(segment.data.user_id)
@@ -449,6 +449,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
           who: message.sender?.name || 'operator',
           userId: message.sender?.user_id,
           text: promptText(text),
+          attachmentIds: message.segments.flatMap(segment => segment.type === 'file' && typeof segment.data.file_id === 'string' ? [segment.data.file_id] : []),
           ...(annotations && { annotations, workspace }),
           ...(reply && { reply }),
         },

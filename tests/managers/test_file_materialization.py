@@ -44,23 +44,25 @@ async def destination(
     thread_id = await a_thread()
     host = tmp_path / "unmounted"
     guest = tmp_path / "guest"
-    cache_path = guest / "volumes/cache"
-    cache_path.mkdir(parents=True)
-    cache = Volume(
-        owner_id=owner.id, usage="cache", storage=HostDirectory(host / "cache")
+    attachments_path = guest / "volumes/attachments"
+    attachments_path.mkdir(parents=True)
+    attachments = Volume(
+        owner_id=owner.id,
+        usage="attachments",
+        storage=HostDirectory(host / "attachments"),
     )
     workspace = Workspace(
         thread_id=thread_id,
         volume=Volume(owner_id=owner.id, storage=HostDirectory(host / "project")),
-        cache=cache,
+        attachments=attachments,
     )
     conversation = Conversation(thread_id=thread_id, agent_tentacle_id="test")
     if request.param == "native":
         native = NativeHabitat()
-        native.mounts["cache"] = PurePosixPath(cache_path)
+        native.mounts["attachments"] = PurePosixPath(attachments_path)
         return Invocation(
             id=uuid7(), conversation=conversation, workspace=workspace, habitat=native
-        ), cache_path
+        ), attachments_path
 
     # Emulate the remote filesystem behind RPC; guest paths do not exist on core.
     async def call(channel: str, command: str, args: RpcValue) -> RpcValue:
@@ -105,10 +107,11 @@ async def destination(
         user_id=owner.id,
         host_path=host,
     )
+    remote.mounts["attachments"] = PurePosixPath("/volumes/attachments")
     remote.rpc = AsyncMock(return_value=client)
     return Invocation(
         id=uuid7(), conversation=conversation, workspace=workspace, habitat=remote
-    ), cache_path
+    ), attachments_path
 
 
 @pytest.fixture
@@ -136,40 +139,37 @@ async def stored(
 async def test_materialize_is_on_demand_and_retained_for_the_thread(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
-    invocation, cache_path = destination
+    invocation, attachments_path = destination
     data = await files.read(stored.id, owner_id=invocation.owner_id)
-    assert list(cache_path.iterdir()) == []
+    assert list(attachments_path.iterdir()) == []
     materialized = await files.materialize(stored.id, invocation=invocation)
     assert materialized.relative_path.name == stored.name
     assert materialized.thread_id == invocation.thread_id
-    assert invocation.workspace.cache is not None
-    assert materialized.volume_id == invocation.workspace.cache.id
+    assert invocation.workspace.attachments is not None
+    assert materialized.volume_id == invocation.workspace.attachments.id
     assert materialized.file.media_type == "image/png"
     assert materialized.file.size == len(data)
-    assert materialized.relative_path.parts[:2] == (
-        "attachments",
-        str(invocation.thread_id),
-    )
-    copy = cache_path / materialized.relative_path
+    assert materialized.relative_path.parts[0] == str(invocation.thread_id)
+    copy = attachments_path / materialized.relative_path
     assert copy.read_bytes() == data
     copy.write_bytes(b"agent edits the retained copy")
     assert await files.read(stored.id, owner_id=invocation.owner_id) == data
     assert not invocation.workspace.volume.path.exists()
-    assert invocation.workspace.cache is not None
-    assert not invocation.workspace.cache.path.exists()
+    assert invocation.workspace.attachments is not None
+    assert not invocation.workspace.attachments.path.exists()
 
 
 async def test_repeated_materialization_does_not_overwrite_an_earlier_copy(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
-    invocation, cache_path = destination
+    invocation, attachments_path = destination
     first = await files.materialize(stored.id, invocation=invocation)
-    original = cache_path / first.relative_path
+    original = attachments_path / first.relative_path
     original.write_bytes(b"retained changes")
     second = await files.materialize(stored.id, invocation=invocation)
     assert first.relative_path != second.relative_path
     assert original.read_bytes() == b"retained changes"
-    assert (cache_path / second.relative_path).read_bytes() == await files.read(
+    assert (attachments_path / second.relative_path).read_bytes() == await files.read(
         stored.id, owner_id=invocation.owner_id
     )
 
@@ -192,18 +192,21 @@ async def test_copy_survives_invocation_teardown_and_reentry(
         thread=thread, conversation=conversation, owner_id=thread.owner_id
     ) as first:
         materialized = await files.materialize(stored.id, invocation=first)
-        assert first.workspace.cache is not None
-        path = first.habitat.path(first.workspace.cache) / materialized.relative_path
+        assert first.workspace.attachments is not None
+        path = (
+            first.habitat.path(first.workspace.attachments) / materialized.relative_path
+        )
     assert await anyio.Path(path).read_bytes() == b"retained attachment"
     async with manager.invoke(
         thread=thread, conversation=conversation, owner_id=thread.owner_id
     ) as second:
         assert second.id != first.id
         assert second.thread_id == materialized.thread_id
-        assert second.workspace.cache is not None
-        assert second.workspace.cache.id == materialized.volume_id
+        assert second.workspace.attachments is not None
+        assert second.workspace.attachments.id == materialized.volume_id
         assert (
-            second.habitat.path(second.workspace.cache) / materialized.relative_path
+            second.habitat.path(second.workspace.attachments)
+            / materialized.relative_path
             == path
         )
         assert await anyio.Path(path).read_bytes() == b"retained attachment"
@@ -216,7 +219,7 @@ async def test_copy_survives_invocation_teardown_and_reentry(
 async def test_missing_or_foreign_file_never_creates_a_copy(
     files: FileManager, destination: tuple[Invocation, Path]
 ) -> None:
-    invocation, cache_path = destination
+    invocation, attachments_path = destination
     other = await a_user("other")
     foreign = await files.write(
         UploadFile(BytesIO(b"private"), filename="secret.txt"), owner_id=other.id
@@ -224,7 +227,7 @@ async def test_missing_or_foreign_file_never_creates_a_copy(
     for file_id in (uuid7(), foreign.id):
         with pytest.raises(FileNotFoundError):
             await files.materialize(file_id, invocation=invocation)
-    assert list(cache_path.iterdir()) == []
+    assert list(attachments_path.iterdir()) == []
 
 
 async def test_handle_rejects_paths_outside_its_volume(
@@ -243,8 +246,8 @@ async def test_failed_write_cleans_up_and_returns_no_handle(
     destination: tuple[Invocation, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    invocation, cache_path = destination
-    thread_directory = cache_path / "attachments" / str(invocation.thread_id)
+    invocation, attachments_path = destination
+    thread_directory = attachments_path / str(invocation.thread_id)
 
     async def fail(path: str, data: bytes) -> None:
         (next(thread_directory.iterdir()) / PurePosixPath(path).name).write_bytes(
@@ -269,7 +272,7 @@ async def test_transfer_cancellation_shields_cleanup(
     destination: tuple[Invocation, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    invocation, cache_path = destination
+    invocation, attachments_path = destination
     backend = (
         WorkspaceFileSystem
         if isinstance(invocation.habitat, SbxHabitat)
@@ -284,9 +287,7 @@ async def test_transfer_cancellation_shields_cleanup(
     with anyio.CancelScope() as scope:
         await files.materialize(stored.id, invocation=invocation)
         pytest.fail("A canceled transfer must not return a handle")
-    assert (
-        list((cache_path / "attachments" / str(invocation.thread_id)).iterdir()) == []
-    )
+    assert list((attachments_path / str(invocation.thread_id)).iterdir()) == []
 
 
 async def test_preexisting_symlink_is_not_followed_or_removed(
@@ -296,16 +297,14 @@ async def test_preexisting_symlink_is_not_followed_or_removed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    invocation, cache_path = destination
+    invocation, attachments_path = destination
     allocation_id = uuid7()
     monkeypatch.setattr("octomate.managers.files.uuid7", lambda: allocation_id)
     outside = tmp_path / "outside"
     outside.mkdir()
     sentinel = outside / stored.name
     sentinel.write_bytes(b"unrelated file")
-    directory = (
-        cache_path / "attachments" / str(invocation.thread_id) / str(allocation_id)
-    )
+    directory = attachments_path / str(invocation.thread_id) / str(allocation_id)
     directory.parent.mkdir(parents=True)
     directory.symlink_to(outside, target_is_directory=True)
 
@@ -318,21 +317,20 @@ async def test_preexisting_symlink_is_not_followed_or_removed(
 async def test_corrupt_stored_content_never_creates_a_copy(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
-    invocation, cache_path = destination
+    invocation, attachments_path = destination
     await files.storage.write(stored.key, b"truncated")
     with pytest.raises(ValueError, match="differs from file metadata"):
         await files.materialize(stored.id, invocation=invocation)
-    assert list(cache_path.iterdir()) == []
+    assert list(attachments_path.iterdir()) == []
 
 
 async def test_thread_directory_cannot_redirect_outside_the_allocation(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
-    invocation, cache_path = destination
-    outside = cache_path.parent / "outside"
+    invocation, attachments_path = destination
+    outside = attachments_path.parent / "outside"
     outside.mkdir()
-    directory = cache_path / "attachments" / str(invocation.thread_id)
-    directory.parent.mkdir()
+    directory = attachments_path / str(invocation.thread_id)
     directory.symlink_to(outside, target_is_directory=True)
 
     with pytest.raises(PermissionError, match="outside its allocation"):
@@ -341,13 +339,13 @@ async def test_thread_directory_cannot_redirect_outside_the_allocation(
     assert list(outside.iterdir()) == []
 
 
-async def test_without_cache_fails_before_materialization(
+async def test_without_attachments_fails_before_materialization(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
-    invocation, cache_path = destination
+    invocation, attachments_path = destination
     invocation = replace(
-        invocation, workspace=replace(invocation.workspace, cache=None)
+        invocation, workspace=replace(invocation.workspace, attachments=None)
     )
-    with pytest.raises(ValueError, match="owned cache volume"):
+    with pytest.raises(ValueError, match="owned attachments volume"):
         await files.materialize(stored.id, invocation=invocation)
-    assert list(cache_path.iterdir()) == []
+    assert list(attachments_path.iterdir()) == []

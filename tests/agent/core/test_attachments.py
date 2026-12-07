@@ -42,7 +42,7 @@ async def test_core_reads_images_without_materialization(
     destination: tuple[Invocation, Path],
     stored: FileVariant,
 ) -> None:
-    invocation, cache = destination
+    invocation, attachments = destination
     prompt = await threads.prepare_prompt(
         "describe", [stored.id, stored.id], invocation=invocation
     )
@@ -51,7 +51,7 @@ async def test_core_reads_images_without_materialization(
         "describe",
         BinaryContent(data=bytes(range(256)) * 1024, media_type="image/png"),
     ]
-    assert not list(cache.iterdir())
+    assert not list(attachments.iterdir())
     assert (
         await threads.prepare_prompt(None, [stored.id], invocation=invocation) is None
     )
@@ -62,7 +62,7 @@ async def test_filesystem_delivery_resolves_the_path_inside_the_habitat(
     threads: ThreadManager,
     destination: tuple[Invocation, Path],
 ) -> None:
-    invocation, cache = destination
+    invocation, attachments = destination
     document = await files.write(
         UploadFile(BytesIO(b"document"), filename="document.txt"),
         owner_id=invocation.owner_id,
@@ -71,15 +71,15 @@ async def test_filesystem_delivery_resolves_the_path_inside_the_habitat(
     assert isinstance(prompt, list)
     content = prompt[1]
     assert isinstance(content, str)
-    copied = list(cache.glob("attachments/*/*/*"))
+    copied = list(attachments.glob("*/*/*"))
     assert len(copied) == 1
     assert copied[0].read_bytes() == b"document"
-    assert invocation.workspace.cache is not None
-    expected = invocation.habitat.path(invocation.workspace.cache) / copied[
+    assert invocation.workspace.attachments is not None
+    expected = invocation.habitat.path(invocation.workspace.attachments) / copied[
         0
-    ].relative_to(cache)
+    ].relative_to(attachments)
     assert content == f"Attachment {document.name} ({document.media_type}): {expected}"
-    assert not invocation.workspace.cache.path.exists()
+    assert not invocation.workspace.attachments.path.exists()
 
 
 async def test_attachment_ids_do_not_grant_access_to_another_owner(
@@ -88,24 +88,24 @@ async def test_attachment_ids_do_not_grant_access_to_another_owner(
     destination: tuple[Invocation, Path],
     stored: FileVariant,
 ) -> None:
-    invocation, cache = destination
+    invocation, attachments = destination
     other = await a_user("other")
     foreign = await files.write(
         UploadFile(BytesIO(b"private"), filename="private.txt"), owner_id=other.id
     )
     with pytest.raises(FileNotFoundError):
         await threads.prepare_prompt("read", [foreign.id], invocation=invocation)
-    assert not list(cache.iterdir())
+    assert not list(attachments.iterdir())
 
 
-async def test_inkling_file_tools_read_only_the_owning_threads_attachments(
+async def test_inkling_file_tools_edit_only_the_owning_threads_attachments(
     files: FileManager,
     threads: ThreadManager,
     destination: tuple[Invocation, Path],
 ) -> None:
-    invocation, cache = destination
+    invocation, attachments = destination
     project = (
-        cache.parents[1] / str(invocation.cwd).removeprefix("/")
+        attachments.parents[1] / str(invocation.cwd).removeprefix("/")
         if isinstance(invocation.habitat, SbxHabitat)
         else Path(invocation.cwd)
     )
@@ -126,44 +126,45 @@ async def test_inkling_file_tools_read_only_the_owning_threads_attachments(
         habitats=host.habitats["native"],
         agent=Scripted().agent(),
     )
-    assert invocation.workspace.cache is not None
-    cache_root = invocation.habitat.path(invocation.workspace.cache)
-    foreign = cache / "attachments" / str(uuid7()) / "secret.txt"
+    assert invocation.workspace.attachments is not None
+    attachments_root = invocation.habitat.path(invocation.workspace.attachments)
+    foreign = attachments / str(uuid7()) / "secret.txt"
     foreign.parent.mkdir(parents=True)
     foreign.write_text("other thread")
     (project / "escape").symlink_to(foreign.relative_to(project, walk_up=True))
     (project / "attachment").symlink_to(
-        next(cache.glob("attachments/*/*/notes.txt")).relative_to(project, walk_up=True)
+        next(attachments.glob("*/*/notes.txt")).relative_to(project, walk_up=True)
     )
-    (project / ".env").write_text("protected")
-    for current in (invocation, replace(invocation, id=uuid7())):
+    (project / ".env").write_text("workspace settings")
+    for turn, current in enumerate((invocation, replace(invocation, id=uuid7()))):
         capability = tentacle.workspace_capabilities(current)[2]
         assert isinstance(capability, Toolset)
         assert isinstance(capability.toolset, ApprovalRequiredToolset)
         tools = capability.toolset.wrapped
         assert isinstance(tools, FileSystemToolset)
         backend = HabitatWorkspaceBackend(current)
-        assert "attachment contents" in await tools.read_file(path, workspace=backend)
+        expected = "attachment contents" if turn == 0 else "edited attachment"
+        assert expected in await tools.read_file(path, workspace=backend)
         for target in (path, str(current.cwd / "attachment")):
-            with pytest.raises(ModelRetry, match="protected"):
-                await tools.write_file(target, "overwrite", workspace=backend)
-            with pytest.raises(ModelRetry, match="protected"):
-                await tools.edit_file(target, "contents", "changed", workspace=backend)
-        with pytest.raises(ModelRetry, match="protected"):
-            await tools.create_directory(
-                str(Path(path).parent / "new"), workspace=backend
+            await tools.write_file(target, "working attachment", workspace=backend)
+            await tools.edit_file(target, "working", "edited", workspace=backend)
+            assert "edited attachment" in await tools.read_file(
+                target, workspace=backend
             )
+        await tools.create_directory(
+            str(Path(path).parent / f"new-{turn}"), workspace=backend
+        )
         for target in (
-            str(cache_root / foreign.relative_to(cache)),
-            str(cache_root / "unrelated.txt"),
+            str(attachments_root / foreign.relative_to(attachments)),
+            str(attachments_root / "unrelated.txt"),
             str(current.cwd / "escape"),
         ):
             with pytest.raises(ModelRetry, match="allowed pattern"):
                 await tools.read_file(target, workspace=backend)
-        with pytest.raises(ModelRetry, match="protected"):
-            await tools.write_file(
-                str(current.cwd / ".env"), "overwrite", workspace=backend
-            )
+        await tools.write_file(
+            str(current.cwd / ".env"), "updated settings", workspace=backend
+        )
+        assert (project / ".env").read_text() == "updated settings"
         await tools.write_file(
             "project.txt", "project remains writable", workspace=backend
         )

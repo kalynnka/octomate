@@ -191,8 +191,8 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
 
     options = FakeClaudeClient.last_options
     assert isinstance(options, ClaudeAgentOptions)
-    assert invocation.environment
-    assert invocation.environment.items() <= options.env.items()
+    assert invocation.habitat.environment
+    assert invocation.habitat.environment.items() <= options.env.items()
     home = invocation.workspace.home
     assert home is not None
     memory = home.path / ".claude/memory"
@@ -202,12 +202,24 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     assert options.env["HOME"] == str(invocation.home)
     assert "safe-mode" not in options.extra_args
     assert str(memory) in options.add_dirs
+    assert invocation.habitat.mounts["environments"] is not None
+    volume = invocation.workspace.environments
+    assert volume is not None
+    assert str(invocation.habitat.path(volume)) in options.add_dirs
+    assert isinstance(options.system_prompt, dict)
+    assert invocation.habitat.environment_instruction in options.system_prompt.get(
+        "append", ""
+    )
     assert options.settings is not None
     settings = json.loads(options.settings)
     assert settings["autoMemoryEnabled"] is True
     assert settings["autoMemoryDirectory"] == str(memory)
     assert str(memory) in settings["sandbox"]["filesystem"]["allowRead"]
     assert str(memory) in settings["sandbox"]["filesystem"]["allowWrite"]
+    assert (
+        str(invocation.habitat.path(volume))
+        in settings["sandbox"]["filesystem"]["allowWrite"]
+    )
 
 
 @pytest.mark.parametrize("instrument", [False, True])

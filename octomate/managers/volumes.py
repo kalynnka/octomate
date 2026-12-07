@@ -86,7 +86,7 @@ class VolumeManager(Manager, Locks[UUID7]):
         """This owner's one volume of this kind, its row written now when there is
         none, and stamped as used either way.
 
-        Kept across threads: every tree of theirs installs from the same cache,
+        Kept across threads: every tree of theirs shares the same dependency environments,
         and every sandbox of theirs finds the same agent home.
         Registering it does not prepare its storage.
         """

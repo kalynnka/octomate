@@ -761,7 +761,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     owner_id=owner_id,
                     habitat=invocation.habitat,
                     home=invocation.home,
-                    env=invocation.environment,
+                    env=invocation.habitat.environment,
                 ) as imported_id,
             ):
                 external_id = await self.ink.fork_session(
@@ -769,7 +769,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
                     home=invocation.home,
-                    env=invocation.environment,
+                    env=invocation.habitat.environment,
                     last_turn_id=completed_run.id,
                 )
                 await conversations.fork(
@@ -1082,19 +1082,29 @@ class CodexTentacle(AgentTentacle[str, None]):
             codex_thread, _ = await self.ink.open_thread(
                 habitat=invocation.habitat,
                 home=invocation.home,
-                env=invocation.environment,
+                env=invocation.habitat.environment,
                 thread_id=thread_id,
                 conversation_id=conversation.id,
                 api_key_id=api_key.runtime_nonce if api_key is not None else None,
                 mcp_bearer=api_key.bearer if api_key is not None else None,
                 cwd=str(invocation.cwd),
+                additional_dirs=list(map(str, invocation.writable_dirs)),
                 approval_mode=ApprovalMode.auto_review
                 if permission_mode == "auto_review"
                 else ApprovalMode.deny_all
                 if permission_mode == "full_access"
                 else None,
                 base_instructions=self.config.base_instructions,
-                developer_instructions=self.config.developer_instructions,
+                developer_instructions="\n\n".join(
+                    part
+                    for part in (
+                        self.config.developer_instructions,
+                        invocation.project_context,
+                        invocation.habitat.environment_instruction,
+                    )
+                    if part
+                )
+                or None,
                 ephemeral=self.config.ephemeral,
                 model=model.model_name if isinstance(model, Model) else model,
                 model_provider=self.provider if model is not None else None,
@@ -1808,6 +1818,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     self.config.developer_instructions,
                     instructions if isinstance(instructions, str) else None,
                     invocation.project_context,
+                    invocation.habitat.environment_instruction,
                 )
                 if part
             )
@@ -1881,13 +1892,13 @@ class CodexTentacle(AgentTentacle[str, None]):
             codex_thread, model_name = await self.ink.open_thread(
                 habitat=invocation.habitat,
                 home=invocation.home,
-                env=invocation.environment,
+                env=invocation.habitat.environment,
                 thread_id=conversation.external_id,
                 conversation_id=conversation.id,
                 api_key_id=api_key.runtime_nonce if api_key is not None else None,
                 mcp_bearer=api_key.bearer if api_key is not None else None,
                 cwd=run_cwd,
-                additional_dirs=list(map(str, invocation.additional_dirs)),
+                additional_dirs=list(map(str, invocation.writable_dirs)),
                 approval_mode=approval_mode,
                 base_instructions=self.config.base_instructions,
                 developer_instructions=developer_instructions,

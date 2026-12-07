@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { AssistantRuntimeProvider } from '@assistant-ui/react'
 import { useConsole } from '@/state/console'
 import { useTrunklineRuntime } from './runtime'
@@ -18,6 +18,8 @@ export function ChatMain() {
   const runtime = useTrunklineRuntime()
   const mgmtSec = useConsole((s) => s.mgmtSec)
   const ntOn = useConsole((s) => s.ntOn)
+  const canAttach = useConsole(s => !s.running && !s.selConversationId && (s.ntOn || (!!s.detail?.sendKey && s.detail.kind !== 'native_thread' && s.gatewayMode?.threadId !== s.selThreadId)))
+  const [dragging, setDragging] = useState(false)
   // A thread with a directory but no project still gets the strip — it is where
   // the work is, and where the VS Code hand-off goes.
   const hasWorkspace = useConsole((s) => !!s.detail?.project || !!s.detail?.vscode)
@@ -33,7 +35,21 @@ export function ChatMain() {
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <main
+        onDragOver={event => {
+          if (!event.dataTransfer.types.includes('Files')) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = canAttach && !mgmtSec ? 'copy' : 'none'
+          setDragging(canAttach && !mgmtSec)
+        }}
+        onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false) }}
+        onDrop={event => {
+          if (!event.dataTransfer.types.includes('Files')) return
+          event.preventDefault()
+          setDragging(false)
+          if (canAttach && !mgmtSec) void Promise.all(Array.from(event.dataTransfer.files, file => runtime.thread.composer.addAttachment(file)))
+        }}
         style={{
+          position: 'relative',
           flex: 1,
           minWidth: 'min(340px,100%)',
           overflow: 'hidden',
@@ -45,6 +61,7 @@ export function ChatMain() {
           backgroundPosition: '0 0, 2px 3px',
         }}
       >
+        {dragging && canAttach && !mgmtSec && <div className="trk-file-drop" role="status">Drop files to attach</div>}
         {mgmtSec ? (
           <Suspense fallback={<div role="status" style={{ padding: 24 }}>Loading Settings…</div>}><SettingsPage /></Suspense>
         ) : (

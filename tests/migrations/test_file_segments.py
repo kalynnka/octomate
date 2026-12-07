@@ -110,7 +110,9 @@ def test_image_segments_migrate_in_messages_and_command_receipts(
         }
 
     command.upgrade(config, "aae682b7e818")
+    command.upgrade(config, "head")
     command.check(config)
+    command.downgrade(config, "aae682b7e818")
     with sqlite3.connect(path) as db:
         db.row_factory = sqlite3.Row
         after = {

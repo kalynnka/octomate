@@ -550,7 +550,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         connection = await self.ink.acquire(
             invocation.habitat,
             home=invocation.home,
-            env=invocation.environment,
+            env=invocation.habitat.environment,
             conversation_id=conversation.id,
             session_id=session_id,
         )
@@ -1028,7 +1028,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         connection = await self.ink.acquire(
             invocation.habitat,
             home=invocation.home,
-            env=invocation.environment,
+            env=invocation.habitat.environment,
             conversation_id=conversation.id,
             session_id=conversation.external_id,
             mcp=mcp,
@@ -1069,6 +1069,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         # marked, because everything else in there is what somebody said.
         if invocation.project_context:
             prompt_text = f"{invocation.project_context}\n\n{prompt_text}"
+        if invocation.habitat.environment_instruction:
+            prompt_text = (
+                f"{invocation.habitat.environment_instruction}\n\n{prompt_text}"
+            )
         if isinstance(instructions, str) and instructions:
             prompt_text = f"{tagged('instructions', instructions)}\n\n{prompt_text}"
 
@@ -1119,7 +1123,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     await self.ink.acquire(
                         invocation.habitat,
                         home=invocation.home,
-                        env=invocation.environment,
+                        env=invocation.habitat.environment,
                         conversation_id=conversation.id,
                         session_id=session_id,
                         mcp=mcp,

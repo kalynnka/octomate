@@ -39,7 +39,7 @@ async def test_claude_import_and_fork_preserve_owner_storage(
     config = tmp_path / "home" / ".claude"
     env = {
         "CLAUDE_CONFIG_DIR": str(config),
-        "PATH": str(prefix / "bin") + os.pathsep + habitat.environment()["PATH"],
+        "PATH": str(prefix / "bin") + os.pathsep + habitat.environment["PATH"],
     }
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()

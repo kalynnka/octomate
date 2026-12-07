@@ -104,7 +104,12 @@ async def test_memory_survives_threads_habitats_and_fresh_stores(
                 config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
                 user_id=owner,
                 host_path=root,
-                mounts={"home": PurePosixPath(home), "cache": None, "working": {}},
+                mounts={
+                    "home": PurePosixPath(home),
+                    "environments": None,
+                    "attachments": None,
+                    "working": {},
+                },
                 name=f"habitat-{index}",
             )
         )

@@ -1131,7 +1131,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
                     home=invocation.home,
-                    env=invocation.environment,
+                    env=invocation.habitat.environment,
                 )
             if source.external_id is not None and (
                 external_id is None or external_id == source.external_id

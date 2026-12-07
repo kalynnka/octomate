@@ -43,7 +43,12 @@ async def invocation(executable: Path, tmp_path: Path) -> AsyncGenerator[Invocat
             config=SbxHabitatConfig(image=IMAGE, executable=str(executable)),
             user_id=owner,
             host_path=tmp_path,
-            mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
+            mounts={
+                "home": PurePosixPath(tmp_path),
+                "environments": None,
+                "attachments": None,
+                "working": {},
+            },
         ),
         workspace=VolumeWorkspace(thread_id=thread, volume=volume),
         conversation=Conversation(thread_id=thread, agent_tentacle_id="inkling"),

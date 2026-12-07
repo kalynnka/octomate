@@ -278,6 +278,7 @@ export const goLedgerTarget = async (tgt?: string) => {
       // the scroll offset when an older history page is inserted mid-motion.
       const step = progress === 1 ? 1 : (eased - easedBefore) / (1 - easedBefore)
       log.scrollTo({ top: log.scrollTop + (target - log.scrollTop) * step, behavior: 'instant' })
+      syncRails('chat')
       easedBefore = eased
       if (progress < 1) requestAnimationFrame(locate)
       else resolve()
@@ -361,7 +362,7 @@ export interface ConsoleActions {
   toggleComment(id: string): void
   applyRev(ids: string[]): void
   setComposer(text: string): void
-  sendDirective(text: string): void
+  sendDirective(text: string, attachmentIds?: string[]): void
   interruptRun(): Promise<void>
   sendReview(text: string): void
   startNewThread(): void
@@ -382,7 +383,7 @@ export interface ConsoleActions {
   /** Open a shared client control, or stream a runtime command into the ledger. */
   runCommand(context: CommandContextBody, command: ApiCommandDescriptor, args: string): Promise<void>
   closeNtMenu(): void
-  sendNewThread(text: string): void
+  sendNewThread(text: string, attachmentIds?: string[]): void
   /** drop what the last operator left open — the next one boots into their own */
   signedOut(): void
 }
@@ -1105,16 +1106,16 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
   }
 
-  const sendLiveDirective = (sendKey: string, selId: string, text: string) => {
+  const sendLiveDirective = (sendKey: string, selId: string, text: string, attachmentIds: string[]) => {
     // No route on the wire: an owned thread's route is fixed (a mid-thread
     // model switch busts the KV cache); the pick only rides a thread's first
     // directive, in sendNewThread.
     const { quote } = get()
     const messageId = deliveryId()
     set({ running: true, composer: '', quote: null })
-    push({ kind: 'user', t: nowClock(), who: operator(), text, messageId, reply: quote ?? undefined } as LedgerItem)
+    push({ kind: 'user', t: nowClock(), who: operator(), text, attachmentIds, messageId, reply: quote ?? undefined } as LedgerItem)
     scrollChatBottom()
-    void runLive(selId, { key: sendKey }, () => sendDirective(sendKey, { text, message_id: messageId, ...(quote && { reply: { id: quote.id, content: quote.text } }) }))
+    void runLive(selId, { key: sendKey }, () => sendDirective(sendKey, { text, attachment_ids: attachmentIds.length ? attachmentIds : undefined, message_id: messageId, ...(quote && { reply: { id: quote.id, content: quote.text } }) }))
   }
 
   /** Resolve a deferred batch and fold the resumed run into the ledger. An
@@ -1828,19 +1829,19 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
     },
 
-    sendDirective(text: string) {
+    sendDirective(text: string, attachmentIds: string[] = []) {
       const s = get()
       if (s.running) return
       if (s.ntOn) {
-        actions.sendNewThread(text)
+        actions.sendNewThread(text, attachmentIds)
         return
       }
       if (s.detail?.kind === 'native_thread') return
       if (s.detail?.live) {
         const live = text.trim()
-        if (!live) return
+        if (!live && !attachmentIds.length) return
         if (s.detail.sendKey) {
-          sendLiveDirective(s.detail.sendKey, s.selThreadId, live)
+          sendLiveDirective(s.detail.sendKey, s.selThreadId, live, attachmentIds)
         } else {
           push({
             kind: 'notice',
@@ -2151,10 +2152,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       void runLive(s.selThreadId, watch, () => executeCommand(body), { quietClose: 'command closed without an outcome' })
         .finally(() => { void queryClient.invalidateQueries({ queryKey: ['command-catalog', context.agent_id] }) })
     },
-    sendNewThread(text: string) {
+    sendNewThread(text: string, attachmentIds: string[] = []) {
       const s = get()
       const body = text.trim()
-      if (!body || s.running) return
+      if ((!body && !attachmentIds.length) || s.running) return
       const { ntStarted: started } = s
       const title = body.length > 46 ? `${body.slice(0, 46).trimEnd()}…` : body
 
@@ -2169,12 +2170,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         ntMenu: null,
         composer: '',
         ntStarted: true,
-        ntTitle: started ? s.ntTitle : title,
+        ntTitle: started ? s.ntTitle : title || 'Attachments',
         selThreadId: threadId,
         selConversationId: undefined,
       })
       const messageId = deliveryId()
-      push({ kind: 'user', t: nowClock(), who: operator(), text: body, messageId } as LedgerItem)
+      push({ kind: 'user', t: nowClock(), who: operator(), text: body, attachmentIds, messageId } as LedgerItem)
       scrollChatBottom()
       // The pick is honored only on the first directive; after that the
       // thread's route is fixed.
@@ -2189,7 +2190,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const posture = s.ntPermissionMode ?? undefined
       const effort = !started && s.ntEffort !== 'auto' ? s.ntEffort : undefined
       void runLive(threadId, { key: threadId }, () =>
-        sendDirective(threadId, { text: body, message_id: messageId, model: routeId, projects, worktree, permission_mode: posture, effort }),
+        sendDirective(threadId, { text: body, attachment_ids: attachmentIds.length ? attachmentIds : undefined, message_id: messageId, model: routeId, projects, worktree, permission_mode: posture, effort }),
       )
 
     },
