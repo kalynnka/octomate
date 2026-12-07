@@ -3,6 +3,7 @@
 import json
 import logging
 import sqlite3
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -29,11 +30,12 @@ def legacy_projects(
     assert make_url(database_settings.db_url).database == str(database)
     config = Config(str(deployment.ALEMBIC_INI))
     command.upgrade(config, "14cf9e689624")
+    config.cmd_opts = Namespace(x=["legacy_project_owner=alice"])
     with sqlite3.connect(database) as db:
         db.execute("PRAGMA foreign_keys=ON")
         db.executemany(
             "INSERT INTO users (id, username, name) VALUES (?, ?, ?)",
-            [(uuid7().hex, name, name) for name in ("test", "bob")],
+            [(uuid7().hex, name, name) for name in ("alice", "bob", "test")],
         )
         for name, source in (
             ("local", {"kind": "directory", "path": "/legacy/local"}),
@@ -65,15 +67,20 @@ def legacy_projects(
     return database, config
 
 
-def test_missing_legacy_owner_leaves_the_database_unchanged(
+@pytest.mark.parametrize(
+    ("owner", "message"),
+    [(None, "legacy_project_owner"), ("unknown", "does not exist")],
+)
+def test_invalid_legacy_owner_leaves_the_database_unchanged(
     legacy_projects: tuple[Path, Config],
+    owner: str | None,
+    message: str,
 ) -> None:
     database, config = legacy_projects
-    with sqlite3.connect(database) as db:
-        db.execute("DELETE FROM users WHERE username = 'test'")
+    config.cmd_opts = Namespace(x=[f"legacy_project_owner={owner}"] if owner else [])
     with sqlite3.connect(database) as db:
         before = list(db.iterdump())
-    with pytest.raises(RuntimeError, match="existing user named 'test'"):
+    with pytest.raises(RuntimeError, match=message):
         command.upgrade(config, "3b056ca1c824")
     with sqlite3.connect(database) as db:
         assert list(db.iterdump()) == before
@@ -116,7 +123,7 @@ def test_owner_assignment_preserves_projects_and_thread_bindings(
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute(
             "SELECT count(*) FROM projects JOIN users ON projects.owner_id = users.id "
-            "WHERE users.username = 'test'"
+            "WHERE users.username = 'alice'"
         ).fetchone() == (2,)
         with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
             db.execute("UPDATE projects SET name = 'local' WHERE name = 'remote'")
@@ -133,7 +140,7 @@ def test_owner_assignment_preserves_projects_and_thread_bindings(
             row[1] for row in db.execute("PRAGMA table_info(projects)")
         }
         with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
-            db.execute("DELETE FROM users WHERE username = 'test'")
+            db.execute("DELETE FROM users WHERE username = 'alice'")
         db.execute(
             "UPDATE projects SET name = 'local', owner_id = "
             "(SELECT id FROM users WHERE username = 'bob') WHERE name = 'remote'"
@@ -163,6 +170,7 @@ def test_empty_project_registry_needs_no_legacy_owner(
     legacy_projects: tuple[Path, Config],
 ) -> None:
     database, config = legacy_projects
+    config.cmd_opts = Namespace(x=[])
     with sqlite3.connect(database) as db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("DELETE FROM threads")

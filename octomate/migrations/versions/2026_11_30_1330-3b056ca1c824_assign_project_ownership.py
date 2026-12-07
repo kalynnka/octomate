@@ -1,6 +1,7 @@
 """Assign project ownership and replace nested sources with local/GitHub variants.
 
-Legacy projects belong to the existing test user. Compatible GitHub URLs move into
+Legacy projects require an existing owner selected with Alembic's
+``-x legacy_project_owner=<username>`` option. Compatible GitHub URLs move into
 remote_url. Incompatible sources are ignored with a warning; their project rows
 remain as disabled local projects. Identities, roots and bindings survive. All
 backfills use stored database records only.
@@ -15,7 +16,7 @@ import logging
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 from sqlalchemy.dialects import sqlite
 
 revision: str = "3b056ca1c824"
@@ -28,18 +29,23 @@ logger = logging.getLogger(__name__)
 
 def upgrade() -> None:
     """Map stored owners and sources before enforcing the new project shape."""
-    missing_owner = (
-        op.get_bind()
-        .execute(
-            sa.text(
-                "SELECT 1 FROM projects WHERE NOT EXISTS "
-                "(SELECT 1 FROM users WHERE username = 'test') LIMIT 1"
-            )
+    connection = op.get_bind()
+    owner_id = None
+    if connection.execute(sa.text("SELECT 1 FROM projects LIMIT 1")).scalar():
+        username = context.get_x_argument(as_dictionary=True).get(
+            "legacy_project_owner"
         )
-        .scalar()
-    )
-    if missing_owner is not None:
-        raise RuntimeError("Legacy projects require an existing user named 'test'")
+        if not username:
+            raise RuntimeError(
+                "Legacy projects require an owner. Pass "
+                "-x legacy_project_owner=<username> to Alembic."
+            )
+        owner_id = connection.execute(
+            sa.text("SELECT id FROM users WHERE username = :username"),
+            {"username": username},
+        ).scalar_one_or_none()
+        if owner_id is None:
+            raise RuntimeError(f"Legacy project owner {username!r} does not exist")
     incompatible = (
         op.get_bind()
         .execute(
@@ -87,12 +93,12 @@ def upgrade() -> None:
 
     op.execute(
         sa.text(
-            "UPDATE projects SET owner_id = (SELECT id FROM users WHERE username = 'test'), "
+            "UPDATE projects SET owner_id = :owner_id, "
             "kind = CASE json_extract(upstream, '$.kind') "
             "WHEN 'directory' THEN 'project' WHEN 'remote' THEN 'github' END, "
             "remote_url = CASE WHEN json_extract(upstream, '$.kind') = 'remote' "
             "THEN json_extract(upstream, '$.url') END"
-        )
+        ).bindparams(owner_id=owner_id)
     )
     if incompatible:
         op.execute(
