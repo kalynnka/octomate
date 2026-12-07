@@ -2222,6 +2222,51 @@ async def test_a_warm_thread_retains_the_reported_model(
     ]
 
 
+async def test_mount_change_reconfigures_a_warm_threads_dependency_access(
+    monkeypatch: pytest.MonkeyPatch,
+    in_memory_engine: AsyncEngine,
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
+    reset_fake_codex(text_script("done", thread_id="thread-new"))
+    owner = await a_user()
+    tentacle = _tentacle(FakeConversationManager())
+    async with tentacle:
+        for mount in ("first", "first", "updated"):
+            FakeCodex.script = text_script("done", thread_id="thread-new")
+            async with invocation_for(
+                tentacle, conversation_address=KEY, thread_id=_THREAD, owner_id=owner.id
+            ) as invocation:
+                root = invocation.habitat.mounts["environments"]
+                assert root is not None
+                invocation.habitat.mounts["environments"] = root / mount
+                await tentacle.run(
+                    "go", conversation_address=KEY, invocation=invocation
+                )
+    assert [call.kind for call in FakeCodex.thread_calls] == ["start", "resume"]
+    call = FakeCodex.thread_calls[-1]
+    assert call.developer_instructions is not None
+    assert str(invocation.habitat.mounts["environments"]) in call.developer_instructions
+    assert call.config is not None
+    assert call.config["shell_environment_policy"] == {
+        "set": {
+            key: value
+            for key, value in invocation.habitat.environment.items()
+            if key != "HOME"
+        }
+    }
+    permissions = call.config["permissions"]
+    assert isinstance(permissions, dict)
+    profile = permissions["octomate-workspace"]
+    assert isinstance(profile, dict)
+    filesystem = profile["filesystem"]
+    assert isinstance(filesystem, dict)
+    assert invocation.workspace.environments is not None
+    assert (
+        filesystem[str(invocation.habitat.path(invocation.workspace.environments))]
+        == "write"
+    )
+
+
 @pytest.mark.parametrize("loaded", [False, True])
 @pytest.mark.parametrize("failed", [False, True])
 async def test_provider_change_forks_history_and_only_persists_a_successful_fork(
@@ -2243,7 +2288,7 @@ async def test_provider_change_forks_history_and_only_persists_a_successful_fork
     )
     conversations.store[(_THREAD, "codex", "")] = conversation
     tentacle = _tentacle(conversations)
-    binding = (conversation.id, None)
+    binding = (conversation.id, None, None)
     async with (
         tentacle,
         invocation_for(
@@ -2855,6 +2900,7 @@ async def test_expired_user_key_is_replaced_once_and_applied_to_each_thread(
             assert tentacle.ink.thread_bindings[stored.external_id] == (
                 stored.id,
                 current.runtime_nonce,
+                invocation.habitat.environment.get("OCTOMATE_ENVIRONMENTS_DIR"),
             )
     assert (
         await octomate.auth.authenticate_api_key(current.bearer, scope="mcp")
@@ -2963,6 +3009,7 @@ async def test_cached_binding_reconfigures_a_changed_caller(
         assert tentacle.ink.thread_bindings[stored.external_id] == (
             stored.id,
             key.runtime_nonce,
+            invocation.habitat.environment.get("OCTOMATE_ENVIRONMENTS_DIR"),
         )
 
 
@@ -3076,20 +3123,19 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
     )
     assert thread_call.approval_mode == expected
     assert FakeCodex.turn_calls[0].approval_mode == expected
-    assert thread_call.config == {
-        "mcp_servers": {
-            "octomate": {"enabled": False},
-            "personal-octomate": {"enabled": False},
-            "octomate_driven": {
-                "enabled": True,
-                "url": f"http://{url_host}:8123/octomate/mcp",
-                "http_headers": {
-                    "Authorization": driven_headers(thread_call)["Authorization"],
-                    "X-Octomate-Conversation": str(conversation.id),
-                },
-                "tools": {"gateway_teleport": {"approval_mode": "prompt"}},
+    assert thread_call.config is not None
+    assert thread_call.config["mcp_servers"] == {
+        "octomate": {"enabled": False},
+        "personal-octomate": {"enabled": False},
+        "octomate_driven": {
+            "enabled": True,
+            "url": f"http://{url_host}:8123/octomate/mcp",
+            "http_headers": {
+                "Authorization": driven_headers(thread_call)["Authorization"],
+                "X-Octomate-Conversation": str(conversation.id),
             },
-        }
+            "tools": {"gateway_teleport": {"approval_mode": "prompt"}},
+        },
     }
 
 
@@ -3395,17 +3441,16 @@ async def test_a_registered_gateway_uses_the_default_served_endpoint(
         await tentacle.run("fix it", conversation_address=KEY, invocation=invocation)
 
     [thread_call] = FakeCodex.thread_calls
-    assert thread_call.config == {
-        "mcp_servers": {
-            "octomate_driven": {
-                "enabled": True,
-                "url": "http://127.0.0.1:8000/octomate/mcp",
-                "http_headers": {
-                    "Authorization": driven_headers(thread_call)["Authorization"],
-                    "X-Octomate-Conversation": str(conversation.id),
-                },
-                "tools": {"gateway_teleport": {"approval_mode": "prompt"}},
-            }
+    assert thread_call.config is not None
+    assert thread_call.config["mcp_servers"] == {
+        "octomate_driven": {
+            "enabled": True,
+            "url": "http://127.0.0.1:8000/octomate/mcp",
+            "http_headers": {
+                "Authorization": driven_headers(thread_call)["Authorization"],
+                "X-Octomate-Conversation": str(conversation.id),
+            },
+            "tools": {"gateway_teleport": {"approval_mode": "prompt"}},
         }
     }
 

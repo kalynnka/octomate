@@ -50,11 +50,11 @@ async def test_worktree_continues_across_habitats(
             environment = SrtHabitat.environment
 
             def test_environment(habitat: SrtHabitat) -> dict[str, str]:
-                result = environment(habitat)
+                result = environment.__get__(habitat)
                 result["PATH"] = f"{git_directory}:{result['PATH']}"
                 return result
 
-            monkeypatch.setattr(SrtHabitat, "environment", test_environment)
+            monkeypatch.setattr(SrtHabitat, "environment", property(test_environment))
         manager = HabitatManager(config, app.nerves.events, app.workspaces)
     else:
         image = os.environ.get("SBX_TEST_IMAGE")

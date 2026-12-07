@@ -229,7 +229,10 @@ async def test_driven_html_reaches_the_owned_viewer_and_channel_card(
         if isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta)
     )
     assert deltas == f"{caption}\n"
-    assert FakeCodex.thread_calls[0].developer_instructions is None
+    assert (
+        FakeCodex.thread_calls[0].developer_instructions
+        == invocation.habitat.environment_instruction
+    )
     assert not source.exists()  # The run has already released its temporary workspace.
     async with async_session() as session:
         artifact = await session.one_or_none(

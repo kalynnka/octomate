@@ -58,7 +58,7 @@ async def workspace(
         read_paths=(executable.parent,),
         state_paths=(state,),
     ) as habitat:
-        runtime = habitat.environment()
+        runtime = habitat.environment
         scoped = replace(
             options,
             cli_path=str(executable),

@@ -167,7 +167,7 @@ class ClaudeInk(AgentInk):
                 ],
                 workdir=str(invocation.cwd),
                 env={
-                    **invocation.environment,
+                    **invocation.habitat.environment,
                     "CLAUDE_CONFIG_DIR": str(invocation.home / ".claude"),
                 },
             )
@@ -264,7 +264,6 @@ class ClaudeInk(AgentInk):
                 )
                 temp_root = str(await asyncio.to_thread(Path(temp).resolve))
                 options.env["CLAUDE_CODE_TMPDIR"] = temp_root
-                memory_paths = [str(memory_dir)] if memory_dir is not None else []
                 if memory_dir is not None:
                     await anyio.Path(memory_dir).mkdir(parents=True, exist_ok=True)
                     options.add_dirs = [*options.add_dirs, str(memory_dir)]
@@ -292,9 +291,9 @@ class ClaudeInk(AgentInk):
                                 "allowRead": [
                                     str(options.cwd),
                                     temp_root,
-                                    *memory_paths,
+                                    *options.add_dirs,
                                 ],
-                                "allowWrite": [temp_root, *memory_paths],
+                                "allowWrite": [temp_root, *options.add_dirs],
                             },
                         },
                     }

@@ -532,7 +532,7 @@ async def test_preflight_checks_host_cli_version_and_ssh_forwarding(
         Path("root"),
         mounts={
             "home": PurePosixPath("root/config"),
-            "cache": None,
+            "environments": None,
             "working": {},
         },
     )
@@ -574,7 +574,7 @@ async def test_linux_preflight_requires_supported_host_and_accessible_kvm(
         Path("root"),
         mounts={
             "home": PurePosixPath("root/config"),
-            "cache": None,
+            "environments": None,
             "working": {},
         },
     )

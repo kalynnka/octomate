@@ -773,7 +773,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     cwd=invocation.cwd,
                     habitat=invocation.habitat,
                     home=invocation.home,
-                    env=invocation.environment,
+                    env=invocation.habitat.environment,
                     transcript=data,
                 )
             await conversations.fork(
@@ -1268,12 +1268,13 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             for part in (
                 instructions if isinstance(instructions, str) else None,
                 invocation.project_context,
+                invocation.habitat.environment_instruction,
                 octomate_instructions() if octomate_session is not None else None,
             )
             if part
         )
         env = {
-            **invocation.environment,
+            **invocation.habitat.environment,
             "CLAUDE_CODE_ENTRYPOINT": "cli",
             # The CLI ends with the turn, killing any background task it started;
             # the stopped task's notice then opens the next turn ahead of its prompt.
@@ -1328,7 +1329,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         options = ClaudeAgentOptions(
             cwd=run_cwd,
             settings=settings,
-            add_dirs=list(map(str, invocation.additional_dirs)),
+            add_dirs=list(map(str, invocation.writable_dirs)),
             model=cli_model,
             effort=claude_effort_adapter.validate_python(effort)
             if effort is not None

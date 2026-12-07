@@ -151,6 +151,10 @@ async def test_a_run_in_a_project_carries_that_project_s_instructions(
     await inkling_run(octomate, await a_thread(octomate, "chat", "inky"), scripted)
 
     assert "Never commit without asking." in scripted.instructions[-1]
+    assert "Persistent dependency storage:" in scripted.instructions[-1]
+    assert (
+        "Use package managers to create, update and reuse" in scripted.instructions[-1]
+    )
 
 
 async def test_a_run_in_a_project_can_act_in_it(tmp_path: Path) -> None:
@@ -522,7 +526,11 @@ async def test_file_tools_cover_selected_projects_and_reject_other_trees(
     async with invocation_for(
         tentacle, conversation_address=ADDRESS, thread_id=thread.id, owner_id=OWNER_ID
     ) as invocation:
-        capability = tentacle.workspace_capabilities(invocation)[3]
+        capability = next(
+            item
+            for item in tentacle.workspace_capabilities(invocation)
+            if isinstance(item, Toolset)
+        )
         assert isinstance(capability, Toolset)
         assert isinstance(capability.toolset, ApprovalRequiredToolset)
         tools = capability.toolset.wrapped

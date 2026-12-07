@@ -221,7 +221,7 @@ async def test_custom_harness_discovers_selects_and_reopens(
             )
             assert session_request["params"]["cwd"] == str(invocation.cwd)
             assert session_request["params"]["additionalDirectories"] == list(
-                map(str, invocation.additional_dirs)
+                map(str, invocation.writable_dirs)
             )
             assert "replayed history" not in result.output
         with pytest.raises(ValueError, match="does not serve model"):
@@ -729,7 +729,11 @@ async def test_reflex_owns_dispatch_and_history(
     prompt = next(
         item["params"] for item in messages if item.get("method") == "session/prompt"
     )
-    assert "hello from the reflex" in prompt["prompt"][0]["text"]
+    text = "\n".join(
+        part["text"] for part in prompt["prompt"] if part["type"] == "text"
+    )
+    assert "hello from the reflex" in text
+    assert "Persistent dependency storage:" in text
     reply = next(item for item in messages if item.get("id") == "permission")
     assert reply["result"]["outcome"] == (
         {"outcome": "selected", "optionId": "yes"}

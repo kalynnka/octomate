@@ -107,25 +107,13 @@ class Invocation:
         return self.workspace.owner_id
 
     @property
-    def home(self) -> Path | PurePosixPath | None:
-        volume = self.workspace.home
-        return self.habitat.path(volume) if volume is not None else None
+    def home(self) -> PurePosixPath | None:
+        return self.habitat.mounts["home"]
 
     @property
-    def environment(self) -> dict[str, str]:
-        """Process settings pointing to the owner's habitat-visible storage."""
-        settings: dict[str, str] = {}
-        if self.home is not None:
-            settings["HOME"] = str(self.home)
-        cache = self.workspace.cache
-        if cache is not None:
-            path = self.habitat.path(cache)
-            settings.update(
-                UV_CACHE_DIR=str(path / "uv"),
-                npm_config_cache=str(path / "npm"),
-                npm_config_store_dir=str(path / "pnpm"),
-            )
-        return settings
+    def writable_dirs(self) -> list[Path | PurePosixPath]:
+        """This run's additional projects and the habitat's shared writable storage."""
+        return [*self.additional_dirs, *self.habitat.writable_dirs]
 
     @property
     def cwd(self) -> Path | PurePosixPath:

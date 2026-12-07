@@ -4,4 +4,4 @@ from __future__ import annotations
 
 from typing import Literal
 
-VolumeUsage = Literal["tree", "memory", "cache", "home"]
+VolumeUsage = Literal["tree", "memory", "environments", "home"]

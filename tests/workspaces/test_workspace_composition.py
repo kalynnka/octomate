@@ -35,27 +35,34 @@ async def test_workspace_enters_all_volumes_and_unwinds_in_reverse_order(
     owner_id = uuid7()
     events: list[str] = []
     work = RecordedDirectory(tmp_path / "work")
-    cache = RecordedDirectory(tmp_path / "cache")
-    work.events = cache.events = events
+    environments = RecordedDirectory(tmp_path / "environments")
+    work.events = environments.events = events
     workspace = Workspace(
         thread_id=uuid7(),
         volume=Volume(owner_id=owner_id, storage=work, ephemeral=True),
-        cache=Volume(owner_id=owner_id, storage=cache, usage="cache"),
+        environments=Volume(
+            owner_id=owner_id, storage=environments, usage="environments"
+        ),
     )
     outcome = pytest.raises(RuntimeError, match="run failed") if fail else nullcontext()
     with outcome:
         async with workspace() as prepared:
             assert prepared is workspace
             assert prepared.path == work.path
-            assert work.uses == cache.uses == 1
+            assert work.uses == environments.uses == 1
             (work.path / "temporary").touch()
-            (cache.path / "package").touch()
+            (environments.path / "package").touch()
             if fail:
                 raise RuntimeError("run failed")
-    assert events == ["enter work", "enter cache", "exit cache", "exit work"]
-    assert work.uses == cache.uses == 0
+    assert events == [
+        "enter work",
+        "enter environments",
+        "exit environments",
+        "exit work",
+    ]
+    assert work.uses == environments.uses == 0
     assert not work.path.exists()
-    assert (cache.path / "package").exists()
+    assert (environments.path / "package").exists()
 
 
 async def test_partial_preparation_releases_earlier_volumes(tmp_path: Path) -> None:
@@ -66,7 +73,7 @@ async def test_partial_preparation_releases_earlier_volumes(tmp_path: Path) -> N
     workspace = Workspace(
         thread_id=uuid7(),
         volume=Volume(owner_id=owner_id, storage=work, ephemeral=True),
-        cache=Volume(owner_id=owner_id, storage=broken),
+        environments=Volume(owner_id=owner_id, storage=broken),
     )
     with pytest.raises(FileExistsError):
         async with workspace():
@@ -78,20 +85,20 @@ async def test_partial_preparation_releases_earlier_volumes(tmp_path: Path) -> N
 async def test_cancellation_releases_all_volumes(tmp_path: Path) -> None:
     owner_id = uuid7()
     work = HostDirectory(tmp_path / "work")
-    cache = HostDirectory(tmp_path / "cache")
+    environments = HostDirectory(tmp_path / "environments")
     workspace = Workspace(
         thread_id=uuid7(),
         volume=Volume(owner_id=owner_id, storage=work, ephemeral=True),
-        cache=Volume(owner_id=owner_id, storage=cache),
+        environments=Volume(owner_id=owner_id, storage=environments),
     )
     with anyio.CancelScope() as scope:
         async with workspace():
-            (cache.path / "package").touch()
+            (environments.path / "package").touch()
             scope.cancel()
             await checkpoint()
-    assert work.uses == cache.uses == 0
+    assert work.uses == environments.uses == 0
     assert not work.path.exists()
-    assert (cache.path / "package").exists()
+    assert (environments.path / "package").exists()
 
 
 def test_workspace_rejects_different_volume_owners(tmp_path: Path) -> None:
@@ -101,5 +108,5 @@ def test_workspace_rejects_different_volume_owners(tmp_path: Path) -> None:
         Workspace(
             thread_id=uuid7(),
             volume=Volume(owner_id=uuid7(), storage=work),
-            cache=Volume(owner_id=uuid7(), storage=other),
+            environments=Volume(owner_id=uuid7(), storage=other),
         )

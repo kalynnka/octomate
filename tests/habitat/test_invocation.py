@@ -28,20 +28,68 @@ from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.inkling import InklingTentacle
 from tests.support.agents import FakeAgent
+from tests.support.invocations import prepare_mounts
 from tests.support.managers import a_project, a_registry, a_thread, a_workspace_manager
 from tests.support.users import a_user
 
 
+def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
+    tmp_path: Path,
+) -> None:
+    owner = uuid7()
+    volumes = [
+        Volume(owner_id=owner, storage=HostDirectory(tmp_path / name))
+        for name in ("first", "first-extra", "second", "second-extra")
+    ]
+    habitat = NativeHabitat(
+        mounts={
+            "home": PurePosixPath("/guest/home"),
+            "environments": PurePosixPath("/guest/environments"),
+            "working": {
+                volume.id: PurePosixPath("/guest") / volume.path.name
+                for volume in volumes
+            },
+        }
+    )
+    for primary, additional in (volumes[:2], volumes[2:]):
+        thread_id = uuid7()
+        invocation = Invocation(
+            id=uuid7(),
+            conversation=Conversation(thread_id=thread_id, agent_tentacle_id="test"),
+            habitat=habitat,
+            workspace=Workspace(
+                thread_id=thread_id,
+                volume=primary,
+                additional_volumes=[additional],
+            ),
+        )
+        assert invocation.cwd == habitat.path(primary)
+        assert invocation.home == PurePosixPath("/guest/home")
+        assert invocation.writable_dirs == [
+            habitat.path(additional),
+            PurePosixPath("/guest/environments"),
+        ]
+        assert habitat.environment == {
+            "HOME": "/guest/home",
+            "OCTOMATE_ENVIRONMENTS_DIR": str(habitat.mounts["environments"]),
+            "UV_CACHE_DIR": "/guest/environments/uv",
+            "npm_config_cache": "/guest/environments/npm",
+            "npm_config_store_dir": "/guest/environments/pnpm",
+        }
+
+
 @pytest.mark.parametrize("provider", ["native", "srt", "sbx"])
-async def test_providers_share_home_cache_and_project_mount_contract(
+async def test_providers_share_home_environments_and_project_mount_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
     owner_id = uuid7()
     home = Volume(
         owner_id=owner_id, usage="home", storage=HostDirectory(tmp_path / "home")
     )
-    cache = Volume(
-        owner_id=owner_id, usage="cache", storage=HostDirectory(tmp_path / "cache")
+    environments = Volume(
+        owner_id=owner_id,
+        usage="environments",
+        storage=HostDirectory(tmp_path / "environments"),
     )
     projects = [
         Volume(
@@ -69,7 +117,7 @@ async def test_providers_share_home_cache_and_project_mount_contract(
 
     async def start() -> None:
         assert habitat.mounts["home"] == root / "home"
-        assert habitat.mounts["cache"] == root / "cache"
+        assert habitat.mounts["environments"] == root / "environments"
 
     monkeypatch.setattr(habitat, "start", start)
     if provider == "sbx":
@@ -78,24 +126,29 @@ async def test_providers_share_home_cache_and_project_mount_contract(
             "run",
             AsyncMock(
                 side_effect=lambda command, **kwargs: CommandResult(
-                    stdout=command[4], stderr="", exit_code=0
+                    stdout=command[4],
+                    stderr="",
+                    exit_code=0,
                 )
             ),
         )
     else:
         monkeypatch.setattr(habitat, "run", NativeHabitat().run)
     async with AsyncExitStack() as resources:
-        for volume in (home, cache, *projects, chat):
+        for volume in (home, environments, *projects, chat):
             await resources.enter_async_context(volume())
-        await habitat.prepare(home, cache, *projects, chat)
+        await habitat.prepare(home, environments, *projects, chat)
+        assert habitat.environment["OCTOMATE_ENVIRONMENTS_DIR"] == str(
+            root / "environments"
+        )
         assert habitat.mounts["home"] == root / "home"
-        assert habitat.mounts["cache"] == root / "cache"
+        assert habitat.mounts["environments"] == root / "environments"
         assert set(habitat.mounts["working"]) == {
             volume.id for volume in (*projects, chat)
         }
-        for volume in (home, cache, *projects, chat):
+        for volume in (home, environments, *projects, chat):
             assert habitat.path(volume) == root / volume.path.name
-        await habitat.prepare(home, cache, projects[0])
+        await habitat.prepare(home, environments, projects[0])
         assert habitat.path(projects[1]) == root / projects[1].path.name
 
 
@@ -130,7 +183,7 @@ async def test_native_invocation_borrows_the_owners_chat_workspace(
     assert not invocation.workspace.path.exists()
 
 
-async def test_a_registered_owners_cache_outlives_their_chat_workspace(
+async def test_a_registered_owners_environments_outlive_their_chat_workspace(
     in_memory_engine: AsyncEngine,
 ) -> None:
     owner = await a_user()
@@ -146,28 +199,29 @@ async def test_a_registered_owners_cache_outlives_their_chat_workspace(
             workspace=workspace,
             habitat=habitat,
         )
-        volume = workspace.cache
+        volume = workspace.environments
         assert volume is not None
-        cache = volume.path
+        environments = volume.path
         home = workspace.home
         assert home is not None
-        assert cache.is_dir()
-        assert invocation.environment == {
+        assert environments.is_dir()
+        assert invocation.habitat.environment == {
             "HOME": str(invocation.home),
-            "UV_CACHE_DIR": str(cache / "uv"),
-            "npm_config_cache": str(cache / "npm"),
-            "npm_config_store_dir": str(cache / "pnpm"),
+            "OCTOMATE_ENVIRONMENTS_DIR": str(habitat.mounts["environments"]),
+            "UV_CACHE_DIR": str(environments / "uv"),
+            "npm_config_cache": str(environments / "npm"),
+            "npm_config_store_dir": str(environments / "pnpm"),
         }
 
     assert not workspace.path.exists()
-    assert cache.is_dir()
+    assert environments.is_dir()
     async with workspaces.open(await a_thread("later"), None, owner.id) as later:
-        kept = later.cache
+        kept = later.environments
         assert kept is not None
-        assert kept.path == cache
+        assert kept.path == environments
 
 
-async def test_an_unregistered_workspace_has_no_cache(
+async def test_an_unregistered_workspace_has_no_environments(
     in_memory_engine: AsyncEngine,
 ) -> None:
     workspaces = a_workspace_manager()
@@ -181,7 +235,7 @@ async def test_an_unregistered_workspace_has_no_cache(
             habitat=NativeHabitat(),
         )
         assert workspace.volumes == [workspace.volume]
-        assert invocation.environment == {}
+        assert invocation.habitat.environment == {}
 
 
 async def test_native_invocation_keeps_the_project_workspace_owner(
@@ -219,7 +273,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
         host_path=workspaces.root(owner.id),
         mounts={
             "home": PurePosixPath("/volumes/home"),
-            "cache": None,
+            "environments": PurePosixPath("/volumes/environments"),
             "working": {},
         },
     )
@@ -247,11 +301,12 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
         # the owner's volume, where the kit puts their credential file.
         root = PurePosixPath("/volumes")
         assert habitat.mounts["home"] == root / "home"
-        assert invocation.environment == {
+        assert invocation.habitat.environment == {
             "HOME": str(invocation.home),
-            "UV_CACHE_DIR": str(root / "cache" / "uv"),
-            "npm_config_cache": str(root / "cache" / "npm"),
-            "npm_config_store_dir": str(root / "cache" / "pnpm"),
+            "OCTOMATE_ENVIRONMENTS_DIR": str(root / "environments"),
+            "UV_CACHE_DIR": str(root / "environments" / "uv"),
+            "npm_config_cache": str(root / "environments" / "npm"),
+            "npm_config_store_dir": str(root / "environments" / "pnpm"),
         }
         foreign = Volume(owner_id=uuid7(), storage=HostDirectory(workspace.path))
         with pytest.raises(HabitatError, match="owner's own volumes"):
@@ -303,7 +358,7 @@ async def test_invocation_rejects_an_unregistered_or_different_habitat_owner(
         host_path=workspaces.root(uuid7()),
         mounts={
             "home": PurePosixPath(workspaces.root(uuid7()) / "home"),
-            "cache": None,
+            "environments": None,
             "working": {},
         },
     )
@@ -350,7 +405,7 @@ async def test_core_prepares_and_releases_native_chat(
             assert invocation.home is not None
             assert await anyio.Path(invocation.home).is_dir()
         else:
-            assert invocation.environment == {}
+            assert invocation.habitat.environment == {}
     assert invocation is not None
     assert not invocation.workspace.path.exists()
 
@@ -589,7 +644,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
 ) -> None:
     app = Octomate()
     app.habitats["native"].config = SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64)
-    monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
+    monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     monkeypatch.setattr(
         SbxHabitat,

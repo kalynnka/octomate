@@ -60,7 +60,7 @@ from tests.agent.claude.test_driven_transcript import AUTH, a_driven_turn
 from tests.agent.claude.test_tailer import prompt_record
 from tests.agent.claude.test_tentacle import KEY
 from tests.support.channels import FakeChannelTentacle
-from tests.support.invocations import invocation_for
+from tests.support.invocations import invocation_for, prepare_mounts
 from tests.support.nerve import interrupt_and_wait, kick_and_wait
 from tests.support.users import a_user
 
@@ -289,7 +289,7 @@ async def test_managed_compactions_read_the_summaries_uploaded_at_stream_exit(
             if finish == "stream_error":
                 raise RuntimeError("Stream failed after compaction")
 
-        monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
+        monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
         monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
         monkeypatch.setattr(
             agent.ink, "stream", lambda prompt, *, options, **kwargs: stream(options)

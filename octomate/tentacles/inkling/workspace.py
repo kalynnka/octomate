@@ -17,7 +17,6 @@ from pydantic_ai.workspaces import (
     WorkspaceRef,
 )
 
-from octomate.habitat import WorkspaceHabitat
 from octomate.habitat.base import Habitat, ManagedHabitat
 from octomate.habitat.reh.workspace import WorkspaceFileSystem
 from octomate.managers.habitat import Invocation
@@ -58,11 +57,7 @@ class HabitatWorkspaceBackend(
             if isinstance(self.habitat, ManagedHabitat)
             else LocalWorkspaceBackend(self.cwd)
         )
-        self.env = (
-            self.habitat.environment()
-            if isinstance(self.habitat, WorkspaceHabitat)
-            else {}
-        ) | invocation.environment
+        self.env = self.habitat.environment
         self.reference = WorkspaceRef(
             provider="octomate",
             id=f"{invocation.owner_id}/{invocation.volume.id}",

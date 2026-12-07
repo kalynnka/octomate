@@ -1,4 +1,4 @@
-"""Compose project storage and owner home/cache volumes for a run."""
+"""Compose project storage and owner home/environments volumes for a run."""
 
 from __future__ import annotations
 
@@ -69,7 +69,9 @@ class WorkspaceManager(Manager):
         if len({item.id for item in selected}) != len(selected):
             raise ValueError("Project selection contains duplicates")
         async with asyncio.TaskGroup() as tasks:
-            cache = tasks.create_task(self.volumes.slot(owner_id, "cache"))
+            environments = tasks.create_task(
+                self.volumes.slot(owner_id, "environments")
+            )
             home = tasks.create_task(self.volumes.slot(owner_id, "home"))
             project_tasks = [
                 tasks.create_task(self.volumes.resolve(await item.volume))
@@ -89,7 +91,7 @@ class WorkspaceManager(Manager):
             volume=work,
             additional_volumes=project_volumes[1:],
             worktree=worktree,
-            cache=cache.result(),
+            environments=environments.result(),
             home=home.result(),
         )
 

@@ -56,7 +56,7 @@ from octomate.types.json import JsonObject
 from tests.agent.claude.test_native_fork import a_native_session
 from tests.habitat.test_contracts import IMAGE
 from tests.support.channels import FakeChannelTentacle
-from tests.support.invocations import invocation_for
+from tests.support.invocations import invocation_for, prepare_mounts
 from tests.support.managers import (
     FakeConversationManager,
     a_thread,
@@ -148,7 +148,7 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
     core.habitats["native"].config = SbxHabitatConfig(
         image=IMAGE, executable=str(executable)
     )
-    monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
+    monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     guest = tmp_path / "guest"
     (guest / "tree").mkdir(parents=True)
 
@@ -268,7 +268,7 @@ async def test_driven_teleport_forks_the_guest_session(
     core.habitats["native"].config = SbxHabitatConfig(
         image=IMAGE, executable=str(executable)
     )
-    monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
+    monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-core"))
 
@@ -734,7 +734,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     monkeypatch.setattr(
         SbxHabitat, "path", lambda habitat, volume: PurePosixPath(volume.path)
     )
-    monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
+    monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     host = Octomate(
         config=OctomateConfig(auth=auth_config()),
@@ -850,7 +850,11 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
             for event in ("SubagentStop", "Stop", "SessionEnd")
         },
     }
-    assert "--add-dir" not in info.argv
+    environments = invocation.workspace.environments
+    assert environments is not None
+    assert info.argv[info.argv.index("--add-dir") + 1] == str(
+        invocation.habitat.path(environments)
+    )
     assert "--setting-sources=" in info.argv
     with pytest.raises(ProcessLookupError):
         os.kill(info.pid, 0)

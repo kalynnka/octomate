@@ -27,7 +27,7 @@ from octomate.tentacles.acp.client import AcpProvider, NativeAcpClient
 from tests.agent.acp.test_client import Callbacks
 from tests.agent.acp.test_tentacle import custom_provider as custom_provider
 from tests.habitat.test_contracts import IMAGE
-from tests.support.invocations import invocation_for
+from tests.support.invocations import invocation_for, prepare_mounts
 from tests.support.users import a_user, auth_config
 
 
@@ -45,7 +45,7 @@ def habitat(
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         host_path=tmp_path,
-        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
+        mounts={"home": PurePosixPath(tmp_path), "environments": None, "working": {}},
     )
 
 
@@ -141,10 +141,10 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
     app.habitats["native"].config = habitat.config.model_copy(
         update={"core_address": HttpUrl("https://core.example:9443")}
     )
-    monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
+    monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     guest = tmp_path / "guest"
-    for part in ("tree", "home", "cache"):
+    for part in ("tree", "home", "environments"):
         (guest / part).mkdir(parents=True)
 
     def guest_path(habitat: SbxHabitat, volume: Volume) -> PurePosixPath:

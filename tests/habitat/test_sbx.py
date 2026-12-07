@@ -40,8 +40,9 @@ class ProcessInfo(BaseModel):
 
 
 @pytest.mark.parametrize("home_path", ["home", "profiles/agent"])
+@pytest.mark.parametrize("environment_path", ["environments", "cache"])
 def test_volume_paths_and_invocation_context_are_guest_local(
-    tmp_path: Path, home_path: str
+    tmp_path: Path, home_path: str, environment_path: str
 ) -> None:
     owner = uuid7()
     thread = uuid7()
@@ -57,7 +58,14 @@ def test_volume_paths_and_invocation_context_are_guest_local(
         for _ in range(2)
     ]
     home = Volume(owner_id=owner, usage="home", storage=HostDirectory(root / home_path))
-    cache = Volume(owner_id=owner, usage="cache", storage=HostDirectory(root / "cache"))
+    environments = Volume(
+        owner_id=owner,
+        usage="environments",
+        storage=HostDirectory(root / environment_path),
+    )
+    habitat.mounts.update(
+        home=habitat.path(home), environments=habitat.path(environments)
+    )
     projects = [a_project(tmp_path / name) for name in ("primary", "additional")]
     invocation = Invocation(
         id=uuid7(),
@@ -70,7 +78,7 @@ def test_volume_paths_and_invocation_context_are_guest_local(
             project=projects[0],
             additional_projects=projects[1:],
             home=home,
-            cache=cache,
+            environments=environments,
         ),
     )
     assert invocation.cwd == PurePosixPath("/volumes/tree") / trees[0].path.name
@@ -78,11 +86,12 @@ def test_volume_paths_and_invocation_context_are_guest_local(
         PurePosixPath("/volumes/tree") / trees[1].path.name
     ]
     assert invocation.home == PurePosixPath("/volumes") / home_path
-    assert invocation.environment == {
+    assert invocation.habitat.environment == {
         "HOME": f"/volumes/{home_path}",
-        "UV_CACHE_DIR": "/volumes/cache/uv",
-        "npm_config_cache": "/volumes/cache/npm",
-        "npm_config_store_dir": "/volumes/cache/pnpm",
+        "OCTOMATE_ENVIRONMENTS_DIR": f"/volumes/{environment_path}",
+        "UV_CACHE_DIR": f"/volumes/{environment_path}/uv",
+        "npm_config_cache": f"/volumes/{environment_path}/npm",
+        "npm_config_store_dir": f"/volumes/{environment_path}/pnpm",
     }
     assert json.loads(invocation.project_context.split("\n", 1)[1]) == [
         {"name": project.name, "path": str(habitat.path(tree))}
@@ -226,7 +235,7 @@ def sandbox(tmp_path: Path) -> SbxHabitat:
         host_path=tmp_path / "root",
         mounts={
             "home": PurePosixPath(tmp_path / "root" / "home"),
-            "cache": None,
+            "environments": None,
             "working": {},
         },
     )
@@ -487,7 +496,7 @@ async def test_missing_sbx_has_an_actionable_error(
         host_path=tmp_path / "root",
         mounts={
             "home": PurePosixPath(tmp_path / "root" / "home"),
-            "cache": None,
+            "environments": None,
             "working": {},
         },
     )
@@ -511,7 +520,7 @@ async def test_published_service_uses_assigned_loopback_port_and_unpublishes(
         config=SbxHabitatConfig(image=IMAGE),
         user_id=uuid7(),
         host_path=tmp_path,
-        mounts={"home": PurePosixPath(tmp_path), "cache": None, "working": {}},
+        mounts={"home": PurePosixPath(tmp_path), "environments": None, "working": {}},
     )
 
     async def consume() -> None:

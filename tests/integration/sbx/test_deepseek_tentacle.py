@@ -214,7 +214,7 @@ async def test_dsh_turns_resume_share_codex_vm_and_isolate_other_owner(
                 current = await tentacle.ink.acquire(
                     sandbox,
                     home=invocation.home,
-                    env=invocation.environment,
+                    env=invocation.habitat.environment,
                     conversation_id=invocation.conversation.id,
                 )
                 current_pids = await cli_pids(sandbox, argument_pattern=".*/ds[h]")

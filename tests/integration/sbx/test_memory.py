@@ -25,8 +25,8 @@ from octomate.config.habitat import (
     SbxHabitatConfig,
     SrtHabitatConfig,
 )
+from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.habitat import Invocation
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.claude import ClaudeTentacle
@@ -102,24 +102,23 @@ async def test_memory_is_injected_after_switching_habitats(
         provider_url = resources.enter_context(local_provider(state))
         base = await resources.enter_async_context(served(host))
         await resources.enter_async_context(host.lifespan(host))
-        environment = Invocation.environment.fget
-        assert environment is not None
+        environment = Habitat.environment
 
-        def provider_environment(invocation: Invocation) -> dict[str, str]:
+        def provider_environment(habitat: Habitat) -> dict[str, str]:
             url = (
                 str(URL(provider_url).copy_with(host="host.docker.internal"))
-                if isinstance(invocation.habitat, SbxHabitat)
+                if isinstance(habitat, SbxHabitat)
                 else provider_url
             )
             return {
-                **environment(invocation),
+                **environment.__get__(habitat),
                 "ANTHROPIC_BASE_URL": url,
                 "ANTHROPIC_API_KEY": "synthetic-provider-key",
                 "ANTHROPIC_AUTH_TOKEN": "",
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             }
 
-        monkeypatch.setattr(Invocation, "environment", property(provider_environment))
+        monkeypatch.setattr(Habitat, "environment", property(provider_environment))
         for index, habitat_name in enumerate(("native", "srt", "sbx", "native")):
             manager = host.habitats[habitat_name]
             url = (

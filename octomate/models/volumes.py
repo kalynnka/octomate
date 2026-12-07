@@ -28,11 +28,11 @@ class Volume(Base, TransmuterProxiedMixin):
     __tablename__ = "volumes"
     __table_args__ = (
         Index(
-            "uq_volumes_owner_shared_usage",
+            "uq_volumes_owner_environment_usage",
             "owner_id",
             "usage",
             unique=True,
-            sqlite_where=text("usage IN ('memory', 'cache', 'home')"),
+            sqlite_where=text("usage IN ('memory', 'environments', 'home')"),
         ),
         Index(
             "uq_volumes_chat_tree",
@@ -59,7 +59,7 @@ class Volume(Base, TransmuterProxiedMixin):
     usage: Mapped[VolumeUsage | None] = mapped_column(
         String,
         nullable=True,
-        comment="Optional application use: temporary chat directory, user memory, package cache or agent home.",
+        comment="Optional application use: temporary chat directory, user memory, dependency environments or agent home.",
     )
     ephemeral: Mapped[bool] = mapped_column(
         Boolean,

@@ -50,11 +50,9 @@ class Terminal:
 
         try:
             client = await self.habitat.rpc()
-            env = (
-                self.habitat.environment()
-                if isinstance(self.habitat, WorkspaceHabitat)
-                else {}
-            ) | {entry.name: entry.value for entry in self.request.env or []}
+            env = self.habitat.environment | {
+                entry.name: entry.value for entry in self.request.env or []
+            }
             async with client.connect(
                 str(self.habitat.reh_directory / "node"),
                 (self.request.command, *(self.request.args or [])),

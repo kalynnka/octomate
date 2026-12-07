@@ -82,9 +82,9 @@ async def test_projectless_threads_have_distinct_temporary_directories(
     async with manager.open(await a_thread("first"), None, owner.id) as first:
         async with manager.open(await a_thread("second"), None, owner.id) as second:
             assert first.path != second.path
-            assert first.cache is not None
-            assert second.cache is not None
-            assert first.cache.id == second.cache.id
+            assert first.environments is not None
+            assert second.environments is not None
+            assert first.environments.id == second.environments.id
             (first.path / "scratch").touch()
             assert not (second.path / "scratch").exists()
             assert not (first.path / ".git").exists()

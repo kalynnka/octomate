@@ -327,7 +327,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
     ) -> MaterializedFile:
         """Copy an owner-authorized file on demand and retain it for the thread.
 
-        A fresh directory beneath attachments/<thread-id> in the existing cache
+        A fresh directory beneath attachments/<thread-id> in the existing environments
         volume holds each copy. Successful copies survive invocation completion;
         only failed transfers are cleaned up. Thread archival is not implemented,
         so there is currently no automatic reclamation of successful copies.
@@ -340,15 +340,17 @@ class FileManager(Manager, Locks[uuid.UUID]):
         conversation visibility; a file ID is not a conversation access grant.
         Copies use whole-buffer filesystem I/O, as does the existing RPC client.
         """
-        cache = invocation.workspace.cache
-        if cache is None or invocation.owner_id is None:
-            raise ValueError("File materialization requires an owned cache volume")
+        environments = invocation.workspace.environments
+        if environments is None or invocation.owner_id is None:
+            raise ValueError(
+                "File materialization requires an owned environments volume"
+            )
         invocation.interruption.check()
         stored = await self.get(file_id, owner_id=invocation.owner_id)
         data = await self.read(file_id, owner_id=invocation.owner_id)
         if len(data) != stored.size:
             raise ValueError("Stored file changed while preparing materialization")
-        root = str(invocation.habitat.path(cache))
+        root = str(invocation.habitat.path(environments))
         filesystem = (
             WorkspaceFileSystem(invocation.habitat, root)
             if isinstance(invocation.habitat, ManagedHabitat)
@@ -377,7 +379,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
         materialized = MaterializedFile(
             file=stored,
             thread_id=invocation.thread_id,
-            volume_id=cache.id,
+            volume_id=environments.id,
             relative_path=relative,
         )
         try:

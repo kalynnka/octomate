@@ -440,10 +440,12 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     ) -> list[AgentCapability[None]]:
         """Allow project edits and read-only access to this thread's attachments."""
         roots = [str(invocation.cwd), *map(str, invocation.additional_dirs)]
-        cache = invocation.workspace.cache
+        environments = invocation.workspace.environments
         attachments = (
-            invocation.habitat.path(cache) / "attachments" / str(invocation.thread_id)
-            if cache is not None and invocation.owner_id is not None
+            invocation.habitat.path(environments)
+            / "attachments"
+            / str(invocation.thread_id)
+            if environments is not None and invocation.owner_id is not None
             else None
         )
         if attachments is not None:
@@ -474,8 +476,17 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             *(
                 [
                     Capability[None](
-                        id="workspace-projects",
-                        instructions=invocation.project_context,
+                        id="dependency-environments",
+                        instructions=invocation.habitat.environment_instruction,
+                    )
+                ]
+                if invocation.habitat.mounts["environments"] is not None
+                else []
+            ),
+            *(
+                [
+                    Capability[None](
+                        id="workspace-projects", instructions=invocation.project_context
                     )
                 ]
                 if invocation.additional_dirs
@@ -1009,7 +1020,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                         if isinstance(invocation.habitat, ManagedHabitat)
                         else LocalWorkspaceBackend(
                             str(invocation.habitat.path(home)),
-                            env=invocation.environment,
+                            env=invocation.habitat.environment,
                         ),
                         home.storage.lock,
                     ),

@@ -790,10 +790,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 )
                 continue
             materialized = await self.files.materialize(file_id, invocation=invocation)
-            cache = invocation.workspace.cache
-            if cache is None:
-                raise ValueError("Attachment delivery requires a cache volume")
-            path = invocation.habitat.path(cache) / materialized.relative_path
+            environments = invocation.workspace.environments
+            if environments is None:
+                raise ValueError("Attachment delivery requires a environments volume")
+            path = invocation.habitat.path(environments) / materialized.relative_path
             parts.append(f"Attachment {stored.name} ({stored.media_type}): {path}")
         return parts
 

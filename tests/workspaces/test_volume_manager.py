@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.database import async_session
@@ -10,6 +11,7 @@ from octomate.managers.project import ProjectManager
 from octomate.managers.storages import HostStorageManager
 from octomate.managers.volumes import VolumeManager
 from octomate.schemas.volumes import Volume
+from octomate.types.volumes import VolumeUsage
 from tests.support.managers import a_thread
 from tests.support.users import a_user
 
@@ -31,18 +33,20 @@ async def test_concurrent_chat_resolution_reuses_one_volume(
         assert await session.count(Volume) == 1
 
 
+@pytest.mark.parametrize("usage", ["home", "environments"])
 async def test_shared_slots_survive_new_manager_instances(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
+    usage: VolumeUsage,
 ) -> None:
     owner = await a_user()
     manager = VolumeManager(host_storage=HostStorageManager(tmp_path))
-    home = await manager.slot(owner.id, "home")
-    async with home() as path:
+    volume = await manager.slot(owner.id, usage)
+    async with volume() as path:
         (path / "history").write_text("retained")
     fresh = VolumeManager(host_storage=HostStorageManager(tmp_path))
-    resumed = await fresh.slot(owner.id, "home")
-    assert resumed.id == home.id
+    resumed = await fresh.slot(owner.id, usage)
+    assert resumed.id == volume.id
     assert (resumed.path / "history").read_text() == "retained"
 
 

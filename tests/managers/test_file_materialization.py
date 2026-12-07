@@ -44,20 +44,22 @@ async def destination(
     thread_id = await a_thread()
     host = tmp_path / "unmounted"
     guest = tmp_path / "guest"
-    cache_path = guest / "volumes/cache"
+    cache_path = guest / "volumes/environments"
     cache_path.mkdir(parents=True)
-    cache = Volume(
-        owner_id=owner.id, usage="cache", storage=HostDirectory(host / "cache")
+    environments = Volume(
+        owner_id=owner.id,
+        usage="environments",
+        storage=HostDirectory(host / "environments"),
     )
     workspace = Workspace(
         thread_id=thread_id,
         volume=Volume(owner_id=owner.id, storage=HostDirectory(host / "project")),
-        cache=cache,
+        environments=environments,
     )
     conversation = Conversation(thread_id=thread_id, agent_tentacle_id="test")
     if request.param == "native":
         native = NativeHabitat()
-        native.mounts["cache"] = PurePosixPath(cache_path)
+        native.mounts["environments"] = PurePosixPath(cache_path)
         return Invocation(
             id=uuid7(), conversation=conversation, workspace=workspace, habitat=native
         ), cache_path
@@ -142,8 +144,8 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     materialized = await files.materialize(stored.id, invocation=invocation)
     assert materialized.relative_path.name == stored.name
     assert materialized.thread_id == invocation.thread_id
-    assert invocation.workspace.cache is not None
-    assert materialized.volume_id == invocation.workspace.cache.id
+    assert invocation.workspace.environments is not None
+    assert materialized.volume_id == invocation.workspace.environments.id
     assert materialized.file.media_type == "image/png"
     assert materialized.file.size == len(data)
     assert materialized.relative_path.parts[:2] == (
@@ -155,8 +157,8 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     copy.write_bytes(b"agent edits the retained copy")
     assert await files.read(stored.id, owner_id=invocation.owner_id) == data
     assert not invocation.workspace.volume.path.exists()
-    assert invocation.workspace.cache is not None
-    assert not invocation.workspace.cache.path.exists()
+    assert invocation.workspace.environments is not None
+    assert not invocation.workspace.environments.path.exists()
 
 
 async def test_repeated_materialization_does_not_overwrite_an_earlier_copy(
@@ -192,18 +194,22 @@ async def test_copy_survives_invocation_teardown_and_reentry(
         thread=thread, conversation=conversation, owner_id=thread.owner_id
     ) as first:
         materialized = await files.materialize(stored.id, invocation=first)
-        assert first.workspace.cache is not None
-        path = first.habitat.path(first.workspace.cache) / materialized.relative_path
+        assert first.workspace.environments is not None
+        path = (
+            first.habitat.path(first.workspace.environments)
+            / materialized.relative_path
+        )
     assert await anyio.Path(path).read_bytes() == b"retained attachment"
     async with manager.invoke(
         thread=thread, conversation=conversation, owner_id=thread.owner_id
     ) as second:
         assert second.id != first.id
         assert second.thread_id == materialized.thread_id
-        assert second.workspace.cache is not None
-        assert second.workspace.cache.id == materialized.volume_id
+        assert second.workspace.environments is not None
+        assert second.workspace.environments.id == materialized.volume_id
         assert (
-            second.habitat.path(second.workspace.cache) / materialized.relative_path
+            second.habitat.path(second.workspace.environments)
+            / materialized.relative_path
             == path
         )
         assert await anyio.Path(path).read_bytes() == b"retained attachment"
@@ -346,8 +352,8 @@ async def test_without_cache_fails_before_materialization(
 ) -> None:
     invocation, cache_path = destination
     invocation = replace(
-        invocation, workspace=replace(invocation.workspace, cache=None)
+        invocation, workspace=replace(invocation.workspace, environments=None)
     )
-    with pytest.raises(ValueError, match="owned cache volume"):
+    with pytest.raises(ValueError, match="owned environments volume"):
         await files.materialize(stored.id, invocation=invocation)
     assert list(cache_path.iterdir()) == []

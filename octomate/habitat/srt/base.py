@@ -71,7 +71,11 @@ class SrtHabitat(WorkspaceHabitat):
         states = tuple(
             [
                 Path(await anyio.Path(path).resolve())
-                for path in (*state_paths, self.mounts["home"], self.mounts["cache"])
+                for path in (
+                    *state_paths,
+                    self.mounts["home"],
+                    self.mounts["environments"],
+                )
                 if path is not None
             ]
         )
@@ -152,6 +156,7 @@ class SrtHabitat(WorkspaceHabitat):
             raise HabitatError("Only the owner's volumes are visible in their habitat")
         return PurePosixPath(super().path(volume))
 
+    @property
     def environment(self) -> dict[str, str]:
         state = self.scratch or self.host_path
         return {
@@ -172,7 +177,7 @@ class SrtHabitat(WorkspaceHabitat):
             # loopback connections are denied by this habitat's policy.
             "NO_PROXY": "",
             "no_proxy": "",
-        }
+        } | super().environment
 
     async def resolve_workdir(self, workdir: str) -> str:
         cwd = Path(await anyio.Path(workdir).resolve())
@@ -199,7 +204,7 @@ class SrtHabitat(WorkspaceHabitat):
             command,
             workdir=await self.resolve_workdir(workdir),
             shell=shell,
-            env=self.environment() | dict(env or {}),
+            env=self.environment | dict(env or {}),
             timeout=timeout,
         )
 
@@ -258,7 +263,7 @@ class SrtHabitat(WorkspaceHabitat):
             )
         self.launcher = Path(__file__).with_name("srt.mjs").read_text()
         for key in ("HOME", "TMPDIR"):
-            Path(self.environment()[key]).mkdir(parents=True, exist_ok=True)
+            Path(self.environment[key]).mkdir(parents=True, exist_ok=True)
         self.settings = TemporaryDirectory(prefix="octomate-srt-", dir="/tmp")
         if Path(self.settings.name).resolve().is_relative_to(self.host_path):
             self.settings.cleanup()
@@ -295,7 +300,7 @@ class SrtHabitat(WorkspaceHabitat):
         )
         writable.extend(str(path.resolve()) for path in self.state_paths)
         if self.scratch is not None or self.read_only:
-            writable.extend(self.environment()[key] for key in ("HOME", "TMPDIR"))
+            writable.extend(self.environment[key] for key in ("HOME", "TMPDIR"))
         network = {
             "allowedDomains": [],
             "deniedDomains": self.config.denied_domains,
@@ -338,7 +343,7 @@ class SrtHabitat(WorkspaceHabitat):
         async with super().resident(
             *command,
             workdir=await self.resolve_workdir(workdir),
-            env=self.environment() | (env or {}),
+            env=self.environment | (env or {}),
             stderr=stderr,
         ) as stream:
             yield stream
@@ -372,15 +377,14 @@ class SrtHabitat(WorkspaceHabitat):
                             *(
                                 f"{key}={value}"
                                 for key, value in (
-                                    self.environment() | (env or {})
+                                    self.environment | (env or {})
                                 ).items()
                             ),
                             *command,
                         ]
                     ),
                     cwd=cwd,
-                    env=self.environment()
-                    | {"PATH": os.environ.get("PATH", os.defpath)},
+                    env=self.environment | {"PATH": os.environ.get("PATH", os.defpath)},
                     stdin=child.fileno(),
                     stdout=child.fileno(),
                     stderr=asyncio.subprocess.PIPE,

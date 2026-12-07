@@ -225,12 +225,12 @@ async def test_ink_reuses_and_isolates_habitat_clients(
         assert await ink.pool.acquire(thread_id=thread_id) is runtime
         with pytest.raises(ValueError, match="already open in another habitat"):
             await ink.pool.acquire(other, thread_id=thread_id)
-        ink.thread_bindings[thread_id] = (uuid7(), None)
+        ink.thread_bindings[thread_id] = (uuid7(), None, None)
         assert await ink.pool.acquire(sandbox, thread_id=thread_id) is runtime
         core_thread = str(uuid7())
-        ink.thread_bindings[core_thread] = (uuid7(), None)
+        ink.thread_bindings[core_thread] = (uuid7(), None, None)
         peer_thread = str(uuid7())
-        ink.thread_bindings[peer_thread] = (uuid7(), None)
+        ink.thread_bindings[peer_thread] = (uuid7(), None, None)
         assert await ink.pool.acquire(other, thread_id=peer_thread) is sibling
         with pytest.raises(ValueError, match="no thread in this habitat"):
             await sibling.transport.handler("approve", {"threadId": thread_id})
@@ -273,7 +273,11 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SbxHabitat:
         config=SbxHabitatConfig(executable=str(executable), image=IMAGE),
         user_id=uuid7(),
         host_path=tmp_path,
-        mounts={"home": PurePosixPath(tmp_path / "home"), "cache": None, "working": {}},
+        mounts={
+            "home": PurePosixPath(tmp_path / "home"),
+            "environments": None,
+            "working": {},
+        },
     )
 
 
@@ -579,7 +583,7 @@ async def test_permission_updates_and_reviews_use_habitat_enforcement(
     client._client = AsyncMock()
     ink.pool.core_client = client
     conversation_id = uuid7()
-    ink.thread_bindings["thread"] = (conversation_id, None)
+    ink.thread_bindings["thread"] = (conversation_id, None, None)
     await ink.set_permission_mode(
         "thread",
         conversation_id=conversation_id,

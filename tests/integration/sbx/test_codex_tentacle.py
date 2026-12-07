@@ -303,7 +303,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 cwd=Path(destination),
                 habitat=sandbox,
                 home=invocation.home,
-                env=invocation.environment,
+                env=invocation.habitat.environment,
                 last_turn_id=source.thread.turns[0].id,
             )
             forked = AsyncThread(client, forked_id)
@@ -473,7 +473,7 @@ async def exercise_uploaded_history(
             owner_id=owner_id,
             habitat=habitat,
             home=invocation.home,
-            env=invocation.environment,
+            env=invocation.habitat.environment,
         ):
             raise RuntimeError("abort import")
     assert await habitat.control("exec", habitat.id, "ls", imports) == before

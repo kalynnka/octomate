@@ -32,6 +32,7 @@ from tests.agent.claude.test_command_execution import (
     streams as streams,
 )
 from tests.habitat.test_contracts import IMAGE
+from tests.support.invocations import prepare_mounts
 from tests.support.users import auth_config
 
 
@@ -67,7 +68,7 @@ async def test_fixed_command_reaches_the_configured_habitat(
     agent, context, client, host_options = execution
     agent.habitats.config = SbxHabitatConfig(image=IMAGE)
     agent.auth = AuthManager(auth_config())
-    monkeypatch.setattr(SbxHabitat, "prepare", AsyncMock())
+    monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     monkeypatch.setattr(
         SbxHabitat,

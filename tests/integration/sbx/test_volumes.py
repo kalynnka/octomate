@@ -119,10 +119,10 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
             workspaces.open(await a_thread(), None, owner.id) as workspace,
             manager.enter(scope, uuid7(), *workspace.volumes),
         ):
-            cache = workspace.cache
+            environments = workspace.environments
             home = workspace.home
             mirror = await workspace.volume.mirror
-            assert cache is not None
+            assert environments is not None
             assert home is not None
             assert mirror is not None
             # The kit puts the agent's credential file in the home volume,
@@ -142,10 +142,10 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
                 "sh",
                 "-c",
                 f"printf tree > written.txt && "
-                f"printf cache > {quote(str(sandbox.path(cache) / 'written.txt'))}",
+                f"printf environments > {quote(str(sandbox.path(environments) / 'written.txt'))}",
             )
             assert (workspace.path / "written.txt").read_text() == "tree"
-            assert (cache.path / "written.txt").read_text() == "cache"
+            assert (environments.path / "written.txt").read_text() == "environments"
             cwd = str(sandbox.path(workspace.volume))
             paths = await sandbox.run(
                 [
@@ -180,7 +180,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
                 cwd=cwd,
                 config_overrides=DRIVEN_CONFIG_OVERRIDES,
                 env={
-                    **invocation.environment,
+                    **invocation.habitat.environment,
                     "CODEX_HOME": str(sandbox.path(home) / ".codex"),
                 },
             )

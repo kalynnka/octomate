@@ -30,7 +30,9 @@ class Workspace:
     additional_volumes: list[Volume] = field(default_factory=list)
     worktree: bool = False  # Use a thread checkout within each project volume.
 
-    cache: Volume | None = None  # The registered owner's package cache.
+    environments: Volume | None = (
+        None  # The registered owner's dependency environments.
+    )
     home: Volume | None = None  # The registered owner's persistent agent home.
 
     def __post_init__(self) -> None:
@@ -46,7 +48,11 @@ class Workspace:
         return [
             self.volume,
             *self.additional_volumes,
-            *(volume for volume in (self.cache, self.home) if volume is not None),
+            *(
+                volume
+                for volume in (self.environments, self.home)
+                if volume is not None
+            ),
         ]
 
     @property

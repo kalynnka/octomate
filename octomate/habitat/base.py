@@ -38,7 +38,7 @@ class Mounts(TypedDict):
     """Habitat-visible storage, with shared roles and arbitrary working-volume IDs."""
 
     home: PurePosixPath | None
-    cache: PurePosixPath | None
+    environments: PurePosixPath | None
     working: dict[UUID7, PurePosixPath]
 
 
@@ -53,12 +53,51 @@ class Habitat(ABC):
     config: BaseHabitatConfig  # This environment's settings, including core access.
 
     mounts: Mounts = field(
-        default_factory=lambda: Mounts(home=None, cache=None, working={}), repr=False
+        default_factory=lambda: Mounts(home=None, environments=None, working={}),
+        repr=False,
     )  # Shared owner storage and each project's or chat's independent working volume.
 
     resources: AsyncExitStack = field(
         default_factory=AsyncExitStack, init=False, repr=False, compare=False
     )  # Clients released by core before stopping this environment.
+
+    @property
+    def environment(self) -> dict[str, str]:
+        """Process settings derived from this habitat's prepared shared storage."""
+        settings: dict[str, str] = {}
+        home = self.mounts["home"]
+        if home is not None:
+            settings["HOME"] = str(home)
+        root = self.mounts["environments"]
+        if root is not None:
+            settings.update(
+                OCTOMATE_ENVIRONMENTS_DIR=str(root),
+                UV_CACHE_DIR=str(root / "uv"),
+                npm_config_cache=str(root / "npm"),
+                npm_config_store_dir=str(root / "pnpm"),
+            )
+        return settings
+
+    @property
+    def writable_dirs(self) -> list[PurePosixPath]:
+        """Shared dependency storage authorized for every run in this habitat."""
+        root = self.mounts["environments"]
+        return [root] if root is not None else []
+
+    @property
+    def environment_instruction(self) -> str:
+        """Tell every harness where package managers can retain dependencies."""
+        root = self.mounts["environments"]
+        if root is None:
+            return ""
+        return (
+            f"Persistent dependency storage: {root}\n"
+            "This owner-private directory survives threads and habitat restarts. "
+            "Use package managers to create, update and reuse environments here "
+            "for each skill or project. Package-manager caches are configured in "
+            "the process environment. Keep reusable installations outside temporary "
+            "workspaces and use their interpreters or executables explicitly."
+        )
 
     @property
     def core_url(self) -> str:
@@ -79,7 +118,7 @@ class Habitat(ABC):
     def path(self, volume: Volume) -> Path | PurePosixPath:
         """The volume location visible to the harness in this environment."""
         usage = volume.usage
-        if usage in ("home", "cache"):
+        if usage in ("home", "environments"):
             return self.mounts[usage] or volume.path
         return self.mounts["working"].get(volume.id, volume.path)
 
@@ -88,9 +127,11 @@ class Habitat(ABC):
         for volume in volumes:
             path = PurePosixPath(self.path(volume))
             usage = volume.usage
-            if usage in ("home", "cache"):
+            if usage in ("home", "environments"):
                 self.mounts[usage] = path
         await self.start()
+        if not volumes:
+            return
         script = Path(__file__).with_name("mount-volume.sh").read_text()
         preparations: list[asyncio.Task[CommandResult]] = []
         async with asyncio.TaskGroup() as tasks:
@@ -119,7 +160,7 @@ class Habitat(ABC):
                 raise OSError(f"Could not mount volume directory: {result.stderr}")
             path = PurePosixPath(result.stdout.strip())
             usage = volume.usage
-            if usage in ("home", "cache"):
+            if usage in ("home", "environments"):
                 self.mounts[usage] = path
             else:
                 self.mounts["working"][volume.id] = path
@@ -128,7 +169,7 @@ class Habitat(ABC):
     async def start(self) -> None:
         """Make provider execution available; native execution needs no runtime.
 
-        prepare supplies home/cache paths before calling this hook, then mounts
+        prepare supplies home/environments paths before calling this hook, then mounts
         every requested volume before returning. Reused runtimes remain usable.
         """
 
@@ -436,10 +477,6 @@ class WorkspaceHabitat(ManagedHabitat):
         state_paths: tuple[Path, ...] = (),
     ) -> AbstractAsyncContextManager["WorkspaceHabitat"]:
         """Prepare a workspace boundary and release its processes on context exit."""
-
-    @abstractmethod
-    def environment(self) -> dict[str, str]:
-        """Minimal environment for processes within this execution boundary."""
 
     @abstractmethod
     def command_prefix(self) -> list[str]:

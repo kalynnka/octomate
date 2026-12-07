@@ -358,9 +358,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             StreamEvent | ActionBatchEvent | ActionBatchAnsweredEvent | None
         ] = asyncio.Queue()
         session_id: str | None = None
-        env = invocation.environment
-        if invocation.home is not None:
-            env["HOME"] = str(invocation.home)
+        env = invocation.habitat.environment
 
         async def handle(
             method: str, params: JsonValue | None, notification: bool
@@ -400,7 +398,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             workspace(
                 invocation.habitat,
                 str(invocation.cwd),
-                additional_dirs=tuple(map(str, invocation.additional_dirs)),
+                additional_dirs=tuple(map(str, invocation.writable_dirs)),
             ) as client_workspace,
             AsyncExitStack() as credentials,
             NativeAcpClient.connect(
@@ -427,7 +425,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 env=env,
             ) as client,
         ):
-            additional_directories = list(map(str, invocation.additional_dirs)) or None
+            additional_directories = list(map(str, invocation.writable_dirs)) or None
             client.check_additional_directories(additional_directories)
             if client_workspace is not None:
                 client_workspace.session_id = conversation.external_id
@@ -499,7 +497,14 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 prompt=self.ink.prepare_prompt(
                     user_prompt,
                     client.initialization.agent_capabilities,
-                    context=invocation.project_context,
+                    context="\n\n".join(
+                        part
+                        for part in (
+                            invocation.project_context,
+                            invocation.habitat.environment_instruction,
+                        )
+                        if part
+                    ),
                 ),
             )
             async with (

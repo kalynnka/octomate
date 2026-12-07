@@ -151,8 +151,8 @@ class CodexInk(AgentInk):
     handler: RequestHandler
     # TODO: Read applied MCP identity from the SDK when thread configuration is exposed.
     thread_bindings: dict[
-        str, tuple[uuid.UUID, uuid.UUID | None]
-    ]  # Conversation/key IDs.
+        str, tuple[uuid.UUID, uuid.UUID | None, str | None]
+    ]  # Conversation/key IDs and the mounted dependency runtime directory.
 
     @staticmethod
     def prepare_prompt(prompt: Sequence[UserContent]) -> list[InputItem]:
@@ -232,7 +232,9 @@ class CodexInk(AgentInk):
             yield None
             return
         client = await self.pool.acquire(
-            invocation.habitat, home=invocation.home, env=invocation.environment
+            invocation.habitat,
+            home=invocation.home,
+            env=invocation.habitat.environment,
         )
         async with execution(client, invocation, sandbox) as environment:
             yield environment
@@ -426,7 +428,11 @@ class CodexInk(AgentInk):
                 response_model=ConfigReadResponse,
             )
             model_provider = settings.config.model_provider or "openai"
-        binding = (conversation_id, api_key_id)
+        binding = (
+            conversation_id,
+            api_key_id,
+            (env or {}).get("OCTOMATE_ENVIRONMENTS_DIR"),
+        )
         provider_changed = False
         if thread_id is not None:
             thread = AsyncThread(client, thread_id)
@@ -472,6 +478,20 @@ class CodexInk(AgentInk):
         thread_config = await self.thread_config(
             cwd, mcp_bearer, conversation_id, client=client
         )
+        if env and "OCTOMATE_ENVIRONMENTS_DIR" in env:
+            thread_config["shell_environment_policy"] = {
+                "set": {
+                    key: value
+                    for key, value in env.items()
+                    if key
+                    in (
+                        "OCTOMATE_ENVIRONMENTS_DIR",
+                        "UV_CACHE_DIR",
+                        "npm_config_cache",
+                        "npm_config_store_dir",
+                    )
+                }
+            }
         if additional_dirs:
             thread_config["permissions"] = {
                 WORKSPACE_PROFILE_NAME: {
