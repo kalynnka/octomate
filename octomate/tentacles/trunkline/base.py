@@ -43,9 +43,11 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.project import Project
 from octomate.schemas.segments import (
+    FileSegment,
     MessageSegment,
     ReplyData,
     ReplySegment,
+    StoredFileData,
     TextSegment,
 )
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
@@ -76,6 +78,9 @@ class TrunklineDirective(BaseModel):
     thread_id: str = Field(min_length=1)
     user: User
     text: str
+    attachment_ids: list[UUID7] = Field(
+        default_factory=list, description="Stored attachment IDs owned by the sender."
+    )
     message_id: str | None = None
     reply: ReplyData | None = None
     model: str | None = None
@@ -155,9 +160,15 @@ class TrunklineChromo(Chromo[TrunklineDirective, WireEvent]):
     """Inbound translation only; outbound encoding is unused."""
 
     async def sip(self, raw: TrunklineDirective) -> MessageEvent | None:
-        if not raw.text.strip():
+        if not raw.text.strip() and not raw.attachment_ids:
             return None
-        segments: list[MessageSegment] = [TextSegment(data={"text": raw.text})]
+        segments: list[MessageSegment] = (
+            [TextSegment(data={"text": raw.text})] if raw.text.strip() else []
+        )
+        segments.extend(
+            FileSegment(data=StoredFileData(file_id=file_id))
+            for file_id in dict.fromkeys(raw.attachment_ids)
+        )
         if raw.reply is not None:
             segments.insert(0, ReplySegment(data=raw.reply))
         return MessageEvent(
@@ -443,7 +454,14 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
     async def handle_directive(self, directive: TrunklineDirective) -> None:
         event = await self.chromo.sip(directive)
         if event is None:
-            raise ValueError("directive carried no text")
+            raise ValueError("directive carried no text or attachments")
+        for file_id in dict.fromkeys(directive.attachment_ids):
+            try:
+                await self.octomate.files.get(file_id, owner_id=directive.user.id)
+            except FileNotFoundError as error:
+                raise ValueError(
+                    "An attachment is unavailable or belongs to another user"
+                ) from error
         event.tentacle_id = self.id
         event.self_id = self.self_profile.channel_user_id
         event.sender = UserProfile(

@@ -3077,6 +3077,15 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
     assert thread_call.approval_mode == expected
     assert FakeCodex.turn_calls[0].approval_mode == expected
     assert thread_call.config == {
+        "permissions": {
+            "octomate-workspace": {
+                "filesystem": {
+                    ":minimal": "read",
+                    ":workspace_roots": {".": "write"},
+                    **dict.fromkeys(map(str, invocation.additional_dirs), "write"),
+                }
+            }
+        },
         "mcp_servers": {
             "octomate": {"enabled": False},
             "personal-octomate": {"enabled": False},
@@ -3089,7 +3098,7 @@ async def test_a_registered_octomate_session_wires_the_thread_config(
                 },
                 "tools": {"gateway_teleport": {"approval_mode": "prompt"}},
             },
-        }
+        },
     }
 
 
@@ -3396,6 +3405,15 @@ async def test_a_registered_gateway_uses_the_default_served_endpoint(
 
     [thread_call] = FakeCodex.thread_calls
     assert thread_call.config == {
+        "permissions": {
+            "octomate-workspace": {
+                "filesystem": {
+                    ":minimal": "read",
+                    ":workspace_roots": {".": "write"},
+                    **dict.fromkeys(map(str, invocation.additional_dirs), "write"),
+                }
+            }
+        },
         "mcp_servers": {
             "octomate_driven": {
                 "enabled": True,
@@ -3406,7 +3424,7 @@ async def test_a_registered_gateway_uses_the_default_served_endpoint(
                 },
                 "tools": {"gateway_teleport": {"approval_mode": "prompt"}},
             }
-        }
+        },
     }
 
 

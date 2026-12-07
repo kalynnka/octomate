@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from shlex import quote
 
 import pytest
 from fastapi import UploadFile
@@ -161,6 +162,11 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
         pids = []
         external_id = None
         memory_token = uuid7().hex
+        attachment = await host.files.write(
+            UploadFile(BytesIO(b"retained-attachment-proof"), filename="notes.txt"),
+            owner_id=owner.id,
+        )
+        attachment_path = ""
         boot = None
         last_invocation: Invocation | None = None
         ink = tentacle.ink
@@ -172,7 +178,6 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
             )
         ):
             state.tool = "exec_command"
-            state.arguments = {"cmd": command, "max_output_tokens": 1000}
             state.call_id = str(uuid7())
             state.outcome = None
             async with invocation_for(
@@ -182,6 +187,16 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 owner_id=owner.id,
             ) as invocation:
                 last_invocation = invocation
+                prompt = await host.threads.prepare_prompt(
+                    "Execute the synthetic probe once.",
+                    [attachment.id] if turn == 0 else [],
+                    invocation=invocation,
+                )
+                if turn == 0:
+                    assert isinstance(prompt, list)
+                    attachment_path = str(prompt[-1]).split(": ", 1)[1]
+                command += f"; cat {quote(attachment_path)}"
+                state.arguments = {"cmd": command, "max_output_tokens": 1000}
                 if boot is not None:
                     assert (
                         await sandbox.control(
@@ -192,7 +207,6 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                         )
                         != boot
                     )
-                prompt = "Execute the synthetic probe once."
                 if live:
                     prompt = (
                         f"Remember this token for the next turn: {memory_token}. "
@@ -227,6 +241,7 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 else:
                     assert result.output == "done"
                     assert state.outcome is not None
+                    assert "retained-attachment-proof" in state.outcome.text
                     assert "Linux" in state.outcome.text
                     assert previous is None or "habitat-proof" in state.outcome.text
                 client = await ink.pool.acquire(invocation.habitat)

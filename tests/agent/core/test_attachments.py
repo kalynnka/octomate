@@ -98,7 +98,7 @@ async def test_attachment_ids_do_not_grant_access_to_another_owner(
     assert not list(cache.iterdir())
 
 
-async def test_inkling_file_tools_read_only_the_owning_threads_attachments(
+async def test_inkling_file_tools_edit_only_the_owning_threads_attachments(
     files: FileManager,
     threads: ThreadManager,
     destination: tuple[Invocation, Path],
@@ -135,24 +135,25 @@ async def test_inkling_file_tools_read_only_the_owning_threads_attachments(
     (project / "attachment").symlink_to(
         next(cache.glob("attachments/*/*/notes.txt")).relative_to(project, walk_up=True)
     )
-    (project / ".env").write_text("protected")
-    for current in (invocation, replace(invocation, id=uuid7())):
+    (project / ".env").write_text("workspace settings")
+    for turn, current in enumerate((invocation, replace(invocation, id=uuid7()))):
         capability = tentacle.workspace_capabilities(current)[2]
         assert isinstance(capability, Toolset)
         assert isinstance(capability.toolset, ApprovalRequiredToolset)
         tools = capability.toolset.wrapped
         assert isinstance(tools, FileSystemToolset)
         backend = HabitatWorkspaceBackend(current)
-        assert "attachment contents" in await tools.read_file(path, workspace=backend)
+        expected = "attachment contents" if turn == 0 else "edited attachment"
+        assert expected in await tools.read_file(path, workspace=backend)
         for target in (path, str(current.cwd / "attachment")):
-            with pytest.raises(ModelRetry, match="protected"):
-                await tools.write_file(target, "overwrite", workspace=backend)
-            with pytest.raises(ModelRetry, match="protected"):
-                await tools.edit_file(target, "contents", "changed", workspace=backend)
-        with pytest.raises(ModelRetry, match="protected"):
-            await tools.create_directory(
-                str(Path(path).parent / "new"), workspace=backend
+            await tools.write_file(target, "working attachment", workspace=backend)
+            await tools.edit_file(target, "working", "edited", workspace=backend)
+            assert "edited attachment" in await tools.read_file(
+                target, workspace=backend
             )
+        await tools.create_directory(
+            str(Path(path).parent / f"new-{turn}"), workspace=backend
+        )
         for target in (
             str(cache_root / foreign.relative_to(cache)),
             str(cache_root / "unrelated.txt"),
@@ -160,10 +161,10 @@ async def test_inkling_file_tools_read_only_the_owning_threads_attachments(
         ):
             with pytest.raises(ModelRetry, match="allowed pattern"):
                 await tools.read_file(target, workspace=backend)
-        with pytest.raises(ModelRetry, match="protected"):
-            await tools.write_file(
-                str(current.cwd / ".env"), "overwrite", workspace=backend
-            )
+        await tools.write_file(
+            str(current.cwd / ".env"), "updated settings", workspace=backend
+        )
+        assert (project / ".env").read_text() == "updated settings"
         await tools.write_file(
             "project.txt", "project remains writable", workspace=backend
         )

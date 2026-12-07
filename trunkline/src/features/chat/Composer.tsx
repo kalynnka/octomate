@@ -432,6 +432,9 @@ export function Composer() {
   const composerText = useAuiState((s) => s.composer.text)
   const attachments = useAuiState(s => s.composer.attachments)
   const pastes = attachments.filter(attachment => attachment.type === 'pasted-text')
+  const files = attachments.filter(attachment => attachment.type === 'stored-file')
+  const uploadsBlocked = files.some(attachment => attachment.status.type === 'running' || attachment.status.type === 'incomplete')
+  const fileInput = useRef<HTMLInputElement>(null)
   // The comp's terminal cursor: an accent block at the caret, drawn in a
   // mirror overlay (a real textarea cannot style its caret as a block).
   const [caretAt, setCaretAt] = useState<number | null>(null)
@@ -482,6 +485,7 @@ export function Composer() {
   // A gateway op takes the composer over: the draft already in it is Summon's
   // brief or Teleport's prompt, and the op's controls replace the send row.
   const mode = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
+  const canAttach = !mode && !nativeReadOnly && !selConversationId && !running && Boolean(ntOn || detail?.sendKey)
   const copy = mode ? GATEWAY_MODES[mode] : null
   // The header keeps this fresh; here it is read, and asked again by a command.
   const eligibility = useThreadOperations(selThreadId, false)
@@ -528,7 +532,8 @@ export function Composer() {
     ? gatewayRequest(mode, { text: composerText, destination: form.destination, route, effort })
     : null
   const blocked = !mode ? undefined
-    : running ? 'Wait for the current run to finish.'
+    : files.length ? 'Remove file attachments before using a gateway operation.'
+      : running ? 'Wait for the current run to finish.'
       : !availability ? 'Checking available destinations…'
         : availability.reason
           // Only a thread here can take the message after the move.
@@ -557,7 +562,7 @@ export function Composer() {
 
   const enterGateway = useEffectEvent(() => {
     if (!mode) return
-    if (pastes.length) {
+    if (pastes.length && !files.length) {
       const text = pastes.flatMap(attachment => attachment.content ?? []).filter(part => part.type === 'text').map(part => part.text)
       aui.composer.setText([aui.composer.getState().text, ...text].filter(Boolean).join('\n\n'))
       void aui.composer.clearAttachments()
@@ -615,10 +620,10 @@ export function Composer() {
         : !sessionRoute ? 'The runtime model is not available in the model catalog.'
           : sessionRoute.meta.efforts.length ? undefined : `${agentName} takes no effort levels.`,
   }
-  const line = !mode && !quote && !pastes.length && (ntOn || detail) && !running && !hidden ? readCommand(composerText, commands, closed) : null
+  const line = !mode && !quote && !attachments.length && (ntOn || detail) && !running && !hidden ? readCommand(composerText, commands, closed) : null
   const pickedCommand = line?.phase === 'name' ? line.matches[0]?.command : line?.command
   const commandReason = pickedCommand?.unavailable ?? (pickedCommand && !pickedCommand.native ? closed[pickedCommand.name] : undefined)
-  const canSubmit = canSend && !commandReason && (!nativeReadOnly || Boolean(pickedCommand && !pickedCommand.native))
+  const canSubmit = canSend && !uploadsBlocked && !commandReason && (!nativeReadOnly || Boolean(pickedCommand && !pickedCommand.native))
   const surfaces = channelRows(
     channels ?? [], operations?.teleport.destinations ?? [], selChannel,
     operations?.teleport.routes ?? {}, carrierless, operations?.barred ?? {},
@@ -1006,6 +1011,18 @@ export function Composer() {
               </div>
             })}
           </div>}
+          {files.length > 0 && <div className="trk-pasted-texts" aria-label="Attachments">
+            {files.map(attachment => <div className="trk-pasted-text" key={attachment.id}>
+              <Icon name="paperclip" size={16} />
+              <div className="trk-pasted-text-copy">
+                <div className="trk-pasted-text-title">{attachment.name}</div>
+                <span role={attachment.status.type === 'incomplete' ? 'alert' : 'status'}>
+                  {attachment.status.type === 'running' ? 'Uploading…' : attachment.status.type === 'incomplete' ? attachment.status.message : 'Ready'}
+                </span>
+              </div>
+              <button type="button" className="trk-copy-button" aria-label={`Remove ${attachment.name}`} onClick={() => void aui.composer.attachment({ id: attachment.id }).remove()}><Icon name="close" size={14} /></button>
+            </div>)}
+          </div>}
           <ComposerPrimitive.Root className="trk-composer-editor" style={{ display: 'block' }}>
             <span style={{ position: sized ? 'absolute' : 'relative', inset: sized ? 0 : undefined, display: 'block', overflow: 'hidden' }}>
               <ComposerPrimitive.Input
@@ -1022,10 +1039,15 @@ export function Composer() {
                 maxRows={inputRows ?? 8}
                 maxLength={copy?.max}
                 placeholder={copy?.placeholder ?? placeholder}
-                submitMode={mode || line || nativeReadOnly ? 'none' : sized ? 'ctrlEnter' : 'enter'}
+                submitMode={mode || line || nativeReadOnly || uploadsBlocked ? 'none' : sized ? 'ctrlEnter' : 'enter'}
                 cancelOnEscape={false}
                 unstable_focusOnScrollToBottom={false}
                 onPaste={async event => {
+                  if (event.clipboardData.files.length) {
+                    event.preventDefault()
+                    if (canAttach) await Promise.all(Array.from(event.clipboardData.files, file => aui.composer.addAttachment(file)))
+                    return
+                  }
                   const version = ++pasteVersion.current
                   const pasted = event.clipboardData.getData('text/plain')
                   if (!mode && !nativeReadOnly && (ntOn || detail?.sendKey) && (pasted.length >= 1000 || pasted.split('\n').length >= 10)) {
@@ -1144,10 +1166,15 @@ export function Composer() {
           className="trk-composer-toolbar"
           style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 4, padding: 'var(--trk-comp-bar-pad, 3px 8px 4px 18px)', borderTop: '1px solid var(--trk-vline)' }}
         >
+          <input ref={fileInput} type="file" multiple hidden aria-label="Upload attachments" onChange={event => {
+            const selected = Array.from(event.currentTarget.files ?? [])
+            event.currentTarget.value = ''
+            if (canAttach) void Promise.all(selected.map(file => aui.composer.addAttachment(file)))
+          }} />
+          <button type="button" className="trk-copy-button" aria-label="Attach files" title="Attach files" disabled={!canAttach} onClick={() => fileInput.current?.click()} style={{ padding: 6, display: 'inline-flex', color: 'var(--fg-3)' }}>
+            <Icon name="paperclip" size={15} />
+          </button>
           <span className="trk-comp-tools" style={{ display: 'contents' }}>
-            <span style={{ padding: 6, display: 'inline-flex', color: 'var(--fg-3)' }}>
-              <Icon name="paperclip" size={15} />
-            </span>
             <span style={{ padding: 6, display: 'inline-flex', color: 'var(--fg-3)' }}>
               <Icon name="code" size={15} />
             </span>

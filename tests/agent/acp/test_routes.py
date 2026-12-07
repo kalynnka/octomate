@@ -1294,7 +1294,7 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
                 owner_id=thread.owner_id,
             ) as invocation:
                 assert str(invocation.cwd) == cwd
-                assert invocation.additional_dirs == [extra_workspaces[0].path]
+                assert invocation.additional_dirs[:-1] == [extra_workspaces[0].path]
                 (Path(invocation.cwd) / "relative.txt").write_text("primary")
                 (Path(invocation.additional_dirs[0]) / "extra.txt").write_text(
                     "additional"
@@ -1340,7 +1340,9 @@ async def test_session_workspaces_keep_cwd_and_replace_additional_roots(
         ) as invocation:
             assert str(invocation.cwd) == cwd
             assert invocation.workspace.volume.id == primary.id
-            assert invocation.additional_dirs == [volume.path for volume in expected]
+            assert invocation.additional_dirs[:-1] == [
+                volume.path for volume in expected
+            ]
 
     client.portal.call(use_reopened_workspace)
 
@@ -1596,6 +1598,6 @@ async def test_session_resolves_current_additional_projects_before_each_run(
                     if change == "archive"
                     else [extra_workspaces[0].path.with_name("moved")]
                 )
-                assert invocation.additional_dirs == expected
+                assert invocation.additional_dirs[:-1] == expected
 
         client.portal.call(use_current_workspace)

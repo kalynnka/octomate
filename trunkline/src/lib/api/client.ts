@@ -11,6 +11,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { queryClient } from '../queryClient'
 import { apiFetch, fetchMe, refuse, type ApiRequest } from './auth'
 import type {
+  ApiFile,
   ApiAgentInfo,
   ApiChannelInfo,
   ApiCommandCatalog,
@@ -70,6 +71,22 @@ async function getJson<T>(path: string): Promise<T> {
   const res = await apiFetch(path)
   if (!res.ok) throw new Error(`GET ${path} → ${res.status}`)
   return (await res.json()) as T
+}
+
+export const fileQuery = (id: string) => queryOptions({
+  queryKey: ['file', id],
+  queryFn: () => getJson<ApiFile>(`/api/files/${encodeURIComponent(id)}`),
+  staleTime: Infinity,
+})
+
+export async function uploadFile(file: File, signal: AbortSignal): Promise<ApiFile> {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await apiFetch('/api/files', { method: 'POST', form, signal })
+  if (!response.ok) return refuse(response)
+  const stored = await response.json() as ApiFile
+  queryClient.setQueryData(fileQuery(stored.id).queryKey, stored)
+  return stored
 }
 
 export function fetchChannels(): Promise<ApiChannelInfo[]> {

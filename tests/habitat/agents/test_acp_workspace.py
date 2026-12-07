@@ -106,6 +106,56 @@ async def test_files_lines_and_missing_parents(client: AcpWorkspace) -> None:
     ) == {"content": ""}
 
 
+async def test_attachment_edits_do_not_allow_other_threads(
+    client: AcpWorkspace, tmp_path: Path
+) -> None:
+    cache = tmp_path / "cache"
+    owned = cache / str(uuid7())
+    other = cache / str(uuid7())
+    owned.mkdir(parents=True)
+    other.mkdir()
+    attachment = owned / "notes.txt"
+    attachment.write_text("working attachment")
+    (other / "secret.txt").write_text("other thread")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "attachment").symlink_to(attachment)
+    client.cwd = str(project)
+    client.additional_dirs = (str(owned),)
+    for path in (str(attachment), str(project / "attachment")):
+        assert await client.handle(
+            "fs/read_text_file", {"sessionId": client.session_id, "path": path}
+        ) == {"content": "working attachment"}
+        await client.handle(
+            "fs/write_text_file",
+            {
+                "sessionId": client.session_id,
+                "path": path,
+                "content": "edited attachment",
+            },
+        )
+        assert attachment.read_text() == "edited attachment"
+        attachment.write_text("working attachment")
+    with pytest.raises(acp.RequestError):
+        await client.handle(
+            "fs/read_text_file",
+            {
+                "sessionId": client.session_id,
+                "path": str(other / "secret.txt"),
+            },
+        )
+    with pytest.raises(acp.RequestError):
+        await client.handle(
+            "terminal/create",
+            {
+                "sessionId": client.session_id,
+                "command": "pwd",
+                "cwd": str(other),
+            },
+        )
+    assert attachment.read_text() == "working attachment"
+
+
 async def test_rejects_cross_session_outside_and_symlink_paths(
     client: AcpWorkspace, tmp_path: Path
 ) -> None:

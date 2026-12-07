@@ -251,7 +251,8 @@ async def test_attachment_read_approval_and_thread_reentry(
     )
     path = ""
     requests = 0
-    reads: list[str] = []
+    results: list[str] = []
+    tool = "write_file"
 
     async def respond(
         messages: list[ModelMessage], info: AgentInfo
@@ -261,8 +262,12 @@ async def test_attachment_read_approval_and_thread_reentry(
         if requests % 2:
             yield {
                 0: DeltaToolCall(
-                    name="read_file",
-                    json_args=json.dumps({"path": path}),
+                    name=tool,
+                    json_args=json.dumps(
+                        {"path": path, "content": "edited attachment"}
+                        if tool == "write_file"
+                        else {"path": path}
+                    ),
                     tool_call_id=f"read-{requests}",
                 )
             }
@@ -271,10 +276,11 @@ async def test_attachment_read_approval_and_thread_reentry(
                 part
                 for message in messages
                 for part in message.parts
-                if isinstance(part, ToolReturnPart) and part.tool_name == "read_file"
+                if isinstance(part, ToolReturnPart) and part.tool_name == tool
             ]
-            reads.append(returned[-1].model_response_str())
-            assert "retained attachment contents" in reads[-1]
+            results.append(returned[-1].model_response_str())
+            if tool == "read_file":
+                assert "edited attachment" in results[-1]
             yield "done"
 
     agent: Agent[None, InklingOutput] = Agent(
@@ -291,6 +297,7 @@ async def test_attachment_read_approval_and_thread_reentry(
     )
     invocation_ids = set()
     for turn in range(2):
+        tool = "write_file" if turn == 0 else "read_file"
         async with invocation_for(
             tentacle,
             conversation_address=ADDRESS,
@@ -299,7 +306,7 @@ async def test_attachment_read_approval_and_thread_reentry(
         ) as invocation:
             invocation_ids.add(invocation.id)
             prompt = await octomate.threads.prepare_prompt(
-                "read the attachment",
+                "edit then read the attachment",
                 [stored.id] if turn == 0 else [],
                 invocation=invocation,
             )
@@ -314,9 +321,9 @@ async def test_attachment_read_approval_and_thread_reentry(
                 invocation=invocation,
             )
             assert isinstance(result.output, DeferredToolRequests)
-            assert [call.tool_name for call in result.output.approvals] == ["read_file"]
+            assert [call.tool_name for call in result.output.approvals] == [tool]
             call_id = result.output.approvals[0].tool_call_id
-            assert len(reads) == turn
+            assert len(results) == turn
         async with invocation_for(
             tentacle,
             conversation_address=ADDRESS,
@@ -335,7 +342,7 @@ async def test_attachment_read_approval_and_thread_reentry(
                 await tentacle.habitats.stop(residence)
                 assert residence.status.phase == "stopped"
     assert len(invocation_ids) == 4
-    assert len(reads) == 2
+    assert len(results) == 2
     assert (
         await octomate.files.read(stored.id, owner_id=OWNER_ID)
         == b"retained attachment contents"

@@ -438,16 +438,8 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
     def workspace_capabilities(
         self, invocation: Invocation
     ) -> list[AgentCapability[None]]:
-        """Allow project edits and read-only access to this thread's attachments."""
+        """Allow edits to the projects and this thread's materialized attachments."""
         roots = [str(invocation.cwd), *map(str, invocation.additional_dirs)]
-        cache = invocation.workspace.cache
-        attachments = (
-            invocation.habitat.path(cache) / "attachments" / str(invocation.thread_id)
-            if cache is not None and invocation.owner_id is not None
-            else None
-        )
-        if attachments is not None:
-            roots.append(str(attachments))
         root = Path(commonpath(roots))
         patterns = (
             [
@@ -461,14 +453,9 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             if len(roots) > 1 and str(root) not in roots
             else []
         )
-        filesystem = FileSystem[None](root_dir=root, allowed_patterns=patterns)
-        if attachments is not None:
-            relative = escape(str(attachments.relative_to(root)))
-            filesystem.read_only_patterns = [
-                *filesystem.read_only_patterns,
-                relative,
-                relative + "/**",
-            ]
+        filesystem = FileSystem[None](
+            root_dir=root, allowed_patterns=patterns, read_only_patterns=[]
+        )
         return [
             HabitatWorkspace[None](invocation),
             *(
@@ -478,7 +465,7 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                         instructions=invocation.project_context,
                     )
                 ]
-                if invocation.additional_dirs
+                if invocation.project_context
                 else []
             ),
             RepoContext[None](expose_inventory_tool=True),

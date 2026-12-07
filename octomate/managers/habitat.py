@@ -134,25 +134,37 @@ class Invocation:
 
     @property
     def additional_dirs(self) -> list[Path | PurePosixPath]:
-        """Additional project volumes, resolved inside this invocation's habitat."""
-        return [
+        """Additional writable directories, resolved inside this invocation's habitat."""
+        paths = [
             self.habitat.path(volume) / self.workspace.directory
             for volume in self.workspace.additional_volumes
         ]
+        if self.workspace.cache is not None and self.owner_id is not None:
+            paths.append(
+                self.habitat.path(self.workspace.cache)
+                / "attachments"
+                / str(self.thread_id)
+            )
+        return paths
 
     @property
     def project_context(self) -> str:
         """Selected project names and guest paths, primary first, for the harness."""
-        if not self.additional_dirs:
+        if not self.workspace.additional_projects:
             return ""
         return (
             "Workspace projects (the first is the primary working directory):\n"
             + json.dumps(
                 [
-                    {"name": project.name, "path": str(path)}
-                    for project, path in zip(
+                    {
+                        "name": project.name,
+                        "path": str(
+                            self.habitat.path(volume) / self.workspace.directory
+                        ),
+                    }
+                    for project, volume in zip(
                         self.workspace.projects,
-                        [self.cwd, *self.additional_dirs],
+                        [self.volume, *self.workspace.additional_volumes],
                         strict=True,
                     )
                 ]

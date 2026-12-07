@@ -151,6 +151,10 @@ class DirectiveBody(BaseModel):
     """
 
     text: str
+    attachment_ids: list[UUID7] = Field(
+        default_factory=list,
+        description="Stored file IDs owned by the authenticated sender.",
+    )
     message_id: str | None = None
     reply: ReplyData | None = Field(
         default=None, description="The earlier message quoted by this directive."
@@ -695,6 +699,7 @@ def build_trunkline_router(
             thread_id=thread_key,
             user=user,
             text=body.text,
+            attachment_ids=body.attachment_ids,
             message_id=body.message_id,
             reply=body.reply,
             model=body.model,

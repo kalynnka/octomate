@@ -75,7 +75,8 @@ def test_volume_paths_and_invocation_context_are_guest_local(
     )
     assert invocation.cwd == PurePosixPath("/volumes/tree") / trees[0].path.name
     assert invocation.additional_dirs == [
-        PurePosixPath("/volumes/tree") / trees[1].path.name
+        PurePosixPath("/volumes/tree") / trees[1].path.name,
+        PurePosixPath("/volumes/cache/attachments") / str(thread),
     ]
     assert invocation.home == PurePosixPath("/volumes") / home_path
     assert invocation.environment == {
