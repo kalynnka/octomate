@@ -39,7 +39,7 @@ async def grant() -> OAuthGrant:
         grant = OAuthGrant(
             client_id=client.id,
             user_id=user.id,
-            resource="https://octomate.test/octomate/mcp",
+            resource="https://octomate.test/mcp",
             scopes=["mcp"],
             expires_at=datetime.now(UTC) + timedelta(days=30),
         )

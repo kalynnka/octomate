@@ -772,7 +772,7 @@ def test_claude_mcp_install_writes_the_entry_beside_everything_else(
     assert document["mcpServers"]["other"] == {"type": "stdio"}
     assert document["mcpServers"]["octomate"] == {
         "type": "http",
-        "url": "http://127.0.0.1:9999/octomate/mcp",
+        "url": "http://127.0.0.1:9999/mcp",
         "headers": {
             "Authorization": "Bearer the-token",
             "X-Octomate-Client": "claude",
@@ -804,7 +804,7 @@ def test_claude_mcp_reinstall_replaces_the_entry_in_place(
 
     servers = read(path)["mcpServers"]
     assert list(servers) == ["octomate"]
-    assert servers["octomate"]["url"] == "http://minidock.local:8000/octomate/mcp"
+    assert servers["octomate"]["url"] == "http://minidock.local:8000/mcp"
 
 
 def test_claude_mcp_uninstall_keeps_foreign_servers(
@@ -854,7 +854,7 @@ def test_claude_mcp_show_masks_the_credential(
     )
 
     assert result.exit_code == 0
-    assert "http://127.0.0.1:9999/octomate/mcp" in result.output
+    assert "http://127.0.0.1:9999/mcp" in result.output
     assert "Bearer ***" in result.output
     assert "the-token" not in result.output
 
@@ -887,7 +887,7 @@ def test_claude_mcp_local_install_nests_under_the_project(
     }
     assert document["projects"][str(Path.cwd())]["mcpServers"]["octomate"] == {
         "type": "http",
-        "url": "http://127.0.0.1:9999/octomate/mcp",
+        "url": "http://127.0.0.1:9999/mcp",
         "headers": {
             "Authorization": "Bearer the-token",
             "X-Octomate-Client": "claude",
@@ -935,7 +935,7 @@ def test_claude_mcp_show_reads_the_local_entry(
     result = runner.invoke(claude_typer, ["mcp", "show", "--file", str(path)])
 
     assert result.exit_code == 0
-    assert "http://127.0.0.1:9999/octomate/mcp" in result.output
+    assert "http://127.0.0.1:9999/mcp" in result.output
     assert "the-token" not in result.output
 
 
@@ -1010,7 +1010,7 @@ def test_codex_mcp_install_preserves_comments_and_foreign_tables(
     assert table["approvals_reviewer"] == reviewer
     assert table["mcp_servers"]["logfire"] == {"url": "https://logfire.dev/mcp"}
     assert table["mcp_servers"]["octomate"] == {
-        "url": "http://127.0.0.1:9999/octomate/mcp",
+        "url": "http://127.0.0.1:9999/mcp",
         "http_headers": {
             "Authorization": "Bearer the-token",
             "X-Octomate-Client": "codex",
@@ -1039,10 +1039,7 @@ def test_codex_mcp_reinstall_and_uninstall_leave_the_operators_file(
     )
 
     table = tomllib.loads(path.read_text())
-    assert (
-        table["mcp_servers"]["octomate"]["url"]
-        == "http://minidock.local:8000/octomate/mcp"
-    )
+    assert table["mcp_servers"]["octomate"]["url"] == "http://minidock.local:8000/mcp"
     assert table["mcp_servers"]["octomate"]["tools"] == {
         "gateway_teleport": {"approval_mode": "prompt"}
     }
@@ -1068,7 +1065,7 @@ def test_codex_mcp_show_masks_the_embedded_credential(
     result = runner.invoke(codex_typer, ["mcp", "show", "--config-file", str(path)])
 
     assert result.exit_code == 0
-    assert "http://127.0.0.1:9999/octomate/mcp" in result.output
+    assert "http://127.0.0.1:9999/mcp" in result.output
     assert "the-token" not in result.output
 
 
@@ -1106,7 +1103,7 @@ def test_deepseek_mcp_install_writes_the_octomate_row_beside_the_hooks_row(
     assert mcp_row["config"] == {
         "serverName": "octomate",
         "transport": "streamable-http",
-        "url": "http://127.0.0.1:9999/octomate/mcp",
+        "url": "http://127.0.0.1:9999/mcp",
         "headers": {
             "Authorization": "Bearer the-token",
             "X-Octomate-Client": "deepseek",
@@ -1167,7 +1164,7 @@ def test_deepseek_mcp_show_masks_the_credential(
 
 
 def test_the_cli_literals_match_the_server() -> None:
-    """The CLI cannot import the server package, so its `/octomate/mcp`, header,
+    """The CLI cannot import the server package, so its `/mcp`, header,
     literals are copies — this test is what holds them together."""
     assert cli_mcp.OCTOMATE_MCP_PATH == served.OCTOMATE_MCP_PATH
     assert cli_mcp.OCTOMATE_SERVER_KEY == served.OCTOMATE_SERVER_NAME

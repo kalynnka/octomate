@@ -1301,8 +1301,10 @@ async def test_compaction_content_flushed_at_turn_end_enriches_the_same_record(
     assert read.await_count == 2
 
 
+@pytest.mark.parametrize("failed", [False, True])
 async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
     execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    failed: bool,
 ) -> None:
     agent, context, _ = execution
     conversation = context.conversation
@@ -1324,6 +1326,10 @@ async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
                         "tools": {},
                         "resources": [],
                         "resourceTemplates": [],
+                        "runtimeStatus": "failed" if failed else None,
+                        "toolsError": "MCP HTTP redirect to a different origin is not allowed"
+                        if failed
+                        else None,
                     }
                 ],
                 "nextCursor": "page-2",
@@ -1353,6 +1359,9 @@ async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
         ]
     assert isinstance(events[0], CommandResult)
     assert "gateway: 0 tools" in events[0].model_dump_json()
+    if failed:
+        assert "state failed" in events[0].model_dump_json()
+        assert "redirect to a different origin" in events[0].model_dump_json()
     assert [call.args[1] for call in request.await_args_list] == [
         {"threadId": "existing", "cursor": None},
         {"threadId": "existing", "cursor": "page-2"},

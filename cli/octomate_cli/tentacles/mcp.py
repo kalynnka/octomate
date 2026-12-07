@@ -24,9 +24,8 @@ OAuthOption = Annotated[
 ]
 
 
-# The served endpoint under the base URL: the host mounts its one MCP server
-# under the server's name, `octomate`, and the transport answers at `/mcp` in it.
-OCTOMATE_MCP_PATH = "/octomate/mcp"
+# The served endpoint under the deployment's base URL.
+OCTOMATE_MCP_PATH = "/mcp"
 
 # The entry name every client file mounts the server under — also dsh's
 # `serverName` — so each runtime names the tools `mcp__octomate__<tool>`.
@@ -39,7 +38,7 @@ CLIENT_HEADER = "X-Octomate-Client"
 
 
 def octomate_url(url: str | None) -> str:
-    """The full `/octomate/mcp` URL an install writes, from the pinned base or the
+    """The full `/mcp` URL an install writes, from the pinned base or the
     client's own resolution — refused when nothing names an address, since a
     static entry pointing nowhere would fail every session's tool listing."""
     base = url if url is not None else cli_settings().url

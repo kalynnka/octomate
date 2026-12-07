@@ -12,10 +12,11 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from pydantic import UUID7, AwareDatetime, SecretStr
 from sqlalchemy import or_, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 from uuid_utils.compat import uuid7
 
-from octomate.config.auth import AuthConfig
+from octomate.config.auth import AuthConfig, redirect_matches
 from octomate.database import async_session
 from octomate.managers.base import Locks, Manager
 from octomate.schemas.auth import (
@@ -501,8 +502,43 @@ class AuthManager(Manager, Locks[str]):
             await session.commit()
 
     async def get_oauth_client(self, client_id: UUID7) -> OAuthClient | None:
-        async with async_session() as session:
-            return await session.get(OAuthClient, client_id)
+        configured = self.config.oauth_clients.get(client_id)
+        if configured is None:
+            async with async_session() as session:
+                return await session.get(OAuthClient, client_id)
+        async with self.lock(f"oauth-client:{client_id}"), async_session() as session:
+            client = await session.get(OAuthClient, client_id)
+            try:
+                if client is None:
+                    client = OAuthClient(
+                        id=client_id,
+                        name=configured.name,
+                        redirect_uris=configured.redirect_uris,
+                        scopes=configured.scopes,
+                    )
+                    session.add(client)
+                    await session.flush()
+            except IntegrityError:
+                await session.rollback()
+                client = await session.get(OAuthClient, client_id)
+                if client is None:
+                    raise
+            client.name = configured.name
+            client.redirect_uris = configured.redirect_uris
+            client.scopes = configured.scopes
+            await session.commit()
+            return client
+
+    def oauth_consent_required(self, pending: OAuthAuthorization) -> bool:
+        """Only configured clients and exact approved permissions can skip consent."""
+        configured = self.config.oauth_clients.get(pending.client_id)
+        return (
+            configured is None
+            or configured.require_consent
+            or pending.redirect_uri not in configured.redirect_uris
+            or pending.resource not in configured.resources
+            or not set(pending.scopes) <= set(configured.scopes)
+        )
 
     async def create_oauth_authorization(self, pending: OAuthAuthorization) -> None:
         async with async_session() as session:
@@ -614,6 +650,16 @@ class AuthManager(Manager, Locks[str]):
             if client is None:
                 raise InvalidCredentials
             if not pending.scopes or not set(pending.scopes) <= set(client.scopes):
+                raise InvalidOAuthScopes
+            configured = self.config.oauth_clients.get(client.id)
+            if configured is not None and (
+                pending.resource not in configured.resources
+                or not set(pending.scopes) <= set(configured.scopes)
+                or not any(
+                    redirect_matches(pending.redirect_uri, uri)
+                    for uri in configured.redirect_uris
+                )
+            ):
                 raise InvalidOAuthScopes
             grant = OAuthGrant(
                 client_id=client.id,

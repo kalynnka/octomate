@@ -13,7 +13,7 @@ let useConsole: typeof import('../src/state/console.ts').useConsole
 let queryClient: typeof import('../src/lib/queryClient.ts').queryClient
 let useAuth: typeof import('../src/state/auth.ts').useAuth
 let apiFetch: typeof import('../src/lib/api/auth.ts').apiFetch
-const globals = ['WebSocket', 'location'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+const globals = ['WebSocket', 'location', 'sessionStorage'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
 const releases: (() => void)[] = []
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const thinking: WireEvent = { event_kind: 'run_activity_changed', activity: 'thinking' }
@@ -42,6 +42,12 @@ before(async () => {
 })
 beforeEach(() => {
   installLiveSocket()
+  const storage = new Map<string, string>()
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value) },
+    removeItem: (key: string) => { storage.delete(key) },
+  } })
   mock.timers.enable({ apis: ['setTimeout'] })
 })
 afterEach(async () => {

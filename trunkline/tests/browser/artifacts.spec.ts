@@ -1,5 +1,6 @@
-import { test, expect, type Page, type Frame } from '@playwright/test'
+import { test, expect, type Page, type Frame, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import type { ApiModelMessage, ApiThread, ApiThreadMessage } from '../../src/lib/api/events'
 
 const parentOrigin = 'http://127.0.0.1:5174'
@@ -29,11 +30,43 @@ window.addEventListener('message', ({ data }) => {
 send('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'Test', version: '1' }, appCapabilities: {} }, 'init');
 </script></body></html>`
 
-async function mockViews(page: Page, options: { html?: string; htmlArtifact?: boolean; captured?: boolean; title?: string; modes?: Record<string, 'wide'>; fail?: boolean; csp?: Record<string, string[]>; path?: string; beforeRead?: () => Promise<void> } = {}) {
+async function mockViews(page: Page, options: { html?: string; htmlArtifact?: boolean; captured?: boolean; title?: string; modes?: Record<string, 'wide'>; fail?: boolean; csp?: Record<string, string[]>; path?: string; listChanged?: boolean; authorize?: boolean; beforeRead?: () => Promise<void> } = {}) {
   const reads: string[] = []
+  if (!options.authorize) await page.addInitScript(() => {
+    if (sessionStorage.getItem('octomate.mcp.tokens')) return
+    sessionStorage.setItem('octomate.mcp.user', 'owner')
+    sessionStorage.setItem('octomate.mcp.tokens', JSON.stringify({ access_token: 'test-access', token_type: 'Bearer', refresh_token: 'test-refresh', scope: 'mcp', issuer: location.origin + '/' }))
+    sessionStorage.setItem('octomate.mcp.client', JSON.stringify({ client_id: 'trunkline', issuer: location.origin + '/' }))
+  })
   // Unmocked API calls must never reach a developer's running Octomate server.
-  await page.route((url) => url.pathname.startsWith('/api/'), (route) => route.fulfill({ status: 404, json: { detail: 'Unmocked test API' } }))
+  await page.route((url) => url.pathname.startsWith('/api/') || url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/.well-known/') || url.pathname === '/mcp', (route) => route.fulfill({ status: 404, json: { detail: 'Unmocked test API' } }))
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } }))
+  await page.route('**/.well-known/oauth-protected-resource/mcp', route => route.fulfill({ json: {
+    resource: `${parentOrigin}/mcp`, authorization_servers: [parentOrigin + '/'], scopes_supported: ['mcp'],
+  } }))
+  let session = 0
+  await page.route(url => url.pathname === '/mcp', async route => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fulfill({ status: 405 })
+    if (request.method() === 'DELETE') return route.fulfill({ status: 204 })
+    const { id, method, params } = request.postDataJSON()
+    if (id === undefined) return route.fulfill({ status: 202 })
+    const label = request.headers()['x-octomate-artifact']!
+    const results: Record<string, unknown> = {
+      initialize: { protocolVersion: params?.protocolVersion, serverInfo: { name: 'Fixture', version: '1' }, capabilities: { tools: { listChanged: options.listChanged }, resources: { listChanged: options.listChanged }, prompts: { listChanged: options.listChanged } } },
+      'tools/list': { tools: [{ name: 'refresh', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['app'] } } }], nextCursor: 'next', _meta: { saved: true } },
+      'tools/call': { content: [{ type: 'text', text: label }], structuredContent: { label, arguments: params?.arguments }, _meta: { saved: true } },
+      'resources/list': { resources: [{ uri: 'data://bundle', name: 'Bundle' }] },
+      'resources/templates/list': { resourceTemplates: [{ uriTemplate: 'data://bundle/{name}', name: 'Named bundle' }] },
+      'resources/read': { contents: [{ uri: params?.uri, text: 'text ✓', mimeType: 'text/plain' }, { uri: params?.uri, blob: 'AP8=', mimeType: 'application/octet-stream' }], _meta: { saved: true } },
+      'prompts/list': { prompts: [{ name: 'describe', arguments: [{ name: 'value', required: true }] }] },
+      'prompts/get': { messages: [{ role: 'user', content: { type: 'text', text: `Describe ${params?.arguments?.value}` } }] },
+    }
+    await route.fulfill({
+      headers: method === 'initialize' ? { 'Mcp-Session-Id': `${label}-${++session}` } : {},
+      json: { jsonrpc: '2.0', id, result: results[method] },
+    })
+  })
   await page.route(/\/api\/(artifacts\/[^/]+|trunkline\/threads\/thread\/artifacts\/row-[ab])$/, async (route) => {
     reads.push(route.request().url())
     await options.beforeRead?.()
@@ -41,7 +74,7 @@ async function mockViews(page: Page, options: { html?: string; htmlArtifact?: bo
     const label = route.request().url().split('/').at(-1)!
     const csp = options.csp ?? {}
     await route.fulfill({ json: {
-      artifact: options.htmlArtifact ? { id: label, kind: 'html', title: options.title ?? label, file_id: 'stored-html', mode: options.modes?.[label] ?? null } : { id: label, kind: 'mcp_app', title: options.title ?? label, invocation: {
+      artifact: options.htmlArtifact ? { id: label, kind: 'html', title: options.title ?? label, file_id: 'stored-html', mode: options.modes?.[label] ?? null } : { id: label, kind: 'mcp_app', source: { kind: options.captured ? 'captured' : 'installed' }, title: options.title ?? label, invocation: {
         ...(!options.captured ? { tool: { name: 'create_diagram', inputSchema: { type: 'object' } } } : {}),
         arguments: { diagram: large, label },
         result: { content: [{ type: 'text', text: large }], structuredContent: { label }, isError: false, _meta: { saved: large } },
@@ -54,6 +87,144 @@ async function mockViews(page: Page, options: { html?: string; htmlArtifact?: bo
   })
   await page.route('**/api/artifacts/config', (route) => route.fulfill({ json: { path: options.path ?? '/work/artifacts' } }))
   return reads
+}
+
+async function mockOAuthMetadata(page: Page, apiOrigin: string) {
+  await page.route('**/.well-known/oauth-protected-resource/mcp', route => route.fulfill({ json: {
+    resource: `${apiOrigin}/mcp`, authorization_servers: [apiOrigin + '/'], scopes_supported: ['mcp'],
+  } }))
+  await page.route('**/.well-known/oauth-authorization-server', route => route.fulfill({ json: {
+    issuer: apiOrigin + '/', authorization_endpoint: `${apiOrigin}/oauth/authorize`,
+    token_endpoint: `${apiOrigin}/oauth/token`, registration_endpoint: `${apiOrigin}/oauth/register`,
+    response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
+    token_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'],
+    authorization_response_iss_parameter_supported: true, scopes_supported: ['mcp'],
+  } }))
+}
+
+for (const [apiOrigin, outcome] of [parentOrigin, 'http://127.0.0.1:8766'].flatMap(apiOrigin =>
+  (['allow', 'deny', 'account-changed', 'wrong-state', 'wrong-issuer'] as const).map(outcome => [apiOrigin, outcome] as const),
+)) {
+  test(`Trunkline MCP OAuth completes through the renderer: ${outcome} at ${apiOrigin}`, async ({ page }) => {
+    await mockViews(page, { authorize: true })
+    await mockOAuthMetadata(page, apiOrigin)
+    const connected: string[] = []
+    page.on('request', request => { if (new URL(request.url()).pathname === '/mcp' && request.method() === 'POST') connected.push(new URL(request.url()).origin) })
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    const documentNavigations: string[] = []
+    page.on('request', request => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documentNavigations.push(request.url())
+    })
+    let authorization: URL | undefined
+    let authorizationRequests = 0
+    let approvals = 0
+    const registeredId = process.env.VITE_MCP_CLIENT_ID ?? 'registered-host'
+    const preRegistered = outcome !== 'deny' || !!process.env.VITE_MCP_CLIENT_ID
+    if (preRegistered && !process.env.VITE_MCP_CLIENT_ID) await page.addInitScript(({ clientId, issuer }) => {
+      sessionStorage.setItem('octomate.mcp.user', 'owner')
+      sessionStorage.setItem('octomate.mcp.client', JSON.stringify({ client_id: clientId, issuer }))
+    }, { clientId: registeredId, issuer: apiOrigin + '/' })
+    let exchanges = 0
+    let registrations = 0
+    await page.route('**/oauth/register', route => {
+      registrations++
+      const metadata = route.request().postDataJSON()
+      expect(metadata).toMatchObject({ client_name: 'Trunkline', scope: 'mcp', token_endpoint_auth_method: 'none', redirect_uris: [`${parentOrigin}/auth/mcp/callback`] })
+      return route.fulfill({ status: 201, json: { ...metadata, client_id: 'trunkline' } })
+    })
+    await page.route('**/oauth/authorize?*', route => {
+      authorizationRequests++
+      authorization = new URL(route.request().url())
+      expect(authorization.searchParams.get('resource')).toBe(`${apiOrigin}/mcp`)
+      expect(authorization.searchParams.get('code_challenge_method')).toBe('S256')
+      expect(authorization.searchParams.get('client_id')).toBe(preRegistered ? registeredId : 'trunkline')
+      if (route.request().method() === 'POST') {
+        expect(route.request().headers()['x-octomate-request']).toBe('1')
+        return route.fulfill({ json: { ticket: 'test-ticket' } })
+      }
+      return route.fulfill({ status: 302, headers: { Location: `${parentOrigin}/auth/authorize#ticket=test-ticket` } })
+    })
+    await page.route('**/oauth/consent/inspect', route => route.fulfill({ json: {
+      client_name: 'Trunkline', consent_required: outcome === 'deny',
+      redirect_uri: `${parentOrigin}/auth/mcp/callback`, resource: `${apiOrigin}/mcp`, scopes: ['mcp'], user_id: 'owner', username: 'owner',
+    } }))
+    await page.route('**/oauth/consent/decide', route => {
+      approvals++
+      expect(route.request().headers()['x-octomate-request']).toBe('1')
+      expect(route.request().postDataJSON()).toEqual({ ticket: 'test-ticket', expected_user_id: 'owner', approve: outcome !== 'deny', ...(outcome === 'deny' ? {} : { automatic: true }) })
+      if (outcome === 'account-changed') return route.fulfill({ status: 409, json: { detail: 'Your signed-in account changed. Review the request again.' } })
+      const callback = new URL('/auth/mcp/callback', parentOrigin)
+      callback.searchParams.set('state', outcome === 'wrong-state' ? 'wrong' : authorization!.searchParams.get('state')!)
+      callback.searchParams.set('iss', outcome === 'wrong-issuer' ? 'https://other.example/' : apiOrigin + '/')
+      callback.searchParams.set(outcome === 'deny' ? 'error' : 'code', outcome === 'deny' ? 'access_denied' : 'test-code')
+      return route.fulfill({ json: { redirect_uri: callback.href } })
+    })
+    await page.route('**/oauth/token', route => {
+      exchanges++
+      const params = new URLSearchParams(route.request().postData()!)
+      expect(params.get('grant_type')).toBe('authorization_code')
+      expect(params.get('resource')).toBe(`${apiOrigin}/mcp`)
+      expect(params.get('code')).toBe('test-code')
+      expect(createHash('sha256').update(params.get('code_verifier')!).digest('base64url')).toBe(authorization!.searchParams.get('code_challenge'))
+      return route.fulfill({ json: { access_token: 'test-access', token_type: 'Bearer', refresh_token: 'test-refresh', scope: 'mcp' } })
+    })
+    await page.goto('/work/artifacts/app-a')
+    if (outcome === 'deny') {
+      await expect(page.getByRole('heading', { name: 'Authorize access' })).toBeVisible()
+      await page.getByRole('button', { name: 'Deny', exact: true }).click()
+    }
+    if (outcome === 'allow') {
+      const app = await contentFrame(page, 'app-a')
+      await app.evaluate("window.send('tools/call', { name: 'refresh' }, 'refresh')")
+      await expect.poll(() => app.evaluate('window.replies.refresh?.result.structuredContent.label')).toBe('app-a')
+      expect(exchanges).toBe(1)
+      if (process.env.VITE_MCP_CLIENT_ID) {
+        expect(documentNavigations).toEqual([`${parentOrigin}/work/artifacts/app-a`])
+        expect(await page.evaluate(() => ['state', 'verifier', 'return'].map(key => sessionStorage.getItem('octomate.mcp.' + key)))).toEqual([null, null, null])
+      }
+      expect(connected.length).toBeGreaterThan(0)
+      expect(new Set(connected)).toEqual(new Set([apiOrigin]))
+      if (process.env.VITE_MCP_CLIENT_ID) {
+        await page.route('**/api/auth/logout', route => route.fulfill({ status: 204 }))
+        await page.route('**/api/auth/login', route => route.fulfill({ status: 204 }))
+        await page.evaluate(async modulePath => {
+          const { useAuth } = await import(modulePath)
+          await useAuth.getState().actions.signOut()
+          history.replaceState(null, '', '/work/artifacts/app-a')
+        }, '/src/state/auth.ts')
+        await expect(page.getByRole('heading', { name: 'Sign in.', exact: true })).toBeVisible()
+        await expect(page.locator('iframe[title="app-a"]')).toHaveCount(0)
+        expect(approvals).toBe(1)
+        expect(authorizationRequests).toBe(1)
+        await page.locator('input[name="username"]').fill('owner')
+        await page.locator('input[name="password"]').fill('Test password1!')
+        await page.getByRole('button', { name: 'Sign in →' }).click()
+        await contentFrame(page, 'app-a')
+        await expect(page.getByRole('alert')).toHaveCount(0)
+        expect(approvals).toBe(2)
+        expect(documentNavigations).toEqual([`${parentOrigin}/work/artifacts/app-a`])
+      }
+      await page.reload()
+      await contentFrame(page, 'app-a')
+      expect(registrations).toBe(0)
+      expect(approvals).toBe(process.env.VITE_MCP_CLIENT_ID ? 2 : 1)
+      await page.evaluate(() => sessionStorage.clear())
+      await page.reload()
+      await contentFrame(page, 'app-a')
+      expect(registrations).toBe(0)
+      expect(approvals).toBe(process.env.VITE_MCP_CLIENT_ID ? 3 : 2)
+      await page.screenshot({ path: `/private/tmp/trunkline-first-party-${new URL(apiOrigin).port}.png` })
+    } else {
+      await expect(page.getByRole('alert')).toBeVisible()
+      expect(exchanges).toBe(0)
+      expect(await page.evaluate(() => sessionStorage.getItem('octomate.mcp.tokens'))).toBeNull()
+    }
+    if (outcome !== 'account-changed') await expect(page).toHaveURL(`${parentOrigin}/work/artifacts/app-a`)
+    await expect(page.getByRole('heading', { name: 'Authorize access' })).toHaveCount(0)
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
 }
 
 async function contentFrame(page: Page, label = 'row-a'): Promise<Frame> {
@@ -244,7 +415,7 @@ for (const htmlArtifact of [false, true]) {
       await expect(skeleton).toBeVisible()
       await expect(card.locator('.trk-artifact-stage')).toHaveAttribute('aria-busy', 'true')
       await expect(card.locator('.trk-artifact-frame')).toHaveAttribute('inert', '')
-      await expect(card.locator('.trk-artifact-frame')).toHaveCSS('visibility', 'hidden')
+      await expect(card.locator('.trk-artifact-frame')).toHaveCSS('opacity', '0')
       await card.screenshot({ path: test.info().outputPath('artifact-loading.png') })
       releaseSandbox()
       await expect(skeleton).toHaveCount(0)
@@ -532,6 +703,31 @@ test('an app that reports its height opens from the placeholder straight to that
   expect(heights).toEqual([...heights].sort((a, b) => a - b))
 })
 
+for (const width of [1280, 390]) {
+  test(`App document sizing does not inherit the initial iframe height at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const result = "document.querySelector('#result').textContent = data.params.structuredContent.label;"
+    const html = appHtml.replace(result, `${result} requestAnimationFrame(() => send('ui/notifications/size-changed', { height: document.documentElement.scrollHeight }));`).replace('</body>', `
+      <div id="toolbar">Viewer controls</div>
+      <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 8px; }
+        #result { height: 320px; background: #222; color: white; }
+        #toolbar { height: 40px; margin-top: 10px; }
+        @media (max-width: 420px) { #toolbar { height: 80px; } }
+      </style></body>`)
+    await mockViews(page, { html })
+    await page.goto('/tests/browser/harness.html')
+    const app = await contentFrame(page)
+    const frame = page.locator('iframe[title="row-a"]')
+    const expected = width === 390 ? 426 : 386
+    await expect(frame).toHaveCSS('height', `${expected}px`)
+    expect(await app.locator('body').evaluate(el => el.getBoundingClientRect().height)).toBe(expected)
+    await expect(page.locator('#pm-row-a .trk-artifact-frame')).toHaveCSS('border-radius', '0px')
+    await page.locator('#pm-row-a').screenshot({ path: `/private/tmp/artifact-sizing-${width}.png` })
+  })
+}
+
 test('resize is bounded, theme is updated, and removing cards tears down frames', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
   await mockViews(page)
@@ -704,17 +900,196 @@ test('declared resources and connections work while reserved sandbox messages ar
   expect(await app.evaluate("window.received.filter(m => m.method !== 'ui/notifications/host-context-changed').length")).toBe(2)
 })
 
-test('server, conversation, and sampling operations remain unavailable', async ({ page }) => {
+test('conversation and sampling operations remain unavailable', async ({ page }) => {
   await mockViews(page)
   await page.goto('/tests/browser/harness.html')
   const app = await contentFrame(page)
-  const methods = ['tools/list', 'tools/call', 'resources/list', 'resources/templates/list', 'resources/read', 'prompts/list', 'ui/message', 'ui/update-model-context', 'sampling/createMessage']
+  const methods = ['ui/message', 'ui/update-model-context', 'sampling/createMessage']
   for (const method of methods) await app.evaluate(([method]) => {
     parent.postMessage({ jsonrpc: '2.0', method, params: {}, id: method }, '*')
   }, [method])
   await expect.poll(() => app.evaluate('Object.keys(window.replies).length')).toBe(methods.length)
   for (const method of methods) expect(await app.evaluate(`window.replies[${JSON.stringify(method)}].error.code`)).toBe(-32601)
+  expect(await app.evaluate('Object.keys(window.host.hostCapabilities).sort()')).toEqual(['downloadFile', 'logging', 'openLinks', 'sandbox', 'serverResources', 'serverTools'])
+})
+
+test('saved Apps forward tools, resources, and prompts through the shared authenticated endpoint', async ({ page }) => {
+  await mockViews(page)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  const calls: { path: string; method: string; params: unknown; headers: Record<string, string> }[] = []
+  page.on('request', request => {
+    if (!request.url().endsWith('/mcp') || request.method() !== 'POST') return
+    const { method, params } = request.postDataJSON()
+    calls.push({ path: new URL(request.url()).pathname, method, params, headers: request.headers() })
+  })
+  await page.goto('/tests/browser/harness.html')
+  const app = await contentFrame(page)
+  const other = await contentFrame(page, 'row-b')
+  const operations = [
+    ['tools/list', { cursor: 'page-two' }],
+    ['tools/call', { name: 'refresh', arguments: { value: 'updated' }, _meta: { vendor: 'preserved' } }],
+    ['resources/list', {}],
+    ['resources/templates/list', {}],
+    ['resources/read', { uri: 'data://bundle' }],
+    ['prompts/list', {}],
+    ['prompts/get', { name: 'describe', arguments: { value: 'this' } }],
+  ] as const
+  expect(calls.filter(call => call.method === 'tools/call')).toEqual([])
+  for (const [method, params] of operations) {
+    await app.evaluate(([method, params]) => parent.postMessage({ jsonrpc: '2.0', method, params, id: method }, '*'), [method, params])
+    await expect.poll(() => app.evaluate(method => Reflect.get(window, 'replies')[method]?.result, method)).toBeTruthy()
+    expect(calls.find(call => call.method === method)).toMatchObject({ path: '/mcp', params, headers: { authorization: 'Bearer test-access', 'x-octomate-artifact': 'row-a' } })
+  }
+  expect(await app.evaluate("window.replies['tools/list'].result.nextCursor")).toBe('next')
+  expect(await app.evaluate("window.replies['tools/call'].result")).toEqual({ content: [{ type: 'text', text: 'row-a' }], structuredContent: { label: 'row-a', arguments: { value: 'updated' } }, _meta: { saved: true } })
+  expect(await app.evaluate("window.replies['resources/read'].result.contents.map(item => item.text ?? item.blob)")).toEqual(['text ✓', 'AP8='])
+  expect(await app.evaluate("window.replies['prompts/get'].result.messages[0].content.text")).toBe('Describe this')
+  await other.evaluate("window.send('tools/call', { name: 'refresh' }, 'refresh')")
+  await expect.poll(() => other.evaluate('window.replies.refresh?.result.structuredContent.label')).toBe('row-b')
+  expect(calls.filter(call => call.method === 'initialize').every(call => call.headers.authorization === 'Bearer test-access')).toBe(true)
+  expect(calls.find(call => call.method === 'initialize')?.params).toMatchObject({ capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } } })
+  await expect(page).toHaveTitle('Artifact test host')
+  await expect(page).toHaveURL(/\/tests\/browser\/harness.html$/)
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  await page.screenshot({ path: '/private/tmp/trunkline-artifact-mcp.png' })
+  expect(errors).toEqual([])
+})
+
+test('captured Apps replay without connecting or advertising server operations', async ({ page }) => {
+  await mockViews(page, { captured: true })
+  const calls: string[] = []
+  page.on('request', request => { if (request.url().endsWith('/mcp')) calls.push(request.url()) })
+  await page.goto('/tests/browser/harness.html')
+  const app = await contentFrame(page)
+  await app.evaluate("window.send('tools/list', {}, 'tools')")
+  await expect.poll(() => app.evaluate('window.replies.tools?.error.code')).toBe(-32601)
   expect(await app.evaluate('Object.keys(window.host.hostCapabilities).sort()')).toEqual(['downloadFile', 'logging', 'openLinks', 'sandbox'])
+  expect(calls).toEqual([])
+})
+
+for (const listChanged of [false, true]) {
+  test(`catalog notifications follow server support (${listChanged}) and stay within each App`, async ({ page }) => {
+    await mockViews(page, { listChanged })
+    const methods = ['notifications/tools/list_changed', 'notifications/resources/list_changed', 'notifications/prompts/list_changed']
+    await page.route(url => url.pathname === '/mcp', async route => {
+      const request = route.request()
+      if (request.method() !== 'POST') return route.fallback()
+      const { id, method } = request.postDataJSON()
+      if (method !== 'tools/call') return route.fallback()
+      const messages = [
+        ...methods.map(method => ({ jsonrpc: '2.0', method, params: {} })),
+        { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'updated' }] } },
+      ]
+      await route.fulfill({ contentType: 'text/event-stream', body: messages.map(message => `event: message\ndata: ${JSON.stringify(message)}\n\n`).join('') })
+    })
+    await page.goto('/tests/browser/harness.html')
+    const app = await contentFrame(page)
+    const other = await contentFrame(page, 'row-b')
+    expect(await app.evaluate('window.host.hostCapabilities.serverTools.listChanged')).toBe(listChanged)
+    expect(await app.evaluate('window.host.hostCapabilities.serverResources.listChanged')).toBe(listChanged)
+    await app.evaluate("window.send('tools/call', { name: 'refresh' }, 'refresh')")
+    await expect.poll(() => app.evaluate('window.replies.refresh?.result.content[0].text')).toBe('updated')
+    expect(await app.evaluate("window.received.filter(message => message.method.endsWith('/list_changed')).map(message => message.method)")).toEqual(listChanged ? methods : [])
+    expect(await other.evaluate("window.received.filter(message => message.method.endsWith('/list_changed'))")).toEqual([])
+    await app.evaluate("window.send('ui/notifications/request-teardown', {})")
+    await expect(page.locator('iframe[title="row-a"]')).toHaveCount(0)
+    await other.evaluate("window.send('tools/call', { name: 'refresh' }, 'refresh')")
+    await expect.poll(() => other.evaluate('window.replies.refresh?.result.content[0].text')).toBe('updated')
+    expect(await other.evaluate("window.received.filter(message => message.method.endsWith('/list_changed')).map(message => message.method)")).toEqual(listChanged ? methods : [])
+  })
+}
+
+test('App cancellation and teardown cancel server work and close only that connection', async ({ page }) => {
+  await mockViews(page)
+  const pending: Route[] = []
+  const cancelled: number[] = []
+  const closed: string[] = []
+  await page.route(url => url.pathname === '/mcp', async route => {
+    const request = route.request()
+    if (request.method() === 'DELETE') closed.push(request.headers()['mcp-session-id'])
+    if (request.method() !== 'POST') return route.fallback()
+    const body = request.postDataJSON()
+    if (body.method === 'notifications/cancelled') cancelled.push(body.params.requestId)
+    if (body.method === 'tools/call' && body.params.name === 'slow') { pending.push(route); return }
+    await route.fallback()
+  })
+  await page.goto('/tests/browser/harness.html')
+  const app = await contentFrame(page)
+  const other = await contentFrame(page, 'row-b')
+  await app.evaluate("window.send('tools/call', { name: 'slow' }, 'cancel')")
+  await expect.poll(() => pending.length).toBe(1)
+  await app.evaluate("window.send('notifications/cancelled', { requestId: 'cancel', reason: 'User cancelled' })")
+  await expect.poll(() => cancelled).toContain(pending[0].request().postDataJSON().id)
+  await app.evaluate("window.send('tools/call', { name: 'slow' }, 'close')")
+  await expect.poll(() => pending.length).toBe(2)
+  const session = pending[1].request().headers()['mcp-session-id']
+  await app.evaluate("window.send('ui/notifications/request-teardown', {})")
+  await expect.poll(() => cancelled).toContain(pending[1].request().postDataJSON().id)
+  await expect.poll(() => closed).toEqual([session])
+  await expect(page.locator('#pm-row-a').getByRole('status')).toHaveText('Artifact closed. Reload to reopen.')
+  await other.evaluate("window.send('tools/call', { name: 'refresh' }, 'refresh')")
+  await expect.poll(() => other.evaluate('window.replies.refresh?.result.structuredContent.label')).toBe('row-b')
+  await page.locator('#pm-row-a').getByRole('button', { name: 'Reload', exact: true }).click()
+  const reopened = await contentFrame(page)
+  await reopened.evaluate("window.send('tools/call', { name: 'refresh' }, 'refresh')")
+  await expect.poll(() => reopened.evaluate('window.replies.refresh?.result.structuredContent.label')).toBe('row-a')
+  await page.getByRole('button', { name: 'Remove cards', exact: true }).click()
+  await expect.poll(() => closed.length).toBe(3)
+  expect(new Set(closed).size).toBe(3)
+  await expect(page.locator('.trk-artifact iframe')).toHaveCount(0)
+})
+
+test('concurrent MCP calls share OAuth refresh and server errors reach each App', async ({ page }) => {
+  await mockViews(page)
+  let refreshes = 0
+  let calls = 0
+  const expired: Route[] = []
+  await mockOAuthMetadata(page, parentOrigin)
+  await page.route('**/oauth/token', route => {
+    refreshes++
+    expect(new URLSearchParams(route.request().postData()!).get('grant_type')).toBe('refresh_token')
+    return route.fulfill({ json: { access_token: 'renewed-access', token_type: 'Bearer', refresh_token: 'renewed-refresh', scope: 'mcp' } })
+  })
+  await page.route(url => url.pathname === '/mcp', async route => {
+    const request = route.request()
+    if (request.method() !== 'POST') return route.fallback()
+    const { id, method } = request.postDataJSON()
+    if (method !== 'tools/call') return route.fallback()
+    calls++
+    if (request.headers().authorization === 'Bearer test-access') {
+      expired.push(route)
+      if (expired.length === 2) await Promise.all(expired.map(call => call.fulfill({ status: 401 })))
+      return
+    }
+    expect(request.headers().authorization).toBe('Bearer renewed-access')
+    await route.fulfill({ json: { jsonrpc: '2.0', id, error: { code: -32001, message: 'Artifact installation unavailable' } } })
+  })
+  await page.goto('/tests/browser/harness.html')
+  const app = await contentFrame(page)
+  const other = await contentFrame(page, 'row-b')
+  await Promise.all([app, other].map(frame => frame.evaluate("window.send('tools/call', { name: 'refresh' }, 'refresh')")))
+  await expect.poll(() => app.evaluate('window.replies.refresh?.error')).toMatchObject({ code: -32001, message: expect.stringContaining('Artifact installation unavailable') })
+  await expect.poll(() => other.evaluate('window.replies.refresh?.error.code')).toBe(-32001)
+  expect(refreshes).toBe(1)
+  expect(calls).toBe(4)
+  await expect(app.locator('#result')).toHaveText('row-a')
+})
+
+test('failed MCP initialization stays behind an error and a removed card never starts its sandbox', async ({ page }) => {
+  await mockViews(page)
+  let initialize: Route | undefined
+  await page.route(url => url.pathname === '/mcp', route => {
+    if (route.request().headers()['x-octomate-artifact'] === 'row-a') return route.fulfill({ status: 403 })
+    initialize = route
+  })
+  await page.goto('/tests/browser/harness.html')
+  await expect(page.locator('#pm-row-a').getByRole('alert')).toHaveText('The artifact connection could not be opened.')
+  await expect.poll(() => initialize !== undefined).toBe(true)
+  await page.getByRole('button', { name: 'Remove cards', exact: true }).click()
+  await expect(page.locator('.trk-artifact iframe')).toHaveCount(0)
+  expect(page.frames().filter(frame => frame.url().includes('/artifacts/sandbox'))).toHaveLength(0)
 })
 
 test('links open outside the sandbox without an opener or referrer', async ({ page, context }) => {

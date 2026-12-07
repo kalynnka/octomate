@@ -1,8 +1,9 @@
-import type { JSONRPCMessage, Transport } from '@modelcontextprotocol/client'
+import { Client, StreamableHTTPClientTransport, UnauthorizedError, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client'
 import { JSONRPCMessageSchema } from '@modelcontextprotocol/core'
 import { AppBridge, McpUiHostContextSchema, type McpUiHostContext, type McpUiStyles } from '@modelcontextprotocol/ext-apps/app-bridge'
 import sansFont from '/fonts/PlusJakartaSans.woff2?inline'
 import monoFont from '/fonts/FiraCode-400-latin.woff2?inline'
+import { mcpFetch, mcpServerUrl } from '@/lib/api/mcp'
 import type { ArtifactView, HtmlPreviewView } from './api'
 
 /** Resolve host tokens and embed bundled fonts without widening sandbox network access. */
@@ -173,7 +174,7 @@ export function mountArtifact(
   let actions: HTMLDivElement | undefined
   let cancelAction: (() => void) | undefined
   const lifetime = new AbortController()
-  let requestedHeight = artifact?.kind !== 'mcp_app' ? 1 : 480
+  let requestedHeight = 1
   const log = container.closest<HTMLElement>('#trk-chatlog')
   let scrollAnchor: { edge: 'top' | 'bottom'; position: number } | undefined
   for (const event of ['wheel', 'touchmove', 'pointerdown']) {
@@ -193,7 +194,12 @@ export function mountArtifact(
     containerDimensions: dimensions(), platform: 'web', locale: navigator.language,
     ...(artifact?.kind === 'mcp_app' && artifact.invocation.tool ? { toolInfo: { tool: artifact.invocation.tool } } : {}),
   }
-  const bridge = new AppBridge(null, { name: 'Octomate', version: '1' }, {
+  const client = artifact?.kind === 'mcp_app' && artifact.source.kind === 'installed'
+    ? new Client({ name: 'Octomate', version: '1' }, {
+      capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
+    }) : null
+  let server: StreamableHTTPClientTransport | undefined
+  const bridge = new AppBridge(client, { name: 'Octomate', version: '1' }, {
     sandbox: { csp: resource?.ui.csp ?? {}, permissions: {} },
     openLinks: {}, downloadFile: {}, logging: {},
   }, { hostContext })
@@ -215,6 +221,10 @@ export function mountArtifact(
     window.clearTimeout(reveal)
     reveal = window.setTimeout(() => {
       reveal = undefined
+      if (!sized && artifact?.kind === 'mcp_app') {
+        requestedHeight = 480
+        updateDimensions()
+      }
       onReady()
     }, Math.max(0, Math.min(wait, revealBy - performance.now())))
   }
@@ -421,9 +431,29 @@ export function mountArtifact(
   })
   bridge.onerror = () => fail('The artifact connection failed.')
   iframe.onerror = () => fail('The artifact sandbox could not be loaded.')
-  void bridge.connect(new ArtifactTransport(target, origin)).then(() => {
+  void (async () => {
+    if (artifact?.kind === 'mcp_app' && client) {
+      const url = await mcpServerUrl()
+      if (disposed) return
+      server = new StreamableHTTPClientTransport(url, {
+        fetch: mcpFetch(), requestInit: { headers: { 'X-Octomate-Artifact': artifact.id } },
+      })
+      await client.connect(server, { signal: lifetime.signal })
+      if (disposed) { await client.close(); return }
+      const capabilities = client.getServerCapabilities()
+      if (capabilities?.tools) {
+        bridge.getCapabilities().serverTools = { listChanged: capabilities.tools.listChanged }
+        bridge.setRequestHandler('tools/list', (request, extra) => client.request(request, { signal: extra.mcpReq.signal }))
+      }
+      if (capabilities?.resources) bridge.getCapabilities().serverResources = { listChanged: capabilities.resources.listChanged }
+      if (capabilities?.prompts) {
+        bridge.setRequestHandler('prompts/get', (request, extra) => client.request(request, { signal: extra.mcpReq.signal }))
+      }
+    }
+    if (disposed) return
+    await bridge.connect(new ArtifactTransport(target, origin))
     if (!disposed) iframe.src = view.sandbox_url
-  }).catch(() => fail('The artifact connection could not be opened.'))
+  })().catch(error => fail(error instanceof UnauthorizedError ? error.message : 'The artifact connection could not be opened.'))
 
   function dispose() {
     if (disposed) return
@@ -440,7 +470,16 @@ export function mountArtifact(
     const closing = initialized
       ? bridge.teardownResource({}, { timeout: 200 }).catch(() => {})
       : Promise.resolve()
-    void closing.finally(() => { void bridge.close(); iframe.remove(); toolbar.remove() })
+    void closing.finally(async () => {
+      await bridge.close()
+      iframe.remove()
+      toolbar.remove()
+      const closeBy = window.setTimeout(() => { void client?.close() }, 1000)
+      try { await server?.terminateSession() } finally {
+        window.clearTimeout(closeBy)
+        await client?.close()
+      }
+    }).catch(() => {})
   }
   window.addEventListener('pagehide', dispose)
   return dispose

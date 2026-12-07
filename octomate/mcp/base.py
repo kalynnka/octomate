@@ -12,9 +12,7 @@ from octomate.types.auth import ApiKeyScope
 # The name every runtime mounts the server under. Claude and dsh name a server's
 # tools `mcp__<server>__<tool>`, Codex namespaces them `mcp__<server>`.
 OCTOMATE_SERVER_NAME = "octomate"
-# The one endpoint: the host mounts the server's app under its name, and the
-# transport answers at `/mcp` inside it. Every install config copies this literal.
-OCTOMATE_MCP_PATH = f"/{OCTOMATE_SERVER_NAME}/mcp"
+OCTOMATE_MCP_PATH = "/mcp"
 
 
 class KnownBearers(TokenVerifier):

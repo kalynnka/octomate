@@ -600,8 +600,18 @@ class CodexInk(AgentInk):
         local_servers = config_tables_adapter.validate_python(
             (settings.config.model_extra or {}).get("mcp_servers", {})
         )
-        # Codex merges tables recursively; an empty map does not clear local servers.
-        servers: JsonObject = {name: {"enabled": False} for name in local_servers}
+        servers: JsonObject = {}
+        if client.habitat is None:
+            # Retain transports so removing a host entry cannot invalidate a warm thread.
+            servers = {
+                name: {
+                    **{
+                        key: value for key, value in server.items() if value is not None
+                    },
+                    "enabled": False,
+                }
+                for name, server in local_servers.items()
+            }
         if mcp_bearer is None:
             return {"mcp_servers": servers}
         if DRIVEN_MCP_SERVER_NAME in local_servers:
@@ -1019,11 +1029,16 @@ class CodexInk(AgentInk):
                 {"threadId": thread_id, "cursor": cursor},
                 response_model=ListMcpServerStatusResponse,
             )
-            lines.extend(
-                f"{server.name}: {len(server.tools)} tools, "
-                f"{len(server.resources)} resources; auth {server.auth_status.value}"
-                for server in page.data
-            )
+            for server in page.data:
+                line = (
+                    f"{server.name}: {len(server.tools)} tools, "
+                    f"{len(server.resources)} resources; auth {server.auth_status.value}"
+                )
+                if server.runtime_status is not None:
+                    line += f"; state {server.runtime_status.value}"
+                if server.tools_error is not None:
+                    line += f"\n  {server.tools_error}"
+                lines.append(line)
             cursor = page.next_cursor
             if cursor is None:
                 return "\n".join(lines) or "No MCP servers are connected."

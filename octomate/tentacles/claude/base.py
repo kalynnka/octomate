@@ -1357,7 +1357,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 **({} if managed or memory_dir is not None else {"safe-mode": None}),
                 "thinking-display": "summarized",
             },
-            strict_mcp_config=True,
+            strict_mcp_config=not managed,
             output_format=output_format,
             # Stream partial assistant messages so the accumulator can emit token
             # deltas (typewriter) instead of whole blocks; see ClaudeRunAccumulator.

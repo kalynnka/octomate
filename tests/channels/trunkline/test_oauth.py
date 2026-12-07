@@ -317,7 +317,7 @@ async def test_invalid_bearers_do_not_fall_back_to_browser_login(
         await session.commit()
     if invalid in {"resource", "hooks"}:
         scope = "hooks" if invalid == "hooks" else "mcp"
-        resource = RESOURCE if invalid == "hooks" else f"{ORIGIN}/octomate/mcp"
+        resource = RESOURCE if invalid == "hooks" else f"{ORIGIN}/mcp"
         client_id = await register(connected.client, scope=scope)
         ticket = await start(connected.client, client_id, resource=resource)
         code = await approve(connected.browser, ticket, str(connected.user_id))

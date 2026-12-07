@@ -32,6 +32,7 @@ from octomate.tentacles.deepseek.catalog import (
 )
 from octomate.tentacles.deepseek.client import DeepseekApiClient
 from octomate.tentacles.deepseek.process import DeepseekProcess
+from octomate.tentacles.deepseek.schema import DeepseekMcpConnection
 from octomate.tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
     CommandExecutionValue,
@@ -397,6 +398,7 @@ class DeepseekInk(AgentInk):
         env: dict[str, str] | None = None,
         session_id: str | None = None,
         conversation_id: UUID7 | None = None,
+        mcp: DeepseekMcpConnection | None = None,
     ) -> DeepseekConnection:
         """Select core discovery or the runtime owned by the prepared habitat."""
         if not self.started:
@@ -410,6 +412,8 @@ class DeepseekInk(AgentInk):
             if connection is None or not connection.running:
                 raise AgentRunError("DSH session has no active habitat connection")
             return connection
+        if mcp is not None and (home is None or conversation_id != mcp.conversation_id):
+            raise ValueError("DSH MCP requires its conversation's owned home")
         if home is not None:
             env = {**(env or {}), "DSH_HOME": str(home / ".dsh")}
         name = habitat.id if isinstance(habitat, ManagedHabitat) else "core"
@@ -433,8 +437,19 @@ class DeepseekInk(AgentInk):
                 )
                 await self.close(previous_name)
             connection = self.connections.get(name)
+            if (
+                connection is not None
+                and mcp is not None
+                and self.processes[name].mcp != mcp
+            ):
+                if connection.subscribers:
+                    raise ValueError(
+                        "Cannot change MCP identity during an active DSH turn"
+                    )
+                await self.close(name)
+                connection = None
             if connection is None:
-                connection = await self.open(name, habitat, env)
+                connection = await self.open(name, habitat, env, mcp=mcp)
             elif not connection.running:
                 raise AgentRunError("DSH event stream is closed")
             if session_id is not None:
@@ -449,7 +464,12 @@ class DeepseekInk(AgentInk):
             return connection
 
     async def open(
-        self, name: str, habitat: Habitat | None, env: dict[str, str] | None
+        self,
+        name: str,
+        habitat: Habitat | None,
+        env: dict[str, str] | None,
+        *,
+        mcp: DeepseekMcpConnection | None = None,
     ) -> DeepseekConnection:
         if isinstance(habitat, ManagedHabitat):
             if env is None:
@@ -474,6 +494,7 @@ class DeepseekInk(AgentInk):
             if isinstance(habitat, HostedHabitat | WorkspaceHabitat)
             else None,
             env=env or {},
+            mcp=mcp,
         )
         endpoint = await process.start()
         connection = DeepseekConnection(

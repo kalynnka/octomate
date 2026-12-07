@@ -278,6 +278,7 @@ export const goLedgerTarget = async (tgt?: string) => {
       // the scroll offset when an older history page is inserted mid-motion.
       const step = progress === 1 ? 1 : (eased - easedBefore) / (1 - easedBefore)
       log.scrollTo({ top: log.scrollTop + (target - log.scrollTop) * step, behavior: 'instant' })
+      syncRails('chat')
       easedBefore = eased
       if (progress < 1) requestAnimationFrame(locate)
       else resolve()

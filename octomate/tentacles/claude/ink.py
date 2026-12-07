@@ -243,7 +243,9 @@ class ClaudeInk(AgentInk):
         """
         if options.cwd is None:
             raise ValueError("Driven Claude runs require a workspace")
-        options.setting_sources = []
+        options.setting_sources = (
+            ["user", "project", "local"] if isinstance(habitat, ManagedHabitat) else []
+        )
         async with contextlib.AsyncExitStack() as resources:
             if isinstance(habitat, WorkspaceHabitat):
                 habitat, options = await resources.enter_async_context(

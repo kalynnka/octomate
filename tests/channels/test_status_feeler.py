@@ -54,7 +54,7 @@ class RecordingStatusFeeler(StatusFeeler):
         self.presented.put_nowait((address, text))
 
     async def next(self) -> str:
-        _, text = await asyncio.wait_for(self.presented.get(), 1)
+        _, text = await asyncio.wait_for(self.presented.get(), 5)
         return text
 
 

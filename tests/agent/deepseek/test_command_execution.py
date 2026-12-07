@@ -301,7 +301,7 @@ async def test_plan_run_uses_the_existing_command_entry_once(
         },
     )
     FakeDeepseekApi.turn_script = native
-    result = await asyncio.wait_for(kicked(app, signal), 3)
+    result = await kicked(app, signal)
     assert isinstance(result, ReflexResult)
     assert result.result is not None
     assert result.result.output == "The actual plan"

@@ -77,7 +77,7 @@ def test_oauth_install_needs_no_key_and_preserves_other_entries(
         assert servers["other"] == {"url": "https://other.test"}
         assert servers["octomate"] == {
             "type": "http",
-            "url": "http://127.0.0.1:8000/octomate/mcp",
+            "url": "http://127.0.0.1:8000/mcp",
             "headers": {"X-Octomate-Client": "claude"},
         }
     else:
@@ -85,7 +85,7 @@ def test_oauth_install_needs_no_key_and_preserves_other_entries(
         servers = tomllib.loads(text)["mcp_servers"]
         assert servers["other"] == {"url": "https://other.test"}
         assert servers["octomate"] == {
-            "url": "http://127.0.0.1:8000/octomate/mcp",
+            "url": "http://127.0.0.1:8000/mcp",
             "http_headers": {"X-Octomate-Client": "codex"},
             "scopes": ["mcp"],
             "tools": {"gateway_teleport": {"approval_mode": "prompt"}},
@@ -159,7 +159,7 @@ def test_install_uses_toml_auth_and_invokes_native_login(
             str(tmp_path)
         ]["mcpServers"]["octomate"]
         headers = entry["headers"]
-    assert entry["url"] == "https://dev.test/octomate/mcp"
+    assert entry["url"] == "https://dev.test/mcp"
     assert ("Authorization" in headers) == override
 
 

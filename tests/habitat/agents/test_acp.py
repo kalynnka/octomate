@@ -214,7 +214,7 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
                 )
                 assert (
                     request["mcpServers"][0]["url"]
-                    == "https://host.docker.internal:9443/octomate/mcp"
+                    == "https://host.docker.internal:9443/mcp"
                 )
     finally:
         await app.habitats["native"].close()
