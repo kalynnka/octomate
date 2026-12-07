@@ -2,6 +2,13 @@ import type { CallToolResult, Tool } from '@modelcontextprotocol/client'
 import type { McpUiResourceCsp } from '@modelcontextprotocol/ext-apps/app-bridge'
 import { apiFetch, refuse } from '@/lib/api/auth'
 
+export interface HtmlPreviewView {
+  title: string
+  html: string
+  sandbox_origin: string
+  sandbox_url: string
+}
+
 export type ArtifactView = {
   sandbox_origin: string
   sandbox_url: string
@@ -27,8 +34,8 @@ export async function fetchArtifact(url: string, signal: AbortSignal): Promise<A
   return response.json() as Promise<ArtifactView>
 }
 
-export async function fetchArtifactConfig(): Promise<{ path: string }> {
+export async function fetchArtifactConfig(): Promise<{ path: string; sandbox_origin: string | null }> {
   const response = await apiFetch('/api/artifacts/config')
   if (!response.ok) return refuse(response)
-  return response.json() as Promise<{ path: string }>
+  return response.json() as Promise<{ path: string; sandbox_origin: string | null }>
 }

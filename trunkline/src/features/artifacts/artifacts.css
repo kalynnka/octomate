@@ -42,3 +42,19 @@
 @media (prefers-reduced-motion: reduce) {
   .trk-artifact-frame:not([data-display-mode="fullscreen"]) { transition: none; }
 }
+.trk-html-preview { min-width: 0; }
+.trk-html-controls { padding: 12px 16px 0; border-bottom: 1px solid var(--line-divider); }
+.trk-html-controls .trk-bracket-tabs { max-width: 240px; }
+.trk-html-controls button { min-height: 36px; }
+.trk-html-controls button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.trk-html-preview > p { padding: 16px; }
+.trk-html-source { box-sizing: border-box; max-height: 70dvh; overflow: auto; margin: 0; padding: 16px; white-space: pre; font: 12px/1.7 var(--font-mono); }
+.trk-md.trk-html-source > code { padding: 0; background: transparent; font: inherit; }
+.trk-html-source .hljs-name { color: var(--code-title); }
+.trk-html-page { zoom: calc(1 / var(--trk-zoom)); }
+.trk-html-page .trk-artifact-frame:not([data-display-mode="fullscreen"]) { height: 100dvh; border-radius: 0; transition: none; }
+.trk-html-page .trk-artifact-frame > iframe { height: 100% !important; }
+@media (max-width: 600px) {
+  .trk-artifact-header:has(.trk-artifact-controls > a[download]) { flex-wrap: wrap; }
+  .trk-artifact-header:has(.trk-artifact-controls > a[download]) .trk-artifact-controls { width: 100%; grid-auto-columns: auto; }
+}

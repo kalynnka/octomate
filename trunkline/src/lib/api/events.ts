@@ -881,6 +881,7 @@ export interface ApiAgentPostures {
 export type ApiPermissionModes = Record<string, ApiAgentPostures>
 
 export interface DirectiveBody {
+  attachment_ids?: string[]
   reply?: { id: string; content: string }
   text: string
   /** Native effort selection for the first run; omission leaves the runtime default. */
@@ -894,6 +895,14 @@ export interface DirectiveBody {
   /** a posture from /permissions, in the picked agent's own vocabulary —
    *  how a thread with no row yet gets one; an owned thread's is PATCHed */
   permission_mode?: string
+}
+
+export interface ApiFile {
+  id: string
+  name: string
+  media_type: string
+  size: number
+  created_at: string
 }
 
 export interface BatchResponseBody {

@@ -1,13 +1,17 @@
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { viteStaticCopy } from 'vite-plugin-static-copy'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // The Octomate FastAPI server (127.0.0.1:8000) ships no CORS middleware, so the
 // dev server proxies same-origin paths straight through to it.
 const apiUrl = 'http://127.0.0.1:8000'
+const pdfjsDir = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), viteStaticCopy({ targets: ['cmaps', 'standard_fonts', 'wasm'].map(name => ({ src: join(pdfjsDir, name), dest: 'pdfjs' })) })],
   define: { 'import.meta.env.VITE_API_URL': JSON.stringify(apiUrl) },
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },

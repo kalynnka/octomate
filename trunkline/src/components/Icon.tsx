@@ -2,6 +2,8 @@ import type { CSSProperties, ReactNode } from 'react'
 
 /** Lucide-style outline icons — the exact paths the design comp uses. */
 const PATHS: Record<string, ReactNode> = {
+  externalLink: <><path d="M15 3h6v6m0-6L10 14" /><path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" /></>,
+  download: <><path d="M12 3v12m-5-5 5 5 5-5" /><path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4" /></>,
   expand: <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />,
   collapse: <path d="M3 8h5V3m8 0v5h5M8 21v-5H3m18 0h-5v5" />,
   moreHorizontal: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,

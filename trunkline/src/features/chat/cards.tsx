@@ -21,6 +21,7 @@ import { toolHeader, toolSummary, type TraceGroup } from './trace'
 import { messageText, messageQuote, type ChatMessage } from './ledger'
 import { pathOf } from '@/state/url'
 import { MessageReferences } from './MessageReferences'
+import { StoredAttachment } from './StoredAttachment'
 import { cardKind, display, ellipsis, fieldLabel, label, metaLine, microMeta, microSection, mono, sectionLabel, serif, statusNote } from '@/components/text'
 
 const ArtifactViewer = lazy(() => import('@/features/artifacts/ArtifactViewer').then(module => ({ default: module.ArtifactViewer })))
@@ -192,7 +193,8 @@ function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' 
         }}
       >
         {item.reply && <ReplyPreview reply={item.reply} />}
-        <Markdown text={item.text} />
+        {item.attachmentIds?.length ? <div className="trk-message-attachments">{item.attachmentIds.map(id => <StoredAttachment key={id} id={id} />)}</div> : null}
+        {item.text && <Markdown text={item.text} />}
       </div>
       <MessageReferences annotations={item.annotations} workspace={item.workspace} position="after" />
       {children}

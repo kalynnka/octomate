@@ -13,6 +13,7 @@ import {
 } from '@assistant-ui/react'
 import { useConsole } from '@/state/console'
 import type { LedgerItem } from '@/lib/api/types'
+import { attachmentAdapter } from './attachments'
 
 const toMessage = (item: LedgerItem): ThreadMessageLike => {
   switch (item.kind) {
@@ -46,6 +47,7 @@ export function useTrunklineRuntime() {
   const live = useConsole((s) => s.live)
   const running = useConsole((s) => s.running)
   const { sendDirective } = useConsole((s) => s.actions)
+  const attachments = useMemo(attachmentAdapter, [])
 
   const messages = useMemo(
     () => [...(detail?.ledger ?? []), ...live].filter(isTurn),
@@ -55,13 +57,17 @@ export function useTrunklineRuntime() {
   return useExternalStoreRuntime<LedgerItem>({
     messages,
     isRunning: running,
+    adapters: { attachments },
     convertMessage: toMessage,
     async onNew(message: AppendMessage) {
       const text = [...message.content, ...(message.attachments ?? []).flatMap(attachment => attachment.content)]
         .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
         .map((p) => p.text)
         .join('\n\n')
-      sendDirective(text)
+      const fileIds = (message.attachments ?? [])
+        .filter(attachment => attachment.type === 'stored-file')
+        .flatMap(attachment => attachment.content.flatMap(part => part.type === 'file' && typeof part.data === 'string' ? [part.data] : []))
+      sendDirective(text, fileIds)
     },
   })
 }

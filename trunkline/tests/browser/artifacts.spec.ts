@@ -1157,3 +1157,21 @@ test('a missing handshake becomes a visible loading error', async ({ page }) => 
   await expect(page.locator('iframe')).toHaveCount(0)
   await expect(page.getByRole('status', { name: 'Loading artifact' })).toHaveCount(0)
 })
+
+
+test('captured agent HTML supports source view and download', async ({ page }) => {
+  const html = '<h1 id="result">Generated report</h1><button onclick="this.textContent = \'Clicked\'">Try report</button>'
+  await mockViews(page, { htmlArtifact: true, html })
+  await page.goto('/work/artifacts/generated-report', { waitUntil: 'domcontentloaded' })
+  const frame = page.frameLocator('iframe').frameLocator('iframe')
+  await expect(frame.locator('#result')).toHaveText('Generated report')
+  await frame.getByRole('button', { name: 'Try report' }).click()
+  await expect(frame.getByRole('button', { name: 'Clicked' })).toBeVisible()
+  await page.getByRole('button', { name: 'View source' }).click()
+  await expect(page.locator('.trk-html-source')).toHaveText(html)
+  await expect(page.locator('.trk-html-source .hljs-attr').first()).toBeVisible()
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Download' })).toHaveAttribute('href', '/api/files/stored-html/content')
+  await page.getByRole('button', { name: 'Preview', exact: true }).click()
+  await expect(frame.getByRole('button', { name: 'Try report' })).toBeVisible()
+})
