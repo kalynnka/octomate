@@ -9,21 +9,24 @@ the run is a conversation with user memory but no project instructions or tools.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from fastapi import UploadFile
 from pydantic_ai.capabilities import Toolset
 from pydantic_ai.exceptions import ModelRetry
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import (
     AgentInfo,
     DeltaToolCall,
     DeltaToolCalls,
     FunctionModel,
 )
-from pydantic_ai.tools import DeferredToolRequests
+from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.toolsets import ApprovalRequiredToolset
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.file_system import FileSystemToolset
@@ -223,6 +226,120 @@ async def test_project_file_calls_defer_for_user_approval(tmp_path: Path) -> Non
 
     assert isinstance(result.output, DeferredToolRequests)
     assert [approval.tool_name for approval in result.output.approvals] == ["read_file"]
+
+
+@pytest.fixture
+async def attachment_app() -> AsyncIterator[Octomate]:
+    app = Octomate()
+    try:
+        yield app
+    finally:
+        await app.habitats["native"].close()
+
+
+@pytest.mark.parametrize("cold_reentry", [False, True])
+async def test_attachment_read_approval_and_thread_reentry(
+    attachment_app: Octomate, cold_reentry: bool
+) -> None:
+    octomate = attachment_app
+    inky = a_repo(octomate.workspaces.root(OWNER_ID) / "inky", "Project instructions")
+    octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
+    thread = await a_thread(octomate, "attachments", "inky")
+    stored = await octomate.files.write(
+        UploadFile(BytesIO(b"retained attachment contents"), filename="notes.txt"),
+        owner_id=OWNER_ID,
+    )
+    path = ""
+    requests = 0
+    reads: list[str] = []
+
+    async def respond(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str | DeltaToolCalls]:
+        nonlocal requests
+        requests += 1
+        if requests % 2:
+            yield {
+                0: DeltaToolCall(
+                    name="read_file",
+                    json_args=json.dumps({"path": path}),
+                    tool_call_id=f"read-{requests}",
+                )
+            }
+        else:
+            returned = [
+                part
+                for message in messages
+                for part in message.parts
+                if isinstance(part, ToolReturnPart) and part.tool_name == "read_file"
+            ]
+            reads.append(returned[-1].model_response_str())
+            assert "retained attachment contents" in reads[-1]
+            yield "done"
+
+    agent: Agent[None, InklingOutput] = Agent(
+        FunctionModel(stream_function=respond, model_name="scripted"),
+        deps_type=type(None),
+        output_type=STR_OUTPUT,
+    )
+    tentacle = InklingTentacle(
+        "inkling",
+        octomate,
+        auth=octomate.auth,
+        habitats=octomate.habitats["native"],
+        agent=agent,
+    )
+    invocation_ids = set()
+    for turn in range(2):
+        async with invocation_for(
+            tentacle,
+            conversation_address=ADDRESS,
+            thread_id=thread.id,
+            owner_id=OWNER_ID,
+        ) as invocation:
+            invocation_ids.add(invocation.id)
+            prompt = await octomate.threads.prepare_prompt(
+                "read the attachment",
+                [stored.id] if turn == 0 else [],
+                invocation=invocation,
+            )
+            if turn == 0:
+                assert isinstance(prompt, list)
+                assert isinstance(prompt[1], str)
+                path = prompt[1].split(": ", 1)[1]
+            assert prompt is not None
+            result = await tentacle.run(
+                prompt,
+                conversation_address=ADDRESS,
+                invocation=invocation,
+            )
+            assert isinstance(result.output, DeferredToolRequests)
+            assert [call.tool_name for call in result.output.approvals] == ["read_file"]
+            call_id = result.output.approvals[0].tool_call_id
+            assert len(reads) == turn
+        async with invocation_for(
+            tentacle,
+            conversation_address=ADDRESS,
+            thread_id=thread.id,
+            owner_id=OWNER_ID,
+        ) as resumed:
+            invocation_ids.add(resumed.id)
+            result = await tentacle.run(
+                conversation_address=ADDRESS,
+                invocation=resumed,
+                deferred_tool_results=DeferredToolResults(approvals={call_id: True}),
+            )
+            assert result.output == "done"
+        if turn == 0 and cold_reentry:
+            for residence in tentacle.habitats.residences.values():
+                await tentacle.habitats.stop(residence)
+                assert residence.status.phase == "stopped"
+    assert len(invocation_ids) == 4
+    assert len(reads) == 2
+    assert (
+        await octomate.files.read(stored.id, owner_id=OWNER_ID)
+        == b"retained attachment contents"
+    )
 
 
 async def test_a_chat_run_keeps_project_tools_unavailable(
