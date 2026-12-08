@@ -98,11 +98,14 @@ class Baseline:
     frontend_url: str
     requests: Requests
     connect: AsyncMock
+    cache_ttl: int | None
 
 
-@pytest.fixture
+@pytest.fixture(params=[None, 60], ids=["zero_ttl", "positive_ttl"])
 async def baseline(
-    in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+    in_memory_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> AsyncGenerator[Baseline]:
     monkeypatch.setattr(AppStatus, "should_exit", False)
     monkeypatch.setattr(AppStatus, "enable_automatic_graceful_drain", False)
@@ -111,7 +114,8 @@ async def baseline(
     host = Octomate()
     user = await a_user()
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream = FastMCP("synthetic-catalog")
+    cache_ttl: int | None = request.param
+    upstream = FastMCP("synthetic-catalog", cache_ttl=cache_ttl)
 
     async def lookup(
         query: str = "", limit: int = 20, include_archived: bool = False
@@ -141,7 +145,14 @@ async def baseline(
         frontend = tentacles_mcp(fixed_session(scope), manager=host.mcp)
         async with served(frontend, stateless=True) as frontend_url:
             yield Baseline(
-                host, user, upstream, upstream_url, frontend_url, requests, connect
+                host,
+                user,
+                upstream,
+                upstream_url,
+                frontend_url,
+                requests,
+                connect,
+                cache_ttl,
             )
 
 
@@ -213,6 +224,7 @@ async def test_sequential_baseline(
                 json.dumps(
                     {
                         "scenario": "sequential",
+                        "discovery_ttl_seconds": baseline.cache_ttl or 0,
                         "route": route,
                         "mode": mode,
                         "operation": operation,
@@ -252,6 +264,7 @@ async def test_overlapping_discovery_baseline(
         json.dumps(
             {
                 "scenario": "overlapping_discovery",
+                "discovery_ttl_seconds": baseline.cache_ttl or 0,
                 "mode": mode,
                 "callers": len(tasks),
                 "elapsed_ms": round((perf_counter() - start) * 1000, 3),
@@ -280,7 +293,7 @@ async def test_slow_upstream_contention_baseline(
         await release.wait()
         return "slow"
 
-    fast = FastMCP("independent-fast-upstream")
+    fast = FastMCP("independent-fast-upstream", cache_ttl=baseline.cache_ttl)
 
     @fast.tool
     async def ready() -> str:
@@ -320,6 +333,7 @@ async def test_slow_upstream_contention_baseline(
         json.dumps(
             {
                 "scenario": "slow_upstream_contention",
+                "discovery_ttl_seconds": baseline.cache_ttl or 0,
                 "mode": mode,
                 "occupied_connections": connections,
                 "release_after_ms": 150,

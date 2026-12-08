@@ -56,16 +56,21 @@ async def served(
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
 @pytest.mark.parametrize("stateless", [False, True])
+@pytest.mark.parametrize("ttl", [None, 60])
 async def test_http_frontends_use_fastmcp_isolated_sessions(
-    mode: Literal["auto", "legacy"], stateless: bool
+    mode: Literal["auto", "legacy"], stateless: bool, ttl: int | None
 ) -> None:
     host = Octomate()
     user = await a_user()
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream = FastMCP("upstream")
+    upstream = FastMCP("upstream", cache_ttl=ttl)
+    session_headers: list[str | None] = []
 
     @upstream.tool
     def answer() -> str:
+        session_headers.append(
+            get_http_headers(include={"mcp-session-id"}).get("mcp-session-id")
+        )
         return "ready"
 
     async with served(upstream, stateless=stateless) as upstream_url:
@@ -84,7 +89,11 @@ async def test_http_frontends_use_fastmcp_isolated_sessions(
                         assert result.data == "ready"
                 assert requests.methods.count("tools/call") == 3
                 assert requests.methods.count("initialize") == 6 * (mode == "legacy")
-                assert requests.methods.count("server/discover") == 6 * (mode == "auto")
+                assert requests.methods.count("server/discover") == (
+                    (1 if ttl else 6) if mode == "auto" else 0
+                )
+                if mode == "auto":
+                    assert session_headers == [None] * 3
                 assert requests.closed == 6
             assert requests.closed == 6
 

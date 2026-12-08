@@ -10,8 +10,10 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, overload
 
+from cachetools import LRUCache
 from fastmcp import Client
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
 from fastmcp.client.transports import StreamableHttpTransport
@@ -30,6 +32,11 @@ from octomate.managers.base import Locks, Manager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.oauth import NoPendingAuthorization, OAuthLockKey, OAuthManager
 from octomate.managers.user import UserManager
+from octomate.mcp.discovery import (
+    CachedDiscoveryTransport,
+    DiscoveryKey,
+    DiscoveryProfile,
+)
 from octomate.mcp.transport import PublicMcpTransport, mcp_http_client
 from octomate.oauth.base import McpBearerAuth
 from octomate.oauth.flows import DeviceAuthorizationFlow
@@ -135,11 +142,16 @@ class McpManager(Manager, Locks[UUID7]):
         self.providers: dict[
             tuple[UUID7, Literal["auto", "legacy"], bool], ProxyProvider
         ] = {}
+        self.profiles: LRUCache[DiscoveryKey, DiscoveryProfile] = LRUCache(maxsize=256)
 
     def available(self) -> builtins.list[McpTentacleInfo]:
         return [
             tentacle.info for tentacle in self.tentacles.values() if tentacle.serving
         ]
+
+    def invalidate_profiles(self, mcp_id: UUID7) -> None:
+        for key in [key for key in self.profiles if key.installation_id == mcp_id]:
+            del self.profiles[key]
 
     async def install(self, user_id: UUID7, request: McpInstallRequest) -> Mcp:
         mcp_id = uuid7()
@@ -334,6 +346,7 @@ class McpManager(Manager, Locks[UUID7]):
                     await session.commit()
             for key in [key for key in self.providers if key[0] == mcp_id]:
                 del self.providers[key]
+            self.invalidate_profiles(mcp_id)
             return instance
 
     async def uninstall(self, user_id: UUID7, mcp_id: UUID7) -> None:
@@ -363,6 +376,7 @@ class McpManager(Manager, Locks[UUID7]):
                     await session.commit()
             for key in [key for key in self.providers if key[0] == mcp_id]:
                 del self.providers[key]
+            self.invalidate_profiles(mcp_id)
 
     async def authorizable(
         self,
@@ -581,7 +595,13 @@ class McpManager(Manager, Locks[UUID7]):
             return provider
 
         async def create_client() -> ProxyClient[StreamableHttpTransport]:
-            transport = await self.transport(user, mcp_id=instance.id)
+            transport = await self.transport(
+                user,
+                mcp_id=instance.id,
+                mode=mode,
+                supports_mcp_apps=supports_mcp_apps,
+                proxy=True,
+            )
             return ProxyClient(
                 transport,
                 mode=mode,
@@ -688,7 +708,13 @@ class McpManager(Manager, Locks[UUID7]):
         )
 
     async def transport(
-        self, scope: OctomateSession | User, *, mcp_id: UUID7
+        self,
+        scope: OctomateSession | User,
+        *,
+        mcp_id: UUID7,
+        mode: Literal["auto", "legacy"] = "auto",
+        supports_mcp_apps: bool = False,
+        proxy: bool = False,
     ) -> StreamableHttpTransport:
         """Build an authenticated transport for a currently authorized installation.
 
@@ -696,14 +722,20 @@ class McpManager(Manager, Locks[UUID7]):
         resolved again for every connection, including retained proxy tools.
         """
         user, instance = await self.resolve(scope, mcp_id=mcp_id)
-        if isinstance(instance, OAuthMcp) and (
-            self.oauth is None
-            or await self.oauth.connection_status(
+        authorization = ""
+        if isinstance(instance, OAuthMcp):
+            if self.oauth is None:
+                raise McpUnavailable
+            connection = await self.oauth.connection(
                 user, instance.tentacle_id or "mcp", mcp_id=instance.id
             )
-            != "active"
-        ):
-            raise McpUnavailable
+            if connection is None or connection.status != "active":
+                raise McpUnavailable
+            if connection.expires_at is not None and self.oauth.expiring(
+                connection.expires_at
+            ):
+                self.invalidate_profiles(instance.id)
+            authorization = f"{connection.id}:{connection.updated_at.isoformat()}"
         headers: dict[str, str] = {}
         tentacle = self.tentacles.get(instance.tentacle_id or "")
         if isinstance(instance, BearerMcp):
@@ -713,6 +745,7 @@ class McpManager(Manager, Locks[UUID7]):
                 instance.encrypted_token, context=f"mcp:{user.id}:{instance.id}"
             )
             headers["Authorization"] = f"Bearer {token}"
+            authorization = sha256(instance.encrypted_token).hexdigest()
         auth: McpBearerAuth | None = None
         if isinstance(instance, OAuthMcp) and self.oauth is not None:
             if isinstance(tentacle, LarkTentacle):
@@ -724,6 +757,7 @@ class McpManager(Manager, Locks[UUID7]):
                     url=instance.url,
                     tentacle=tentacle,
                 )
+                authorization += repr(tentacle.config.mcp_tools)
             else:
                 auth = McpBearerAuth(
                     manager=self.oauth,
@@ -732,12 +766,20 @@ class McpManager(Manager, Locks[UUID7]):
                     connector_id=instance.tentacle_id or "mcp",
                     url=instance.url,
                 )
-        return StreamableHttpTransport(
-            url=instance.url,
+        return CachedDiscoveryTransport(
+            key=DiscoveryKey(
+                installation_id=instance.id,
+                url=instance.url,
+                revision=instance.updated_at,
+                authorization=authorization,
+                mode=mode,
+                supports_mcp_apps=supports_mcp_apps,
+                proxy=proxy,
+            ),
+            profiles=self.profiles,
             headers=headers,
             auth=auth,
             httpx_client_factory=self.httpx_client_factory,
-            max_sse_event_size=16 * 1024 * 1024,
         )
 
     @asynccontextmanager
@@ -752,7 +794,12 @@ class McpManager(Manager, Locks[UUID7]):
     ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
         """Own a client for one operation; retain no idle upstream sessions."""
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
-        transport = await self.transport(user, mcp_id=instance.id)
+        transport = await self.transport(
+            user,
+            mcp_id=instance.id,
+            mode=mode,
+            supports_mcp_apps=supports_mcp_apps,
+        )
         async with Client(
             transport,
             mode=mode,

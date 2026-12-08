@@ -119,7 +119,11 @@ class InstalledMcpProvider(Provider):
     ) -> ProxyClient[StreamableHttpTransport]:
         # Resolve authorization before FastMCP wraps connection failures.
         transport = await self.manager.transport(
-            await self.resolve_session(), mcp_id=installation_id
+            await self.resolve_session(),
+            mcp_id=installation_id,
+            mode=self.client_mode,
+            supports_mcp_apps=self.supports_mcp_apps,
+            proxy=True,
         )
         return ProxyClient(
             transport,
