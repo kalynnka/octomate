@@ -264,6 +264,12 @@ async def test_a_provider_adds_the_link_tools_and_lists_nothing_of_its_own() -> 
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
         "skill_install",
+        "artifact_create",
+        "artifact_get",
+        "artifact_list",
+        "artifact_search",
+        "artifact_update",
+        "artifact_delete",
         SEARCH_MCP_TOOLS,
     ]
     # Codex runs a tool that says it only reads without asking first.
@@ -279,6 +285,9 @@ async def test_a_provider_adds_the_link_tools_and_lists_nothing_of_its_own() -> 
         LIST_MCP_TENTACLES,
         LIST_MCPS,
         LIST_MCP_TOOLS,
+        "artifact_get",
+        "artifact_list",
+        "artifact_search",
         SEARCH_MCP_TOOLS,
     ]
 
@@ -353,6 +362,12 @@ async def test_an_api_token_opens_the_shared_spells_and_the_history_tools(
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
         "skill_install",
+        "artifact_create",
+        "artifact_get",
+        "artifact_list",
+        "artifact_search",
+        "artifact_update",
+        "artifact_delete",
         SEARCH_MCP_TOOLS,
     ]
 

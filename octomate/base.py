@@ -411,6 +411,7 @@ class Octomate(FastAPI):
             manager=self.mcp,
             conversations=self.conversations,
             skills=self.skills,
+            artifacts=self.artifacts,
         )
         octoate_mcp.add_middleware(ArtifactMcpMiddleware(self.artifacts))
         return octoate_mcp.http_app(path=OCTOMATE_MCP_PATH)

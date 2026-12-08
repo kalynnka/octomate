@@ -188,6 +188,66 @@ async def test_owner_scoping_and_pagination(
         await artifacts.list(owner, limit=101)
 
 
+@pytest.mark.parametrize(
+    ("query", "titles"),
+    [
+        ("  REPORT  ", {"Quarterly report 100%_done", "Quarterly report 100XYdone"}),
+        ("METRICS", {"Dashboard"}),
+        ("text/html", {"Dashboard"}),
+        ("html", {"Dashboard"}),
+        ("text/plain", {"Quarterly report 100%_done", "Quarterly report 100XYdone"}),
+        ("100%_", {"Quarterly report 100%_done"}),
+        ("budget_", {"Budget"}),
+        ("payloadonlyneedle", set()),
+    ],
+)
+async def test_search_matches_owned_metadata_only(
+    artifacts: ArtifactManager,
+    owner: User,
+    monkeypatch: pytest.MonkeyPatch,
+    query: str,
+    titles: set[str],
+) -> None:
+    for title, filename in [
+        ("Quarterly report 100%_done", "summary.txt"),
+        ("Quarterly report 100XYdone", "other.txt"),
+        ("Dashboard", "metrics.html"),
+        ("Budget", "budget_2026.csv"),
+    ]:
+        await artifacts.create(
+            owner,
+            title=title,
+            file=UploadFile(BytesIO(b"payloadonlyneedle"), filename=filename),
+        )
+    await artifacts.create(
+        await a_user("other"),
+        title=query,
+        file=UploadFile(BytesIO(b"private"), filename="metrics.html"),
+    )
+    read = AsyncMock()
+    monkeypatch.setattr(artifacts.files, "read", read)
+    page = await artifacts.list(owner, query=query)
+    assert {artifact.title for artifact in page.items} == titles
+    assert page.total == len(titles)
+    read.assert_not_awaited()
+
+
+async def test_search_excludes_mcp_invocation_payloads(
+    artifacts: ArtifactManager, app_artifact: McpAppArtifact
+) -> None:
+    app_artifact.title = "App metadata"
+    app_artifact.invocation.arguments = {"marker": "payloadonlyneedle"}
+    async with async_session() as session:
+        session.add(app_artifact)
+        await session.commit()
+        owner = await session.get(User, app_artifact.owner_id)
+    assert owner is not None
+    assert (await artifacts.list(owner, query="metadata")).total == 1
+    assert (await artifacts.list(owner, query="mcp_app")).total == 1
+    assert (await artifacts.list(owner, query="payloadonlyneedle")).total == 0
+    assert (await artifacts.list(owner, query="complete output")).total == 0
+
+
 @pytest.mark.parametrize("operation", ["create", "update", "delete"])
 async def test_commit_failure_retains_previous_state_and_removes_provisional_bytes(
     artifacts: ArtifactManager,

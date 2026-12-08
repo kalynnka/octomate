@@ -1,9 +1,17 @@
-"""Serve saved-app MCP operations through Octomate's existing endpoint."""
+"""Serve explicit artifact uploads and saved-app operations over MCP."""
 
-from collections.abc import Sequence
+import base64
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+from io import BytesIO
+from typing import Annotated, Literal, NotRequired, TypedDict
 
+from arcanus import Page
+from fastapi import UploadFile
+from fastmcp import FastMCP
 from fastmcp.apps import AppConfig
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
+from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
 from fastmcp.prompts import Prompt
 from fastmcp.prompts.base import PromptResult
@@ -32,12 +40,231 @@ from mcp.types import (
 )
 from mcp.types import Resource as McpResource
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
-from pydantic import UUID7, TypeAdapter, ValidationError
+from pydantic import (
+    UUID7,
+    AnyHttpUrl,
+    BaseModel,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    WithJsonSchema,
+)
+from sqlalchemy.exc import IntegrityError
+from starlette.datastructures import Headers
 
 from octomate.managers.artifacts import ArtifactManager, ArtifactUnavailable
+from octomate.managers.gateway import OctomateSession
+from octomate.schemas.artifacts import ArtifactVariant, FileArtifact
 
 ARTIFACT_HEADER = "X-Octomate-Artifact"
 ARTIFACT_ID: TypeAdapter[UUID7] = TypeAdapter(UUID7)
+
+
+class ArtifactUpload(TypedDict):
+    """Explicit file contents; never a path for the server to read."""
+
+    filename: Annotated[
+        str, Field(description="Filename including its extension, without directories.")
+    ]
+    content: Annotated[
+        str, Field(description="UTF-8 text or base64-encoded file contents.")
+    ]
+    encoding: NotRequired[Literal["utf-8", "base64"]]
+    content_type: NotRequired[
+        Annotated[
+            str,
+            Field(
+                description="Optional MIME type; takes precedence over filename detection."
+            ),
+        ]
+    ]
+
+
+class ArtifactResult(BaseModel):
+    artifact: ArtifactVariant = Field(description="Owned artifact metadata.")
+    url: AnyHttpUrl = Field(
+        description="Owner-authenticated download or viewer URL. Download URLs change when content is replaced."
+    )
+
+
+@contextmanager
+def artifact_upload(payload: ArtifactUpload) -> Generator[UploadFile]:
+    """Decode explicit contents and close the in-memory upload after persistence."""
+    content = payload["content"]
+    data = (
+        base64.b64decode(content, validate=True)
+        if payload.get("encoding", "utf-8") == "base64"
+        else content.encode("utf-8")
+    )
+    with BytesIO(data) as stream:
+        yield UploadFile(
+            stream,
+            filename=payload["filename"],
+            headers=Headers({"content-type": payload["content_type"]})
+            if "content_type" in payload
+            else None,
+        )
+
+
+@asynccontextmanager
+async def artifact_tool_errors() -> AsyncGenerator[None]:
+    """Translate expected CRUD refusals at the MCP boundary."""
+    try:
+        yield
+    except (ArtifactUnavailable, FileNotFoundError, ValueError) as error:
+        raise ToolError(str(error)) from error
+    except IntegrityError as error:
+        raise ToolError(
+            "Artifact or file is still referenced and cannot be removed"
+        ) from error
+
+
+def artifacts_mcp(
+    resolve_session: Callable[[], Awaitable[OctomateSession]],
+    *,
+    manager: ArtifactManager,
+) -> FastMCP:
+    """Expose owner-scoped uploads without creating message or ledger entries."""
+    server = FastMCP("artifacts")
+
+    def resolve_origin() -> AnyHttpUrl:
+        origin = manager.config.viewer_origin
+        if origin is None:
+            raise ToolError(
+                "Configure artifacts.viewer_origin before sharing artifact links"
+            )
+        return origin
+
+    def result(artifact: ArtifactVariant, origin: AnyHttpUrl) -> ArtifactResult:
+        match artifact:
+            case FileArtifact():
+                path = f"/api/files/{artifact.file_id}/content"
+            case _:
+                path = f"{manager.config.path}/{artifact.id}"
+        return ArtifactResult(
+            artifact=artifact, url=AnyHttpUrl(f"{str(origin).rstrip('/')}{path}")
+        )
+
+    @server.tool(
+        name="artifact_create",
+        annotations={"destructiveHint": False, "idempotentHint": False},
+    )
+    @artifact_tool_errors()
+    async def create(
+        title: Annotated[str, Field(min_length=1)],
+        file: ArtifactUpload,
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
+        origin: AnyHttpUrl = Depends(resolve_origin),  # noqa: B008
+    ) -> ArtifactResult:
+        """Upload a file or image and return a link for its owner. Use base64 for binary files.
+
+        HTML uploads become HTML artifacts. Share the returned URL in a normal message;
+        this tool does not send a message or grant other users access.
+        """
+        with artifact_upload(file) as uploaded:
+            artifact = await manager.create(
+                await scope.owner(), title=title, file=uploaded
+            )
+        return result(artifact, origin)
+
+    @server.tool(name="artifact_get", annotations={"readOnlyHint": True})
+    @artifact_tool_errors()
+    async def get(
+        artifact_id: Annotated[
+            UUID7, WithJsonSchema({"type": "string", "format": "uuid"})
+        ],
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
+        origin: AnyHttpUrl = Depends(resolve_origin),  # noqa: B008
+    ) -> ArtifactResult:
+        """Read owned artifact metadata and its current link; does not return file contents."""
+        artifact = await manager.get(artifact_id, await scope.owner())
+        return result(artifact, origin)
+
+    @server.tool(name="artifact_list", annotations={"readOnlyHint": True})
+    @artifact_tool_errors()
+    async def list_artifacts(
+        cursor: str | None = None,
+        limit: Annotated[int, Field(ge=1, le=100)] = 20,
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
+        origin: AnyHttpUrl = Depends(resolve_origin),  # noqa: B008
+    ) -> Page[ArtifactResult]:
+        """List owned artifacts. Follow next_cursor while has_more is true."""
+        page = await manager.list(await scope.owner(), cursor=cursor, limit=limit)
+        return Page[ArtifactResult](
+            items=tuple(result(artifact, origin) for artifact in page.items),
+            total=page.total,
+            next_cursor=page.next_cursor,
+            has_more=page.has_more,
+        )
+
+    @server.tool(name="artifact_search", annotations={"readOnlyHint": True})
+    @artifact_tool_errors()
+    async def search(
+        query: Annotated[
+            str,
+            Field(
+                min_length=1,
+                pattern=r"\S",
+                description="Literal substring of title, artifact kind, or uploaded file/HTML filename or MIME type.",
+            ),
+        ],
+        cursor: str | None = None,
+        limit: Annotated[int, Field(ge=1, le=100)] = 20,
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
+        origin: AnyHttpUrl = Depends(resolve_origin),  # noqa: B008
+    ) -> Page[ArtifactResult]:
+        """Search the owner's artifact metadata case-insensitively.
+
+        Does not search file contents or saved MCP arguments/results. Repeat query
+        with next_cursor while has_more is true.
+        """
+        page = await manager.list(
+            await scope.owner(), query=query, cursor=cursor, limit=limit
+        )
+        return Page[ArtifactResult](
+            items=tuple(result(artifact, origin) for artifact in page.items),
+            total=page.total,
+            next_cursor=page.next_cursor,
+            has_more=page.has_more,
+        )
+
+    @server.tool(
+        name="artifact_update",
+        annotations={"destructiveHint": True, "idempotentHint": False},
+    )
+    @artifact_tool_errors()
+    async def update(
+        artifact_id: Annotated[
+            UUID7, WithJsonSchema({"type": "string", "format": "uuid"})
+        ],
+        title: Annotated[str | None, Field(min_length=1)] = None,
+        file: ArtifactUpload | None = None,
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
+        origin: AnyHttpUrl = Depends(resolve_origin),  # noqa: B008
+    ) -> ArtifactResult:
+        """Rename or replace an owned artifact. Omit title or file to preserve it.
+
+        HTML replacements must stay HTML; MCP App content cannot be replaced.
+        Artifact identity stays stable; a replaced file receives a new download URL.
+        """
+        with artifact_upload(file) if file is not None else nullcontext() as uploaded:
+            artifact = await manager.update(
+                artifact_id, await scope.owner(), title=title, file=uploaded
+            )
+        return result(artifact, origin)
+
+    @server.tool(name="artifact_delete", annotations={"destructiveHint": True})
+    @artifact_tool_errors()
+    async def delete(
+        artifact_id: Annotated[
+            UUID7, WithJsonSchema({"type": "string", "format": "uuid"})
+        ],
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
+    ) -> None:
+        """Delete an owned artifact and its uploaded content. Existing ledger references prevent deletion."""
+        await manager.delete(artifact_id, await scope.owner())
+
+    return server
 
 
 class ArtifactMcpMiddleware(Middleware):

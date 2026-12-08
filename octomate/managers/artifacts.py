@@ -4,10 +4,12 @@ from typing import Literal
 from urllib.parse import urlencode
 
 from arcanus import Cursor, Page, Relation
+from arcanus.expression import Expression
 from arcanus.materia.sqlalchemy import noload
 from fastapi import UploadFile
 from fastmcp.server.providers.proxy import ProxyProvider
 from pydantic import UUID7, AnyHttpUrl
+from sqlalchemy import ColumnElement, func, or_, select
 
 from octomate.config.artifacts import ArtifactConfig
 from octomate.database import async_session
@@ -28,7 +30,7 @@ from octomate.schemas.artifacts import (
     McpAppArtifact,
     McpAppView,
 )
-from octomate.schemas.files import Html
+from octomate.schemas.files import File, Html
 from octomate.schemas.mcp import McpAppResource, McpAppResourceCSP
 from octomate.schemas.thread import ThreadArtifact
 from octomate.schemas.user import User
@@ -79,12 +81,38 @@ class ArtifactManager(Manager, Locks[UUID7]):
         return artifact
 
     async def list(
-        self, user: User, *, cursor: str | None = None, limit: int = 20
+        self,
+        user: User,
+        *,
+        cursor: str | None = None,
+        limit: int = 20,
+        query: str | None = None,
     ) -> Page[ArtifactVariant]:
-        """List owned artifacts in stable ID order."""
+        """List owned artifacts in stable ID order, optionally matching metadata.
+
+        Match title, kind, and uploaded file/HTML filename or MIME type using
+        case-insensitive literal substrings. File content and MCP payloads are not searched.
+        """
         if not 1 <= limit <= 100:
             raise ValueError("Artifact page size must be between 1 and 100")
-        scope = [Artifact["owner_id"] == user.id]
+        scope: list[Expression[bool] | ColumnElement[bool]] = [
+            Artifact["owner_id"] == user.id
+        ]
+        if query and (query := query.strip().lower()):
+            files = select(File["id"]).where(
+                File["owner_id"] == user.id,
+                or_(
+                    func.lower(File["name"]).contains(query, autoescape=True),
+                    func.lower(File["media_type"]).contains(query, autoescape=True),
+                ),
+            )
+            scope.append(
+                or_(
+                    func.lower(Artifact["title"]).contains(query, autoescape=True),
+                    func.lower(FileArtifact["kind"]).contains(query, autoescape=True),
+                    FileArtifact["file_id"].in_(files),
+                )
+            )
         bookmark = None if cursor is None else Cursor[Artifact](cursor).bookmark
         after = (
             []

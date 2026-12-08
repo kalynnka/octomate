@@ -21,6 +21,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from octomate import Octomate
 from octomate.database import async_session
 from octomate.managers import ThreadManager, UserManager
 from octomate.managers.files import FileManager
@@ -385,6 +386,7 @@ async def test_an_mcp_runtime_reads_the_list_and_hears_a_refusal_as_a_tool_error
         manager=McpManager(users=harness.threads.users, cipher=None),
         conversations=FakeConversationManager(),
         skills=SkillManager(files=FileManager()),
+        artifacts=Octomate().artifacts,
     )
 
     async with Client(server) as client:
