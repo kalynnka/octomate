@@ -495,8 +495,16 @@ async def test_proxy_mirrors_protocol_for_discovery_and_calls(
 
 
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"pattern": "personal_.*another"},
+        {"query": "another"},
+        {"query": "another", "pattern": "personal_.*"},
+    ],
+)
 async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
-    mode: str,
+    mode: str, arguments: dict[str, str]
 ) -> None:
     host = Octomate()
     user = await a_user()
@@ -531,9 +539,7 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
             return {"query": query}
 
         before = await client.list_tools()
-        found = await client.call_tool(
-            SEARCH_MCP_TOOLS, {"pattern": "personal_.*another"}
-        )
+        found = await client.call_tool(SEARCH_MCP_TOOLS, arguments)
         assert isinstance(found.content[0], TextContent)
         [definition] = TOOL_LIST.validate_json(found.content[0].text)
         assert definition == next(
@@ -550,6 +556,7 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
         assert result.structured_content == {"query": "specific"}
 
         upstream.disable(names={"another"})
+        assert not (await client.call_tool(SEARCH_MCP_TOOLS, arguments)).content
         assert {tool.name for tool in await client.list_tools()} == {
             *initial,
             "personal_research_answer",

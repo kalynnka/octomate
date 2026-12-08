@@ -514,6 +514,14 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
             assert {"projects_list", "personal_first_create_pull_request"} <= {
                 tool.name for tool in TOOL_LIST.validate_json(content.text)
             }
+            ranked = await gateway.call_tool(
+                SEARCH_MCP_TOOLS,
+                {"query": "create pull request", "pattern": "personal_first_"},
+            )
+            [content] = ranked.content
+            assert isinstance(content, TextContent)
+            definitions = TOOL_LIST.validate_json(content.text)
+            assert definitions[0] == tools["personal_first_create_pull_request"]
             for instance, credential in ((first, "first"), (second, "second")):
                 name = f"personal_{credential}_create_pull_request"
                 tool = tools[name]

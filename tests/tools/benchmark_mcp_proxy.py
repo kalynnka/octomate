@@ -158,17 +158,20 @@ async def baseline(
 
 async def operation_bytes(
     client: Client[StreamableHttpTransport],
-    operation: Literal["list", "search", "call"],
+    operation: Literal["list", "search", "bm25", "combined", "call"],
     tool_name: str,
 ) -> int:
     if operation == "list":
         tools = await client.list_tools()
         assert tools
         return len(TOOL_LIST.dump_json(tools, by_alias=True, exclude_none=True))
-    if operation == "search":
-        result = await client.call_tool_mcp(
-            SEARCH_MCP_TOOLS, {"pattern": r"^personal_research_.*_issues\b"}
-        )
+    if operation in {"search", "bm25", "combined"}:
+        arguments: dict[str, str] = {}
+        if operation in {"search", "combined"}:
+            arguments["pattern"] = r"^personal_research_.*_issues\b"
+        if operation in {"bm25", "combined"}:
+            arguments["query"] = "search issues"
+        result = await client.call_tool_mcp(SEARCH_MCP_TOOLS, arguments)
         assert isinstance(result.content[0], TextContent)
         matches = TOOL_LIST.validate_json(result.content[0].text)
         assert len(matches) == 5
@@ -191,6 +194,8 @@ async def operation_bytes(
         ("direct", "call"),
         ("proxy", "list"),
         ("proxy", "search"),
+        ("proxy", "bm25"),
+        ("proxy", "combined"),
         ("proxy", "call"),
     ],
 )
@@ -198,7 +203,7 @@ async def test_sequential_baseline(
     baseline: Baseline,
     mode: Literal["auto", "legacy"],
     route: Literal["direct", "proxy"],
-    operation: Literal["list", "search", "call"],
+    operation: Literal["list", "search", "bm25", "combined", "call"],
 ) -> None:
     tool_name = (
         "search_issues" if route == "direct" else "personal_research_search_issues"
