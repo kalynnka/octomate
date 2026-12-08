@@ -21,6 +21,7 @@ from fastmcp.exceptions import ValidationError as McpValidationError
 from fastmcp.tools import Tool
 from pydantic import JsonValue, ValidationError
 
+from octomate.managers.artifacts import ArtifactManager
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
@@ -72,6 +73,7 @@ async def octomate_mcp_server(
     manager: McpManager,
     conversations: ConversationManager,
     skills: SkillManager,
+    artifacts: ArtifactManager,
 ) -> McpSdkServerConfig:
     """Mount the gateway, history, and the user's MCP tools in process for this turn."""
 
@@ -85,6 +87,7 @@ async def octomate_mcp_server(
         manager=manager,
         conversations=conversations,
         skills=skills,
+        artifacts=artifacts,
     )
     return create_sdk_mcp_server(
         OCTOMATE_SERVER_NAME,

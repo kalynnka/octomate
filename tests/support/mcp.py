@@ -191,4 +191,5 @@ def core_tool_server(
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=conversations or FakeConversationManager(),
         skills=SkillManager(files=FileManager()),
+        artifacts=Octomate().artifacts,
     )

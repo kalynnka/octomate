@@ -17,11 +17,13 @@ from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from octomate_protocol.gateway import gateway_tool
 from pydantic import UUID7, Field, WithJsonSchema
 
+from octomate.managers.artifacts import ArtifactManager
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager, McpUnavailable
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
+from octomate.mcp.artifacts import artifacts_mcp
 from octomate.mcp.base import OCTOMATE_MCP_PATH as OCTOMATE_MCP_PATH
 from octomate.mcp.base import OCTOMATE_SERVER_NAME, KnownBearers
 from octomate.mcp.gateway import (
@@ -315,6 +317,7 @@ def octomate_mcp(
     manager: McpManager,
     conversations: ConversationManager,
     skills: SkillManager,
+    artifacts: ArtifactManager,
 ) -> FastMCP:
     """Expose internal Octomate tools and owned MCP installations through one gateway."""
     auth: AuthProvider | None = bearers
@@ -342,6 +345,7 @@ def octomate_mcp(
     mcp.mount(todos_mcp(resolve_session))
     mcp.mount(proxy_mcp(resolve_session, manager=manager))
     mcp.mount(skills_mcp(resolve_session, manager=skills))
+    mcp.mount(artifacts_mcp(resolve_session, manager=artifacts))
     mcp.add_provider(InstalledMcpProvider(manager, resolve_session))
     mcp.add_transform(ToolSearch())
     return mcp
