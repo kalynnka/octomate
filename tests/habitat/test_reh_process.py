@@ -246,7 +246,9 @@ async def test_binary_stdio_stderr_and_eof(peer: TerminalPeer, size: int) -> Non
 async def test_resident_launches_through_rpc(
     peer: TerminalPeer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    habitat = SbxHabitat(SbxHabitatConfig(image=IMAGE), uuid7(), peer.directory)
+    habitat = SbxHabitat(
+        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), host_path=peer.directory
+    )
     habitat.rpc = AsyncMock(return_value=peer.client)
     monkeypatch.setattr(
         SbxHabitat,
@@ -268,11 +270,13 @@ async def test_resident_launches_through_rpc(
             "present",
         ]
     habitat.rpc.assert_awaited_once()
-    with pytest.raises(HabitatError, match="exit 7"):
+    with pytest.raises(HabitatError, match="Habitat process RPC failed") as caught:
         async with habitat.resident(
             sys.executable, "-c", "raise SystemExit(7)", workdir=str(peer.directory)
         ) as process:
             await process.send_eof()
+    assert isinstance(caught.value.__cause__, RehError)
+    assert "exit 7" in str(caught.value.__cause__)
 
 
 async def test_unsuccessful_exit_preserves_stderr(peer: TerminalPeer) -> None:

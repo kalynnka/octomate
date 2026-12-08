@@ -4,8 +4,9 @@ import errno
 from dataclasses import dataclass
 from enum import IntFlag
 from pathlib import PurePosixPath
+from typing import Literal
 
-from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from octomate.habitat.reh.client import RehCallError, RehClient, RpcValue
 
@@ -27,9 +28,50 @@ class FileStat(BaseModel):
     permissions: int | None = None
 
 
+class AtomicOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    postfix: str = Field(min_length=1, pattern=r"^[^/\\\x00]+$")
+
+
+class ReadOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    atomic: bool = False
+
+
+class OpenOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    create: bool
+    append: bool = False
+    unlock: bool = False
+
+
+class WriteOptions(OpenOptions):
+    overwrite: bool
+    atomic: AtomicOptions | Literal[False] = False
+
+
+class ReadLimits(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    size: int | None = Field(default=None, ge=0)
+
+
+class ReadStreamOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    position: int = Field(default=0, ge=0)
+    length: int | None = Field(default=None, ge=0)
+    limits: ReadLimits | None = None
+
+
 directory_adapter = TypeAdapter(list[tuple[str, FileType]])
 bytes_adapter = TypeAdapter(bytes)
 path_adapter = TypeAdapter(str)
+handle_adapter = TypeAdapter(int)
+read_result_adapter = TypeAdapter(tuple[bytes, int])
 file_errors: dict[str, int] = {
     "EntryNotFound": errno.ENOENT,
     "EntryExists": errno.EEXIST,
@@ -37,6 +79,8 @@ file_errors: dict[str, int] = {
     "EntryNotADirectory": errno.ENOTDIR,
     "NoPermissions": errno.EACCES,
     "EntryWriteLocked": errno.EACCES,
+    "EntryTooLarge": errno.EFBIG,
+    "Unavailable": errno.EHOSTDOWN,
 }
 
 
@@ -77,9 +121,42 @@ class RemoteFileSystem:
             await self.call("readdir", [self.resource(path)])
         )
 
-    async def read_file(self, path: str) -> bytes:
+    async def read_file(self, path: str, options: ReadOptions | None = None) -> bytes:
         return bytes_adapter.validate_python(
-            await self.call("readFile", [self.resource(path), {"atomic": True}]),
+            await self.call(
+                "readFile",
+                [
+                    self.resource(path),
+                    options.model_dump() if options else {},
+                ],
+            ),
+            strict=True,
+        )
+
+    async def open(self, path: str, options: OpenOptions) -> int:
+        return handle_adapter.validate_python(
+            await self.call("open", [self.resource(path), options.model_dump()]),
+            strict=True,
+        )
+
+    async def close(self, descriptor: int) -> None:
+        await self.call("close", [descriptor])
+
+    async def read(
+        self, descriptor: int, position: int, length: int
+    ) -> tuple[bytes, int]:
+        return read_result_adapter.validate_python(
+            await self.call("read", [descriptor, position, length])
+        )
+
+    async def write(
+        self, descriptor: int, position: int, content: bytes, offset: int, length: int
+    ) -> int:
+        return handle_adapter.validate_python(
+            await self.call(
+                "write",
+                [descriptor, position, content, offset, length],
+            ),
             strict=True,
         )
 

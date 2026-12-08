@@ -23,7 +23,6 @@ from typing import ClassVar
 import anyio
 from anyio import to_thread
 from anyio.abc import ByteStream, SocketStream
-from pydantic import UUID7
 from pydantic_ai.workspaces import CommandResult, WorkspaceCommand
 
 from octomate.config.habitat import SrtHabitatConfig
@@ -33,12 +32,10 @@ from octomate.schemas.volumes import Volume
 logger = logging.getLogger(__name__)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class SrtHabitat(WorkspaceHabitat):
     os_sandbox: ClassVar[bool] = False
     config: SrtHabitatConfig  # ty: ignore[incompatible-mutable-override]
-    user_id: UUID7
-    host_path: Path  # Owner storage and the shared trust scope for its processes.
     additional_dirs: tuple[Path, ...] = field(
         default=(), kw_only=True
     )  # Other selected project checkouts.
@@ -142,10 +139,6 @@ class SrtHabitat(WorkspaceHabitat):
     @property
     def id(self) -> str:
         return f"srt-{self.name}-{self.user_id.hex}"
-
-    @property
-    def idle_timeout(self) -> float:
-        return self.config.idle_timeout
 
     def path(self, volume: Volume) -> PurePosixPath:
         path = volume.path.resolve()

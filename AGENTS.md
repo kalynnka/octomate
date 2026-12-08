@@ -21,6 +21,7 @@
 11. Do not use bare `assert` statements outside tests. Use explicit validation with an appropriate exception and a clear message for runtime checks. Express invariants through types or validation at the boundary instead of adding assertions merely to narrow a type. Bare assertions are allowed in tests.
 12. When adding attributes or classes, place them with related definitions: keep related or paired attributes together within a class and related classes together within a module. Separate meaningful groups with blank lines, without decorative divider comments. Preserve class dependency order and, when reordering fields, required/default ordering constraints, positional constructor compatibility, and any validation behavior that depends on field order.
 13. Prefer `asyncio.TaskGroup` for independent coroutine calls produced by a loop or iteration so they run concurrently. Keep awaits sequential when ordering or shared state requires it, and preserve cancellation and resource cleanup.
+14. Keep package `__init__.py` files limited to package docstrings and explicit re-exports. Define classes, functions, and implementation logic in `base.py` or a module named for the behavior. When converting a module into a package, move its main implementation to `base.py` and preserve existing public imports through re-exports.
 
 ### Helpers
 

@@ -67,14 +67,19 @@ async def test_native_default_constructs_an_idle_habitat_manager(
     cli.assert_not_called()
 
 
-async def test_native_manager_refuses_vm_acquisition() -> None:
+async def test_native_acquisition_defers_reh_until_rpc_is_requested() -> None:
     app = Octomate()
     scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
-    with pytest.raises(HabitatError, match="provider is 'native'"):
-        async with app.habitats["native"].enter(scope, uuid7()):
-            pytest.fail("Native configuration must not allocate a VM")
-    assert app.habitats["native"].residences == {}
-    await app.habitats["native"].close()
+    manager = app.habitats["native"]
+    try:
+        async with manager.enter(scope, uuid7()) as residence:
+            assert isinstance(residence.habitat, NativeHabitat)
+            assert residence.habitat.reh.client is None
+            assert residence.habitat.reh.task is None
+            with pytest.raises(HabitatError, match="set reh_dir"):
+                await residence.habitat.rpc()
+    finally:
+        await manager.close()
 
 
 async def test_shutdown_drains_all_named_pools_after_one_failure(
@@ -170,6 +175,7 @@ async def test_application_shutdown_releases_habitats(
     release.assert_awaited_once()
     stop.assert_awaited_once()
     assert app.habitats["native"].closed
+    residence = app.habitats["native"].residences[scope.user_id]
     assert residence.idle is None
     assert residence.status.phase == "stopped"
 

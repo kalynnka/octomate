@@ -1,0 +1,655 @@
+"""Workspace HTTP reads preserve ownership, habitat paths and existing storage."""
+
+import asyncio
+import os
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
+from unittest.mock import AsyncMock
+
+import anyio
+import pytest
+from fastapi import WebSocket
+from pydantic import UUID7, JsonValue, SecretStr
+from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.testclient import (
+    TestClient,
+    WebSocketDenialResponse,
+    WebSocketTestSession,
+)
+from starlette.types import Message
+from uuid_utils.compat import uuid7
+from websockets.asyncio.client import ClientConnection
+
+from octomate import Octomate
+from octomate.auth import current_session
+from octomate.config import OctomateConfig
+from octomate.config.habitat import SbxHabitatConfig
+from octomate.database import async_session
+from octomate.dependencies import agent_habitat_managers
+from octomate.habitat.base import ManagedHabitat
+from octomate.habitat.reh.client import RehClient, RpcValue, decode, encode
+from octomate.managers.habitat import HabitatManager
+from octomate.schemas.auth import UserSession
+from octomate.schemas.authorization import OAuthPrincipal
+from octomate.schemas.files import File
+from octomate.schemas.habitat import InvocationScope
+from octomate.schemas.project import Project
+from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
+from octomate.schemas.user import User
+from octomate.schemas.volumes import Volume
+from octomate.schemas.workspaces import Workspace
+from octomate.workspaces import connect_workspace
+from tests.support.agents import FakeAgent
+from tests.support.managers import a_project
+from tests.support.users import a_user, an_owned_profile, auth_config
+
+
+@dataclass
+class WorkspaceClient:
+    app: Octomate
+    user: User
+    thread: Thread
+    project: Project
+    manager: HabitatManager
+    root: Path
+    http: TestClient
+    remote: bool
+    principal: OAuthPrincipal
+
+    @property
+    def url(self) -> str:
+        return f"/api/threads/{self.thread.id}/workspace/rpc"
+
+    def resource(
+        self, path: str = "", volume_id: UUID7 | None = None
+    ) -> dict[str, JsonValue]:
+        return {
+            "scheme": "vscode-remote",
+            "authority": "octomate",
+            "path": f"/{volume_id or self.project.volume_id}/{path}",
+        }
+
+
+@pytest.fixture(params=["native", "remote"])
+async def workspace_client(
+    request: pytest.FixtureRequest, in_memory_engine: AsyncEngine, tmp_path: Path
+) -> AsyncIterator[WorkspaceClient]:
+    remote = request.param == "remote"
+    app = Octomate(config=OctomateConfig(auth=auth_config()))
+    user = await a_user()
+    profile = an_owned_profile(user=user)
+    principal = OAuthPrincipal(
+        grant_id=uuid7(),
+        client_id=uuid7(),
+        user_id=user.id,
+        resource="http://octomate/api",
+        scopes=["api:read", "api:write"],
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    app.dependency_overrides[current_session] = lambda: principal
+    guest = tmp_path / "guest"
+    root = guest / "volumes/project"
+    root.mkdir(parents=True)
+    host = tmp_path / "host/project" if remote else root
+    project = a_project(host, owner_id=user.id, name="project")
+    async with async_session() as session:
+        session.add_all([profile, project])
+        await session.commit()
+    thread = await app.threads.ensure(
+        ThreadKey(
+            channel_tentacle_id="im",
+            chat_type="thread",
+            chat_id="chat",
+            channel_thread_id="thread",
+        ),
+        owner_id=user.id,
+        project=project,
+    )
+    async with async_session() as session:
+        session.add(
+            ThreadMessage(
+                thread_id=thread.id,
+                direction="inbound",
+                actor_kind="human",
+                sender_id=profile.id,
+            )
+        )
+        await session.commit()
+    agent = FakeAgent(octomate=app)
+    agent.adopt(app.workspaces)
+    app.tentacles[agent.id] = agent
+    conversation = await app.conversations.ensure(thread.id, agent_tentacle_id=agent.id)
+    if remote:
+        agent.habitats = HabitatManager(
+            SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
+            app.nerves.events,
+            app.workspaces,
+        )
+    residence = agent.habitats.residence(
+        InvocationScope(
+            user_id=user.id, conversation_id=conversation.id, thread_id=thread.id
+        )
+    )
+
+    if remote:
+        assert isinstance(residence.habitat, ManagedHabitat)
+        residence.habitat.host_path = host.parent
+
+        async def prepare(*volumes: Volume) -> None:
+            for volume in volumes:
+                if volume.usage is None:
+                    residence.habitat.mounts["working"][volume.id] = PurePosixPath(
+                        "/volumes/project"
+                    )
+
+        residence.habitat.prepare = AsyncMock(side_effect=prepare)
+        residence.habitat.stop = AsyncMock()
+        residence.habitat.mounts["working"][project.volume_id] = PurePosixPath(
+            "/volumes/project"
+        )
+
+    async def call(channel: str, command: str, args: RpcValue) -> RpcValue:
+        assert channel == "remoteFilesystem"
+        assert isinstance(args, list)
+        if command == "open":
+            resource = args[0]
+            assert isinstance(resource, dict)
+            path = resource["path"]
+            assert isinstance(path, str)
+            target = guest / path.removeprefix("/") if remote else Path(path)
+            return os.open(target, os.O_RDONLY)
+        if command == "read":
+            descriptor, position, length = args
+            assert isinstance(descriptor, int)
+            assert isinstance(position, int)
+            assert isinstance(length, int)
+            content = os.pread(descriptor, length, position)
+            return [content, len(content)]
+        if command == "close":
+            descriptor = args[0]
+            assert isinstance(descriptor, int)
+            os.close(descriptor)
+            return None
+        resource = args[0]
+        assert isinstance(resource, dict)
+        path = resource["path"]
+        assert isinstance(path, str)
+        target = guest / path.removeprefix("/") if remote else Path(path)
+        match command:
+            case "realpath":
+                resolved = target.resolve(strict=True)
+                return (
+                    "/" + str(resolved.relative_to(guest)) if remote else str(resolved)
+                )
+            case "stat":
+                info = target.stat()
+                return {
+                    "type": (2 if target.is_dir() else 1)
+                    | (64 if target.is_symlink() else 0),
+                    "size": info.st_size,
+                    "ctime": 0,
+                    "mtime": 0,
+                    "permissions": 6 if not info.st_mode & 0o222 else None,
+                }
+            case "readdir":
+                return [
+                    [
+                        child.name,
+                        (2 if child.is_dir() else 1)
+                        | (64 if child.is_symlink() else 0),
+                    ]
+                    for child in target.iterdir()
+                ]
+            case "readFile":
+                return await anyio.Path(target).read_bytes()
+            case "writeFile":
+                content = args[1]
+                options = args[2]
+                assert isinstance(content, bytes)
+                assert isinstance(options, dict)
+                if target.exists() and not options["overwrite"]:
+                    raise FileExistsError(path)
+                if not target.exists() and not options["create"]:
+                    raise FileNotFoundError(path)
+                await anyio.Path(target).write_bytes(content)
+                return None
+            case _:
+                raise ValueError(f"Unexpected filesystem operation: {command}")
+
+    rpc = RehClient(
+        AsyncMock(spec=ClientConnection), max_message_bytes=16 * 1024 * 1024
+    )
+    rpc.call = AsyncMock(side_effect=call)
+    residence.habitat.rpc = AsyncMock(return_value=rpc)
+    client = TestClient(app, base_url="http://octomate")
+    try:
+        yield WorkspaceClient(
+            app, user, thread, project, agent.habitats, root, client, remote, principal
+        )
+    finally:
+        await agent.habitats.close()
+        client.close()
+
+
+def send(
+    socket: WebSocketTestSession,
+    request_id: int,
+    command: str,
+    args: RpcValue = None,
+    *,
+    channel: str = "remoteFilesystem",
+) -> None:
+    socket.send_bytes(encode([100, request_id, channel, command]) + encode(args))
+
+
+def receive(socket: WebSocketTestSession) -> tuple[RpcValue, RpcValue]:
+    frame = socket.receive_bytes()
+    header, offset = decode(frame)
+    body, end = decode(frame, offset)
+    assert end == len(frame)
+    return header, body
+
+
+@pytest.mark.parametrize("browser", [False, True])
+async def test_connection_serves_series_of_live_binary_operations(
+    workspace_client: WorkspaceClient,
+    browser: bool,
+) -> None:
+    c = workspace_client
+    if browser:
+        session = UserSession(
+            user_id=c.user.id,
+            access_token_hash=SecretStr("test-access-hash"),
+            refresh_token_hash=SecretStr("test-refresh-hash"),
+            access_expires_at=c.principal.expires_at,
+            refresh_expires_at=c.principal.expires_at,
+        )
+        c.app.dependency_overrides[current_session] = lambda: session
+    data = bytes(range(256))
+    with c.http.websocket_connect(c.url) as socket:
+        assert receive(socket) == ([200], None)
+        send(socket, 1, "roots", channel="workspace")
+        header, roots = receive(socket)
+        assert header == [201, 1]
+        assert isinstance(roots, list)
+        assert len(roots) == 1
+        resource = c.resource("report.bin")
+        send(
+            socket,
+            2,
+            "writeFile",
+            [resource, data, {"create": True, "overwrite": False}],
+        )
+        assert receive(socket) == ([201, 2], None)
+        send(socket, 3, "stat", [resource])
+        header, info = receive(socket)
+        assert header == [201, 3]
+        assert isinstance(info, dict)
+        assert info["size"] == 256
+        send(socket, 4, "readFile", [resource])
+        assert receive(socket) == ([201, 4], data)
+        send(socket, 5, "readdir", [c.resource()])
+        header, entries = receive(socket)
+        assert header == [201, 5]
+        assert isinstance(entries, list)
+        assert ["report.bin", 1] in entries
+        (c.root / "report.bin").write_bytes(b"edited")
+        send(socket, 6, "readFile", [resource])
+        assert receive(socket) == ([201, 6], b"edited")
+        (c.root / "report.bin").unlink()
+        send(socket, 7, "readFile", [resource])
+        assert receive(socket)[0] == [202, 7]
+    async with async_session() as database:
+        assert not await database.list(File)
+
+
+@pytest.mark.parametrize("path", ["../outside", "nested/../../outside", "bad\x00name"])
+async def test_connection_rejects_traversal(
+    workspace_client: WorkspaceClient, path: str
+) -> None:
+    c = workspace_client
+    with c.http.websocket_connect(c.url) as socket:
+        receive(socket)
+        send(socket, 1, "readFile", [c.resource(path)])
+        assert receive(socket)[0] == [202, 1]
+        send(socket, 2, "readFile", [c.resource("secret", uuid7())])
+        assert receive(socket)[0] == [202, 2]
+
+
+async def test_read_write_symlink_and_overwrite_boundaries(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    outside = c.root.parent / "outside"
+    outside.write_bytes(b"private")
+    (c.root / "escape").symlink_to(outside)
+    (c.root / "inside").write_bytes(b"original")
+    (c.root / "link").symlink_to("inside")
+    with c.http.websocket_connect(c.url) as socket:
+        receive(socket)
+        cases: list[tuple[int, str, RpcValue]] = [
+            (1, "readFile", [c.resource("escape")]),
+            (
+                2,
+                "writeFile",
+                [c.resource("escape"), b"bad", {"create": True, "overwrite": True}],
+            ),
+            (
+                3,
+                "writeFile",
+                [c.resource("inside"), b"bad", {"create": True, "overwrite": False}],
+            ),
+            (
+                4,
+                "writeFile",
+                [c.resource("missing"), b"bad", {"create": False, "overwrite": True}],
+            ),
+        ]
+        for request_id, command, args in cases:
+            send(socket, request_id, command, args)
+            assert receive(socket)[0] == [202, request_id]
+        send(socket, 5, "readFile", [c.resource("link")])
+        assert receive(socket) == ([201, 5], b"original")
+    assert outside.read_bytes() == b"private"
+    assert (c.root / "inside").read_bytes() == b"original"
+
+
+async def test_scope_owner_and_origin_required(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    c.principal.scopes = ["api:write"]
+    with (
+        pytest.raises(WebSocketDenialResponse) as error,
+        c.http.websocket_connect(c.url),
+    ):
+        pass
+    assert error.value.status_code == 403
+    c.principal.scopes.append("api:read")
+    with (
+        pytest.raises(WebSocketDenialResponse) as error,
+        c.http.websocket_connect(c.url, headers={"origin": "https://foreign.example"}),
+    ):
+        pass
+    assert error.value.status_code == 403
+    stranger = await a_user("stranger")
+    c.principal.user_id = stranger.id
+    with (
+        pytest.raises(WebSocketDenialResponse) as error,
+        c.http.websocket_connect(c.url),
+    ):
+        pass
+    assert error.value.status_code == 404
+
+
+async def test_cold_connection_reuses_habitat_and_balances_uses(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    residence = c.manager.residences.get(c.user.id)
+    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
+        volume = workspace.volume
+        assert volume.storage.uses == 1
+        if residence is not None:
+            assert residence.status.phase == "ready"
+            assert len(residence.connections) == 1
+            assert not residence.invocations
+            assert not residence.conversations
+            assert residence.idle is None
+        async with c.manager.connect(c.thread, c.user.id) as (peer, peer_habitat):
+            assert peer.volume.storage.uses == 2
+            if residence is not None:
+                assert peer_habitat is habitat
+                await c.manager.stop(residence)
+                assert residence.status.phase == "ready"
+                assert len(residence.connections) == 2
+        assert volume.storage.uses == 1
+        if residence is not None:
+            assert residence.idle is None
+    assert volume.storage.uses == 0
+    if residence is not None:
+        assert not residence.connections
+        first_timer = residence.idle
+        assert first_timer is not None
+        async with c.manager.connect(c.thread, c.user.id):
+            assert first_timer.cancelled()
+            assert residence.idle is None
+        await c.manager.stop(residence)
+        assert residence.status.phase == "stopped"
+        async with c.manager.connect(c.thread, c.user.id):
+            assert residence.status.phase == "ready"
+
+
+async def test_agent_and_connection_keep_each_other_warm(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    scope = InvocationScope(
+        user_id=c.user.id, thread_id=c.thread.id, conversation_id=uuid7()
+    )
+    async with c.manager.enter(scope, uuid7()) as residence:
+        async with c.manager.connect(c.thread, c.user.id):
+            assert len(residence.connections) == len(residence.invocations) == 1
+        assert not residence.connections
+        assert residence.idle is None
+        await c.manager.stop(residence)
+        assert residence.status.phase == "ready"
+    assert residence.idle is not None
+
+
+async def test_startup_failure_releases_storage(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    residence = c.manager.residences[c.user.id]
+    residence.habitat.prepare = AsyncMock(side_effect=OSError("failed to start"))
+    with pytest.raises(OSError, match="failed to start"):
+        async with c.manager.connect(c.thread, c.user.id):
+            pytest.fail("Failed habitat must not connect")
+    assert not residence.connections
+    assert residence.status.phase == "failed"
+    volume = await c.app.volumes.find(c.user.id, c.thread.id, c.project.id)
+    assert volume is not None
+    assert volume.storage.uses == 0
+
+
+@pytest.mark.parametrize("cancel_request", [False, True])
+async def test_concurrent_calls_and_cancellation(
+    workspace_client: WorkspaceClient,
+    monkeypatch: pytest.MonkeyPatch,
+    cancel_request: bool,
+) -> None:
+    c = workspace_client
+    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
+        filesystem = await workspace.filesystem(habitat)
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        socket = AsyncMock(spec=WebSocket)
+        original = filesystem.call
+
+        async def call(command: str, args: RpcValue) -> RpcValue:
+            if command == "slow":
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            return await original(command, args)
+
+        filesystem.call = call
+        monkeypatch.setattr(Workspace, "filesystem", AsyncMock(return_value=filesystem))
+        inbound: asyncio.Queue[Message] = asyncio.Queue()
+        socket.receive.side_effect = inbound.get
+        completed = asyncio.Event()
+
+        async def sent(frame: bytes) -> None:
+            if decode(frame)[0] == [201, 2]:
+                completed.set()
+
+        socket.send_bytes.side_effect = sent
+        socket.headers = {}
+        async with asyncio.TaskGroup() as tasks:
+            task = tasks.create_task(
+                connect_workspace(
+                    socket,
+                    c.thread.id,
+                    c.user,
+                    c.app.threads,
+                    agent_habitat_managers(c.app),
+                    c.principal,
+                )
+            )
+            await inbound.put(
+                {
+                    "type": "websocket.receive",
+                    "bytes": encode([100, 1, "remoteFilesystem", "slow"])
+                    + encode(None),
+                }
+            )
+            await started.wait()
+            await inbound.put(
+                {
+                    "type": "websocket.receive",
+                    "bytes": encode([100, 2, "workspace", "roots"]) + encode(None),
+                }
+            )
+            if cancel_request:
+                await inbound.put(
+                    {
+                        "type": "websocket.receive",
+                        "bytes": encode([101, 1]) + encode(None),
+                    }
+                )
+                await asyncio.wait_for(cancelled.wait(), 1)
+            await asyncio.wait_for(completed.wait(), 1)
+            await inbound.put({"type": "websocket.disconnect", "code": 1000})
+            await task
+        frames = [decode(item.args[0])[0] for item in socket.send_bytes.call_args_list]
+        assert frames == [[200], [201, 2]]
+        assert cancelled.is_set()
+
+
+async def test_disconnect_during_cold_start_releases_connection(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    residence = c.manager.residences[c.user.id]
+    started = asyncio.Event()
+
+    async def prepare(*volumes: Volume) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    residence.habitat.prepare = AsyncMock(side_effect=prepare)
+    inbound: asyncio.Queue[Message] = asyncio.Queue()
+    await inbound.put({"type": "websocket.connect"})
+    outbound = AsyncMock()
+    socket = WebSocket(
+        {
+            "type": "websocket",
+            "scheme": "ws",
+            "path": c.url,
+            "headers": [],
+            "query_string": b"",
+            "server": ("octomate", 80),
+        },
+        inbound.get,
+        outbound,
+    )
+    async with asyncio.TaskGroup() as tasks:
+        task = tasks.create_task(
+            connect_workspace(
+                socket,
+                c.thread.id,
+                c.user,
+                c.app.threads,
+                agent_habitat_managers(c.app),
+                c.principal,
+            )
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        await inbound.put({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(task, 2)
+    assert not residence.connections
+    assert not residence.invocations
+    assert not residence.needs_cleanup
+    volume = await c.app.volumes.find(c.user.id, c.thread.id, c.project.id)
+    assert volume is not None
+    assert volume.storage.uses == 0
+
+
+async def test_worktree_filesystem_uses_checkout_root(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
+        checkout = c.root / ".worktrees" / str(c.thread.id)
+        checkout.mkdir(parents=True)
+        (checkout / "file").write_bytes(b"checkout")
+        (c.root / "file").write_bytes(b"main")
+        (checkout / "escape").symlink_to("../../file")
+        filesystem = await replace(workspace, worktree=True).filesystem(habitat)
+        assert await filesystem.call("readFile", [c.resource("file")]) == b"checkout"
+        with pytest.raises(PermissionError):
+            await filesystem.call("readFile", [c.resource("escape")])
+
+
+async def test_additional_projects_are_selected_once_per_connection(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    host = (
+        c.manager.residences[c.user.id].habitat.host_path / "extra"
+        if c.remote
+        else c.root.parent / "extra"
+    )
+    extra = a_project(host, owner_id=c.user.id, name="extra")
+    guest = c.root.parent / "extra"
+    guest.mkdir()
+    (guest / "file").write_bytes(b"extra")
+    async with async_session() as session:
+        session.add(extra)
+        await session.commit()
+    async with c.manager.connect(c.thread, c.user.id) as (workspace, habitat):
+        filesystem = await workspace.filesystem(habitat)
+        with pytest.raises(PermissionError):
+            await filesystem.call("readFile", [c.resource("file", extra.volume_id)])
+    thread = await c.app.threads.set_additional_projects(c.thread, [extra])
+    async with c.manager.connect(thread, c.user.id) as (workspace, habitat):
+        filesystem = await workspace.filesystem(habitat)
+        assert (
+            await filesystem.call("readFile", [c.resource("file", extra.volume_id)])
+            == b"extra"
+        )
+
+
+async def test_read_only_connection_denies_writes_and_remains_usable(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    c.principal.scopes = ["api:read"]
+    (c.root / "file").write_bytes(b"original")
+    with c.http.websocket_connect(c.url) as socket:
+        assert receive(socket) == ([200], None)
+        send(socket, 1, "roots", channel="workspace")
+        assert receive(socket)[0] == [201, 1]
+        send(socket, 2, "stat", [c.resource("file")])
+        assert receive(socket)[0] == [201, 2]
+        send(socket, 3, "readdir", [c.resource()])
+        assert receive(socket)[0] == [201, 3]
+        for request_id, path in [(4, "file"), (5, "new")]:
+            send(
+                socket,
+                request_id,
+                "writeFile",
+                [c.resource(path), b"denied", {"create": True, "overwrite": True}],
+            )
+            header, error = receive(socket)
+            assert header == [202, request_id]
+            assert isinstance(error, dict)
+            assert error["name"] == "NoPermissions (FileSystemError)"
+        send(socket, 6, "readFile", [c.resource("file")])
+        assert receive(socket) == ([201, 6], b"original")
+    assert (c.root / "file").read_bytes() == b"original"
+    assert not (c.root / "new").exists()
