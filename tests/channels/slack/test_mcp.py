@@ -79,6 +79,12 @@ LISTED_TO_ALL = [
     LINK_PROFILE_TOOL,
     SEARCH_MCP_TOOLS,
     "skill_install",
+    "artifact_create",
+    "artifact_get",
+    "artifact_list",
+    "artifact_search",
+    "artifact_update",
+    "artifact_delete",
 ]
 
 
@@ -279,6 +285,7 @@ async def in_memory(
         manager=channel.octomate.mcp,
         conversations=channel.octomate.conversations,
         skills=channel.octomate.skills,
+        artifacts=channel.octomate.artifacts,
     )
     async with Client(server) as client:
         yield client

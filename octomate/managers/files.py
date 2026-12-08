@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import mimetypes
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -94,15 +95,20 @@ class FileManager(Manager, Locks[uuid.UUID]):
         The caller must add the yielded metadata and commit before leaving this
         context. If the block raises, delete the uploaded content.
 
-        Filename and MIME type come from the upload; size is measured from its
-        complete contents. A missing content type means generic binary content.
+        Filename comes from the upload; size is measured from its complete contents.
+        An explicit MIME type takes precedence over filename-extension detection.
+        Without either a MIME type or a known extension, use generic binary content.
         The filename must have no directories. Unrecognized MIME types use the
         base File metadata; content is not inspected to infer its format. The upload
         is rewound before reading and left open at EOF for its caller to close.
         """
         await file.seek(0)
         data = await file.read()
-        media_type = (file.content_type or "application/octet-stream").split(";", 1)[0]
+        media_type = (
+            file.content_type
+            or mimetypes.guess_type(file.filename or "")[0]
+            or "application/octet-stream"
+        ).split(";", 1)[0]
         file_id = uuid7()
         stored = FileVariantAdapter.validate_python(
             {
@@ -397,7 +403,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
     async def delete(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None
     ) -> None:
-        """Delete content before removing its tracking record."""
+        """Apply foreign-key actions before deleting content and committing removal."""
         async with self.lock(file_id), async_session() as session:
             stored = await session.one_or_none(
                 File,
@@ -409,6 +415,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
             )
             if stored is None:
                 raise FileNotFoundError(str(file_id))
-            await self.storage.delete(stored.key)
             await session.delete(stored)
+            await session.flush()
+            await self.storage.delete(stored.key)
             await session.commit()

@@ -321,6 +321,7 @@ async def test_summon_is_exposed_with_the_same_schema_and_result(
         manager=host.mcp,
         conversations=host.conversations,
         skills=host.skills,
+        artifacts=host.artifacts,
     )
     tool = next(
         tool for tool in await server.list_tools() if tool.name == "gateway_summon"
@@ -376,6 +377,7 @@ async def test_native_summon_starts_work_without_a_source_thread(
         manager=host.mcp,
         conversations=host.conversations,
         skills=host.skills,
+        artifacts=host.artifacts,
     )
     async with drawing(channel), Client(server) as client:
         assert "gateway_summon" in {tool.name for tool in await client.list_tools()}
