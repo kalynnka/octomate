@@ -413,7 +413,7 @@ class Octomate(FastAPI):
             skills=self.skills,
         )
         octoate_mcp.add_middleware(ArtifactMcpMiddleware(self.artifacts))
-        return octoate_mcp.http_app(path=OCTOMATE_MCP_PATH)
+        return octoate_mcp.http_app(path=OCTOMATE_MCP_PATH, stateless_http=True)
 
     def build_middleware_stack(self) -> ASGIApp:
         # The router imports the dependency providers, which import Octomate.

@@ -879,8 +879,19 @@ class OAuthManager(Manager, Locks[OAuthLockKey]):
         and wrong for explaining its absence — a user who was connected a moment ago
         cannot see that they no longer are, and only this tells them apart.
         """
+        connection = await self.connection(user, connector_id, mcp_id=mcp_id)
+        return connection.status if connection is not None else None
+
+    async def connection(
+        self,
+        user: User,
+        connector_id: str,
+        *,
+        mcp_id: UUID7 | None = None,
+    ) -> OAuthConnection | None:
+        """Read the caller's grant, including its identity and authorization revision."""
         async with async_session() as session:
-            connection = await session.one_or_none(
+            return await session.one_or_none(
                 OAuthConnection,
                 expressions=[
                     OAuthConnection["user_id"] == user.id,
@@ -888,7 +899,6 @@ class OAuthManager(Manager, Locks[OAuthLockKey]):
                     OAuthConnection["mcp_id"] == mcp_id,
                 ],
             )
-        return connection.status if connection is not None else None
 
     async def access_token(
         self,
@@ -901,17 +911,8 @@ class OAuthManager(Manager, Locks[OAuthLockKey]):
         cipher = self.cipher
         if cipher is None:
             return None
-        async with async_session() as session:
-            connection = await session.one_or_none(
-                OAuthConnection,
-                expressions=[
-                    OAuthConnection["user_id"] == user.id,
-                    OAuthConnection["connector_id"] == connector_id,
-                    OAuthConnection["mcp_id"] == mcp_id,
-                    OAuthConnection["status"] == "active",
-                ],
-            )
-        if connection is None:
+        connection = await self.connection(user, connector_id, mcp_id=mcp_id)
+        if connection is None or connection.status != "active":
             return None
         payload = OAuthTokenPayload.model_validate_json(
             cipher.decrypt(
@@ -955,6 +956,7 @@ class OAuthManager(Manager, Locks[OAuthLockKey]):
         cipher = self.cipher
         if cipher is None:
             return None
+        # TODO: Coordinate OAuth grant mutations across replicas with a Redis lock.
         async with (
             self.lock(
                 OAuthLockKey(user_id=user.id, mcp_id=mcp_id, connector_id=connector_id)
