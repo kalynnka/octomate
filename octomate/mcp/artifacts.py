@@ -1,6 +1,7 @@
 """Serve explicit artifact uploads and saved-app operations over MCP."""
 
 import base64
+from asyncio import TaskGroup
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from io import BytesIO
@@ -54,7 +55,14 @@ from starlette.datastructures import Headers
 
 from octomate.managers.artifacts import ArtifactManager, ArtifactUnavailable
 from octomate.managers.gateway import OctomateSession
-from octomate.schemas.artifacts import ArtifactVariant, FileArtifact
+from octomate.schemas.artifacts import (
+    ArtifactVariant,
+    FileArtifact,
+    HtmlArtifact,
+    McpAppArtifact,
+    McpAppArtifactMetadata,
+    UploadedArtifactMetadata,
+)
 
 ARTIFACT_HEADER = "X-Octomate-Artifact"
 ARTIFACT_ID: TypeAdapter[UUID7] = TypeAdapter(UUID7)
@@ -81,7 +89,11 @@ class ArtifactUpload(TypedDict):
 
 
 class ArtifactResult(BaseModel):
-    artifact: ArtifactVariant = Field(description="Owned artifact metadata.")
+    artifact: Annotated[
+        UploadedArtifactMetadata | McpAppArtifactMetadata, Field(discriminator="kind")
+    ] = Field(
+        description="Owned artifact metadata without content or saved invocations."
+    )
     url: AnyHttpUrl = Field(
         description="Owner-authenticated download or viewer URL. Download URLs change when content is replaced."
     )
@@ -135,14 +147,35 @@ def artifacts_mcp(
             )
         return origin
 
-    def result(artifact: ArtifactVariant, origin: AnyHttpUrl) -> ArtifactResult:
+    async def result(artifact: ArtifactVariant, origin: AnyHttpUrl) -> ArtifactResult:
         match artifact:
-            case FileArtifact():
-                path = f"/api/files/{artifact.file_id}/content"
-            case _:
+            case FileArtifact() | HtmlArtifact():
+                stored = await manager.files.get(
+                    artifact.file_id, owner_id=artifact.owner_id
+                )
+                metadata = UploadedArtifactMetadata(
+                    id=artifact.id,
+                    owner_id=artifact.owner_id,
+                    title=artifact.title,
+                    created_at=artifact.created_at,
+                    kind=artifact.kind,
+                    file_id=stored.id,
+                    filename=stored.name,
+                    media_type=stored.media_type,
+                    size=stored.size,
+                )
+                path = (
+                    f"/api/files/{artifact.file_id}/content"
+                    if isinstance(artifact, FileArtifact)
+                    else f"{manager.config.path}/{artifact.id}"
+                )
+            case McpAppArtifact():
+                metadata = McpAppArtifactMetadata.model_validate(
+                    artifact, from_attributes=True
+                )
                 path = f"{manager.config.path}/{artifact.id}"
         return ArtifactResult(
-            artifact=artifact, url=AnyHttpUrl(f"{str(origin).rstrip('/')}{path}")
+            artifact=metadata, url=AnyHttpUrl(f"{str(origin).rstrip('/')}{path}")
         )
 
     @server.tool(
@@ -165,7 +198,7 @@ def artifacts_mcp(
             artifact = await manager.create(
                 await scope.owner(), title=title, file=uploaded
             )
-        return result(artifact, origin)
+        return await result(artifact, origin)
 
     @server.tool(name="artifact_get", annotations={"readOnlyHint": True})
     @artifact_tool_errors()
@@ -178,7 +211,7 @@ def artifacts_mcp(
     ) -> ArtifactResult:
         """Read owned artifact metadata and its current link; does not return file contents."""
         artifact = await manager.get(artifact_id, await scope.owner())
-        return result(artifact, origin)
+        return await result(artifact, origin)
 
     @server.tool(name="artifact_list", annotations={"readOnlyHint": True})
     @artifact_tool_errors()
@@ -190,8 +223,12 @@ def artifacts_mcp(
     ) -> Page[ArtifactResult]:
         """List owned artifacts. Follow next_cursor while has_more is true."""
         page = await manager.list(await scope.owner(), cursor=cursor, limit=limit)
+        async with TaskGroup() as tasks:
+            results = [
+                tasks.create_task(result(artifact, origin)) for artifact in page.items
+            ]
         return Page[ArtifactResult](
-            items=tuple(result(artifact, origin) for artifact in page.items),
+            items=tuple(task.result() for task in results),
             total=page.total,
             next_cursor=page.next_cursor,
             has_more=page.has_more,
@@ -221,8 +258,12 @@ def artifacts_mcp(
         page = await manager.list(
             await scope.owner(), query=query, cursor=cursor, limit=limit
         )
+        async with TaskGroup() as tasks:
+            results = [
+                tasks.create_task(result(artifact, origin)) for artifact in page.items
+            ]
         return Page[ArtifactResult](
-            items=tuple(result(artifact, origin) for artifact in page.items),
+            items=tuple(task.result() for task in results),
             total=page.total,
             next_cursor=page.next_cursor,
             has_more=page.has_more,
@@ -251,7 +292,7 @@ def artifacts_mcp(
             artifact = await manager.update(
                 artifact_id, await scope.owner(), title=title, file=uploaded
             )
-        return result(artifact, origin)
+        return await result(artifact, origin)
 
     @server.tool(name="artifact_delete", annotations={"destructiveHint": True})
     @artifact_tool_errors()

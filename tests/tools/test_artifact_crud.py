@@ -1,6 +1,7 @@
 """Explicit uploads through authenticated MCP calls and owner-only links."""
 
 import base64
+import json
 from typing import Literal
 from unittest.mock import AsyncMock
 
@@ -17,7 +18,11 @@ from octomate.database import async_session
 from octomate.mcp.artifacts import ArtifactResult
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import octomate_mcp
-from octomate.schemas.artifacts import FileArtifact, HtmlArtifact, McpAppArtifact
+from octomate.schemas.artifacts import (
+    McpAppArtifact,
+    McpAppArtifactMetadata,
+    UploadedArtifactMetadata,
+)
 from octomate.schemas.files import File
 from octomate.schemas.thread import ThreadArtifact
 from octomate.schemas.user import User
@@ -89,8 +94,15 @@ async def test_mcp_crud_and_owner_authenticated_content(
             ).structured_content
         )
         artifact = created.artifact
-        assert isinstance(artifact, FileArtifact | HtmlArtifact)
+        assert isinstance(artifact, UploadedArtifactMetadata)
         assert artifact.owner_id == owner.id
+        assert (artifact.filename, artifact.media_type, artifact.size) == (
+            filename,
+            media_type,
+            len(data),
+        )
+        assert "provider" not in artifact.model_dump()
+        assert "key" not in artifact.model_dump()
         stored = await host.files.get(artifact.file_id, owner_id=owner.id)
         assert (stored.name, stored.media_type, stored.size) == (
             filename,
@@ -98,7 +110,7 @@ async def test_mcp_crud_and_owner_authenticated_content(
             len(data),
         )
         assert await host.files.read(stored.id, owner_id=owner.id) == data
-        if isinstance(artifact, FileArtifact):
+        if artifact.kind == "file":
             assert (
                 str(created.url)
                 == f"http://octomate/api/files/{artifact.file_id}/content"
@@ -143,19 +155,20 @@ async def test_mcp_crud_and_owner_authenticated_content(
                 )
             ).structured_content
         )
-        assert isinstance(replaced.artifact, FileArtifact | HtmlArtifact)
+        assert isinstance(replaced.artifact, UploadedArtifactMetadata)
         assert replaced.artifact.id == artifact.id
         assert replaced.artifact.file_id != artifact.file_id
+        assert replaced.artifact.size == len(b"replacement")
         with pytest.raises(FileNotFoundError):
             await host.files.get(artifact.file_id, owner_id=owner.id)
-        if isinstance(artifact, FileArtifact):
+        if artifact.kind == "file":
             assert replaced.url != created.url
             assert (await http.get(str(created.url))).status_code == 404
             assert (await http.get(str(replaced.url))).content == b"replacement"
         else:
             assert replaced.url == created.url
         await client.call_tool("artifact_delete", ids)
-        if isinstance(artifact, FileArtifact):
+        if artifact.kind == "file":
             assert (await http.get(str(replaced.url))).status_code == 404
         missing = await client.call_tool("artifact_get", ids, raise_on_error=False)
         assert missing.is_error
@@ -297,6 +310,8 @@ async def test_metadata_search_paginates_with_owner_scope(
         {"filename": "data.bin", "content": "not base64!", "encoding": "base64"},
         {"filename": "../secret.txt", "content": "text"},
         {"filename": "file.txt", "content": "text", "encoding": "hex"},
+        {"filename": "empty.html", "content": ""},
+        {"filename": "invalid.html", "content": "/w==", "encoding": "base64"},
     ],
 )
 async def test_invalid_uploads_do_not_persist(
@@ -341,7 +356,7 @@ async def test_content_type_precedence_and_html_replacement_validation(
                 )
             ).structured_content
         )
-        assert isinstance(plain.artifact, FileArtifact)
+        assert plain.artifact.kind == "file"
         html = ArtifactResult.model_validate(
             (
                 await client.call_tool(
@@ -353,7 +368,7 @@ async def test_content_type_precedence_and_html_replacement_validation(
                 )
             ).structured_content
         )
-        assert isinstance(html.artifact, HtmlArtifact)
+        assert html.artifact.kind == "html"
         rejected = await client.call_tool(
             "artifact_update",
             {
@@ -378,8 +393,12 @@ async def test_tools_require_mcp_authorization(
                 await client.call_tool("artifact_list", {})
 
 
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
 async def test_mcp_app_metadata_and_ledger_refusal(
-    host: Octomate, app_artifact: McpAppArtifact, app_entry: ThreadArtifact
+    host: Octomate,
+    app_artifact: McpAppArtifact,
+    app_entry: ThreadArtifact,
+    mode: Literal["legacy", "2026-07-28"],
 ) -> None:
     async with async_session() as session:
         session.add(app_artifact)
@@ -390,14 +409,30 @@ async def test_mcp_app_metadata_and_ledger_refusal(
     ids = {"artifact_id": str(app_artifact.id)}
     async with (
         served(host) as (_, app),
-        over(host, app, {**NATIVE, "Authorization": "Bearer artifact-app"}) as client,
+        over(
+            host, app, {**NATIVE, "Authorization": "Bearer artifact-app"}, mode=mode
+        ) as client,
     ):
         saved = ArtifactResult.model_validate(
             (await client.call_tool("artifact_get", ids)).structured_content
         )
-        assert isinstance(saved.artifact, McpAppArtifact)
+        assert isinstance(saved.artifact, McpAppArtifactMetadata)
         assert str(saved.url) == f"http://octomate/results/{app_artifact.id}"
         await client.call_tool("artifact_update", {**ids, "title": "Renamed"})
+        for name, arguments in (
+            ("artifact_get", ids),
+            ("artifact_list", {}),
+            ("artifact_search", {"query": "Renamed"}),
+            ("artifact_update", {**ids, "title": "Renamed"}),
+        ):
+            response = await client.call_tool(name, arguments)
+            payload = json.dumps(response.structured_content)
+            assert '"kind": "mcp_app"' in payload
+            assert "invocation" not in payload
+            assert "source" not in payload
+            assert "uiOnly" not in payload
+            assert "complete output" not in payload
+            assert "<diagram>" not in payload
         refused = await client.call_tool(
             "artifact_update",
             {**ids, "file": {"filename": "app.html", "content": "replacement"}},

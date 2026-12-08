@@ -158,6 +158,9 @@ class ArtifactManager(Manager, Locks[UUID7]):
         ):
             match stored:
                 case Html():
+                    await file.seek(0)
+                    if not (await file.read()).decode("utf-8"):
+                        raise ValueError("HTML content must not be empty")
                     artifact = HtmlArtifact(
                         owner_id=user.id, title=title, file_id=stored.id
                     )
@@ -202,6 +205,10 @@ class ArtifactManager(Manager, Locks[UUID7]):
                     previous = artifact.file_id
                 case _:
                     raise ValueError("MCP app content cannot be replaced by a file")
+            if isinstance(artifact, HtmlArtifact):
+                await file.seek(0)
+                if not (await file.read()).decode("utf-8"):
+                    raise ValueError("HTML content must not be empty")
             async with (
                 self.files.upload(file, owner_id=user.id) as stored,
                 async_session() as session,

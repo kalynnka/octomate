@@ -22,6 +22,7 @@ from octomate.schemas.artifacts import (
     HtmlArtifact,
     McpAppArtifact,
 )
+from octomate.schemas.files import File
 from octomate.schemas.mcp import McpAppResourceUI
 from octomate.schemas.thread import ThreadArtifact
 from octomate.schemas.user import User
@@ -146,6 +147,44 @@ async def test_html_rejects_non_html_uploads_without_changing_content(
         await artifacts.files.read(retained.file_id, owner_id=owner.id)
         == b"<h1>original</h1>"
     )
+    assert (
+        len([path for path in (tmp_path / "files").rglob("*") if path.is_file()]) == 1
+    )
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize("content", [b"", b"\xff"])
+async def test_invalid_html_preserves_existing_artifact_and_storage(
+    artifacts: ArtifactManager,
+    owner: User,
+    tmp_path: Path,
+    operation: str,
+    content: bytes,
+) -> None:
+    original = await artifacts.create(
+        owner,
+        title="Original",
+        file=UploadFile(BytesIO(b"<h1>original</h1>"), filename="original.html"),
+    )
+    invalid = UploadFile(BytesIO(content), filename="invalid.html")
+    mutation = (
+        artifacts.create(owner, title="Invalid", file=invalid)
+        if operation == "create"
+        else artifacts.update(original.id, owner, title="Invalid", file=invalid)
+    )
+    with pytest.raises(ValueError, match=r"HTML content must not be empty|utf-8"):
+        await mutation
+    retained = await artifacts.get(original.id, owner)
+    assert isinstance(retained, HtmlArtifact)
+    assert retained.title == "Original"
+    assert retained.file_id == original.file_id
+    assert (
+        await artifacts.files.read(retained.file_id, owner_id=owner.id)
+        == b"<h1>original</h1>"
+    )
+    async with async_session() as session:
+        assert await session.count(Artifact) == 1
+        assert await session.count(File) == 1
     assert (
         len([path for path in (tmp_path / "files").rglob("*") if path.is_file()]) == 1
     )

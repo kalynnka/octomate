@@ -173,6 +173,29 @@ type ArtifactVariant = Annotated[
 ArtifactVariantAdapter: TypeAdapter[ArtifactVariant] = TypeAdapter(ArtifactVariant)
 
 
+class ArtifactMetadata(BaseModel):
+    """Artifact identity without saved content or invocation data."""
+
+    id: UUID7
+    owner_id: UUID7
+    title: str
+    created_at: AwareDatetime
+
+
+class UploadedArtifactMetadata(ArtifactMetadata):
+    kind: Literal["file", "html"]
+    file_id: UUID7 = Field(
+        description="Stored file identity for metadata and downloads."
+    )
+    filename: str = Field(description="Uploaded filename including its extension.")
+    media_type: str = Field(description="Stored file MIME type.")
+    size: int = Field(ge=0, description="Stored content size in bytes.")
+
+
+class McpAppArtifactMetadata(ArtifactMetadata):
+    kind: Literal["mcp_app"] = "mcp_app"
+
+
 class ArtifactOverview(BaseModel):
     """Saved display metadata for native channel cards, without invocation content."""
 
@@ -218,5 +241,5 @@ class HtmlView(ArtifactView):
     html: str = Field(
         repr=False,
         min_length=1,
-        description="Untrusted UTF-8 HTML/CSS/JavaScript read from the owned file, at most 1 MB.",
+        description="Untrusted non-empty UTF-8 HTML/CSS/JavaScript read from the owned file.",
     )
