@@ -10,6 +10,7 @@ from arcanus import Relation
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from mcp.client.auth.exceptions import OAuthFlowError
+from mcp.server.caching import CacheHint
 from mcp.shared.auth import InvalidRedirectUriError, OAuthClientMetadata
 from pydantic import AnyHttpUrl, SecretStr, TypeAdapter
 from sqlalchemy.exc import IntegrityError
@@ -540,6 +541,32 @@ async def test_cached_provider_refreshes_credentials_and_rechecks_revocation(
             await client.call_tool("personal_research_answer", {})
         assert requests.methods.count("tools/call") == 2
     assert requests.closed == 4
+
+
+async def test_expiring_credentials_rediscover_before_using_refreshed_authorization(
+    host: Octomate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = await a_user()
+    instance = await install(host, user, "research")
+    await authorize(host, user, instance, "owner")
+    original_expiry = (await connection(instance)).expires_at
+    expiring = False
+    monkeypatch.setattr(
+        host.oauth,
+        "expiring",
+        lambda expires_at: expiring and expires_at == original_expiry,
+    )
+    upstream, _ = an_upstream("answer")
+    upstream.instructions = "before refresh"
+    upstream._mcp_server.cache_hints["server/discover"] = CacheHint(ttl_ms=60_000)
+    async with connected(host.mcp, upstream) as requests:
+        first = await host.mcp.catalog(user, mcp_id=instance.id)
+        assert first.instructions == "before refresh"
+        expiring = True
+        upstream.instructions = "after refresh"
+        refreshed = await host.mcp.catalog(user, mcp_id=instance.id)
+        assert refreshed.instructions == "after refresh"
+        assert requests.methods.count("server/discover") == 2
 
 
 @pytest.mark.parametrize("reauthorize", [False, True])
