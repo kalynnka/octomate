@@ -2,12 +2,13 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from alembic.runtime.environment import NameFilterParentNames, NameFilterType
-from sqlalchemy import pool
+from sqlalchemy import event, pool
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from octomate.config.database import database_settings
+from octomate.database import register_history_search
+from octomate.migrations.history_search import include_name
 from octomate.models import (
     Base,
 )
@@ -62,20 +63,6 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
-def include_name(
-    name: str | None, type_: NameFilterType, parent_names: NameFilterParentNames
-) -> bool:
-    # FTS5 owns these tables; ordinary table comparison would generate drops.
-    return type_ != "table" or name not in {
-        "thread_messages_fts",
-        "thread_messages_fts_data",
-        "thread_messages_fts_idx",
-        "thread_messages_fts_content",
-        "thread_messages_fts_docsize",
-        "thread_messages_fts_config",
-    }
-
-
 def do_run_migrations(connection: Connection) -> None:
     context.configure(
         connection=connection,
@@ -103,6 +90,8 @@ async def run_async_migrations() -> None:
         if make_url(database_settings.db_url).get_backend_name() == "sqlite"
         else {},
     )
+    if connectable.dialect.name == "sqlite":
+        event.listen(connectable.sync_engine, "connect", register_history_search)
 
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

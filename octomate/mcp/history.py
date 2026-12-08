@@ -28,6 +28,13 @@ HISTORY_LINE_CHARS = 400
 # for something it cannot have and should know.
 HISTORY_PAGE_LIMIT = 50
 
+HISTORY_QUERY_DESCRIPTION = (
+    "A few distinctive Chinese, English, or mixed keywords, not a full question. "
+    "Separate keywords with spaces to require every keyword, e.g. 部署 配置. "
+    "Continuous Chinese characters match as a phrase; English word forms are "
+    "matched by stemming. If nothing matches, use fewer or different keywords."
+)
+
 # Inkling keeps its established tool names while MCP serves the shorter names
 # under the history namespace.
 HISTORY_TOOL_NAMES: dict[str, str] = {
@@ -44,11 +51,15 @@ Thread history is what people, bots, and agents visibly said — in this thread,
 in every other thread the person you are answering has spoken in, on any of their
 linked accounts. Messages that did not wake you are there too.
 
-- `{search_thread_history}` searches all of it for English terms, requiring every
-  term and ranking the best lexical matches first. It accepts an optional actor
-  kind. Prefer it when the user refers to what was said, here or elsewhere.
+- `{search_thread_history}` searches Chinese, English, or mixed keywords and ranks
+  the best lexical matches first. Extract a few distinctive keywords rather than
+  passing the user's full question. Spaces require every keyword (e.g. 部署 配置);
+  continuous Chinese characters form a phrase. If nothing matches, reduce or change
+  the keywords. It accepts an optional actor kind. Prefer it when the user refers
+  to what was said, here or elsewhere.
 - `{read_thread_history_before}` and `{read_thread_history_after}` page a thread
-  around a search hit, or around a `#msg:<id>` handle a brief cited.
+  around a search hit, or around a `#msg:<id>` handle a brief cited. Copy a hit's
+  message id to read the surrounding context.
 """
 
 HISTORY_TOOLS: tuple[str, ...] = (
@@ -93,7 +104,7 @@ def history_mcp(
         annotations={"readOnlyHint": True},
     )
     async def search_thread_history(
-        query: str,
+        query: Annotated[str, Field(description=HISTORY_QUERY_DESCRIPTION)],
         actor_kind: ChannelActorKind | None = None,
         limit: Annotated[
             int,
@@ -104,8 +115,11 @@ def history_mcp(
         # Depends declares injection; FastMCP resolves it separately for each call.
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
-        """Find visible thread messages matching every English term in `query`,
-        with related word forms matched by stemming, across every thread the person
+        """Find visible thread messages matching every Chinese, English, or mixed
+        keyword in `query`. Use a few distinctive keywords rather than a full
+        question; spaces require every keyword, e.g. 部署 配置. Continuous Chinese
+        characters form a phrase; English word forms match by stemming. If nothing
+        matches, use fewer or different keywords. Search every thread the person
         you are answering has spoken in — this one, their direct messages, other
         chats, on any of their linked accounts. Optionally restrict to an actor kind
         such as "human", "agent", "bot", or "system". Best lexical match first,

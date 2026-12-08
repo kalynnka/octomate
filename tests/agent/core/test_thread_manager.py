@@ -1325,3 +1325,93 @@ async def test_ledger_pages_preserve_append_order_despite_source_clocks() -> Non
         "old",
         "new",
     ]
+
+
+@pytest.mark.parametrize(
+    ("message", "query"),
+    [
+        ("今天讨论消息检索功能", "消息检索"),
+        ("今天部署完成", "部署"),
+        ("今天部署完成", "今"),
+        ("繁體訊息檢索功能", "訊息檢索"),
+        ("扩展汉字𠀀𠀁完成", "𠀀𠀁"),
+        ("今天部署后修复配置", "部署 配置"),
+        ("部署corrected settings完成", "部署 correcting setting"),
+        ("部署corrected settings完成", "部署correcting"),
+        ('部署 OR "配置"', '部署 OR "配置"'),
+    ],
+)
+async def test_chinese_history_keywords(message: str, query: str) -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    [hit] = await manager.record_inbounds([event("m1", "alice", message)])
+    await manager.record_inbounds([event("m2", "alice", "部件签署")])
+    alice = await manager.users.profile("slack", "alice")
+    assert alice is not None
+    hits = await manager.search_chat_messages(alice, query)
+    assert [row.id for row in hits] == [hit.id]
+    assert hits[0].message_text == message
+
+
+async def test_chinese_history_requires_every_phrase() -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    await manager.record_inbounds([event("m1", "alice", "部署功能, 修复界面配置")])
+    alice = await manager.users.profile("slack", "alice")
+    assert alice is not None
+    assert await manager.search_chat_messages(alice, "部署配置") == []
+    assert await manager.search_chat_messages(alice, "部署 缺失") == []
+    assert await manager.search_chat_messages(alice, "部件签署") == []
+
+
+async def test_chinese_history_ranking_and_actor_scope() -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    moment = datetime(2026, 1, 1, tzinfo=UTC)
+    [older] = await manager.record_inbounds(
+        [event("m1", "alice", "部署配置")], happened_at=moment
+    )
+    await manager.record_inbounds(
+        [event("m2", "alice", "部署配置 " + "背景说明 " * 40)],
+        happened_at=moment.replace(hour=2),
+    )
+    [newer] = await manager.record_inbounds(
+        [event("m3", "alice", "部署配置")], happened_at=moment.replace(hour=1)
+    )
+    await manager.record_outbound(
+        address(),
+        agent_tentacle_id="inkling",
+        segments=[TextSegment(data={"text": "部署配置"})],
+        sender=UserProfile(channel_user_id="inkling", name="Inkling"),
+    )
+    alice = await manager.users.profile("slack", "alice")
+    assert alice is not None
+    hits = await manager.search_chat_messages(
+        alice, "部署 配置", actor_kind="human", limit=2
+    )
+    assert [row.id for row in hits] == [newer.id, older.id]
+
+
+async def test_chinese_index_tracks_sql_updates_and_rollback(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    [hit] = await manager.record_inbounds([event("m1", "alice", "今天部署完成")])
+    alice = await manager.users.profile("slack", "alice")
+    assert alice is not None
+    async with in_memory_engine.begin() as connection:
+        await connection.exec_driver_sql(
+            "UPDATE thread_messages SET message_text = ? WHERE id = ?",
+            ("今天修复配置", hit.id.hex),
+        )
+    assert await manager.search_chat_messages(alice, "部署") == []
+    assert [row.id for row in await manager.search_chat_messages(alice, "配置")] == [
+        hit.id
+    ]
+    async with async_session() as session:
+        stored = await session.get(ThreadMessage, hit.id)
+        assert stored is not None
+        stored.message_text = "已经删除"
+        await session.flush()
+        await session.rollback()
+    assert await manager.search_chat_messages(alice, "删除") == []
+    assert [row.id for row in await manager.search_chat_messages(alice, "配置")] == [
+        hit.id
+    ]

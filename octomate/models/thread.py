@@ -666,3 +666,44 @@ class ThreadMessageFTS(Base, TransmuterProxiedMixin):
     message_id: Mapped[UUID7] = mapped_column(Uuid)
     message_text: Mapped[str] = mapped_column(String)
     rank: Mapped[float | None] = mapped_column(Float)
+
+    # Desired SQLite DDL; Alembic compares and freezes it in generated revisions.
+    index_sql: ClassVar[tuple[str, ...]] = (
+        """
+        CREATE VIRTUAL TABLE thread_messages_fts USING fts5(
+            message_id UNINDEXED,
+            message_text,
+            tokenize = 'porter unicode61'
+        )
+        """,
+        """
+        CREATE TRIGGER thread_messages_fts_insert
+        AFTER INSERT ON thread_messages
+        WHEN new.message_text IS NOT NULL AND new.message_text != ''
+        BEGIN
+            INSERT INTO thread_messages_fts (message_id, message_text)
+            VALUES (new.id, history_search_text(new.message_text));
+        END
+        """,
+        """
+        CREATE TRIGGER thread_messages_fts_update
+        AFTER UPDATE OF id, message_text ON thread_messages
+        WHEN old.id IS NOT new.id OR old.message_text IS NOT new.message_text
+        BEGIN
+            DELETE FROM thread_messages_fts
+            WHERE thread_messages_fts.message_id = old.id;
+            INSERT INTO thread_messages_fts (message_id, message_text)
+            SELECT new.id, history_search_text(new.message_text)
+            WHERE new.message_text IS NOT NULL AND new.message_text != '';
+        END
+        """,
+        """
+        CREATE TRIGGER thread_messages_fts_delete
+        AFTER DELETE ON thread_messages
+        WHEN old.message_text IS NOT NULL AND old.message_text != ''
+        BEGIN
+            DELETE FROM thread_messages_fts
+            WHERE thread_messages_fts.message_id = old.id;
+        END
+        """,
+    )
