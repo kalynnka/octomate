@@ -426,8 +426,11 @@ async def test_app_callbacks_bind_tools_and_resources_to_the_origin(
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
+@pytest.mark.parametrize("supports_mcp_apps", [False, True])
 async def test_one_http_gateway_serves_local_tools_and_owned_installations(
-    in_memory_engine: AsyncEngine, mode: Literal["legacy", "auto"]
+    in_memory_engine: AsyncEngine,
+    mode: Literal["legacy", "auto"],
+    supports_mcp_apps: bool,
 ) -> None:
     host = Octomate(
         config=OctomateConfig(auth=auth_config()), oauth_encryption_key=ENCRYPTION_KEY
@@ -469,7 +472,9 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
                 httpx_client_factory=into(httpx2.ASGITransport(app=host)),
             ),
             mode=mode,
-            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
+            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})]
+            if supports_mcp_apps
+            else [],
         )
 
     async with served(host), connected(host.mcp, upstream) as requests:
@@ -516,7 +521,12 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
                 assert tool.meta is not None
                 assert tool.meta["ui"]["resourceUri"] == uri
                 pending = await gateway.call_tool(name, {}, raise_on_error=False)
-                assert pending.is_error
+                expects_ui = mode == "auto" and supports_mcp_apps
+                assert pending.is_error is expects_ui
+                assert pending.structured_content == {
+                    "pending": expects_ui,
+                    "authorization": f"Bearer {credential}",
+                }
                 [resource] = await gateway.read_resource(uri)
                 assert isinstance(resource, TextResourceContents)
                 assert app_document(resource)["html"] == form_html()
