@@ -342,6 +342,50 @@ async def test_the_server_refuses_an_unauthenticated_call(
 
 
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_mcp_requests_can_alternate_between_replicas_without_sessions(
+    mode: Literal["legacy", "2026-07-28"],
+) -> None:
+    first = await a_driven_deployment()
+    second = Octomate(config=OctomateConfig(auth=auth_config()))
+    for host in (first, second):
+        host.connect(FakeAgent(id="codex", octomate=host))
+    transports = [httpx2.ASGITransport(app=first), httpx2.ASGITransport(app=second)]
+    destinations: list[int] = []
+
+    async def route(request: httpx2.Request) -> httpx2.Response:
+        destination = len(destinations) % len(transports)
+        destinations.append(destination)
+        assert "mcp-session-id" not in request.headers
+        response = await transports[destination].handle_async_request(request)
+        assert "mcp-session-id" not in response.headers
+        return response
+
+    async with served(first), served(second), asyncio.timeout(10):
+        async with Client(
+            StreamableHttpTransport(
+                f"http://octomate{OCTOMATE_MCP_PATH}",
+                headers={**DRIVEN_BEARER, CLIENT_HEADER: "codex"},
+                httpx_client_factory=lambda headers=None, timeout=None, auth=None, follow_redirects=False: (
+                    httpx2.AsyncClient(
+                        transport=httpx2.MockTransport(route),
+                        headers=headers,
+                        timeout=timeout,
+                        auth=auth,
+                        follow_redirects=follow_redirects,
+                    )
+                ),
+            ),
+            mode=mode,
+            cache=False,
+        ) as client:
+            assert LIST_MCPS in {tool.name for tool in await client.list_tools()}
+            for _ in range(2):
+                result = await client.call_tool(LIST_MCPS, {})
+                assert result.data == []
+    assert set(destinations) == {0, 1}
+
+
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
 async def test_an_api_token_opens_the_shared_spells_and_the_history_tools(
     mode: Literal["legacy", "2026-07-28"],
 ) -> None:

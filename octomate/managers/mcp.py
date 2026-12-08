@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import logging
 from base64 import b64decode
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, overload
 
+from cachetools import LRUCache
 from fastmcp import Client
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server.providers.proxy import ProxyClient, ProxyProvider
+from fastmcp.tools import Tool as FastMcpTool
 from mcp.client.extension import advertise
 from mcp.shared._httpx_utils import McpHttpClientFactory
 from mcp.types import CallToolResult, TextResourceContents, Tool
@@ -28,6 +32,11 @@ from octomate.managers.base import Locks, Manager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.oauth import NoPendingAuthorization, OAuthLockKey, OAuthManager
 from octomate.managers.user import UserManager
+from octomate.mcp.discovery import (
+    CachedDiscoveryTransport,
+    DiscoveryKey,
+    DiscoveryProfile,
+)
 from octomate.mcp.transport import PublicMcpTransport, mcp_http_client
 from octomate.oauth.base import McpBearerAuth
 from octomate.oauth.flows import DeviceAuthorizationFlow
@@ -79,6 +88,39 @@ class McpUnavailable(LookupError):
         super().__init__("MCP instance unavailable")
 
 
+class CoalescingProxyProvider(ProxyProvider):
+    """Reuse fresh tool definitions and share overlapping cache refreshes."""
+
+    def __init__(
+        self,
+        client_factory: Callable[[], Awaitable[ProxyClient[StreamableHttpTransport]]],
+        *,
+        key: DiscoveryKey,
+    ) -> None:
+        super().__init__(client_factory)
+        self.key: DiscoveryKey = key
+        self.discovery: asyncio.Task[Sequence[FastMcpTool]] | None = None
+        self.discovery_waiters: int = 0
+
+    async def _list_tools(self) -> Sequence[FastMcpTool]:
+        if self._tools_cache is not None and self._tools_cache.is_fresh(
+            self._cache_ttl
+        ):
+            return self._tools_cache.items
+        if self.discovery is None:
+            self.discovery = asyncio.create_task(super()._list_tools())
+        task = self.discovery
+        self.discovery_waiters += 1
+        try:
+            return await asyncio.shield(task)
+        finally:
+            self.discovery_waiters -= 1
+            if self.discovery_waiters == 0:
+                self.discovery = None
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+
 class McpManager(Manager, Locks[UUID7]):
     """A user's MCP installations: install, enable, authorize and remove them, and
     authorize their upstream operations.
@@ -105,13 +147,18 @@ class McpManager(Manager, Locks[UUID7]):
         self.tentacles: dict[str, McpTentacle] = {}
         self.oauth = oauth
         self.providers: dict[
-            tuple[UUID7, Literal["auto", "legacy"], bool], ProxyProvider
+            tuple[UUID7, Literal["auto", "legacy"], bool], CoalescingProxyProvider
         ] = {}
+        self.profiles: LRUCache[DiscoveryKey, DiscoveryProfile] = LRUCache(maxsize=256)
 
     def available(self) -> builtins.list[McpTentacleInfo]:
         return [
             tentacle.info for tentacle in self.tentacles.values() if tentacle.serving
         ]
+
+    def invalidate_profiles(self, mcp_id: UUID7) -> None:
+        for key in [key for key in self.profiles if key.installation_id == mcp_id]:
+            del self.profiles[key]
 
     async def install(self, user_id: UUID7, request: McpInstallRequest) -> Mcp:
         mcp_id = uuid7()
@@ -306,6 +353,7 @@ class McpManager(Manager, Locks[UUID7]):
                     await session.commit()
             for key in [key for key in self.providers if key[0] == mcp_id]:
                 del self.providers[key]
+            self.invalidate_profiles(mcp_id)
             return instance
 
     async def uninstall(self, user_id: UUID7, mcp_id: UUID7) -> None:
@@ -335,6 +383,7 @@ class McpManager(Manager, Locks[UUID7]):
                     await session.commit()
             for key in [key for key in self.providers if key[0] == mcp_id]:
                 del self.providers[key]
+            self.invalidate_profiles(mcp_id)
 
     async def authorizable(
         self,
@@ -543,17 +592,30 @@ class McpManager(Manager, Locks[UUID7]):
     ) -> ProxyProvider:
         """Reuse native catalog metadata for an authorized installation and protocol.
 
-        FastMCP refreshes explicit listings and expires lookup metadata after its
-        default TTL. Each operation uses a fresh authorized upstream client.
+        FastMCP expires metadata after its default TTL. Listings and lookups share
+        that cache, isolated by installation revision and current authorization.
         """
         user, instance = await self.resolve(scope, mcp_id=instance.id)
-        await self.transport(user, mcp_id=instance.id)
+        transport = await self.transport(
+            user,
+            mcp_id=instance.id,
+            mode=mode,
+            supports_mcp_apps=supports_mcp_apps,
+            proxy=True,
+        )
         key = (instance.id, mode, supports_mcp_apps)
-        if provider := self.providers.get(key):
+        provider = self.providers.get(key)
+        if provider is not None and provider.key == transport.key:
             return provider
 
         async def create_client() -> ProxyClient[StreamableHttpTransport]:
-            transport = await self.transport(user, mcp_id=instance.id)
+            transport = await self.transport(
+                user,
+                mcp_id=instance.id,
+                mode=mode,
+                supports_mcp_apps=supports_mcp_apps,
+                proxy=True,
+            )
             return ProxyClient(
                 transport,
                 mode=mode,
@@ -563,7 +625,7 @@ class McpManager(Manager, Locks[UUID7]):
                 else [],
             )
 
-        provider = ProxyProvider(create_client)
+        provider = CoalescingProxyProvider(create_client, key=transport.key)
         self.providers[key] = provider
         return provider
 
@@ -660,22 +722,34 @@ class McpManager(Manager, Locks[UUID7]):
         )
 
     async def transport(
-        self, scope: OctomateSession | User, *, mcp_id: UUID7
-    ) -> StreamableHttpTransport:
+        self,
+        scope: OctomateSession | User,
+        *,
+        mcp_id: UUID7,
+        mode: Literal["auto", "legacy"] = "auto",
+        supports_mcp_apps: bool = False,
+        proxy: bool = False,
+    ) -> CachedDiscoveryTransport:
         """Build an authenticated transport for a currently authorized installation.
 
         The caller owns the connection and protocol negotiation. Credentials are
         resolved again for every connection, including retained proxy tools.
         """
         user, instance = await self.resolve(scope, mcp_id=mcp_id)
-        if isinstance(instance, OAuthMcp) and (
-            self.oauth is None
-            or await self.oauth.connection_status(
+        authorization = ""
+        if isinstance(instance, OAuthMcp):
+            if self.oauth is None:
+                raise McpUnavailable
+            connection = await self.oauth.connection(
                 user, instance.tentacle_id or "mcp", mcp_id=instance.id
             )
-            != "active"
-        ):
-            raise McpUnavailable
+            if connection is None or connection.status != "active":
+                raise McpUnavailable
+            if connection.expires_at is not None and self.oauth.expiring(
+                connection.expires_at
+            ):
+                self.invalidate_profiles(instance.id)
+            authorization = f"{connection.id}:{connection.updated_at.isoformat()}"
         headers: dict[str, str] = {}
         tentacle = self.tentacles.get(instance.tentacle_id or "")
         if isinstance(instance, BearerMcp):
@@ -685,6 +759,7 @@ class McpManager(Manager, Locks[UUID7]):
                 instance.encrypted_token, context=f"mcp:{user.id}:{instance.id}"
             )
             headers["Authorization"] = f"Bearer {token}"
+            authorization = sha256(instance.encrypted_token).hexdigest()
         auth: McpBearerAuth | None = None
         if isinstance(instance, OAuthMcp) and self.oauth is not None:
             if isinstance(tentacle, LarkTentacle):
@@ -696,6 +771,7 @@ class McpManager(Manager, Locks[UUID7]):
                     url=instance.url,
                     tentacle=tentacle,
                 )
+                authorization += repr(tentacle.config.mcp_tools)
             else:
                 auth = McpBearerAuth(
                     manager=self.oauth,
@@ -704,12 +780,20 @@ class McpManager(Manager, Locks[UUID7]):
                     connector_id=instance.tentacle_id or "mcp",
                     url=instance.url,
                 )
-        return StreamableHttpTransport(
-            url=instance.url,
+        return CachedDiscoveryTransport(
+            key=DiscoveryKey(
+                installation_id=instance.id,
+                url=instance.url,
+                revision=instance.updated_at,
+                authorization=authorization,
+                mode=mode,
+                supports_mcp_apps=supports_mcp_apps,
+                proxy=proxy,
+            ),
+            profiles=self.profiles,
             headers=headers,
             auth=auth,
             httpx_client_factory=self.httpx_client_factory,
-            max_sse_event_size=16 * 1024 * 1024,
         )
 
     @asynccontextmanager
@@ -724,7 +808,12 @@ class McpManager(Manager, Locks[UUID7]):
     ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
         """Own a client for one operation; retain no idle upstream sessions."""
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
-        transport = await self.transport(user, mcp_id=instance.id)
+        transport = await self.transport(
+            user,
+            mcp_id=instance.id,
+            mode=mode,
+            supports_mcp_apps=supports_mcp_apps,
+        )
         async with Client(
             transport,
             mode=mode,

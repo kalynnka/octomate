@@ -297,6 +297,9 @@ async def test_capture_uses_refreshed_tool_declaration(app_turn: AppTurn) -> Non
             update={"meta": {"ui": {"resourceUri": "ui://diagrams/updated.html"}}}
         )
         turn.upstream.add_tool(updated)
+        provider = await manager.provide(turn.scope, turn.installation, mode="legacy")
+        assert provider._tools_cache is not None
+        provider._tools_cache.timestamp -= 301
         await turn.server.list_tools()
         async with turn.host.nerves.events.subscribe(
             ThreadTopic(turn.thread.key)
