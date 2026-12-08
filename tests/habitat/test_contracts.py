@@ -175,6 +175,7 @@ async def test_application_shutdown_releases_habitats(
     release.assert_awaited_once()
     stop.assert_awaited_once()
     assert app.habitats["native"].closed
+    residence = app.habitats["native"].residences[scope.user_id]
     assert residence.idle is None
     assert residence.status.phase == "stopped"
 
