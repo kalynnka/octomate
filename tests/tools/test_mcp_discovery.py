@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Literal
+
+import pytest
+from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.server.providers import Provider
+from fastmcp.tools import Tool
+from mcp.shared.exceptions import MCPError
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from octomate import Octomate
+from octomate.managers.mcp import McpUnavailable
+from tests.support.users import a_user
+from tests.tools.test_mcp_manager import connected, install_request
+
+
+class BlockedTools(Provider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started: asyncio.Event = asyncio.Event()
+        self.release: asyncio.Event = asyncio.Event()
+        self.failure: bool = False
+
+    async def get_tasks(self) -> list[Tool]:
+        return []
+
+    async def _list_tools(self) -> list[Tool]:
+        self.started.set()
+        await self.release.wait()
+        if self.failure:
+            raise ToolError("discovery failed")
+
+        def answer() -> str:
+            return "ready"
+
+        return [Tool.from_function(answer)]
+
+
+@pytest.fixture(autouse=True)
+async def db(in_memory_engine: AsyncEngine) -> None:
+    return
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_overlapping_listings_and_lookups_share_discovery_then_refresh(
+    mode: Literal["auto", "legacy"],
+) -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    blocked = BlockedTools()
+    upstream = FastMCP("blocked", providers=[blocked])
+    async with connected(host.mcp, upstream) as requests, asyncio.timeout(5):
+        provider = await host.mcp.provide(user, instance, mode=mode)
+        async with asyncio.TaskGroup() as group:
+            listings = [group.create_task(provider.list_tools()) for _ in range(4)]
+            lookups = [group.create_task(provider.get_tool("answer")) for _ in range(4)]
+            await blocked.started.wait()
+            blocked.release.set()
+        assert all(
+            [tool.name for tool in task.result()] == ["answer"] for task in listings
+        )
+        assert all(task.result() is not None for task in lookups)
+        assert requests.methods.count("tools/list") == 1
+        assert (
+            requests.methods.count(
+                "server/discover" if mode == "auto" else "initialize"
+            )
+            == 1
+        )
+        assert requests.closed == 1
+        await provider.get_tool("answer")
+        assert requests.methods.count("tools/list") == 1
+        await provider.list_tools()
+        assert requests.methods.count("tools/list") == 2
+
+
+@pytest.mark.parametrize("dimension", ["owner", "installation", "mode", "apps"])
+async def test_discovery_isolated_by_provider(
+    dimension: Literal["owner", "installation", "mode", "apps"],
+) -> None:
+    host = Octomate()
+    user = await a_user("alice")
+    instance = await host.mcp.install(user.id, install_request())
+    other = await a_user("bob") if dimension == "owner" else user
+    other_instance = instance
+    if dimension in {"owner", "installation"}:
+        other_instance = await host.mcp.install(
+            other.id, install_request().model_copy(update={"namespace": "other"})
+        )
+    blocked = BlockedTools()
+    upstream = FastMCP("blocked", providers=[blocked])
+    async with connected(host.mcp, upstream) as requests, asyncio.timeout(5):
+        first = await host.mcp.provide(user, instance, mode="auto")
+        second = await host.mcp.provide(
+            other,
+            other_instance,
+            mode="legacy" if dimension == "mode" else "auto",
+            supports_mcp_apps=dimension == "apps",
+        )
+        async with asyncio.TaskGroup() as group:
+            tasks = [
+                group.create_task(provider.list_tools()) for provider in (first, second)
+            ]
+            await blocked.started.wait()
+            blocked.release.set()
+        assert all(
+            [tool.name for tool in task.result()] == ["answer"] for task in tasks
+        )
+        assert requests.methods.count("tools/list") == 2
+        assert requests.closed == 2
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_failed_discovery_is_shared_and_next_listing_retries(
+    mode: Literal["auto", "legacy"],
+) -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    blocked = BlockedTools()
+    blocked.failure = True
+    upstream = FastMCP("blocked", providers=[blocked])
+    upstream.provider_error_strategy = "raise"
+    async with connected(host.mcp, upstream) as requests, asyncio.timeout(5):
+        provider = await host.mcp.provide(user, instance, mode=mode)
+
+        async def fail() -> MCPError:
+            with pytest.raises(MCPError) as error:
+                await provider.list_tools()
+            return error.value
+
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(fail()) for _ in range(8)]
+            await blocked.started.wait()
+            blocked.release.set()
+        assert all(str(task.result()) == str(tasks[0].result()) for task in tasks)
+        assert requests.methods.count("tools/list") == 1
+        assert requests.closed == 1
+        blocked.failure = False
+        assert [tool.name for tool in await provider.list_tools()] == ["answer"]
+        assert requests.methods.count("tools/list") == 2
+        assert requests.closed == 2
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("cancelled", ["first", "second", "both"])
+async def test_cancelled_waiters_preserve_other_callers_and_release_unused_client(
+    mode: Literal["auto", "legacy"], cancelled: Literal["first", "second", "both"]
+) -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    blocked = BlockedTools()
+    upstream = FastMCP("blocked", providers=[blocked])
+    async with connected(host.mcp, upstream) as requests, asyncio.timeout(5):
+        provider = await host.mcp.provide(user, instance, mode=mode)
+        joined = asyncio.Event()
+
+        async def join() -> list[str]:
+            joined.set()
+            return [tool.name for tool in await provider.list_tools()]
+
+        async with asyncio.TaskGroup() as group:
+            first = group.create_task(join())
+            await blocked.started.wait()
+            joined.clear()
+            second = group.create_task(join())
+            await joined.wait()
+            targets = {"first": [first], "second": [second], "both": [first, second]}[
+                cancelled
+            ]
+            for task in targets:
+                task.cancel()
+            results = await asyncio.gather(*targets, return_exceptions=True)
+            assert all(isinstance(result, asyncio.CancelledError) for result in results)
+            if cancelled == "both":
+                assert requests.closed == 1
+            else:
+                remaining = second if cancelled == "first" else first
+                assert not remaining.done()
+                assert requests.closed == 0
+            blocked.release.set()
+        if cancelled != "both":
+            assert (second if cancelled == "first" else first).result() == ["answer"]
+        assert requests.methods.count("tools/list") == 1
+        assert requests.closed == 1
+        assert [tool.name for tool in await provider.list_tools()] == ["answer"]
+        assert requests.methods.count("tools/list") == 2
+        assert requests.closed == 2
+
+
+async def test_pending_discovery_does_not_bypass_authorization() -> None:
+    host = Octomate()
+    alice, bob = await a_user("alice"), await a_user("bob")
+    instance = await host.mcp.install(alice.id, install_request())
+    blocked = BlockedTools()
+    upstream = FastMCP("blocked", providers=[blocked])
+    async with connected(host.mcp, upstream) as requests, asyncio.timeout(5):
+        provider = await host.mcp.provide(alice, instance, mode="auto")
+        async with asyncio.TaskGroup() as group:
+            pending = group.create_task(provider.list_tools())
+            await blocked.started.wait()
+            with pytest.raises(McpUnavailable):
+                await host.mcp.provide(bob, instance, mode="auto")
+            await host.mcp.disable(alice.id, instance.id)
+            with pytest.raises(McpUnavailable):
+                await host.mcp.provide(alice, instance, mode="auto")
+            blocked.release.set()
+        assert [tool.name for tool in pending.result()] == ["answer"]
+        assert requests.methods.count("tools/list") == 1
+        await host.mcp.enable(alice.id, instance.id)
+        replacement = await host.mcp.provide(alice, instance, mode="auto")
+        assert [tool.name for tool in await replacement.list_tools()] == ["answer"]
+        assert requests.methods.count("tools/list") == 2

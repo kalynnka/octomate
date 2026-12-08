@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import logging
 from base64 import b64decode
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from functools import partial
@@ -15,6 +16,7 @@ from fastmcp import Client
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server.providers.proxy import ProxyClient, ProxyProvider
+from fastmcp.tools import Tool as FastMcpTool
 from mcp.client.extension import advertise
 from mcp.shared._httpx_utils import McpHttpClientFactory
 from mcp.types import CallToolResult, TextResourceContents, Tool
@@ -77,6 +79,32 @@ class McpUnavailable(LookupError):
 
     def __init__(self) -> None:
         super().__init__("MCP instance unavailable")
+
+
+class CoalescingProxyProvider(ProxyProvider):
+    """Share overlapping tool discovery; later listings refresh FastMCP's cache."""
+
+    def __init__(
+        self,
+        client_factory: Callable[[], Awaitable[ProxyClient[StreamableHttpTransport]]],
+    ) -> None:
+        super().__init__(client_factory)
+        self.discovery: asyncio.Task[Sequence[FastMcpTool]] | None = None
+        self.discovery_waiters: int = 0
+
+    async def _list_tools(self) -> Sequence[FastMcpTool]:
+        if self.discovery is None:
+            self.discovery = asyncio.create_task(super()._list_tools())
+        task = self.discovery
+        self.discovery_waiters += 1
+        try:
+            return await asyncio.shield(task)
+        finally:
+            self.discovery_waiters -= 1
+            if self.discovery_waiters == 0:
+                self.discovery = None
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
 
 class McpManager(Manager, Locks[UUID7]):
@@ -543,8 +571,8 @@ class McpManager(Manager, Locks[UUID7]):
     ) -> ProxyProvider:
         """Reuse native catalog metadata for an authorized installation and protocol.
 
-        FastMCP refreshes explicit listings and expires lookup metadata after its
-        default TTL. Each operation uses a fresh authorized upstream client.
+        FastMCP expires lookup metadata after its default TTL. Overlapping tool
+        listings share one fetch; later listings open a fresh authorized client.
         """
         user, instance = await self.resolve(scope, mcp_id=instance.id)
         await self.transport(user, mcp_id=instance.id)
@@ -563,7 +591,7 @@ class McpManager(Manager, Locks[UUID7]):
                 else [],
             )
 
-        provider = ProxyProvider(create_client)
+        provider = CoalescingProxyProvider(create_client)
         self.providers[key] = provider
         return provider
 
