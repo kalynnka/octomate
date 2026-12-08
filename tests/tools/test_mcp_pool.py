@@ -88,14 +88,15 @@ async def test_http_frontends_use_fastmcp_isolated_sessions(
                         result = await client.call_tool("personal_research_answer", {})
                         assert result.data == "ready"
                 assert requests.methods.count("tools/call") == 3
-                assert requests.methods.count("initialize") == 6 * (mode == "legacy")
+                assert requests.methods.count("tools/list") == 1
+                assert requests.methods.count("initialize") == 4 * (mode == "legacy")
                 assert requests.methods.count("server/discover") == (
-                    (1 if ttl else 6) if mode == "auto" else 0
+                    (1 if ttl else 4) if mode == "auto" else 0
                 )
                 if mode == "auto":
                     assert session_headers == [None] * 3
-                assert requests.closed == 6
-            assert requests.closed == 6
+                assert requests.closed == 4
+            assert requests.closed == 4
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -218,8 +219,8 @@ async def test_overlapping_frontends_keep_progress_and_elicitation_separate(
                     await second
                     finish.set()
                 assert progress == {"first": ["first"], "second": ["second"]}
-                assert requests.methods.count("initialize") == 4
-                assert requests.closed == 4
+                assert requests.methods.count("initialize") == 3
+                assert requests.closed == 3
 
 
 async def test_unsupported_get_does_not_prevent_tool_results(

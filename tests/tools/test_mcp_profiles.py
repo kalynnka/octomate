@@ -34,7 +34,7 @@ async def db(in_memory_engine: AsyncEngine) -> None:
 @pytest.mark.parametrize("path", ["acquire", "provider", "app"])
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
 @pytest.mark.parametrize("ttl", [None, 60])
-async def test_discovery_reuse_preserves_client_lifetimes_and_explicit_listings(
+async def test_discovery_reuse_preserves_client_lifetimes_and_cached_listings(
     path: Literal["acquire", "provider", "app"],
     mode: Literal["auto", "legacy"],
     ttl: int | None,
@@ -70,12 +70,15 @@ async def test_discovery_reuse_preserves_client_lifetimes_and_explicit_listings(
     async with connected(host.mcp, upstream) as requests:
         for _ in range(2):
             await list_tools()
-        assert requests.methods.count("tools/list") == 2
+        listings = 1 if path == "provider" else 2
+        assert requests.methods.count("tools/list") == listings
         assert requests.methods.count("server/discover") == (
-            (1 if ttl else 2) if mode == "auto" else 0
+            (1 if ttl else listings) if mode == "auto" else 0
         )
-        assert requests.methods.count("initialize") == (2 if mode == "legacy" else 0)
-        assert requests.closed == 2
+        assert requests.methods.count("initialize") == (
+            listings if mode == "legacy" else 0
+        )
+        assert requests.closed == listings
 
 
 async def test_profiles_expire_without_sliding_and_are_copied_per_session(
@@ -201,6 +204,10 @@ async def test_reauthorization_changes_profile_and_revocation_blocks_cached_meta
         await frontend.call_tool("answer", {})
         assert requests.methods.count("server/discover") == 1
         await authorize("new")
+        replacement = await host.mcp.provide(user, instance, mode="auto")
+        assert replacement is not provider
+        await replacement.list_tools()
+        assert requests.methods.count("tools/list") == 2
         await frontend.call_tool("answer", {})
         assert requests.methods.count("server/discover") == 2
         assert calls == ["Bearer old", "Bearer new"]

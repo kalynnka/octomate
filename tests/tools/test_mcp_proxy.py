@@ -75,11 +75,11 @@ async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
     ):
         await client.list_tools()
         await client.list_tools()
-        assert requests.methods.count("initialize") == 2
-        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("initialize") == 1
+        assert requests.methods.count("tools/list") == 1
         for _ in range(2):
             await client.call_tool("personal_research_answer", {})
-        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("tools/list") == 1
         async with Client(server, mode="legacy") as another:
             result = await another.session.send_request(
                 CallToolRequest(
@@ -88,9 +88,9 @@ async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
                 TOOL_RESULT,
             )
             assert not result.is_error
-        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("tools/list") == 1
         assert requests.methods.count("tools/call") == 3
-        assert requests.closed == 5
+        assert requests.closed == 4
         await host.mcp.disable(user.id, instance.id)
         denied = await client.session.send_request(
             CallToolRequest(
@@ -113,7 +113,7 @@ async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
             TOOL_RESULT,
         )
         assert result.structured_content == {"result": "new catalog"}
-        assert requests.methods.count("tools/list") == 3
+        assert requests.methods.count("tools/list") == 2
 
 
 async def test_same_namespace_catalogs_stay_owner_bound() -> None:
@@ -219,7 +219,7 @@ async def test_local_tools_do_not_discover_unrelated_upstreams() -> None:
         await client.call_tool("projects_get", {})
         assert requests.methods.count("tools/list") == 1
         await client.list_tools()
-        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("tools/list") == 1
 
 
 async def test_tool_lookup_uses_the_installation_namespace() -> None:
@@ -538,6 +538,11 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
         def another(query: str) -> dict[str, str]:
             return {"query": query}
 
+        provider = await host.mcp.provide(
+            user, instance, mode="legacy" if mode == "legacy" else "auto"
+        )
+        assert provider._tools_cache is not None
+        provider._tools_cache.timestamp -= 301
         before = await client.list_tools()
         found = await client.call_tool(SEARCH_MCP_TOOLS, arguments)
         assert isinstance(found.content[0], TextContent)
@@ -556,6 +561,8 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
         assert result.structured_content == {"query": "specific"}
 
         upstream.disable(names={"another"})
+        assert provider._tools_cache is not None
+        provider._tools_cache.timestamp -= 301
         assert not (await client.call_tool(SEARCH_MCP_TOOLS, arguments)).content
         assert {tool.name for tool in await client.list_tools()} == {
             *initial,

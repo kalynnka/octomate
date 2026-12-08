@@ -1,7 +1,9 @@
 import asyncio
 from typing import Literal
+from unittest.mock import patch
 
 import pytest
+from arcanus import Relation
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool
@@ -11,13 +13,55 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.mcp.gateway import CLIENT_HEADER
-from octomate.mcp.proxy import SEARCH_MCP_TOOLS, ToolSearch
+from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider, ToolSearch
+from octomate.schemas.user import UserProfile
 from tests.support.agents import FakeAgent
+from tests.support.managers import fixed_session
 from tests.support.users import a_api_key, a_user, auth_config
-from tests.tools.test_mcp import ENCRYPTION_KEY
+from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn
 from tests.tools.test_mcp_manager import connected, install_request
 from tests.tools.test_mcp_proxy import TOOL_LIST
 from tests.tools.test_mcp_serving import over, served
+
+
+async def test_repeated_listing_search_and_calls_reuse_upstream_and_wrappers(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    provider = InstalledMcpProvider(host.mcp, fixed_session(scope))
+    server = FastMCP("cached", providers=[provider], transforms=[ToolSearch()])
+    upstream = FastMCP("upstream")
+
+    @upstream.tool(description="Find overdue invoices.")
+    def invoices() -> str:
+        return "ready"
+
+    async with (
+        connected(host.mcp, upstream) as requests,
+        Client(server, mode="legacy", cache=False) as client,
+    ):
+        with patch.object(Tool, "from_tool", wraps=Tool.from_tool) as wrap:
+            original = await client.list_tools()
+            constructions = wrap.call_count
+            assert constructions > 0
+            for _ in range(2):
+                assert await client.list_tools() == original
+                found = await client.call_tool(
+                    SEARCH_MCP_TOOLS, {"query": "overdue invoices"}
+                )
+                assert found.content
+                await client.call_tool("personal_research_invoices", {})
+            assert wrap.call_count == constructions
+        assert requests.methods.count("tools/list") == 1
+        assert requests.methods.count("tools/call") == 2
+        await host.mcp.disable(user.id, instance.id)
+        assert not (
+            await client.call_tool(SEARCH_MCP_TOOLS, {"query": "invoices"})
+        ).content
+        assert requests.methods.count("tools/list") == 1
 
 
 async def test_ranked_search_bounds_a_large_catalog_and_preserves_definitions() -> None:

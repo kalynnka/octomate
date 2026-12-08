@@ -89,17 +89,24 @@ class McpUnavailable(LookupError):
 
 
 class CoalescingProxyProvider(ProxyProvider):
-    """Share overlapping tool discovery; later listings refresh FastMCP's cache."""
+    """Reuse fresh tool definitions and share overlapping cache refreshes."""
 
     def __init__(
         self,
         client_factory: Callable[[], Awaitable[ProxyClient[StreamableHttpTransport]]],
+        *,
+        key: DiscoveryKey,
     ) -> None:
         super().__init__(client_factory)
+        self.key: DiscoveryKey = key
         self.discovery: asyncio.Task[Sequence[FastMcpTool]] | None = None
         self.discovery_waiters: int = 0
 
     async def _list_tools(self) -> Sequence[FastMcpTool]:
+        if self._tools_cache is not None and self._tools_cache.is_fresh(
+            self._cache_ttl
+        ):
+            return self._tools_cache.items
         if self.discovery is None:
             self.discovery = asyncio.create_task(super()._list_tools())
         task = self.discovery
@@ -140,7 +147,7 @@ class McpManager(Manager, Locks[UUID7]):
         self.tentacles: dict[str, McpTentacle] = {}
         self.oauth = oauth
         self.providers: dict[
-            tuple[UUID7, Literal["auto", "legacy"], bool], ProxyProvider
+            tuple[UUID7, Literal["auto", "legacy"], bool], CoalescingProxyProvider
         ] = {}
         self.profiles: LRUCache[DiscoveryKey, DiscoveryProfile] = LRUCache(maxsize=256)
 
@@ -585,13 +592,20 @@ class McpManager(Manager, Locks[UUID7]):
     ) -> ProxyProvider:
         """Reuse native catalog metadata for an authorized installation and protocol.
 
-        FastMCP expires lookup metadata after its default TTL. Overlapping tool
-        listings share one fetch; later listings open a fresh authorized client.
+        FastMCP expires metadata after its default TTL. Listings and lookups share
+        that cache, isolated by installation revision and current authorization.
         """
         user, instance = await self.resolve(scope, mcp_id=instance.id)
-        await self.transport(user, mcp_id=instance.id)
+        transport = await self.transport(
+            user,
+            mcp_id=instance.id,
+            mode=mode,
+            supports_mcp_apps=supports_mcp_apps,
+            proxy=True,
+        )
         key = (instance.id, mode, supports_mcp_apps)
-        if provider := self.providers.get(key):
+        provider = self.providers.get(key)
+        if provider is not None and provider.key == transport.key:
             return provider
 
         async def create_client() -> ProxyClient[StreamableHttpTransport]:
@@ -611,7 +625,7 @@ class McpManager(Manager, Locks[UUID7]):
                 else [],
             )
 
-        provider = CoalescingProxyProvider(create_client)
+        provider = CoalescingProxyProvider(create_client, key=transport.key)
         self.providers[key] = provider
         return provider
 
@@ -715,7 +729,7 @@ class McpManager(Manager, Locks[UUID7]):
         mode: Literal["auto", "legacy"] = "auto",
         supports_mcp_apps: bool = False,
         proxy: bool = False,
-    ) -> StreamableHttpTransport:
+    ) -> CachedDiscoveryTransport:
         """Build an authenticated transport for a currently authorized installation.
 
         The caller owns the connection and protocol negotiation. Credentials are

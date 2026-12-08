@@ -6,10 +6,11 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 from urllib.parse import unquote
 
 import httpx2
+from cachetools import LRUCache
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ResourceError, ToolError
@@ -57,6 +58,18 @@ def installation_prefix(namespace: str) -> str:
     return namespace.replace("/", "_")
 
 
+class WrappedToolKey(NamedTuple):
+    installation_id: UUID7
+    mode: Literal["auto", "legacy"]
+    supports_mcp_apps: bool
+    tool_key: str
+
+
+class WrappedToolEntry(NamedTuple):
+    source: Tool
+    wrapped: Tool
+
+
 class InstalledMcpProvider(Provider):
     """Resolve installations per request; retained tools remain bound to UUIDs."""
 
@@ -68,6 +81,9 @@ class InstalledMcpProvider(Provider):
         super().__init__()
         self.manager: McpManager = manager
         self.resolve_session: Callable[[], Awaitable[OctomateSession]] = resolve_session
+        self.wrapped_tools: LRUCache[WrappedToolKey, WrappedToolEntry] = LRUCache(
+            maxsize=4096
+        )
 
     async def installations(self, scope: OctomateSession) -> list[Mcp]:
         instances = await self.manager.list(scope.owner_id, enabled=True)
@@ -139,6 +155,15 @@ class InstalledMcpProvider(Provider):
         )
 
     def proxy_tool(self, instance: Mcp, proxy: Tool) -> Tool:
+        key = WrappedToolKey(
+            installation_id=instance.id,
+            mode=self.client_mode,
+            supports_mcp_apps=self.supports_mcp_apps,
+            tool_key=proxy.key,
+        )
+        cached = self.wrapped_tools.get(key)
+        if cached is not None and cached.source is proxy:
+            return cached.wrapped
         tool = proxy.to_mcp_tool()
         meta = dict(proxy.meta or {})
         ui = meta.get("ui")
@@ -185,9 +210,11 @@ class InstalledMcpProvider(Provider):
             except (httpx2.HTTPError, MCPError, TimeoutError) as error:
                 raise ToolError("MCP upstream request failed") from error
 
-        return Tool.from_tool(
+        wrapped = Tool.from_tool(
             proxy, transform_fn=invoke, output_schema=proxy.output_schema, meta=meta
         )
+        self.wrapped_tools[key] = WrappedToolEntry(source=proxy, wrapped=wrapped)
+        return wrapped
 
     def proxy_resource(self, instance: Mcp, resource: McpResource) -> AppProxyResource:
         proxy = ProxyResource.from_mcp_resource(

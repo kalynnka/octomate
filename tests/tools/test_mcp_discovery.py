@@ -13,8 +13,17 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.managers.mcp import McpUnavailable
+from octomate.mcp.gateway import CLIENT_HEADER, CONVERSATION_HEADER
+from tests.support.agents import FakeAgent
 from tests.support.users import a_user
 from tests.tools.test_mcp_manager import connected, install_request
+from tests.tools.test_mcp_serving import (
+    DRIVEN_BEARER,
+    a_driven_deployment,
+    a_driven_turn,
+    over,
+    served,
+)
 
 
 class BlockedTools(Provider):
@@ -45,7 +54,7 @@ async def db(in_memory_engine: AsyncEngine) -> None:
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-async def test_overlapping_listings_and_lookups_share_discovery_then_refresh(
+async def test_overlapping_listings_and_lookups_reuse_discovery_until_expiry(
     mode: Literal["auto", "legacy"],
 ) -> None:
     host = Octomate()
@@ -74,6 +83,10 @@ async def test_overlapping_listings_and_lookups_share_discovery_then_refresh(
         assert requests.closed == 1
         await provider.get_tool("answer")
         assert requests.methods.count("tools/list") == 1
+        await provider.list_tools()
+        assert requests.methods.count("tools/list") == 1
+        assert provider._tools_cache is not None
+        provider._tools_cache.timestamp -= 301
         await provider.list_tools()
         assert requests.methods.count("tools/list") == 2
 
@@ -189,8 +202,9 @@ async def test_cancelled_waiters_preserve_other_callers_and_release_unused_clien
         assert requests.methods.count("tools/list") == 1
         assert requests.closed == 1
         assert [tool.name for tool in await provider.list_tools()] == ["answer"]
-        assert requests.methods.count("tools/list") == 2
-        assert requests.closed == 2
+        expected = 2 if cancelled == "both" else 1
+        assert requests.methods.count("tools/list") == expected
+        assert requests.closed == expected
 
 
 async def test_pending_discovery_does_not_bypass_authorization() -> None:
@@ -216,3 +230,39 @@ async def test_pending_discovery_does_not_bypass_authorization() -> None:
         replacement = await host.mcp.provide(alice, instance, mode="auto")
         assert [tool.name for tool in await replacement.list_tools()] == ["answer"]
         assert requests.methods.count("tools/list") == 2
+
+
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_native_and_driven_http_clients_fill_and_reuse_catalog_on_request(
+    mode: Literal["legacy", "2026-07-28"],
+) -> None:
+    host = await a_driven_deployment()
+    host.connect(FakeAgent(id="codex"))
+    scope = await a_driven_turn(host)
+    await host.mcp.install(scope.owner_id, install_request())
+    upstream = FastMCP("upstream")
+
+    @upstream.tool
+    def answer() -> str:
+        return "ready"
+
+    async with (
+        connected(host.mcp, upstream) as requests,
+        served(host) as (_, app),
+        asyncio.timeout(5),
+    ):
+        assert not requests.methods
+        assert not host.mcp.providers
+        for headers in (
+            {**DRIVEN_BEARER, CLIENT_HEADER: "codex"},
+            {**DRIVEN_BEARER, CONVERSATION_HEADER: str(scope.conversation_id)},
+        ):
+            async with over(host, app, headers, mode=mode) as client:
+                assert "personal_research_answer" in {
+                    tool.name for tool in await client.list_tools()
+                }
+                assert requests.methods.count("tools/list") == 1
+                result = await client.call_tool("personal_research_answer", {})
+                assert result.data == "ready"
+        assert requests.methods.count("tools/list") == 1
+        assert requests.methods.count("tools/call") == 2
