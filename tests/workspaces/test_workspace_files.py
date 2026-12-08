@@ -1,6 +1,7 @@
 """Workspace HTTP reads preserve ownership, habitat paths and existing storage."""
 
 import asyncio
+import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -27,6 +28,7 @@ from octomate.config import OctomateConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.database import async_session
 from octomate.dependencies import agent_habitat_managers
+from octomate.habitat.base import ManagedHabitat
 from octomate.habitat.reh.client import RehClient, RpcValue, decode, encode
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.auth import UserSession
@@ -125,12 +127,14 @@ async def workspace_client(
             app.nerves.events,
             app.workspaces,
         )
-        residence = agent.habitats.residence(
-            InvocationScope(
-                user_id=user.id, conversation_id=conversation.id, thread_id=thread.id
-            )
+    residence = agent.habitats.residence(
+        InvocationScope(
+            user_id=user.id, conversation_id=conversation.id, thread_id=thread.id
         )
+    )
 
+    if remote:
+        assert isinstance(residence.habitat, ManagedHabitat)
         residence.habitat.host_path = host.parent
 
         async def prepare(*volumes: Volume) -> None:
@@ -146,54 +150,79 @@ async def workspace_client(
             "/volumes/project"
         )
 
-        async def call(channel: str, command: str, args: RpcValue) -> RpcValue:
-            assert channel == "remoteFilesystem"
-            assert isinstance(args, list)
+    async def call(channel: str, command: str, args: RpcValue) -> RpcValue:
+        assert channel == "remoteFilesystem"
+        assert isinstance(args, list)
+        if command == "open":
             resource = args[0]
             assert isinstance(resource, dict)
             path = resource["path"]
             assert isinstance(path, str)
-            target = guest / path.removeprefix("/")
-            match command:
-                case "realpath":
-                    return "/" + str(target.resolve(strict=True).relative_to(guest))
-                case "stat":
-                    info = target.stat()
-                    return {
-                        "type": 2 if target.is_dir() else 1,
-                        "size": info.st_size,
-                        "ctime": 0,
-                        "mtime": 0,
-                    }
-                case "readdir":
-                    return [
-                        [
-                            child.name,
-                            64 if child.is_symlink() else 2 if child.is_dir() else 1,
-                        ]
-                        for child in target.iterdir()
+            target = guest / path.removeprefix("/") if remote else Path(path)
+            return os.open(target, os.O_RDONLY)
+        if command == "read":
+            descriptor, position, length = args
+            assert isinstance(descriptor, int)
+            assert isinstance(position, int)
+            assert isinstance(length, int)
+            content = os.pread(descriptor, length, position)
+            return [content, len(content)]
+        if command == "close":
+            descriptor = args[0]
+            assert isinstance(descriptor, int)
+            os.close(descriptor)
+            return None
+        resource = args[0]
+        assert isinstance(resource, dict)
+        path = resource["path"]
+        assert isinstance(path, str)
+        target = guest / path.removeprefix("/") if remote else Path(path)
+        match command:
+            case "realpath":
+                resolved = target.resolve(strict=True)
+                return (
+                    "/" + str(resolved.relative_to(guest)) if remote else str(resolved)
+                )
+            case "stat":
+                info = target.stat()
+                return {
+                    "type": (2 if target.is_dir() else 1)
+                    | (64 if target.is_symlink() else 0),
+                    "size": info.st_size,
+                    "ctime": 0,
+                    "mtime": 0,
+                    "permissions": 6 if not info.st_mode & 0o222 else None,
+                }
+            case "readdir":
+                return [
+                    [
+                        child.name,
+                        (2 if child.is_dir() else 1)
+                        | (64 if child.is_symlink() else 0),
                     ]
-                case "readFile":
-                    return await anyio.Path(target).read_bytes()
-                case "writeFile":
-                    content = args[1]
-                    options = args[2]
-                    assert isinstance(content, bytes)
-                    assert isinstance(options, dict)
-                    if target.exists() and not options["overwrite"]:
-                        raise FileExistsError(path)
-                    if not target.exists() and not options["create"]:
-                        raise FileNotFoundError(path)
-                    await anyio.Path(target).write_bytes(content)
-                    return None
-                case _:
-                    raise ValueError(f"Unexpected filesystem operation: {command}")
+                    for child in target.iterdir()
+                ]
+            case "readFile":
+                return await anyio.Path(target).read_bytes()
+            case "writeFile":
+                content = args[1]
+                options = args[2]
+                assert isinstance(content, bytes)
+                assert isinstance(options, dict)
+                if target.exists() and not options["overwrite"]:
+                    raise FileExistsError(path)
+                if not target.exists() and not options["create"]:
+                    raise FileNotFoundError(path)
+                await anyio.Path(target).write_bytes(content)
+                return None
+            case _:
+                raise ValueError(f"Unexpected filesystem operation: {command}")
 
-        rpc = RehClient(
-            AsyncMock(spec=ClientConnection), max_message_bytes=16 * 1024 * 1024
-        )
-        rpc.call = AsyncMock(side_effect=call)
-        residence.habitat.rpc = AsyncMock(return_value=rpc)
+    rpc = RehClient(
+        AsyncMock(spec=ClientConnection), max_message_bytes=16 * 1024 * 1024
+    )
+    rpc.call = AsyncMock(side_effect=call)
+    residence.habitat.rpc = AsyncMock(return_value=rpc)
     client = TestClient(app, base_url="http://octomate")
     try:
         yield WorkspaceClient(
@@ -397,8 +426,6 @@ async def test_agent_and_connection_keep_each_other_warm(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    if not c.remote:
-        pytest.skip("Managed residence lifecycle")
     scope = InvocationScope(
         user_id=c.user.id, thread_id=c.thread.id, conversation_id=uuid7()
     )
@@ -416,8 +443,6 @@ async def test_startup_failure_releases_storage(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    if not c.remote:
-        pytest.skip("Managed residence lifecycle")
     residence = c.manager.residences[c.user.id]
     residence.habitat.prepare = AsyncMock(side_effect=OSError("failed to start"))
     with pytest.raises(OSError, match="failed to start"):
@@ -509,8 +534,6 @@ async def test_disconnect_during_cold_start_releases_connection(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    if not c.remote:
-        pytest.skip("Managed startup")
     residence = c.manager.residences[c.user.id]
     started = asyncio.Event()
 
@@ -625,7 +648,7 @@ async def test_read_only_connection_denies_writes_and_remains_usable(
             header, error = receive(socket)
             assert header == [202, request_id]
             assert isinstance(error, dict)
-            assert error["name"] == "PermissionError"
+            assert error["name"] == "NoPermissions (FileSystemError)"
         send(socket, 6, "readFile", [c.resource("file")])
         assert receive(socket) == ([201, 6], b"original")
     assert (c.root / "file").read_bytes() == b"original"

@@ -68,22 +68,16 @@ class SbxOptions(TypedDict, total=False):
     mount: list[str]
 
 
-@dataclass
+@dataclass(kw_only=True)
 class SbxHabitat(HostedHabitat):
     mount_path: ClassVar[PurePosixPath] = PurePosixPath("/volumes")
     config: SbxHabitatConfig  # ty: ignore[incompatible-mutable-override]
-    user_id: UUID7
-    host_path: Path  # The owner's host storage, exported at mount_path.
     name: str = "default"  # Configured habitat name, independent of the owner.
     managed: bool = field(default=False, init=False)  # Name found or create tried.
 
     @property
     def id(self) -> str:
         return f"octomate-{self.name}-{self.user_id.hex}"
-
-    @property
-    def idle_timeout(self) -> float:
-        return self.config.idle_timeout
 
     @property
     def core_url(self) -> str:

@@ -1,11 +1,14 @@
 """Authenticated workspace RPC connections, owned by the core service."""
 
 import asyncio
+import errno
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Annotated
 from urllib.parse import urlsplit
 
 import anyio
+from anyio.abc import TaskGroup
 from fastapi import (
     APIRouter,
     Depends,
@@ -13,19 +16,21 @@ from fastapi import (
     Security,
     WebSocket,
 )
-from pydantic import UUID7, ValidationError
+from pydantic import UUID7, JsonValue
 from pydantic_ai.workspaces import WorkspaceUnavailableError
 
 from octomate.auth import current_session, current_user
 from octomate.dependencies import agent_habitat_managers, thread_manager
 from octomate.habitat.base import HabitatError
 from octomate.habitat.reh.client import (
+    RehCallError,
     RehError,
     RpcValue,
     decode,
     encode,
     header_adapter,
 )
+from octomate.habitat.reh.filesystem import file_errors
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.thread import ThreadManager
 from octomate.schemas.auth import UserSession
@@ -39,7 +44,9 @@ workspace_router = APIRouter(
 )
 
 
-async def receive_workspace_frames(websocket: WebSocket) -> AsyncIterator[bytes]:
+async def receive_workspace_frames(
+    websocket: WebSocket, max_message_bytes: int
+) -> AsyncIterator[bytes]:
     """Yield validated binary frames until this socket disconnects."""
     while True:
         message = await websocket.receive()
@@ -49,7 +56,7 @@ async def receive_workspace_frames(websocket: WebSocket) -> AsyncIterator[bytes]
         if frame is None:
             await websocket.close(1003, "Workspace RPC requires binary frames")
             return
-        if len(frame) > 9 * 1024 * 1024:
+        if len(frame) > max_message_bytes:
             await websocket.close(1009, "Workspace RPC frame is too large")
             return
         yield frame
@@ -60,6 +67,52 @@ async def send_workspace_frame(
 ) -> None:
     async with sending:
         await websocket.send_bytes(encode([*header]) + encode(body))
+
+
+def workspace_failure(error: Exception) -> dict[str, JsonValue]:
+    """Preserve filesystem codes without sending host paths or provider output."""
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, RehCallError):
+            code = cause.name.removesuffix(" (FileSystemError)")
+            if code in file_errors:
+                return {"name": cause.name, "code": code, "message": code}
+        cause = cause.__cause__
+    if isinstance(error, PermissionError):
+        code = "NoPermissions"
+    elif isinstance(error, FileNotFoundError):
+        code = "EntryNotFound"
+    elif isinstance(error, FileExistsError):
+        code = "EntryExists"
+    elif isinstance(error, IsADirectoryError):
+        code = "EntryIsADirectory"
+    elif isinstance(error, NotADirectoryError):
+        code = "EntryNotADirectory"
+    elif isinstance(error, OSError) and error.errno == errno.EFBIG:
+        code = "EntryTooLarge"
+    elif isinstance(
+        error, (HabitatError, RehError, WorkspaceUnavailableError, TimeoutError)
+    ):
+        code = "Unavailable"
+    else:
+        code = "Unknown"
+    return {"name": f"{code} (FileSystemError)", "code": code, "message": code}
+
+
+def workspace_event(event: str, value: RpcValue) -> RpcValue:
+    if event != "readFileStream" or not isinstance(value, dict):
+        return value
+    name, code = value.get("name"), value.get("code")
+    if not isinstance(code, str) and isinstance(name, str):
+        code = name.removesuffix(" (FileSystemError)")
+    if not isinstance(code, str) or code not in file_errors:
+        code = "Unknown"
+    failure: dict[str, JsonValue] = {
+        "name": f"{code} (FileSystemError)",
+        "code": code,
+        "message": code,
+    }
+    return failure
 
 
 @workspace_router.websocket("/rpc")
@@ -91,8 +144,9 @@ async def connect_workspace(
         raise HTTPException(409, "The thread has no available workspace agent")
     writable = isinstance(credential, UserSession) or "api:write" in credential.scopes
     await websocket.accept()
-    pending: dict[int, asyncio.Task[None]] = {}
+    pending: dict[int, anyio.CancelScope] = {}
     sending = asyncio.Lock()
+    initialized = False
 
     async def call(
         request_id: int,
@@ -102,8 +156,8 @@ async def connect_workspace(
         workspace: Workspace,
         filesystem: WorkspaceFileSystem,
     ) -> None:
+        result: RpcValue = None
         try:
-            result: RpcValue
             if channel == "workspace" and command == "roots" and args is None:
                 projects = workspace.projects
                 result = [
@@ -118,54 +172,135 @@ async def connect_workspace(
                     )
                 ]
             elif channel == "remoteFilesystem":
-                if not writable and command not in {"stat", "readdir", "readFile"}:
-                    raise PermissionError("Workspace writes require api:write")
                 result = await filesystem.call(command, args)
             else:
                 raise ValueError("Unsupported workspace channel or command")
             await send_workspace_frame(websocket, sending, [201, request_id], result)
-        except (OSError, ValueError, RehError, WorkspaceUnavailableError) as error:
+        except asyncio.CancelledError:
+            if (
+                channel == "remoteFilesystem"
+                and command == "open"
+                and isinstance(result, int)
+            ):
+                with anyio.CancelScope(shield=True):
+                    await filesystem.call("close", [result])
+            raise
+        except (
+            OSError,
+            ValueError,
+            RehError,
+            HabitatError,
+            WorkspaceUnavailableError,
+        ) as error:
             await send_workspace_frame(
-                websocket,
-                sending,
-                [202, request_id],
-                {
-                    "name": type(error).__name__,
-                    "message": "Workspace operation failed"
-                    if isinstance(
-                        error,
-                        (OSError, RehError, ValidationError, WorkspaceUnavailableError),
-                    )
-                    else str(error),
-                },
+                websocket, sending, [202, request_id], workspace_failure(error)
             )
 
-    def dispatch(
-        frame: bytes,
-        tasks: asyncio.TaskGroup,
+    async def listen(
+        request_id: int,
+        channel: str,
+        event: str,
+        args: RpcValue,
+        filesystem: WorkspaceFileSystem,
+    ) -> None:
+        try:
+            if channel != "remoteFilesystem":
+                raise ValueError("Unsupported workspace channel")
+            async with aclosing(filesystem.listen(event, args)) as events:
+                async for value in events:
+                    await send_workspace_frame(
+                        websocket,
+                        sending,
+                        [204, request_id],
+                        workspace_event(event, value),
+                    )
+        except (
+            OSError,
+            ValueError,
+            RehError,
+            HabitatError,
+            WorkspaceUnavailableError,
+        ) as error:
+            failure: RpcValue = (
+                workspace_failure(error)
+                if event == "readFileStream"
+                else "Workspace watcher failed"
+            )
+            await send_workspace_frame(websocket, sending, [204, request_id], failure)
+
+    async def request(
+        scope: anyio.CancelScope,
+        kind: int,
+        request_id: int,
+        channel: str,
+        command: str,
+        body: RpcValue,
         workspace: Workspace,
         filesystem: WorkspaceFileSystem,
     ) -> None:
+        try:
+            with scope:
+                if kind == 100:
+                    await call(
+                        request_id, channel, command, body, workspace, filesystem
+                    )
+                else:
+                    await listen(request_id, channel, command, body, filesystem)
+        finally:
+            pending.pop(request_id, None)
+
+    def dispatch(
+        frame: bytes,
+        tasks: TaskGroup,
+        workspace: Workspace,
+        filesystem: WorkspaceFileSystem,
+    ) -> None:
+        nonlocal initialized
         header, offset = decode(frame)
+        if not initialized and isinstance(header, (dict, str)) and offset == len(frame):
+            initialized = True
+            return
+        initialized = True
         body, end = decode(frame, offset)
         if end != len(frame):
             raise RehError("Trailing RPC frame data")
         match header_adapter.validate_python(header):
-            case [100, int(request_id), str(channel), str(command)] if request_id >= 0:
+            case [100 | 102 as kind, int(request_id), str(channel), str(command)] if (
+                request_id >= 0
+            ):
                 if request_id in pending or len(pending) >= 64:
                     raise RehError("Duplicate request ID or too many pending calls")
-                task = tasks.create_task(
-                    call(request_id, channel, command, body, workspace, filesystem)
+                scope = anyio.CancelScope()
+                pending[request_id] = scope
+                tasks.start_soon(
+                    request,
+                    scope,
+                    kind,
+                    request_id,
+                    channel,
+                    command,
+                    body,
+                    workspace,
+                    filesystem,
                 )
-                pending[request_id] = task
-                task.add_done_callback(
-                    lambda finished, key=request_id: pending.pop(key, None)
-                )
-            case [101, int(request_id)]:
-                if task := pending.get(request_id):
-                    task.cancel()
+            case [200]:
+                return
+            case [101 | 103, int(request_id)]:
+                if scope := pending.get(request_id):
+                    scope.cancel()
             case _:
                 raise RehError("Unsupported RPC message")
+
+    async def process_requests(
+        workspace: Workspace, filesystem: WorkspaceFileSystem
+    ) -> None:
+        async with anyio.create_task_group() as requests:
+            try:
+                async for frame in incoming:
+                    dispatch(frame, requests, workspace, filesystem)
+            finally:
+                for scope in pending.values():
+                    scope.cancel()
 
     outgoing, incoming = anyio.create_memory_object_stream[bytes](16)
     try:
@@ -174,22 +309,22 @@ async def connect_workspace(
             async def session() -> None:
                 async with (
                     habitat_manager.connect(thread, user.id) as (workspace, habitat),
-                    asyncio.TaskGroup() as requests,
                 ):
                     filesystem = await workspace.filesystem(habitat)
+                    filesystem.writable = writable
                     await send_workspace_frame(websocket, sending, [200], None)
                     try:
-                        async for frame in incoming:
-                            dispatch(frame, requests, workspace, filesystem)
+                        await process_requests(workspace, filesystem)
                     finally:
-                        for task in pending.values():
-                            task.cancel()
+                        await filesystem.aclose()
 
             lifetime.start_soon(session)
             try:
-                async for frame in receive_workspace_frames(websocket):
+                async for frame in receive_workspace_frames(
+                    websocket, habitat_manager.config.rpc_max_message_bytes
+                ):
                     await outgoing.send(frame)
             finally:
                 lifetime.cancel_scope.cancel()
-    except* (HabitatError, RehError, OSError, ValueError):
+    except* (HabitatError, RehError, WorkspaceUnavailableError, OSError, ValueError):
         await websocket.close(1011, "Workspace connection failed")

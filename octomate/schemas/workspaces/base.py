@@ -8,9 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pydantic import UUID7
-from pydantic_ai.workspaces import LocalWorkspaceBackend
 
-from octomate.habitat.base import Habitat, ManagedHabitat
+from octomate.habitat.base import Habitat
 from octomate.habitat.reh.filesystem import RemoteFileSystem
 from octomate.schemas.project import Project
 from octomate.schemas.volumes import Volume
@@ -87,12 +86,10 @@ class Workspace:
             volume.id: str(habitat.path(volume) / self.directory)
             for volume in [self.volume, *self.additional_volumes]
         }
-        backend = (
-            RemoteFileSystem(await habitat.rpc())
-            if isinstance(habitat, ManagedHabitat)
-            else LocalWorkspaceBackend(self.path)
+        backend = RemoteFileSystem(await habitat.rpc())
+        return WorkspaceFileSystem(
+            backend, roots, max_message_bytes=habitat.config.rpc_max_message_bytes
         )
-        return WorkspaceFileSystem(backend, roots)
 
     @asynccontextmanager
     async def __call__(self) -> AsyncGenerator[Workspace]:

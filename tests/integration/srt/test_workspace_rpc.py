@@ -12,6 +12,7 @@ from octomate.config.habitat import SrtHabitatConfig
 from octomate.dependencies import agent_habitat_managers
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import InvocationScope
+from tests.support.workspace_rpc import check_workspace_rpc_protocol
 from tests.workspaces.test_workspace_files import (
     WorkspaceClient,
     receive,
@@ -56,6 +57,7 @@ async def test_live_workspace_sessions(
         cleanup.callback(portal.call, manager.close)
         with c.http.websocket_connect(c.url) as first:
             assert receive(first) == ([200], None)
+            check_workspace_rpc_protocol(first, c.resource())
             client = habitat.reh.client
             assert client is not None
             environment = portal.call(client.environment)

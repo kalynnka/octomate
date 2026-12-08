@@ -527,9 +527,9 @@ async def test_preflight_checks_host_cli_version_and_ssh_forwarding(
     prefix: str,
 ) -> None:
     habitat = SbxHabitat(
-        SbxHabitatConfig(image=IMAGE),
-        uuid7(),
-        Path("root"),
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=Path("root"),
         mounts={
             "home": PurePosixPath("root/config"),
             "environments": None,
@@ -570,9 +570,9 @@ async def test_linux_preflight_requires_supported_host_and_accessible_kvm(
     error: str | None,
 ) -> None:
     habitat = SbxHabitat(
-        SbxHabitatConfig(image=IMAGE),
-        uuid7(),
-        Path("root"),
+        config=SbxHabitatConfig(image=IMAGE),
+        user_id=uuid7(),
+        host_path=Path("root"),
         mounts={
             "home": PurePosixPath("root/config"),
             "environments": None,

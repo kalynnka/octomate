@@ -490,6 +490,8 @@ async def test_invocations_reuse_clients_until_their_own_habitat_stops(
     other = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
     residence = manager.residence(owner)
     separate = manager.residence(other)
+    assert isinstance(residence.habitat, ManagedHabitat)
+    assert isinstance(separate.habitat, ManagedHabitat)
     client = SharedCodex(
         config, AsyncMock(), instrument=False, habitat=residence.habitat
     )

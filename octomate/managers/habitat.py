@@ -174,7 +174,7 @@ class Invocation:
 @dataclass
 class Residence:
     user_id: UUID7
-    habitat: ManagedHabitat
+    habitat: Habitat
     status: HabitatEvent
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     invocations: set[UUID7] = field(default_factory=set)
@@ -235,7 +235,7 @@ class HabitatManager:
                     "A project workspace requires a registered user"
                 )
             habitat: Habitat
-            if isinstance(self.config, NativeHabitatConfig):
+            if isinstance(self.config, NativeHabitatConfig) and owner_id is None:
                 habitat = NativeHabitat(config=self.config)
                 scope = None
             elif owner_id is None:
@@ -311,21 +311,14 @@ class HabitatManager:
                     worktree=thread.worktree,
                 )
             )
-            habitat: Habitat
-            if isinstance(self.config, NativeHabitatConfig):
-                habitat = self.create_habitat(owner_id)
-                resources.push_async_callback(habitat.stop)
-                await resources.enter_async_context(habitat.resources)
-                await habitat.prepare(*workspace.volumes)
-            else:
-                residence = await resources.enter_async_context(
-                    self.enter(
-                        HabitatScope(user_id=owner_id, thread_id=thread.id),
-                        uuid7(),
-                        *workspace.volumes,
-                    )
+            residence = await resources.enter_async_context(
+                self.enter(
+                    HabitatScope(user_id=owner_id, thread_id=thread.id),
+                    uuid7(),
+                    *workspace.volumes,
                 )
-                habitat = residence.habitat
+            )
+            habitat = residence.habitat
             async with asyncio.TaskGroup() as tasks:
                 for volume in (
                     [workspace.volume, *workspace.additional_volumes]
@@ -341,8 +334,6 @@ class HabitatManager:
         """Internal lookup; callers must supply a core-authorized owner."""
         if scope.user_id not in self.residences:
             habitat = self.create_habitat(scope.user_id)
-            if not isinstance(habitat, ManagedHabitat):
-                raise HabitatError("Habitat provider is 'native'; no habitat runs")
             self.residences[scope.user_id] = Residence(
                 user_id=scope.user_id,
                 habitat=habitat,
@@ -358,7 +349,12 @@ class HabitatManager:
 
     def create_habitat(self, owner_id: UUID7 | None) -> Habitat:
         if isinstance(self.config, NativeHabitatConfig):
-            return NativeHabitat(config=self.config)
+            return NativeHabitat(
+                config=self.config,
+                host_path=self.workspaces.root(owner_id)
+                if owner_id is not None
+                else Path.cwd(),
+            )
         if owner_id is None:
             raise HabitatError("Running in a sandbox requires a registered user")
         match self.config:
@@ -512,7 +508,9 @@ class HabitatManager:
                 error
                 if isinstance(error, HabitatError)
                 else HabitatError(
-                    "Habitat preparation was interrupted; no agent was dispatched"
+                    "Habitat preparation was cancelled"
+                    if isinstance(error, asyncio.CancelledError)
+                    else "Habitat preparation failed"
                 )
             )
             try:
