@@ -3,7 +3,6 @@ concern."""
 
 from octomate.models.artifacts import (
     Artifact,
-    DeletedArtifact,
     FileArtifact,
     HtmlArtifact,
     McpAppArtifact,
@@ -105,7 +104,6 @@ __all__ = [
     "DeferredActionBatch",
     "DeferredApprovalAction",
     "DeferredQuestionAction",
-    "DeletedArtifact",
     "ExternalAgentRun",
     "ExternalCompaction",
     "File",

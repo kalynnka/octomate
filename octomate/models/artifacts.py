@@ -10,7 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs, UTCDateTime
-from octomate.models.files import Html
+from octomate.models.files import File, Html
 
 
 class Artifact(Base, TransmuterProxiedMixin):
@@ -71,7 +71,7 @@ class McpAppArtifact(Artifact):
 
 
 class FileArtifact(Artifact):
-    """A stored file or image snapshot independent of its upload source."""
+    """An explicitly uploaded file or image."""
 
     __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "file"}
 
@@ -79,8 +79,9 @@ class FileArtifact(Artifact):
         Uuid,
         ForeignKey("files.id", name="fk_artifacts_file_id_files", ondelete="RESTRICT"),
         nullable=True,
-        comment="Owned stored snapshot; replacement changes the file without changing artifact identity.",
+        comment="Owned uploaded file; replacement preserves artifact identity.",
     )
+    file: Mapped[File] = relationship("File", lazy="selectin")
 
 
 class HtmlArtifact(Artifact):
@@ -95,15 +96,3 @@ class HtmlArtifact(Artifact):
     )
     file_id: Mapped[UUID7] = mapped_column(nullable=True, use_existing_column=True)
     file: Mapped[Html] = relationship("Html", lazy="selectin")
-
-
-class DeletedArtifact(Artifact):
-    """Retain identity and ledger references after removing artifact content."""
-
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "deleted"}
-
-    deleted_at: Mapped[datetime] = mapped_column(
-        UTCDateTime,
-        nullable=True,
-        comment="When content was removed and the artifact became a tombstone, in UTC.",
-    )
