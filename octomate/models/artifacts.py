@@ -17,7 +17,7 @@ class Artifact(Base, TransmuterProxiedMixin):
     """An owned deliverable, polymorphic on the content its viewer loads."""
 
     __tablename__ = "artifacts"
-    __mapper_args__: ClassVar[MapperArgs] = {
+    __mapper_args__: ClassVar[MapperArgs] = {  # type: ignore[ty:incompatible-attribute-override]
         "polymorphic_on": "kind",
         "polymorphic_abstract": True,
         "with_polymorphic": "*",
@@ -39,7 +39,7 @@ class Artifact(Base, TransmuterProxiedMixin):
     title: Mapped[str] = mapped_column(
         String,
         nullable=False,
-        comment="Display title captured when the artifact is created.",
+        comment="Display title, editable without changing artifact identity.",
     )
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime,
@@ -70,6 +70,19 @@ class McpAppArtifact(Artifact):
     )
 
 
+class FileArtifact(Artifact):
+    """A stored file or image snapshot independent of its upload source."""
+
+    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "file"}
+
+    file_id: Mapped[UUID7] = mapped_column(
+        Uuid,
+        ForeignKey("files.id", name="fk_artifacts_file_id_files", ondelete="RESTRICT"),
+        nullable=True,
+        comment="Owned stored snapshot; replacement changes the file without changing artifact identity.",
+    )
+
+
 class HtmlArtifact(Artifact):
     """A captured HTML visualization independent of its source file."""
 
@@ -80,10 +93,17 @@ class HtmlArtifact(Artifact):
         nullable=True,
         comment="Captured visualization layout hint; wide requests more inline space, null uses the default width.",
     )
-    file_id: Mapped[UUID7] = mapped_column(
-        Uuid,
-        ForeignKey("files.id", name="fk_artifacts_file_id_files", ondelete="RESTRICT"),
-        nullable=True,
-        comment="Owned HTML file captured from the run workspace for isolated rendering.",
-    )
+    file_id: Mapped[UUID7] = mapped_column(nullable=True, use_existing_column=True)
     file: Mapped[Html] = relationship("Html", lazy="selectin")
+
+
+class DeletedArtifact(Artifact):
+    """Retain identity and ledger references after removing artifact content."""
+
+    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "deleted"}
+
+    deleted_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        nullable=True,
+        comment="When content was removed and the artifact became a tombstone, in UTC.",
+    )

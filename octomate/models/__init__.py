@@ -1,7 +1,13 @@
 """The ORM models: SQLAlchemy declarations of every table, one module per
 concern."""
 
-from octomate.models.artifacts import Artifact, HtmlArtifact, McpAppArtifact
+from octomate.models.artifacts import (
+    Artifact,
+    DeletedArtifact,
+    FileArtifact,
+    HtmlArtifact,
+    McpAppArtifact,
+)
 from octomate.models.auth import (
     ApiKey,
     LinkProfileSession,
@@ -99,9 +105,11 @@ __all__ = [
     "DeferredActionBatch",
     "DeferredApprovalAction",
     "DeferredQuestionAction",
+    "DeletedArtifact",
     "ExternalAgentRun",
     "ExternalCompaction",
     "File",
+    "FileArtifact",
     "Gif",
     "Handoff",
     "Html",

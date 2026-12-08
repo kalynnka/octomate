@@ -1,6 +1,7 @@
 """Owned artifacts; a thread may reference one but does not own its content."""
 
 from datetime import UTC, datetime
+from pathlib import PureWindowsPath
 from typing import Annotated, Literal
 
 from arcanus import BaseTransmuter, Identity
@@ -12,6 +13,8 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    TypeAdapter,
+    field_validator,
     model_validator,
 )
 from uuid_utils.compat import uuid7
@@ -88,7 +91,8 @@ class Artifact(BaseTransmuter):
         description="Registered owner; thread participation does not replace this ownership.",
     )
     title: str = Field(
-        min_length=1, description="Display title captured when the artifact is created."
+        min_length=1,
+        description="Display title, editable without changing artifact identity.",
     )
     created_at: AwareDatetime = Field(
         default_factory=lambda: datetime.now(UTC),
@@ -132,6 +136,19 @@ class McpAppArtifact(Artifact):
     )
 
 
+@sqlalchemy_materia.bless(artifact_models.FileArtifact)
+class FileArtifact(Artifact):
+    """A stored file or image; its file metadata determines how it is presented.
+
+    Uploads create independent snapshots. Replacing file_id keeps this artifact's
+    identity and ledger references; editing or removing the upload source has no
+    effect on the snapshot. Filename, media type and size belong to the stored file.
+    """
+
+    kind: Literal["file"] = Field(default="file", frozen=True)
+    file_id: UUID7 = Field(description="Owned snapshot in the file storage provider.")
+
+
 @sqlalchemy_materia.bless(artifact_models.HtmlArtifact)
 class HtmlArtifact(Artifact):
     """A self-contained HTML file captured independently of its source workspace."""
@@ -142,6 +159,80 @@ class HtmlArtifact(Artifact):
         description="Captured visualization layout hint; wide requests more inline space, null uses the default width.",
     )
     file_id: UUID7 = Field(description="Owned HTML file in the storage provider.")
+
+
+@sqlalchemy_materia.bless(artifact_models.DeletedArtifact)
+class DeletedArtifact(Artifact):
+    """A terminal tombstone preserving identity and existing ledger references.
+
+    Deletion clears stored content references and invocation data. It never
+    removes source workspace files or unrelated stored files. Managers must exclude
+    tombstones from normal reads and lists; a ledger reference grants no content access.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["deleted"] = Field(default="deleted", frozen=True)
+    deleted_at: AwareDatetime = Field(
+        frozen=True,
+        description="When content was removed and the artifact became a tombstone, in UTC.",
+    )
+
+
+type ArtifactVariant = Annotated[
+    FileArtifact | HtmlArtifact | McpAppArtifact | DeletedArtifact,
+    Field(discriminator="kind"),
+]
+ArtifactVariantAdapter: TypeAdapter[ArtifactVariant] = TypeAdapter(ArtifactVariant)
+
+
+class HabitatArtifactSource(BaseModel):
+    """A file beneath a volume available to the authenticated active invocation.
+
+    This validates the reference, not access. The manager must authorize the
+    volume and resolve symlinks inside the owning habitat before reading bytes.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["habitat"] = "habitat"
+    volume_id: UUID7 = Field(description="Volume authorized by the active invocation.")
+    relative_path: str = Field(
+        strict=True,
+        min_length=1,
+        description="POSIX file path relative to the volume's habitat mount, never a core-host path.",
+    )
+
+    @field_validator("relative_path")
+    @classmethod
+    def validate_relative_path(cls, path: str) -> str:
+        if (
+            PureWindowsPath(path).drive
+            or "\\" in path
+            or "\x00" in path
+            or any(part in {"", ".", ".."} for part in path.split("/"))
+        ):
+            raise ValueError(
+                "Artifact source must be a relative POSIX file path without traversal"
+            )
+        return path
+
+
+class StoredArtifactSource(BaseModel):
+    """Copy an owner's stored file into an independent artifact snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["stored"] = "stored"
+    file_id: UUID7 = Field(
+        description="Existing file owned by the authenticated caller; the ID alone grants no access.",
+    )
+
+
+type ArtifactSource = Annotated[
+    HabitatArtifactSource | StoredArtifactSource, Field(discriminator="kind")
+]
+ArtifactSourceAdapter: TypeAdapter[ArtifactSource] = TypeAdapter(ArtifactSource)
 
 
 class ArtifactOverview(BaseModel):
