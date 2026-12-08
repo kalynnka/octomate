@@ -8,9 +8,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pydantic import UUID7
+from pydantic_ai.workspaces import LocalWorkspaceBackend
 
+from octomate.habitat.base import Habitat, ManagedHabitat
+from octomate.habitat.reh.filesystem import RemoteFileSystem
 from octomate.schemas.project import Project
 from octomate.schemas.volumes import Volume
+from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -76,6 +80,19 @@ class Workspace:
     def path(self) -> Path:
         """The working directory on the host."""
         return self.volume.path / self.directory
+
+    async def filesystem(self, habitat: Habitat) -> WorkspaceFileSystem:
+        """Expose only selected working volumes through the filesystem channel."""
+        roots = {
+            volume.id: str(habitat.path(volume) / self.directory)
+            for volume in [self.volume, *self.additional_volumes]
+        }
+        backend = (
+            RemoteFileSystem(await habitat.rpc())
+            if isinstance(habitat, ManagedHabitat)
+            else LocalWorkspaceBackend(self.path)
+        )
+        return WorkspaceFileSystem(backend, roots)
 
     @asynccontextmanager
     async def __call__(self) -> AsyncGenerator[Workspace]:

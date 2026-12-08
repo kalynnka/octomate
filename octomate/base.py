@@ -430,6 +430,7 @@ class Octomate(FastAPI):
         from octomate.projects import project_router
         from octomate.skills import skill_router
         from octomate.tentacles.trunkline.base import ConsoleFiles, TrunklineTentacle
+        from octomate.workspaces import workspace_router
 
         self.include_router(artifact_router)
         self.include_router(auth_router)
@@ -445,6 +446,7 @@ class Octomate(FastAPI):
         self.include_router(mcp_router)
         self.include_router(project_router)
         self.include_router(skill_router)
+        self.include_router(workspace_router)
         # FastAPI builds this on first serving, after tentacles have registered.
         # The OAuth router is the project's own, not a tentacle's, and it is mounted
         # only when a registered connector actually points a browser at it — the two

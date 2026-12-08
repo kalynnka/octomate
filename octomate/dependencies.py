@@ -73,6 +73,13 @@ def habitat_managers(
     return app.habitats
 
 
+def agent_habitat_managers(
+    app: Annotated[Octomate, Depends(application)],
+) -> dict[str, HabitatManager]:
+    """Habitat managers keyed by the registered agent that uses them."""
+    return {agent_id: agent.habitats for agent_id, agent in app.agents.items()}
+
+
 def project_manager(app: Annotated[Octomate, Depends(application)]) -> ProjectManager:
     return app.projects
 
