@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from arcanus import BaseTransmuter, Identity
+from arcanus import BaseTransmuter, Identity, Relation
 from pydantic import (
     UUID7,
     AnyHttpUrl,
@@ -12,12 +12,14 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    TypeAdapter,
     model_validator,
 )
 from uuid_utils.compat import uuid7
 
 from octomate.models import artifacts as artifact_models
 from octomate.schemas.base import sqlalchemy_materia
+from octomate.schemas.files import FileVariant
 from octomate.schemas.mcp import (
     McpAppInvocation,
     McpAppResource,
@@ -88,7 +90,8 @@ class Artifact(BaseTransmuter):
         description="Registered owner; thread participation does not replace this ownership.",
     )
     title: str = Field(
-        min_length=1, description="Display title captured when the artifact is created."
+        min_length=1,
+        description="Display title, editable without changing artifact identity.",
     )
     created_at: AwareDatetime = Field(
         default_factory=lambda: datetime.now(UTC),
@@ -132,6 +135,25 @@ class McpAppArtifact(Artifact):
     )
 
 
+@sqlalchemy_materia.bless(artifact_models.FileArtifact)
+class FileArtifact(Artifact):
+    """A stored file or image; its file metadata determines how it is presented.
+
+    Created by an explicit upload. Replacing file_id keeps this artifact's identity.
+    Filename, media type and size belong to the stored file.
+    """
+
+    kind: Literal["file"] = Field(default="file", frozen=True)
+    file_id: UUID7 = Field(
+        description="Required uploaded file in the storage provider."
+    )
+    file: Relation[FileVariant] = Field(
+        default_factory=Relation,
+        exclude=True,
+        description="Required uploaded file metadata, loaded with the artifact.",
+    )
+
+
 @sqlalchemy_materia.bless(artifact_models.HtmlArtifact)
 class HtmlArtifact(Artifact):
     """A self-contained HTML file captured independently of its source workspace."""
@@ -141,7 +163,37 @@ class HtmlArtifact(Artifact):
         default=None,
         description="Captured visualization layout hint; wide requests more inline space, null uses the default width.",
     )
-    file_id: UUID7 = Field(description="Owned HTML file in the storage provider.")
+    file_id: UUID7 = Field(description="Required HTML file in the storage provider.")
+
+
+type ArtifactVariant = Annotated[
+    FileArtifact | HtmlArtifact | McpAppArtifact,
+    Field(discriminator="kind"),
+]
+ArtifactVariantAdapter: TypeAdapter[ArtifactVariant] = TypeAdapter(ArtifactVariant)
+
+
+class ArtifactMetadata(BaseModel):
+    """Artifact identity without saved content or invocation data."""
+
+    id: UUID7
+    owner_id: UUID7
+    title: str
+    created_at: AwareDatetime
+
+
+class UploadedArtifactMetadata(ArtifactMetadata):
+    kind: Literal["file", "html"]
+    file_id: UUID7 = Field(
+        description="Stored file identity for metadata and downloads."
+    )
+    filename: str = Field(description="Uploaded filename including its extension.")
+    media_type: str = Field(description="Stored file MIME type.")
+    size: int = Field(ge=0, description="Stored content size in bytes.")
+
+
+class McpAppArtifactMetadata(ArtifactMetadata):
+    kind: Literal["mcp_app"] = "mcp_app"
 
 
 class ArtifactOverview(BaseModel):
@@ -189,5 +241,5 @@ class HtmlView(ArtifactView):
     html: str = Field(
         repr=False,
         min_length=1,
-        description="Untrusted UTF-8 HTML/CSS/JavaScript read from the owned file, at most 1 MB.",
+        description="Untrusted non-empty UTF-8 HTML/CSS/JavaScript read from the owned file.",
     )

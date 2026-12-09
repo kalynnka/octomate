@@ -12,6 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 from pydantic_ai.settings import ThinkingEffort
 from uuid_utils.compat import uuid7
 
+from octomate import Octomate
 from octomate.config import ChannelConfig
 from octomate.config.agents import AgentRouteModelName
 from octomate.managers.conversation import ConversationManager
@@ -1031,6 +1032,7 @@ async def test_summon_refuses_a_brief_over_the_cap() -> None:
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=FakeConversationManager(),
         skills=SkillManager(files=FileManager()),
+        artifacts=Octomate().artifacts,
     )
     async with Client(server) as client:
         with pytest.raises(ToolError, match="at most 8000 characters"):
@@ -1072,6 +1074,7 @@ async def test_scheme_refuses_a_brief_over_the_cap() -> None:
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=FakeConversationManager(),
         skills=SkillManager(files=FileManager()),
+        artifacts=Octomate().artifacts,
     )
     async with Client(server) as client:
         with pytest.raises(ToolError, match="at most 8000 characters"):

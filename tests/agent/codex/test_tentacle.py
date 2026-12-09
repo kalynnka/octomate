@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import ClassVar, Literal, cast
 from unittest.mock import AsyncMock, Mock
@@ -2246,9 +2246,12 @@ async def test_mount_change_reconfigures_a_warm_threads_dependency_access(
             async with invocation_for(
                 tentacle, conversation_address=KEY, thread_id=_THREAD, owner_id=owner.id
             ) as invocation:
-                root = invocation.habitat.mounts["environments"]
-                assert root is not None
-                invocation.habitat.mounts["environments"] = root / mount
+                assert invocation.workspace.environments is not None
+                directory = (
+                    PurePosixPath(invocation.workspace.environments.path) / mount
+                )
+                await anyio.Path(directory).mkdir(exist_ok=True)
+                invocation.habitat.mounts["environments"] = directory
                 await tentacle.run(
                     "go", conversation_address=KEY, invocation=invocation
                 )

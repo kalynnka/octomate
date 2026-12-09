@@ -9,14 +9,19 @@ from pydantic import UUID7, BaseModel, ConfigDict
 from octomate.schemas.user import UserProfile
 
 
-class InvocationScope(BaseModel):
+class HabitatScope(BaseModel):
     """Core-established ownership, never derived from an incoming guest signal."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     user_id: UUID7
-    conversation_id: UUID7
     thread_id: UUID7 | None = None
+
+
+class InvocationScope(HabitatScope):
+    """Habitat ownership associated with an agent conversation."""
+
+    conversation_id: UUID7
 
     @classmethod
     def from_profile(

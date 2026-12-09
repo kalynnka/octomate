@@ -190,7 +190,7 @@ async def test_unexpected_startup_diagnostics_are_not_exposed(
         ]
         == "failed"
     )
-    assert "no agent was dispatched" in response.text
+    assert "Habitat preparation failed" in response.text
 
 
 async def test_slow_reader_disconnects_without_changing_runtime_state(

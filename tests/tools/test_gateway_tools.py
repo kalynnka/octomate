@@ -112,6 +112,7 @@ def a_turn(
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
         skills=SkillManager(files=FileManager()),
+        artifacts=Octomate().artifacts,
     )
     return server, session, channel, threads
 
@@ -155,6 +156,7 @@ async def a_native_call(
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
         skills=SkillManager(files=FileManager()),
+        artifacts=Octomate().artifacts,
     )
     return server, session, channel, threads, kicks
 
@@ -519,6 +521,7 @@ async def test_send_here_reaches_the_console_watching_a_trunkline_thread() -> No
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
         skills=SkillManager(files=FileManager()),
+        artifacts=Octomate().artifacts,
     )
     async with octomate.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(address))
@@ -826,6 +829,7 @@ async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
         skills=SkillManager(files=FileManager()),
+        artifacts=Octomate().artifacts,
     )
 
 
@@ -899,6 +903,7 @@ async def test_a_native_session_reads_its_users_history(
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
         skills=SkillManager(files=FileManager()),
+        artifacts=Octomate().artifacts,
     )
 
     async with Client(server) as client:
