@@ -418,6 +418,20 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 .trk-mcp-connection { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 10px; }
 .trk-mcp-status { background: none; border: 0; padding: 0; font: inherit; text-align: left; cursor: pointer; }
 .trk-mcp-status:disabled { cursor: default; opacity: .55; }
+.trk-mcp-actions { display: flex; align-items: center; gap: 6px; }
+.trk-mcp-actions button { box-sizing: border-box; min-width: 24px; height: 18px; justify-content: center; line-height: 1; }
+.trk-mcp-actions svg { width: 10px; height: 10px; }
+.trk-mcp-actions > button { flex-shrink: 0; }
+.trk-mcp-catalog { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 90px; }
+.trk-mcp-catalog-status { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-2); transition: color var(--motion-fast); }
+.trk-mcp-catalog-status i { width: 6px; height: 6px; background: currentColor; flex-shrink: 0; }
+.trk-mcp-catalog[data-state='ready'] .trk-mcp-catalog-status { color: var(--color-teal); }
+.trk-mcp-catalog[data-state='failure'] .trk-mcp-catalog-status { color: var(--color-red); }
+.trk-mcp-catalog[data-state='refreshing'] .trk-mcp-catalog-status { color: var(--color-accent); }
+.trk-mcp-catalog > .lt-scanbar { align-self: stretch; opacity: 0; transition: opacity var(--motion-fast); }
+.trk-mcp-catalog:not([data-busy]) > .lt-scanbar::after { animation: none; }
+.trk-mcp-catalog[data-busy] > .lt-scanbar { opacity: 1; }
+.trk-mcp-catalog-detail { max-width: 180px; font-size: 10px; line-height: 1.4; color: var(--color-red); }
 .trk-create-button {
   display: flex;
   align-items: center;

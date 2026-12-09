@@ -33,6 +33,7 @@ import { AppearancePanel } from './AppearancePanel'
 import { SkillsPanel } from './SkillsPanel'
 import { McpInstallDialog } from './McpInstallDialog'
 import { McpAuthorizationDialog } from './McpAuthorizationDialog'
+import { McpCatalogCell, McpCatalogLoadAll, McpCatalogRefresh } from './McpCatalogCell'
 import { settingsHints, settingsOrder } from './sections'
 import { HabitatsPanel } from './HabitatsPanel'
 import { ProjectsPanel } from './ProjectsPanel'
@@ -207,14 +208,14 @@ const serverColumns: TableColumn<ApiMcp>[] = [
     key: 'namespace',
     label: 'Namespace',
     mono: true,
-    width: '20%',
+    width: '17%',
     render: (m) => <span style={{ color: 'color-mix(in srgb, var(--color-accent) 60%, var(--fg-1))', fontWeight: 600 }}>{m.namespace}</span>,
   },
   {
     key: 'url',
     label: 'Endpoint',
     mono: true,
-    width: '25%',
+    width: '20%',
     render: (m) => <span title={m.url} style={{ ...ellipsis, display: 'block', maxWidth: 240, fontWeight: 400 }}>{m.url}</span>,
   },
   { key: 'auth', label: 'Auth', mono: true, width: '8%', render: (m) => m.auth_kind },
@@ -222,7 +223,7 @@ const serverColumns: TableColumn<ApiMcp>[] = [
     key: 'source',
     label: 'Tentacle',
     mono: true,
-    width: '14%',
+    width: '10%',
     render: (m) => m.tentacle_id ?? '—',
   },
 ]
@@ -363,7 +364,11 @@ function McpRemoval({ mcp, onRemoved }: { mcp: ApiMcp; onRemoved: () => void }) 
             background: arming ? 'var(--color-red)' : 'color-mix(in srgb, var(--color-red) 10%, transparent)',
           }}
           onClick={() => void remove()}
-        >{busy ? 'Removing…' : arming ? 'Confirm remove' : <span role="img" aria-label={`Remove ${mcp.name} (${mcp.namespace})`}>−</span>}</Button>
+        >{busy ? 'Removing…' : arming ? 'Confirm remove' : (
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" role="img" aria-label={`Remove ${mcp.name} (${mcp.namespace})`}>
+            <path d="M5 12h14" />
+          </svg>
+        )}</Button>
       </div>
       {error && <div role="alert"><Refusal>{error}</Refusal></div>}
     </div>
@@ -514,13 +519,28 @@ export function SettingsPage() {
       render: (mcp) => <McpConnection mcp={mcp} grant={grants.get(mcp.id)} loading={profileQuery.isPending} onConnect={() => setAuthorization(mcp)} />,
     },
     {
+      key: 'catalog',
+      label: 'Catalog',
+      mono: true,
+      width: '10%',
+      render: (mcp) => <McpCatalogCell mcp={mcp} connected={mcp.auth_kind !== 'oauth' || grants.get(mcp.id)?.oauth?.status === 'active'} />,
+    },
+    {
       key: 'actions',
-      label: '',
+      label: <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+        <span>Actions</span>
+        <McpCatalogLoadAll mcps={servers?.filter(mcp =>
+          mcp.enabled && (mcp.auth_kind !== 'oauth' || grants.get(mcp.id)?.oauth?.status === 'active'),
+        ) ?? []} />
+      </div>,
       ariaLabel: 'Actions',
-      width: '6%',
-      render: (mcp) => <McpRemoval mcp={mcp} onRemoved={() => {
-        if (installed?.id === mcp.id) setInstalled(null)
-      }} />,
+      width: '8%',
+      render: (mcp) => <div className="trk-mcp-actions">
+        <McpCatalogRefresh mcp={mcp} connected={mcp.auth_kind !== 'oauth' || grants.get(mcp.id)?.oauth?.status === 'active'} />
+        <McpRemoval mcp={mcp} onRemoved={() => {
+          if (installed?.id === mcp.id) setInstalled(null)
+        }} />
+      </div>,
     },
   ]
   const presetColumns: TableColumn<ApiMcpTentacle>[] = [
@@ -657,7 +677,7 @@ export function SettingsPage() {
                   ) : (
                     <Awaiting note={serversQuery.isError ? 'Could not load installed MCPs.' : 'Loading installed MCPs…'} />
                   )}
-                  <p className="trk-settings-note">Built-in tools are included with Octomate and cannot be disabled or removed.</p>
+                  <p className="trk-settings-note" style={{ margin: '8px 0' }}>Built-in tools are included with Octomate and cannot be disabled or removed.</p>
                   <Table columns={builtinColumns} rows={builtinMcps} rowKey={mcp => mcp.id} dense />
                 </div>
               ) : (tentacles ? (

@@ -617,6 +617,23 @@ export type ApiMcpAuthorizationResult =
   | { status: 'pending_browser' }
   | { status: 'pending_device'; retry_after_seconds: number }
 
+export interface ApiMcpCatalogSummary {
+  mcp_id: string
+  status: 'not_refreshed' | 'incomplete' | 'success' | 'partial_failure' | 'failure'
+  available: boolean
+  profiles: {
+    mode: 'auto' | 'legacy'
+    mcp_app: boolean
+    available: boolean
+    revision: string | null
+    refreshed_at: string | null
+    last_refresh: ({ attempted_at: string; completed_at: string } & (
+      | { status: 'success' }
+      | { status: 'failure'; error: string }
+    )) | null
+  }[]
+}
+
 /** One MCP server this user installed (`GET /api/mcp`). */
 export interface ApiMcp {
   id: string

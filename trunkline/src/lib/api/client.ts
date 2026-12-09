@@ -20,6 +20,7 @@ import type {
   ApiMcp,
   ApiMcpAuthorization,
   ApiMcpAuthorizationResult,
+  ApiMcpCatalogSummary,
   ApiMcpTentacle,
   ApiModelMessage,
   ApiPage,
@@ -164,6 +165,16 @@ export function fetchMcpServers(): Promise<ApiMcp[]> {
 /** The configured tentacles that can supply an MCP, with their auth kind. */
 export function fetchMcpTentacles(): Promise<ApiMcpTentacle[]> {
   return getJson<ApiMcpTentacle[]>('/api/mcp/tentacles')
+}
+
+export function fetchMcpCatalog(id: string): Promise<ApiMcpCatalogSummary> {
+  return getJson<ApiMcpCatalogSummary>(`/api/mcp/${encodeURIComponent(id)}/catalog`)
+}
+
+export async function refreshMcpCatalog(id: string): Promise<ApiMcpCatalogSummary> {
+  const res = await apiFetch(`/api/mcp/${encodeURIComponent(id)}/catalog/refresh`, { method: 'POST' })
+  if (!res.ok) return refuse(res)
+  return (await res.json()) as ApiMcpCatalogSummary
 }
 
 export async function installMcp(body: McpInstallBody): Promise<ApiMcp> {

@@ -10,7 +10,7 @@ import { label, mono } from './text'
  *  what React needs and nothing more. */
 export interface TableColumn<Row> {
   key: string
-  label: string
+  label: ReactNode
   /** Accessible name for a blank or symbolic column header. */
   ariaLabel?: string
   /** Render the cell in the console's data voice — codes, endpoints, counts. */
