@@ -168,7 +168,7 @@ async def test_users_authorize_refresh_and_call_with_their_own_tokens(
                 user.id,
                 McpInstallRequest(
                     name="Feishu",
-                    namespace="lark",
+                    namespace="personal/lark",
                     url=AnyHttpUrl(channel.upstream),
                     tentacle_id="lark",
                 ),

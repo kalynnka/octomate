@@ -147,7 +147,7 @@ async def test_catalog_and_multiple_installs_keep_secrets_and_owners_separate(
             },
         )
         summary = McpServerSummary.model_validate(result.structured_content)
-        assert summary.namespace == f"personal/{namespace}"
+        assert summary.namespace == namespace
         assert summary.auth_kind == "bearer"
         assert summary.enabled
         assert summary.oauth is None
@@ -290,7 +290,7 @@ async def test_remote_install_needs_no_tentacle_or_provider_request(
         {"auth": "bearer"},
         {"url": "http://mcp.example/mcp"},
         {"url": "https://mcp.example/mcp?token=secret"},
-        {"namespace": "personal/remote"},
+        {"namespace": "work/team/remote"},
         {"tentacle_id": "missing"},
         {"tentacle_id": "research", "auth": "none"},
         {"tentacle_id": "research", "url": "https://different.example/mcp"},

@@ -176,7 +176,7 @@ def proxy_mcp(
         description=(
             "Install an MCP for the current user. For a configured tentacle, pass its "
             "id as tentacle_id and its URL from mcp_list_tentacles; omit auth. For a remote URL, "
-            "choose none or oauth. Namespace is a unique local name without personal/. "
+            "choose none or oauth. Namespace is a unique local name with an optional domain prefix. "
             "Installation enables the MCP; OAuth authorization is a separate step."
         ),
         annotations={"destructiveHint": False},
@@ -188,7 +188,7 @@ def proxy_mcp(
         namespace: Annotated[
             str,
             Field(
-                description="Choose a unique local name: 1-64 characters, starting with a lowercase letter, then lowercase letters, digits, hyphens or underscores. Omit personal/; the returned namespace includes that prefix. Use the returned namespace for discovery and OAuth."
+                description="Choose a unique name such as slack or work/slack. Each part is 1-64 characters, starting with a lowercase letter, then lowercase letters, digits, hyphens or underscores. No domain is added automatically. Use the returned namespace for discovery and OAuth."
             ),
         ],
         url: Annotated[

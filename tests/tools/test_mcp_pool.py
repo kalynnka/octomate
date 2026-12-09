@@ -141,16 +141,14 @@ async def test_fresh_clients_reuse_tcp_and_application_shutdown_closes_pool(
             warmed_connections = connect.await_count
             assert warmed_connections > 0
             for token in ("first", "second", "first"):
-                result = await client.call_tool(
-                    f"personal_research-{token}_identify", {}
-                )
+                result = await client.call_tool(f"research-{token}_identify", {})
                 assert result.structured_content == {"result": f"Bearer {token}"}
                 close.assert_not_awaited()
             assert connect.await_count == warmed_connections
             async with asyncio.TaskGroup() as tasks:
                 calls = [
                     tasks.create_task(
-                        client.call_tool(f"personal_research-{token}_identify", {})
+                        client.call_tool(f"research-{token}_identify", {})
                     )
                     for token in ("first", "second")
                 ]

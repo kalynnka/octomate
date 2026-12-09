@@ -19,7 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate import Octomate
 from octomate.database import async_session
 from octomate.managers.mcp import McpCatalogChanged, McpManager, McpUnavailable
-from octomate.schemas.mcp import Mcp, McpCatalog, McpCatalogRefreshFailure
+from octomate.schemas.mcp import (
+    Mcp,
+    McpCatalog,
+    McpCatalogRefreshFailure,
+    McpNamespaceUpdate,
+)
 from tests.support.users import a_user
 from tests.tools.test_mcp_discovery import BlockedTools
 from tests.tools.test_mcp_manager import connected, install_request
@@ -89,6 +94,49 @@ async def test_refresh_all_profiles_reports_failure_and_preserves_snapshots(
             old.revision != new.revision
             for old, new in zip(before.profiles, recovered.profiles, strict=True)
         )
+
+
+@pytest.mark.parametrize("namespace", ["research", "work/research"])
+async def test_namespace_edit_preserves_prepared_catalogs(namespace: str) -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    async with connected(host.mcp, FastMCP("empty")) as requests:
+        before = await host.mcp.refresh_catalogs(user, instance.id)
+        count = len(requests.methods)
+        updated = await host.mcp.update_namespace(
+            user, instance.id, McpNamespaceUpdate(namespace=namespace)
+        )
+        assert updated.namespace == namespace
+        assert updated.updated_at > instance.updated_at
+        assert await host.mcp.catalog_status(user, instance.id) == before
+        for profile in before.profiles:
+            snapshot = await host.mcp.catalog(
+                user, namespace, mode=profile.mode, supports_mcp_apps=profile.mcp_app
+            )
+            assert snapshot.revision == profile.revision
+        assert len(requests.methods) == count
+
+
+async def test_namespace_edit_does_not_make_stale_catalog_current() -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    async with connected(host.mcp, FastMCP("empty")) as requests:
+        await host.mcp.refresh_catalogs(user, instance.id)
+        async with async_session() as session:
+            stored = await session.get(Mcp, instance.id)
+            assert stored is not None
+            stored.instructions = "Changed upstream instructions"
+            await session.commit()
+        before = await host.mcp.catalog_status(user, instance.id)
+        assert not before.available
+        count = len(requests.methods)
+        await host.mcp.update_namespace(
+            user, instance.id, McpNamespaceUpdate(namespace="work/research")
+        )
+        assert await host.mcp.catalog_status(user, instance.id) == before
+        assert len(requests.methods) == count
 
 
 async def test_refresh_does_not_hide_failure_to_record_the_outcome(

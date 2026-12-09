@@ -18,6 +18,7 @@ from octomate.schemas.mcp import (
     McpAuthorizationResult,
     McpCatalogSummary,
     McpInstallRequest,
+    McpNamespaceUpdate,
     McpTentacleInfo,
     McpVariant,
 )
@@ -62,6 +63,21 @@ async def install(
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@mcp_router.patch("/{mcp_id}/namespace", response_model=McpVariant)
+async def update_namespace(
+    mcp_id: UUID7,
+    body: McpNamespaceUpdate,
+    user: Annotated[User, Depends(current_user)],
+    manager: Annotated[McpManager, Depends(mcp_manager)],
+) -> Mcp:
+    try:
+        return await manager.update_namespace(user, mcp_id, body)
+    except McpUnavailable as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @mcp_router.get("/{mcp_id}/authorization", response_model=OAuthStartResult | None)

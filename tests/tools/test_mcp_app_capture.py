@@ -101,7 +101,7 @@ async def app_turn(in_memory_engine: AsyncEngine) -> AppTurn:
         user.id,
         McpInstallRequest(
             name="Diagrams",
-            namespace="diagrams",
+            namespace="personal/diagrams",
             url=AnyHttpUrl("https://mcp.example/mcp"),
         ),
     )
@@ -409,7 +409,7 @@ async def test_installation_id_lookup_never_uses_a_replacement(
             turn.user.id,
             McpInstallRequest(
                 name="Replacement",
-                namespace="diagrams",
+                namespace="personal/diagrams",
                 url=AnyHttpUrl("https://replacement.example/mcp"),
             ),
         )

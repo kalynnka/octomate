@@ -161,7 +161,8 @@ async def test_independent_installations_are_discovered_concurrently() -> None:
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
     for name in ("first", "second"):
         await host.mcp.install(
-            user.id, install_request(name).model_copy(update={"namespace": name})
+            user.id,
+            install_request(name).model_copy(update={"namespace": f"personal/{name}"}),
         )
     started: list[str] = []
     both_started = asyncio.Event()
@@ -328,7 +329,10 @@ async def test_same_host_installations_keep_distinct_names_and_credentials() -> 
     ]
     for namespace, token in (("work", "first"), ("work_space", "second")):
         await host.mcp.install(
-            alice.id, install_request(token).model_copy(update={"namespace": namespace})
+            alice.id,
+            install_request(token).model_copy(
+                update={"namespace": f"personal/{namespace}"}
+            ),
         )
     upstream, credentials = an_upstream("answer")
 
@@ -362,7 +366,8 @@ async def test_underscore_namespace_collisions_require_app_context() -> None:
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
     instances = [
         await host.mcp.install(
-            user.id, install_request(name).model_copy(update={"namespace": name})
+            user.id,
+            install_request(name).model_copy(update={"namespace": f"personal/{name}"}),
         )
         for name in ("work", "work_space")
     ]

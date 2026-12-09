@@ -33,6 +33,60 @@ REQUEST = {
 }
 
 
+@pytest.mark.parametrize("namespace", ["search", "work/search"])
+async def test_install_uses_exact_user_chosen_namespace(
+    client: httpx2.AsyncClient, namespace: str
+) -> None:
+    response = await client.post(URL, json={**REQUEST, "namespace": namespace})
+    assert response.status_code == 201
+    assert response.json()["namespace"] == namespace
+
+
+async def test_namespace_edits_validate_ownership_and_duplicates(
+    client: httpx2.AsyncClient, app: Octomate
+) -> None:
+    installed = await client.post(URL, json=REQUEST)
+    mcp_id = installed.json()["id"]
+    endpoint = f"{URL}/{mcp_id}/namespace"
+    async with connected(app.mcp, FastMCP("empty")) as requests:
+        for namespace in ("work/search", "search"):
+            renamed = await client.patch(endpoint, json={"namespace": namespace})
+            assert renamed.status_code == 200
+            assert renamed.json()["namespace"] == namespace
+        duplicate = await client.post(URL, json={**REQUEST, "namespace": "work/search"})
+        assert duplicate.status_code == 201
+        assert (
+            await client.patch(endpoint, json={"namespace": "work/search"})
+        ).status_code == 409
+        persisted = next(
+            item for item in (await client.get(URL)).json() if item["id"] == mcp_id
+        )
+        assert persisted["namespace"] == "search"
+        for invalid in ("", "/search", "work/", "work/team/search", "Work/search"):
+            assert (
+                await client.patch(endpoint, json={"namespace": invalid})
+            ).status_code == 422
+        assert not requests.methods
+        await client.post("/api/auth/logout")
+        await client.post(
+            "/api/auth/login",
+            json={"username": "bob", "password": "correct horse battery staple"},
+        )
+        assert (
+            await client.patch(endpoint, json={"namespace": "stolen"})
+        ).status_code == 404
+
+
+async def test_unlinked_oauth_namespace_can_be_edited(
+    client: httpx2.AsyncClient, oauth_mcp: OAuthMcp
+) -> None:
+    response = await client.patch(
+        f"{URL}/{oauth_mcp.id}/namespace", json={"namespace": "github"}
+    )
+    assert response.status_code == 200
+    assert response.json()["namespace"] == "github"
+
+
 async def test_catalog_refresh_and_status_are_owner_bound(
     client: httpx2.AsyncClient, app: Octomate
 ) -> None:
@@ -318,7 +372,7 @@ async def test_management_lifecycle_is_private_and_never_returns_credentials(
     assert response.headers["cache-control"] == "no-store"
     mcp_id = response.json()["id"]
     assert response.json()["auth_kind"] == "bearer"
-    assert response.json()["namespace"] == "personal/search"
+    assert response.json()["namespace"] == "search"
     for secret in ("provider-secret", "encrypted_token", "user_id", '"token"'):
         assert secret not in response.text
     assert len((await client.get(URL)).json()) == 1

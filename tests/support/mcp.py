@@ -149,7 +149,7 @@ async def install_tentacle(tentacle: McpTentacle, profile: UserProfile) -> Mcp:
         owner.id,
         McpInstallRequest(
             name=tentacle.label,
-            namespace=tentacle.id,
+            namespace=f"personal/{tentacle.id}",
             url=AnyUrl(tentacle.upstream),
             tentacle_id=tentacle.id,
         ),

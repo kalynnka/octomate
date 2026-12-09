@@ -217,12 +217,25 @@ type McpAuthorizationResult = Annotated[
 ]
 
 
+type McpNamespace = Annotated[
+    str,
+    Field(
+        pattern=r"^(?:[a-z][a-z0-9_-]{0,63}/)?[a-z][a-z0-9_-]{0,63}$",
+        description="Unique installation name, optionally prefixed by a user-chosen domain, such as work/slack. No domain is added automatically.",
+    ),
+]
+
+
+class McpNamespaceUpdate(BaseModel):
+    namespace: McpNamespace
+
+
 class McpInstallRequest(BaseModel):
     """What installing an MCP takes: a name, a namespace, an HTTPS endpoint, and
     either an auth choice or the tentacle that supplies it."""
 
     name: str = Field(min_length=1, max_length=100)
-    namespace: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    namespace: McpNamespace
     url: Annotated[HttpsUrl, UrlConstraints(max_length=2083)]
     auth: Annotated[NoAuth | BearerAuth | OAuth, Field(discriminator="kind")] | None = (
         None
@@ -258,7 +271,7 @@ class Mcp(BaseTransmuter):
     id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
     user_id: UUID7 = Field(frozen=True, exclude=True)
     name: str
-    namespace: str = Field(frozen=True)
+    namespace: str
     url: str = Field(frozen=True)
     instructions: str = ""
     tentacle_id: str | None = None

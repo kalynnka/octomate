@@ -530,16 +530,16 @@ async def test_cached_catalog_refreshes_credentials_and_rechecks_revocation(
         connected(host.mcp, upstream) as requests,
         Client(frontend, mode="legacy", cache=False) as client,
     ):
-        await client.call_tool("personal_research_answer", {})
+        await client.call_tool("research_answer", {})
         await expire(instance)
-        await client.call_tool("personal_research_answer", {})
+        await client.call_tool("research_answer", {})
         assert calls == ["Bearer owner-access", "Bearer owner-renewed-access"]
         assert requests.methods.count("initialize") == 3
         assert requests.methods.count("tools/list") == 1
         assert requests.closed == 3
         await host.oauth.invalidate(user, "mcp", mcp_id=instance.id)
         with pytest.raises(ToolError):
-            await client.call_tool("personal_research_answer", {})
+            await client.call_tool("research_answer", {})
         assert requests.methods.count("tools/call") == 2
     assert requests.closed == 3
 

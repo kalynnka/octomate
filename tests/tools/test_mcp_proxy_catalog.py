@@ -10,6 +10,7 @@ from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server.providers.addressing import hash_tool, hashed_backend_name
 from fastmcp.tools import Tool
 from mcp.client.extension import advertise
+from mcp.shared.exceptions import MCPError
 from mcp.types import TextContent, TextResourceContents
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -17,7 +18,11 @@ from octomate import Octomate
 from octomate.database import async_session
 from octomate.managers.mcp import McpManager
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider
-from octomate.schemas.mcp import McpCatalog, McpCatalogRefreshFailure
+from octomate.schemas.mcp import (
+    McpCatalog,
+    McpCatalogRefreshFailure,
+    McpNamespaceUpdate,
+)
 from octomate.schemas.user import UserProfile
 from tests.channels.slack.test_mcp import into
 from tests.support.managers import fixed_session
@@ -155,7 +160,8 @@ async def test_missing_proxy_catalog_recovers_after_failed_discovery() -> None:
         requests.upstream = httpx2.MockTransport(
             lambda request: httpx2.Response(503, request=request)
         )
-        assert await provider.list_tools() == []
+        with pytest.RaisesGroup(MCPError):
+            await provider.list_tools()
         async with async_session() as session:
             state = await session.one(McpCatalog, mcp_id=instance.id)
             assert state.snapshot is None
@@ -171,3 +177,34 @@ async def test_missing_proxy_catalog_recovers_after_failed_discovery() -> None:
             state = await session.one(McpCatalog, mcp_id=instance.id)
             assert state.snapshot is not None
             assert [tool.name for tool in state.snapshot.tools] == ["answer"]
+
+
+@pytest.mark.parametrize("namespace", ["research", "work/research"])
+async def test_renamed_namespace_reuses_catalog_and_routes_tool(namespace: str) -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
+    provider = InstalledMcpProvider(host.mcp, fixed_session(scope))
+    upstream = FastMCP("research")
+
+    @upstream.tool
+    def answer() -> str:
+        return "answered"
+
+    async with connected(host.mcp, upstream) as requests:
+        await host.mcp.catalog(user, mcp_id=instance.id, mode=provider.client_mode)
+        await host.mcp.update_namespace(
+            user, instance.id, McpNamespaceUpdate(namespace=namespace)
+        )
+        count = len(requests.methods)
+        [tool] = await provider.list_tools()
+        assert tool.name == f"{namespace.replace('/', '_')}_answer"
+        assert await provider.get_tool("personal_research_answer") is None
+        resolved = await provider.get_tool(tool.name)
+        assert resolved is not None
+        assert len(requests.methods) == count
+        server = FastMCP("proxy")
+        server.add_provider(provider)
+        result = await server.call_tool(tool.name, {})
+        assert result.content[0] == TextContent(type="text", text="answered")

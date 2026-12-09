@@ -156,7 +156,7 @@ def install_request(token: str | None = None) -> McpInstallRequest:
     return McpInstallRequest.model_validate(
         {
             "name": "Private research",
-            "namespace": "research",
+            "namespace": "personal/research",
             "url": "https://mcp.example/mcp",
             "auth": {"kind": "bearer", "token": token} if token else {"kind": "none"},
         }

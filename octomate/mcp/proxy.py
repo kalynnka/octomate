@@ -326,12 +326,15 @@ class InstalledMcpProvider(Provider):
             if not name.startswith(prefix):
                 continue
             upstream_name = name.removeprefix(prefix)
-            catalog = await self.manager.catalog(
-                scope,
-                mcp_id=instance.id,
-                mode=self.client_mode,
-                supports_mcp_apps=self.supports_mcp_apps,
-            )
+            try:
+                catalog = await self.manager.catalog(
+                    scope,
+                    mcp_id=instance.id,
+                    mode=self.client_mode,
+                    supports_mcp_apps=self.supports_mcp_apps,
+                )
+            except McpUnavailable:
+                continue
             descriptor = catalog.tools_by_name.get(upstream_name)
             if descriptor is None:
                 continue

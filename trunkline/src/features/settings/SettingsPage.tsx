@@ -33,7 +33,8 @@ import { AppearancePanel } from './AppearancePanel'
 import { SkillsPanel } from './SkillsPanel'
 import { McpInstallDialog } from './McpInstallDialog'
 import { McpAuthorizationDialog } from './McpAuthorizationDialog'
-import { McpCatalogCell, McpCatalogLoadAll, McpCatalogRefresh } from './McpCatalogCell'
+import { McpCatalogCell, McpCatalogRefresh } from './McpCatalogCell'
+import { McpNamespaceCell } from './McpNamespaceCell'
 import { settingsHints, settingsOrder } from './sections'
 import { HabitatsPanel } from './HabitatsPanel'
 import { ProjectsPanel } from './ProjectsPanel'
@@ -209,7 +210,7 @@ const serverColumns: TableColumn<ApiMcp>[] = [
     label: 'Namespace',
     mono: true,
     width: '17%',
-    render: (m) => <span style={{ color: 'color-mix(in srgb, var(--color-accent) 60%, var(--fg-1))', fontWeight: 600 }}>{m.namespace}</span>,
+    render: (m) => <McpNamespaceCell mcp={m} />,
   },
   {
     key: 'url',
@@ -527,13 +528,7 @@ export function SettingsPage() {
     },
     {
       key: 'actions',
-      label: <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
-        <span>Actions</span>
-        <McpCatalogLoadAll mcps={servers?.filter(mcp =>
-          mcp.enabled && (mcp.auth_kind !== 'oauth' || grants.get(mcp.id)?.oauth?.status === 'active'),
-        ) ?? []} />
-      </div>,
-      ariaLabel: 'Actions',
+      label: 'Actions',
       width: '8%',
       render: (mcp) => <div className="trk-mcp-actions">
         <McpCatalogRefresh mcp={mcp} connected={mcp.auth_kind !== 'oauth' || grants.get(mcp.id)?.oauth?.status === 'active'} />

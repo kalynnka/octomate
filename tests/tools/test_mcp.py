@@ -52,6 +52,7 @@ from octomate.mcp.server import (
     LIST_MCP_TENTACLES,
     LIST_MCP_TOOLS,
     LIST_MCPS,
+    REFRESH_MCP_CATALOG,
     SEARCH_MCP_TOOLS,
     UNINSTALL_MCP,
 )
@@ -273,6 +274,7 @@ async def test_an_installed_bare_tentacle_uses_its_operator_credential() -> None
         ENABLE_MCP,
         DISABLE_MCP,
         UNINSTALL_MCP,
+        REFRESH_MCP_CATALOG,
         LIST_MCP_TOOLS,
         "personal_linear_list_issues",
         CONNECT_TOOL,
@@ -316,6 +318,7 @@ async def test_a_linked_person_speaks_with_their_own_token() -> None:
         ENABLE_MCP,
         DISABLE_MCP,
         UNINSTALL_MCP,
+        REFRESH_MCP_CATALOG,
         LIST_MCP_TOOLS,
         CONNECT_TOOL,
         CONFIRM_TOOL,
@@ -375,6 +378,7 @@ async def test_inkling_mounts_the_tentacles_deferred_for_the_person_of_its_turn(
         ENABLE_MCP,
         DISABLE_MCP,
         UNINSTALL_MCP,
+        REFRESH_MCP_CATALOG,
         LIST_MCP_TOOLS,
         SEARCH_MCP_TOOLS,
     }

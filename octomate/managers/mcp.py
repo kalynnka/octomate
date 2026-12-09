@@ -62,6 +62,7 @@ from octomate.schemas.mcp import (
     McpCatalogSummary,
     McpDeviceAuthorizationPending,
     McpInstallRequest,
+    McpNamespaceUpdate,
     McpOAuthSummary,
     McpServerSummary,
     McpTentacleInfo,
@@ -176,7 +177,7 @@ class McpManager(Manager, Locks[UUID7]):
 
     async def install(self, user_id: UUID7, request: McpInstallRequest) -> Mcp:
         mcp_id = uuid7()
-        namespace = f"personal/{request.namespace}"
+        namespace = request.namespace
         instance: Mcp
         tentacle_id = request.tentacle_id
         auth = request.auth or NoAuth()
@@ -321,6 +322,50 @@ class McpManager(Manager, Locks[UUID7]):
                         flows = [flow.kind for flow in connector.flows]
             summary.oauth = McpOAuthSummary(status=authorization.status, flows=flows)
         return summary
+
+    async def update_namespace(
+        self, user: User, mcp_id: UUID7, request: McpNamespaceUpdate
+    ) -> Mcp:
+        """Change local tool naming while retaining compatible upstream catalogs."""
+        async with async_session() as session:
+            instance = await session.get(Mcp, mcp_id, with_for_update=True)
+            if instance is None or instance.user_id != user.id:
+                raise McpUnavailable
+            if instance.namespace == request.namespace:
+                return instance
+            duplicate = await session.one_or_none(
+                Mcp,
+                expressions=[
+                    Mcp["user_id"] == user.id,
+                    Mcp["namespace"] == request.namespace,
+                ],
+            )
+            if duplicate is not None:
+                raise ValueError("MCP namespace is already installed")
+            try:
+                previous_context = await self.catalog_context(user, instance)
+            except McpUnavailable:
+                previous_context = None
+            catalogs = (
+                await session.list(
+                    McpCatalog,
+                    expressions=[
+                        McpCatalog["mcp_id"] == mcp_id,
+                        McpCatalog["context_key"] == previous_context,
+                    ],
+                    limit=None,
+                )
+                if previous_context is not None
+                else []
+            )
+            instance.namespace = request.namespace
+            instance.updated_at = datetime.now(UTC)
+            if catalogs:
+                context = await self.catalog_context(user, instance)
+                for catalog in catalogs:
+                    catalog.context_key = context
+            await session.commit()
+            return instance
 
     async def enable(self, user_id: UUID7, mcp_id: UUID7) -> Mcp:
         async with self.lock(mcp_id):

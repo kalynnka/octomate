@@ -183,6 +183,12 @@ export async function installMcp(body: McpInstallBody): Promise<ApiMcp> {
   return (await res.json()) as ApiMcp
 }
 
+export async function renameMcpNamespace(id: string, namespace: string): Promise<ApiMcp> {
+  const res = await apiFetch(`/api/mcp/${encodeURIComponent(id)}/namespace`, { method: 'PATCH', json: { namespace } })
+  if (!res.ok) return refuse(res)
+  return (await res.json()) as ApiMcp
+}
+
 export async function uninstallMcp(id: string): Promise<void> {
   const res = await apiFetch(`/api/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' })
   if (!res.ok) return refuse(res)
