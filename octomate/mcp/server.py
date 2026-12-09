@@ -356,6 +356,7 @@ def octomate_mcp(
         instructions=octomate_instructions(),
         auth=auth,
     )
+    mcp.provider_error_strategy = "raise"
     mcp.mount(
         gateway_mcp(
             resolve_session, thread_manager, nerves, conversations=conversations

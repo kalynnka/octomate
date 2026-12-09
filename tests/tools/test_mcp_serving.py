@@ -394,6 +394,7 @@ async def test_an_api_token_opens_the_shared_spells_and_the_history_tools(
     async with served(await a_driven_deployment()) as (octomate, app):
         async with over(octomate, app, DRIVEN_BEARER, mode=mode) as client:
             tools = await client.list_tools()
+            assert await client.list_resources() == []
 
     assert [tool.name for tool in tools] == [
         *OCTOMATE_TOOLS,

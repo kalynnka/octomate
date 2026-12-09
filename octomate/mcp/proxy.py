@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from typing import Annotated, Literal, NamedTuple
@@ -44,10 +43,9 @@ from octomate.mcp.apps import (
     AppProxyResource,
     McpAppRequestMeta,
 )
-from octomate.mcp.gateway import InactiveTurn
+from octomate.mcp.gateway import InactiveTurn, MissingIdentity
 from octomate.schemas.mcp import Mcp, McpAppToolMeta
 
-logger = logging.getLogger(__name__)
 SEARCH_MCP_TOOLS = "mcp_search_tools"
 SEARCH_RESULTS: TypeAdapter[str | list[dict[str, JsonValue]]] = TypeAdapter(
     str | list[dict[str, JsonValue]]
@@ -265,7 +263,7 @@ class InstalledMcpProvider(Provider):
     async def _list_tools(self) -> list[Tool]:
         try:
             scope = await self.resolve_session()
-        except InactiveTurn:
+        except (InactiveTurn, MissingIdentity):
             return []
 
         instances = await self.installations(scope)
@@ -298,14 +296,6 @@ class InstalledMcpProvider(Provider):
                     supports_mcp_apps=self.supports_mcp_apps,
                 )
             except McpUnavailable:
-                return []
-            except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
-                logger.warning(
-                    "Could not discover MCP installation %s (%s): %s",
-                    instance.namespace,
-                    instance.id,
-                    error,
-                )
                 return []
             tools = [self.proxy_tool(instance, tool) for tool in catalog.tools]
             return list(
@@ -374,7 +364,7 @@ class InstalledMcpProvider(Provider):
     async def _list_resources(self) -> list[Resource]:
         try:
             scope = await self.resolve_session()
-        except InactiveTurn:
+        except (InactiveTurn, MissingIdentity):
             return []
 
         async def discover(instance: Mcp) -> list[Resource]:
@@ -386,14 +376,6 @@ class InstalledMcpProvider(Provider):
                     supports_mcp_apps=self.supports_mcp_apps,
                 )
             except McpUnavailable:
-                return []
-            except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
-                logger.warning(
-                    "Could not discover MCP resources for %s (%s): %s",
-                    instance.namespace,
-                    instance.id,
-                    error,
-                )
                 return []
             return [
                 self.proxy_resource(instance, resource)
