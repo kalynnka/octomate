@@ -24,6 +24,7 @@ from pydantic import (
     UrlConstraints,
     ValidateAs,
     ValidationInfo,
+    computed_field,
     field_validator,
     model_validator,
 )
@@ -384,6 +385,65 @@ type McpCatalogRefreshResult = Annotated[
     McpCatalogRefreshSuccess | McpCatalogRefreshFailure,
     Field(discriminator="status"),
 ]
+
+
+class McpCatalogStatus(BaseModel):
+    """Availability and refresh history for one discovery profile."""
+
+    mode: Literal["auto", "legacy"] = Field(
+        description="Protocol mode for this profile."
+    )
+    mcp_app: bool = Field(description="Whether discovery advertises MCP Apps support.")
+    available: bool = Field(
+        description="A complete snapshot matches the current installation and authorization."
+    )
+    revision: UUID7 | None = Field(description="Last stored snapshot's identity.")
+    refreshed_at: AwareDatetime | None = Field(
+        description="When the last stored snapshot was successfully retrieved."
+    )
+    last_refresh: McpCatalogRefreshResult | None = Field(
+        description="Latest recorded refresh outcome; None means no completed attempt."
+    )
+
+
+class McpCatalogSummary(BaseModel):
+    """One installation's catalog availability and recorded refresh outcomes."""
+
+    mcp_id: UUID7 = Field(description="Installation owning these catalogs.")
+    profiles: list[McpCatalogStatus] = Field(
+        min_length=1,
+        description="Default discovery profiles and any additional profiles already in use.",
+    )
+
+    @computed_field(description="Whether every reported profile has a usable snapshot.")
+    @property
+    def available(self) -> bool:
+        return all(profile.available for profile in self.profiles)
+
+    @computed_field(
+        description="Overall recorded refresh outcome, independent of snapshot availability."
+    )
+    @property
+    def status(
+        self,
+    ) -> Literal[
+        "not_refreshed", "incomplete", "success", "partial_failure", "failure"
+    ]:
+        outcomes = {
+            profile.last_refresh.status if profile.last_refresh is not None else None
+            for profile in self.profiles
+        }
+        match "success" in outcomes, "failure" in outcomes, None in outcomes:
+            case False, False, True:
+                return "not_refreshed"
+            case False, True, False:
+                return "failure"
+            case _, True, _:
+                return "partial_failure"
+            case _, _, True:
+                return "incomplete"
+            case _:
+                return "success"
 
 
 @sqlalchemy_materia.bless(McpCatalogModel)

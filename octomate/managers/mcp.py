@@ -58,6 +58,8 @@ from octomate.schemas.mcp import (
     McpCatalogRefreshResult,
     McpCatalogRefreshSuccess,
     McpCatalogSnapshot,
+    McpCatalogStatus,
+    McpCatalogSummary,
     McpDeviceAuthorizationPending,
     McpInstallRequest,
     McpOAuthSummary,
@@ -657,6 +659,84 @@ class McpManager(Manager, Locks[UUID7]):
         if published.snapshot is None:
             raise McpCatalogChanged
         return published.snapshot
+
+    async def catalog_status(self, user: User, mcp_id: UUID7) -> McpCatalogSummary:
+        """Read all discovery profiles without preparing them or contacting upstream."""
+        _, instance = await self.resolve(user, mcp_id=mcp_id)
+        try:
+            context_key = await self.catalog_context(user, instance)
+        except McpUnavailable:
+            context_key = None
+        async with async_session() as session:
+            catalogs = await session.list(
+                McpCatalog, expressions=[McpCatalog["mcp_id"] == mcp_id], limit=None
+            )
+        profiles = {(state.mode, state.supports_mcp_apps): state for state in catalogs}
+        keys: set[tuple[Literal["auto", "legacy"], bool]] = {
+            ("auto", False),
+            ("legacy", False),
+        }
+        keys.update(profiles)
+        statuses = []
+        for mode, apps in sorted(keys):
+            state = profiles.get((mode, apps))
+            snapshot = state.snapshot if state is not None else None
+            statuses.append(
+                McpCatalogStatus(
+                    mode=mode,
+                    mcp_app=apps,
+                    available=state is not None
+                    and state.context_key == context_key
+                    and snapshot is not None,
+                    revision=snapshot.revision if snapshot is not None else None,
+                    refreshed_at=snapshot.refreshed_at
+                    if snapshot is not None
+                    else None,
+                    last_refresh=state.last_refresh if state is not None else None,
+                )
+            )
+        return McpCatalogSummary(mcp_id=mcp_id, profiles=statuses)
+
+    async def refresh_catalogs(self, user: User, mcp_id: UUID7) -> McpCatalogSummary:
+        """Refresh default non-App profiles and any capability profiles already in use."""
+        _, instance = await self.resolve(user, mcp_id=mcp_id)
+        await self.catalog_context(user, instance)
+        requested = await self.catalog_status(user, mcp_id)
+        attempted_at = datetime.now(UTC)
+
+        async def refresh_profile(profile: McpCatalogStatus) -> Exception | None:
+            try:
+                await self.catalog(
+                    user,
+                    mcp_id=mcp_id,
+                    mode=profile.mode,
+                    supports_mcp_apps=profile.mcp_app,
+                    refresh=True,
+                )
+            except Exception as error:
+                return error
+            return None
+
+        async with asyncio.TaskGroup() as group:
+            tasks = [
+                group.create_task(refresh_profile(profile))
+                for profile in requested.profiles
+            ]
+        summary = await self.catalog_status(user, mcp_id)
+        outcomes = {
+            (status.mode, status.mcp_app): status for status in summary.profiles
+        }
+        for task, profile in zip(tasks, requested.profiles, strict=True):
+            status = outcomes[(profile.mode, profile.mcp_app)]
+            failure = task.result()
+            recorded = status.last_refresh
+            if failure is not None and (
+                isinstance(failure, McpCatalogChanged)
+                or not isinstance(recorded, McpCatalogRefreshFailure)
+                or recorded.attempted_at < attempted_at
+            ):
+                raise failure
+        return summary
 
     async def catalog_context(self, user: User, instance: Mcp) -> str:
         """Fingerprint catalog visibility without coupling it to token renewal."""

@@ -3,12 +3,15 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
 from arcanus.materia.sqlalchemy import AsyncSession
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_context
+from fastmcp.server.providers import Provider
 from fastmcp.tools import Tool
 from mcp.shared.exceptions import MCPError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -25,6 +28,184 @@ from tests.tools.test_mcp_manager import connected, install_request
 @pytest.fixture(autouse=True)
 async def db(in_memory_engine: AsyncEngine) -> None:
     return
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+async def test_refresh_all_profiles_reports_failure_and_preserves_snapshots(
+    prepared: bool,
+) -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    upstream = FastMCP("empty")
+    async with connected(host.mcp, upstream) as requests:
+        missing = await host.mcp.catalog_status(user, instance.id)
+        assert missing.mcp_id == instance.id
+        assert missing.status == "not_refreshed"
+        assert not missing.available
+        assert len(missing.profiles) == 2
+        assert all(
+            not status.available and status.last_refresh is None
+            for status in missing.profiles
+        )
+        assert not requests.methods
+        async with async_session() as session:
+            assert await session.list(McpCatalog, limit=None) == []
+        before = (
+            await host.mcp.refresh_catalogs(user, instance.id) if prepared else missing
+        )
+        transport = requests.upstream
+        requests.upstream = httpx2.MockTransport(
+            lambda request: httpx2.Response(
+                503, text="private upstream error", request=request
+            )
+        )
+        failed = await host.mcp.refresh_catalogs(user, instance.id)
+        assert failed.status == "failure"
+        assert failed.available is prepared
+        assert [(status.mode, status.mcp_app) for status in failed.profiles] == [
+            ("auto", False),
+            ("legacy", False),
+        ]
+        for old, status in zip(before.profiles, failed.profiles, strict=True):
+            assert status.available is prepared
+            assert status.revision == old.revision
+            assert status.refreshed_at == old.refreshed_at
+            assert isinstance(status.last_refresh, McpCatalogRefreshFailure)
+            assert "private upstream error" not in status.last_refresh.error
+        request_count = len(requests.methods)
+        assert await host.mcp.catalog_status(user, instance.id) == failed
+        assert len(requests.methods) == request_count
+        requests.upstream = transport
+        recovered = await host.mcp.refresh_catalogs(user, instance.id)
+        assert recovered.status == "success"
+        assert recovered.available
+        assert all(status.available for status in recovered.profiles)
+        assert all(
+            status.last_refresh is not None and status.last_refresh.status == "success"
+            for status in recovered.profiles
+        )
+        assert all(
+            old.revision != new.revision
+            for old, new in zip(before.profiles, recovered.profiles, strict=True)
+        )
+
+
+async def test_refresh_does_not_hide_failure_to_record_the_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    monkeypatch.setattr(
+        host.mcp,
+        "record_catalog_refresh",
+        AsyncMock(side_effect=RuntimeError("storage failed")),
+    )
+    async with connected(host.mcp, FastMCP("empty")):
+        with pytest.raises(RuntimeError, match="storage failed"):
+            await host.mcp.refresh_catalogs(user, instance.id)
+
+
+async def test_refresh_prepares_defaults_and_only_existing_app_profiles() -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    async with connected(host.mcp, FastMCP("empty")) as requests:
+        defaults = await host.mcp.refresh_catalogs(user, instance.id)
+        assert [(status.mode, status.mcp_app) for status in defaults.profiles] == [
+            ("auto", False),
+            ("legacy", False),
+        ]
+        assert requests.methods.count("tools/list") == 2
+        app = await host.mcp.catalog(user, mcp_id=instance.id, supports_mcp_apps=True)
+        assert requests.methods.count("tools/list") == 3
+        assert (
+            await host.mcp.catalog(user, mcp_id=instance.id, supports_mcp_apps=True)
+            == app
+        )
+        assert requests.methods.count("tools/list") == 3
+        refreshed = await host.mcp.refresh_catalogs(user, instance.id)
+        assert [(status.mode, status.mcp_app) for status in refreshed.profiles] == [
+            ("auto", False),
+            ("auto", True),
+            ("legacy", False),
+        ]
+        assert requests.methods.count("tools/list") == 6
+        assert refreshed.profiles[1].revision != app.revision
+        async with async_session() as session:
+            states = await session.list(McpCatalog, limit=None)
+            assert len(states) == 3
+
+
+async def test_catalog_summary_distinguishes_incomplete_preparation() -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+    async with connected(host.mcp, FastMCP("empty")) as requests:
+        snapshot = await host.mcp.catalog(user, mcp_id=instance.id)
+        summary = await host.mcp.catalog_status(user, instance.id)
+        assert summary.status == "incomplete"
+        assert not summary.available
+        assert summary.profiles[0].revision == snapshot.revision
+        assert summary.profiles[1].last_refresh is None
+        assert requests.methods.count("tools/list") == 1
+
+
+async def test_refresh_reports_partial_profile_failure() -> None:
+    host = Octomate()
+    user = await a_user()
+    instance = await host.mcp.install(user.id, install_request())
+
+    class ProfileTools(Provider):
+        async def get_tasks(self) -> list[Tool]:
+            return []
+
+        async def _list_tools(self) -> list[Tool]:
+            context = get_context().request_context
+            if context is not None and context.protocol_version == "2026-07-28":
+                raise ToolError("Modern discovery failed")
+            return []
+
+    upstream = FastMCP("profiles", providers=[ProfileTools()])
+    upstream.provider_error_strategy = "raise"
+    async with connected(host.mcp, upstream):
+        statuses = await host.mcp.refresh_catalogs(user, instance.id)
+    assert statuses.status == "partial_failure"
+    assert not statuses.available
+    for status in statuses.profiles:
+        assert status.last_refresh is not None
+        assert status.available is (status.mode == "legacy")
+        assert status.last_refresh.status == (
+            "success" if status.mode == "legacy" else "failure"
+        )
+
+
+async def test_catalog_status_checks_context_without_refreshing() -> None:
+    host = Octomate()
+    owner, other = await a_user("owner"), await a_user("other")
+    instance = await host.mcp.install(owner.id, install_request())
+    async with connected(host.mcp, FastMCP("empty")) as requests:
+        prepared = await host.mcp.refresh_catalogs(owner, instance.id)
+        async with async_session() as session:
+            stored = await session.get(Mcp, instance.id)
+            assert stored is not None
+            stored.instructions = "New instructions"
+            await session.commit()
+        request_count = len(requests.methods)
+        stale = await host.mcp.catalog_status(owner, instance.id)
+        assert all(not status.available for status in stale.profiles)
+        assert [status.revision for status in stale.profiles] == [
+            status.revision for status in prepared.profiles
+        ]
+        with pytest.raises(McpUnavailable):
+            await host.mcp.catalog_status(other, instance.id)
+        with pytest.raises(McpUnavailable):
+            await host.mcp.refresh_catalogs(other, instance.id)
+        await host.mcp.disable(owner.id, instance.id)
+        with pytest.raises(McpUnavailable):
+            await host.mcp.refresh_catalogs(owner, instance.id)
+        assert len(requests.methods) == request_count
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
