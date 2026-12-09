@@ -182,10 +182,14 @@ async def test_independent_installations_are_discovered_concurrently() -> None:
 
     upstream = FastMCP("concurrent-discovery", providers=[ConcurrentTools()])
     server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
-    async with connected(host.mcp, upstream), Client(server, mode="legacy") as client:
+    async with (
+        connected(host.mcp, upstream) as requests,
+        Client(server, mode="legacy") as client,
+    ):
         names = {tool.name for tool in await client.list_tools()}
     assert {"personal_first_answer", "personal_second_answer"} <= names
-    assert sorted(started) == ["Bearer first", "Bearer second"]
+    assert sorted(started[:2]) == ["Bearer first", "Bearer second"]
+    assert requests.methods.count("tools/list") == 2
 
 
 async def test_local_tools_do_not_discover_unrelated_upstreams() -> None:
@@ -503,7 +507,7 @@ async def test_proxy_mirrors_protocol_for_discovery_and_calls(
         {"query": "another", "pattern": "personal_.*"},
     ],
 )
-async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
+async def test_catalog_and_search_follow_manual_refresh_without_invocation_wrappers(
     mode: str, arguments: dict[str, str]
 ) -> None:
     host = Octomate()
@@ -538,11 +542,15 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
         def another(query: str) -> dict[str, str]:
             return {"query": query}
 
-        provider = await host.mcp.provide(
-            user, instance, mode="legacy" if mode == "legacy" else "auto"
+        assert "personal_research_another" not in {
+            tool.name for tool in await client.list_tools()
+        }
+        await host.mcp.catalog(
+            user,
+            mcp_id=instance.id,
+            mode="legacy" if mode == "legacy" else "auto",
+            refresh=True,
         )
-        assert provider._tools_cache is not None
-        provider._tools_cache.timestamp -= 301
         before = await client.list_tools()
         found = await client.call_tool(SEARCH_MCP_TOOLS, arguments)
         assert isinstance(found.content[0], TextContent)
@@ -561,8 +569,12 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
         assert result.structured_content == {"query": "specific"}
 
         upstream.disable(names={"another"})
-        assert provider._tools_cache is not None
-        provider._tools_cache.timestamp -= 301
+        await host.mcp.catalog(
+            user,
+            mcp_id=instance.id,
+            mode="legacy" if mode == "legacy" else "auto",
+            refresh=True,
+        )
         assert not (await client.call_tool(SEARCH_MCP_TOOLS, arguments)).content
         assert {tool.name for tool in await client.list_tools()} == {
             *initial,

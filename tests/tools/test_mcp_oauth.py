@@ -517,7 +517,7 @@ async def test_fresh_clients_refresh_tokens_and_keep_grants(
     ]
 
 
-async def test_cached_provider_refreshes_credentials_and_rechecks_revocation(
+async def test_cached_catalog_refreshes_credentials_and_rechecks_revocation(
     host: Octomate,
 ) -> None:
     user = await a_user()
@@ -534,13 +534,14 @@ async def test_cached_provider_refreshes_credentials_and_rechecks_revocation(
         await expire(instance)
         await client.call_tool("personal_research_answer", {})
         assert calls == ["Bearer owner-access", "Bearer owner-renewed-access"]
-        assert requests.methods.count("initialize") == 4
-        assert requests.closed == 4
+        assert requests.methods.count("initialize") == 3
+        assert requests.methods.count("tools/list") == 1
+        assert requests.closed == 3
         await host.oauth.invalidate(user, "mcp", mcp_id=instance.id)
         with pytest.raises(ToolError):
             await client.call_tool("personal_research_answer", {})
         assert requests.methods.count("tools/call") == 2
-    assert requests.closed == 4
+    assert requests.closed == 3
 
 
 async def test_catalog_survives_token_renewal_but_changes_after_reauthorization(

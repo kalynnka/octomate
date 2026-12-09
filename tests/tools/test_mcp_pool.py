@@ -90,8 +90,9 @@ async def test_http_frontends_use_fastmcp_isolated_sessions(
                 assert requests.methods.count("tools/call") == 3
                 assert requests.methods.count("tools/list") == 1
                 assert requests.methods.count("initialize") == 4 * (mode == "legacy")
+                # Preparation and proxied calls negotiate separate capability profiles.
                 assert requests.methods.count("server/discover") == (
-                    (1 if ttl else 4) if mode == "auto" else 0
+                    (2 if ttl else 4) if mode == "auto" else 0
                 )
                 if mode == "auto":
                     assert session_headers == [None] * 3

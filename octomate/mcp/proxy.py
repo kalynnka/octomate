@@ -33,6 +33,7 @@ from mcp.client.extension import advertise
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ToolAnnotations
 from mcp.types import Resource as McpResource
+from mcp.types import Tool as McpTool
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from pydantic import UUID7, JsonValue, TypeAdapter, ValidationError
 
@@ -66,7 +67,7 @@ class WrappedToolKey(NamedTuple):
 
 
 class WrappedToolEntry(NamedTuple):
-    source: Tool
+    source: McpTool
     wrapped: Tool
 
 
@@ -154,17 +155,17 @@ class InstalledMcpProvider(Provider):
             else [],
         )
 
-    def proxy_tool(self, instance: Mcp, proxy: Tool) -> Tool:
+    def proxy_tool(self, instance: Mcp, tool: McpTool) -> Tool:
         key = WrappedToolKey(
             installation_id=instance.id,
             mode=self.client_mode,
             supports_mcp_apps=self.supports_mcp_apps,
-            tool_key=proxy.key,
+            tool_key=tool.name,
         )
         cached = self.wrapped_tools.get(key)
-        if cached is not None and cached.source is proxy:
+        if cached is not None and cached.source == tool:
             return cached.wrapped
-        tool = proxy.to_mcp_tool()
+        proxy = ProxyTool.from_mcp_tool(partial(self.client, instance.id), tool)
         meta = dict(proxy.meta or {})
         ui = meta.get("ui")
         if isinstance(ui, dict):
@@ -213,7 +214,7 @@ class InstalledMcpProvider(Provider):
         wrapped = Tool.from_tool(
             proxy, transform_fn=invoke, output_schema=proxy.output_schema, meta=meta
         )
-        self.wrapped_tools[key] = WrappedToolEntry(source=proxy, wrapped=wrapped)
+        self.wrapped_tools[key] = WrappedToolEntry(source=tool, wrapped=wrapped)
         return wrapped
 
     def proxy_resource(self, instance: Mcp, resource: McpResource) -> AppProxyResource:
@@ -290,13 +291,12 @@ class InstalledMcpProvider(Provider):
 
         async def discover(instance: Mcp) -> list[Tool]:
             try:
-                provider = await self.manager.provide(
+                catalog = await self.manager.catalog(
                     scope,
-                    instance,
+                    mcp_id=instance.id,
                     mode=self.client_mode,
                     supports_mcp_apps=self.supports_mcp_apps,
                 )
-                tools = await provider.list_tools()
             except McpUnavailable:
                 return []
             except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
@@ -307,7 +307,7 @@ class InstalledMcpProvider(Provider):
                     error,
                 )
                 return []
-            tools = [self.proxy_tool(instance, tool) for tool in tools]
+            tools = [self.proxy_tool(instance, tool) for tool in catalog.tools]
             return list(
                 await Namespace(installation_prefix(instance.namespace)).list_tools(
                     tools
@@ -336,16 +336,18 @@ class InstalledMcpProvider(Provider):
             if not name.startswith(prefix):
                 continue
             upstream_name = name.removeprefix(prefix)
-            provider = await self.manager.provide(
+            catalog = await self.manager.catalog(
                 scope,
-                instance,
+                mcp_id=instance.id,
                 mode=self.client_mode,
                 supports_mcp_apps=self.supports_mcp_apps,
             )
-            proxy = await provider.get_tool(upstream_name, version=version)
-            if proxy is None:
+            descriptor = catalog.tools_by_name.get(upstream_name)
+            if descriptor is None:
                 continue
-            tool = self.proxy_tool(instance, proxy)
+            tool = self.proxy_tool(instance, descriptor)
+            if version is not None and not version.matches(tool.version):
+                continue
             resolved.append(tool.model_copy(update={"name": name}))
         if len(resolved) > 1:
             raise ToolError(f"Ambiguous MCP tool name: {name}")
@@ -355,15 +357,16 @@ class InstalledMcpProvider(Provider):
         scope = await self.resolve_session()
         matches = []
         for instance in await self.installations(scope):
-            provider = await self.manager.provide(
+            catalog = await self.manager.catalog(
                 scope,
-                instance,
+                mcp_id=instance.id,
                 mode=self.client_mode,
                 supports_mcp_apps=self.supports_mcp_apps,
             )
-            tool = await provider.get_tool_by_hash(tool_hash, tool_name)
-            if tool is not None:
-                matches.append(self.proxy_tool(instance, tool))
+            for descriptor in catalog.tools:
+                tool = self.proxy_tool(instance, descriptor)
+                if is_app_tool_with_identity(tool, tool_hash):
+                    matches.append(tool)
         if len(matches) > 1:
             raise ToolError(f"Ambiguous MCP app tool: {tool_name}")
         return matches[0] if matches else None
@@ -376,13 +379,12 @@ class InstalledMcpProvider(Provider):
 
         async def discover(instance: Mcp) -> list[Resource]:
             try:
-                async with self.manager.acquire(
+                catalog = await self.manager.catalog(
                     scope,
                     mcp_id=instance.id,
                     mode=self.client_mode,
                     supports_mcp_apps=self.supports_mcp_apps,
-                ) as client:
-                    resources = await client.list_resources()
+                )
             except McpUnavailable:
                 return []
             except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
@@ -395,8 +397,7 @@ class InstalledMcpProvider(Provider):
                 return []
             return [
                 self.proxy_resource(instance, resource)
-                for resource in resources
-                if str(resource.uri).startswith("ui://")
+                for resource in catalog.resources
             ]
 
         async with asyncio.TaskGroup() as group:
