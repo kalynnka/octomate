@@ -316,7 +316,7 @@ class CodexRunAccumulator:
             self.context_window = payload.token_usage.model_context_window or None
             self.pending_events.append(event)
         elif isinstance(payload, TurnCompletedNotification):
-            self.consume_turn_completed(payload, event)
+            yield from self.consume_turn_completed(payload, event)
         else:
             self.pending_events.append(event)
 
@@ -843,7 +843,7 @@ class CodexRunAccumulator:
 
     def consume_turn_completed(
         self, payload: TurnCompletedNotification, event: JsonObject
-    ) -> None:
+    ) -> Iterator[StreamEvents[str]]:
         self.thread_id = payload.thread_id
         self.turn_id = payload.turn.id
         self.turn_status = payload.turn.status
@@ -874,16 +874,13 @@ class CodexRunAccumulator:
                 }
                 if payload.turn.error is not None:
                     provider_details["error"] = payload.turn.error.message
+                part = TextPart(
+                    content=self.turn_error or "Codex turn failed",
+                    provider_name=CODEX_PROVIDER_NAME,
+                )
                 self.messages.append(
                     ModelResponse(
-                        parts=[
-                            TextPart(
-                                content=payload.turn.error.message
-                                if payload.turn.error is not None
-                                else "Codex turn failed",
-                                provider_name=CODEX_PROVIDER_NAME,
-                            )
-                        ],
+                        parts=[part],
                         provider_name=CODEX_PROVIDER_NAME,
                         provider_response_id=payload.turn.id,
                         usage=self.request_usage or RequestUsage(),
@@ -892,6 +889,9 @@ class CodexRunAccumulator:
                         metadata=codex_metadata(self.take_message_events([])),
                     )
                 )
+                index = self.take_part_index()
+                yield PartStartEvent(index=index, part=part)
+                yield PartEndEvent(index=index, part=part)
 
         if self.messages and self.pending_events:
             message = self.messages[-1]

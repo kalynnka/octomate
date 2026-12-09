@@ -80,7 +80,7 @@ DEEPSEEK_FINISH_REASON_MAP: dict[str, FinishReason] = {
     "max-tokens": "length",
 }
 
-json_object_adapter = TypeAdapter(JsonObject)
+json_object_adapter = TypeAdapter[JsonObject](JsonObject)
 
 
 @dataclass
@@ -542,20 +542,22 @@ class DeepseekRunAccumulator:
                 break
         else:
             if self.turn_error is not None:
+                part = TextPart(
+                    content=self.turn_error,
+                    provider_name=DEEPSEEK_PROVIDER_NAME,
+                )
                 self.messages.append(
                     ModelResponse(
-                        parts=[
-                            TextPart(
-                                content=self.turn_error,
-                                provider_name=DEEPSEEK_PROVIDER_NAME,
-                            )
-                        ],
+                        parts=[part],
                         provider_name=DEEPSEEK_PROVIDER_NAME,
                         finish_reason="error",
                         provider_details={"turn_end": kind, "error": self.turn_error},
                         metadata=deepseek_metadata(self.take_message_events([])),
                     )
                 )
+                index = self.take_part_index()
+                yield PartStartEvent(index=index, part=part)
+                yield PartEndEvent(index=index, part=part)
 
     def take_message_events(self, events: list[JsonValue]) -> list[JsonValue]:
         message_events = [*self.pending_events, *events]

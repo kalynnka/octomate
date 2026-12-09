@@ -1273,24 +1273,34 @@ async def test_failed_run_persists_before_raising(
     reset_fake_codex(failed_script("boom"))
     conversations = FakeConversationManager()
     tentacle = _tentacle(conversations)
+    replies: list[str] = []
 
-    with pytest.raises(RuntimeError, match="boom"):
+    async def consume() -> None:
         async with (
             tentacle,
             invocation_for(
                 tentacle, conversation_address=KEY, thread_id=_THREAD
             ) as invocation,
-        ):
-            await tentacle.run(
+            tentacle.run_stream_events(
                 "break",
                 conversation_address=KEY,
                 invocation=invocation,
-            )
+            ) as stream,
+        ):
+            async for event in stream:
+                if isinstance(event, PartStartEvent) and isinstance(
+                    event.part, TextPart
+                ):
+                    replies.append(event.part.content)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await consume()
 
     [recorded] = conversations.runs
     fake, _label, messages = recorded
     assert fake.external_id == "thread-new"
     assert messages
+    assert replies == ["boom"]
 
 
 async def test_user_approval_mode_bridges_sdk_requests_to_cards(
