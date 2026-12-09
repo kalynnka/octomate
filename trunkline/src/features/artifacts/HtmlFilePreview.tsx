@@ -30,7 +30,7 @@ export function HtmlFilePreview({ name, url, source = false, thumbnail = false }
     return { title: name, html: content.data, sandbox_origin: origin,
       sandbox_url: `${origin}/artifacts/sandbox?${new URLSearchParams({ policy: JSON.stringify(policy) })}` }
   }, [config.data, content.data, name, thumbnail])
-  if (thumbnail && (!view || content.error)) return null
+  if (thumbnail && (!view || content.error)) return content.isPending || config.isPending ? null : <span data-thumbnail-unavailable />
   return <section className="trk-html-preview" aria-label="HTML viewer">
     {content.isPending ? <p role="status">Loading HTML…</p>
       : content.error ? <p role="alert">Could not load this HTML file. {content.error.message}</p>

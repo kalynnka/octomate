@@ -279,7 +279,7 @@ export type LedgerItem =
       /** The run's terminal outcome, when supplied by the lifecycle event. */
       outcome?: RunEndedEvent['outcome']
     }
-  | { kind: 'notice'; uid: string; text: string; tone?: 'error' | 'warning' | 'info' }
+  | { kind: 'notice'; uid: string; text: string; tone?: 'error' | 'warning' | 'info'; traceId?: string }
 
 /** `Omit<LedgerItem, 'uid'>` distributed over the union, so a draft keeps its
  * per-kind shape (plain Omit would collapse to the common keys only). */

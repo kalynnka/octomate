@@ -289,11 +289,7 @@ class ClaudeRunAccumulator:
     # In-flight streamed parts for the current message, keyed by Anthropic
     # content-block index.
     streaming_blocks: dict[int, StreamingBlock] = field(default_factory=dict)
-    # Set once any text/thinking block has streamed via partials. While true, the
-    # completed `AssistantMessage` persists those blocks but does not re-render
-    # them (partials already did) — robust to however the SDK interleaves partial
-    # and complete messages.
-    streaming_active: bool = False
+    streaming_active: bool = False  # Partials emitted for this message.
 
     def begin(self, user_prompt: str | Sequence[UserContent] | None) -> None:
         if isinstance(user_prompt, str):
@@ -454,13 +450,14 @@ class ClaudeRunAccumulator:
         """Render Claude's raw Anthropic `content_block_*` stream as live token
         deltas. Text/thinking blocks emit `PartStart`/`PartDelta`/`PartEnd` here;
         the completed `AssistantMessage` then persists them without re-rendering
-        (tracked in `streamed_indices`). Tool-use blocks are left to the completed
+        (tracked in `streaming_active`). Tool-use blocks are left to the completed
         message, which renders them as function-tool calls."""
         event = message.event
         event_type = event.get("type")
         if event_type == "message_start":
             # A fresh assistant message: its content-block indices restart at 0.
             self.streaming_blocks.clear()
+            self.streaming_active = False
             return
         if event_type == "content_block_start":
             index = event.get("index")
@@ -611,6 +608,7 @@ class ClaudeRunAccumulator:
                         tool_call_id=block.tool_use_id,
                     )
                 )
+        self.streaming_active = False
         if parts:
             provider_details: dict[str, str] = {}
             if message.stop_reason:

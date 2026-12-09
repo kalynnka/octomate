@@ -835,6 +835,8 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 .trk-copy-button:focus-visible { outline: 2px solid var(--fg-2); outline-offset: 2px; }
 .trk-copy-button[data-state='copied'] { color: var(--color-sage); }
 .trk-copy-button[data-state='failed'] { color: var(--color-red); }
+.trk-notice-trace { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 4px; text-transform: none; letter-spacing: normal; }
+.trk-notice-trace code { min-width: 0; overflow-wrap: anywhere; }
 .trk-message-references { display: flex; flex-direction: column; width: 320px; max-width: 100%; margin-top: 8px; min-width: 0; white-space: normal; }
 .trk-message-references[data-position='before'] { margin: 0 0 10px; }
 .trk-user-message > .trk-message-references { max-width: 72%; margin: 0; }
@@ -1564,7 +1566,7 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
 .trk-attachment-open { display: flex; flex-direction: column; align-items: stretch; min-width: 0; padding: 0; border: 0; text-align: left; font: var(--meta); color: var(--fg-1); background: transparent; cursor: zoom-in; }
 .trk-attachment-open:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 .trk-attachment:has(> .trk-attachment-loading) .trk-attachment-open { filter: grayscale(1); opacity: .35; }
-.trk-attachment-loading { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--surface-raised) 60%, transparent); }
+.trk-attachment-loading { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; background: color-mix(in srgb, var(--surface-raised) 60%, transparent); }
 .trk-attachment-loading .lt-dots i { background: var(--fg-2); }
 .trk-attachment-thumb { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; width: 180px; height: 112px; overflow: hidden; background: var(--surface-sunken); color: var(--fg-3); }
 .trk-attachment-thumb img, .trk-attachment-thumb video { display: block; width: 100%; height: 100%; object-fit: contain; }
@@ -1575,6 +1577,7 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
 .trk-attachment-html { position: absolute; top: 0; left: 0; width: 900px; height: 560px; overflow: hidden; transform: scale(.2); transform-origin: top left; pointer-events: none; }
 .trk-attachment-html .trk-artifact-stage { visibility: hidden; }
 .trk-attachment-html .trk-artifact-stage[aria-busy='false']:not(:has([role='alert'])) { visibility: visible; }
+.trk-attachment:has(.trk-attachment-html :is(.trk-artifact-stage[aria-busy='false'], [data-thumbnail-unavailable])) .trk-attachment-thumb > .trk-attachment-loading { display: none; }
 .trk-attachment-html .trk-artifact-frame { min-height: 560px; border-radius: 0; }
 .trk-attachment-html .trk-artifact-frame > iframe { min-height: 560px; }
 .trk-attachment-play { position: absolute; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: rgb(0 0 0 / .65); color: white; }

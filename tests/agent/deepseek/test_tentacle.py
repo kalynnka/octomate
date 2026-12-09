@@ -1221,17 +1221,29 @@ async def test_an_error_turn_raises_dshs_own_message(
     )
     conversations = FakeConversationManager()
     tentacle = _tentacle(conversations)
+    replies: list[str] = []
 
-    async with tentacle:
-        with pytest.raises(AgentRunError, match="rate limited"):
-            async with invocation_for(
+    async def consume() -> None:
+        async with (
+            tentacle,
+            invocation_for(
                 tentacle, conversation_address=KEY, thread_id=_THREAD
-            ) as invocation:
-                await tentacle.run(
-                    "go", conversation_address=KEY, invocation=invocation
-                )
+            ) as invocation,
+            tentacle.run_stream_events(
+                "go", conversation_address=KEY, invocation=invocation
+            ) as stream,
+        ):
+            async for event in stream:
+                if isinstance(event, PartStartEvent) and isinstance(
+                    event.part, TextPart
+                ):
+                    replies.append(event.part.content)
+
+    with pytest.raises(AgentRunError, match="rate limited"):
+        await consume()
 
     assert conversations.runs
+    assert replies == ["rate limited"]
     assert not calls_of("session/cancel")
 
 
