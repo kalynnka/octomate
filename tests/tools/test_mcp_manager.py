@@ -380,8 +380,8 @@ async def test_catalog_preserves_upstream_instructions(
                 expected += "\n" + upstream_instructions
             assert catalog.instructions == expected
             assert [tool.name for tool in catalog.tools] == ["answer"]
-        assert requests.methods.count("server/discover") == 2
-        assert requests.methods.count("initialize") == 2 * int(legacy)
+        assert requests.methods.count("server/discover") == 1
+        assert requests.methods.count("initialize") == int(legacy)
 
 
 async def test_private_discovery_and_cached_calls_recheck_access(
@@ -503,7 +503,7 @@ async def test_removal_allows_dispatched_calls_to_finish_but_rejects_new_calls(
         assert requests.closed == 1
 
 
-async def test_catalog_fetches_current_instructions_and_tools(
+async def test_catalog_refresh_fetches_current_instructions_and_tools(
     manager: McpManager,
 ) -> None:
     user = await a_user()
@@ -520,9 +520,12 @@ async def test_catalog_fetches_current_instructions_and_tools(
         def another() -> str:
             return "new tool"
 
-        current = await manager.catalog(scope, instance.namespace)
+        cached = await manager.catalog(scope, instance.namespace)
+        assert [tool.name for tool in cached.tools] == ["answer"]
+        current = await manager.catalog(scope, instance.namespace, refresh=True)
         assert {tool.name for tool in current.tools} == {"answer", "another"}
-        assert current.model_dump().keys() == {"instructions", "tools"}
+        assert current.revision != cached.revision
+        assert current.resources == []
         assert requests.methods.count("tools/list") == 2
 
 

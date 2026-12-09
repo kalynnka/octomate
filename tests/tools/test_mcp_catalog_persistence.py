@@ -7,12 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.orm.exc import StaleDataError
 
 from octomate.database import async_session
-from octomate.schemas.mcp import NoAuthMcp
-from octomate.schemas.mcp_catalog import (
+from octomate.schemas.mcp import (
     McpCatalog,
     McpCatalogRefreshFailure,
     McpCatalogRefreshSuccess,
     McpCatalogSnapshot,
+    NoAuthMcp,
 )
 from tests.support.users import a_user
 
