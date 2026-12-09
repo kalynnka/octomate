@@ -215,7 +215,9 @@ async def test_shared_search_keeps_concurrent_owners_and_disabled_catalogs_separ
         instances.append(
             await host.mcp.install(
                 user.id,
-                install_request(user.name).model_copy(update={"namespace": user.name}),
+                install_request(user.name).model_copy(
+                    update={"namespace": f"personal/{user.name}"}
+                ),
             )
         )
     upstream = FastMCP("owner-tools")

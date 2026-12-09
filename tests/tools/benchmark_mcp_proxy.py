@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sse_starlette.sse import AppStatus
 
 from octomate import Octomate
+from octomate.managers.mcp import McpManager
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS
 from octomate.mcp.transport import PublicMcpNetwork
 from octomate.schemas.user import User, UserProfile
@@ -249,6 +250,52 @@ async def test_sequential_baseline(
                     }
                 )
             )
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_prepared_catalog_after_restart(
+    baseline: Baseline, mode: Literal["auto", "legacy"]
+) -> None:
+    [instance] = await baseline.host.mcp.list(baseline.user.id)
+    await baseline.host.mcp.catalog(baseline.user, mcp_id=instance.id, mode=mode)
+    manager = McpManager(
+        baseline.host.users,
+        baseline.host.mcp.cipher,
+        httpx_client_factory=baseline.host.mcp.httpx_client_factory,
+    )
+    scope = a_turn(UserProfile(user_id=baseline.user.id, user=Relation(baseline.user)))
+    frontend = tentacles_mcp(fixed_session(scope), manager=manager)
+    methods_start = len(baseline.requests.methods)
+    connections_start = baseline.connect.await_count
+    async with served(frontend, stateless=True) as url:
+        opened = perf_counter()
+        async with Client(url, mode=mode, cache=False) as client:
+            cold_bytes = await operation_bytes(
+                client, "list", "personal_research_search_issues"
+            )
+            cold_ms = (perf_counter() - opened) * 1000
+            durations: list[float] = []
+            for _ in range(10):
+                start = perf_counter()
+                await operation_bytes(client, "list", "personal_research_search_issues")
+                durations.append((perf_counter() - start) * 1000)
+    assert len(baseline.requests.methods) == methods_start
+    assert baseline.connect.await_count == connections_start
+    print(
+        json.dumps(
+            {
+                "scenario": "prepared_catalog_after_restart",
+                "mode": mode,
+                "discovery_ttl_seconds": baseline.cache_ttl or 0,
+                "cold_ms": round(cold_ms, 3),
+                "warm_p50_ms": round(median(durations), 3),
+                "warm_p95_ms": round(sorted(durations)[-1], 3),
+                "response_bytes": cold_bytes,
+                "upstream_rpc": 0,
+                "upstream_tcp_connections": 0,
+            }
+        )
+    )
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])

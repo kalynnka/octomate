@@ -91,8 +91,8 @@ async def test_served_endpoint_uses_authenticated_owner_and_sees_new_installs(
                 )
                 assert (await bob_client.call_tool(LIST_MCPS, {})).data == []
                 with pytest.raises(ToolError, match="Unknown tool"):
-                    await bob_client.call_tool("personal_research_answer", {})
-                result = await alice_client.call_tool("personal_research_answer", {})
+                    await bob_client.call_tool("research_answer", {})
+                result = await alice_client.call_tool("research_answer", {})
                 assert isinstance(result.content[0], TextContent)
                 assert result.content[0].text == "answered"
                 for tool in (ENABLE_MCP, DISABLE_MCP, UNINSTALL_MCP):
@@ -106,9 +106,9 @@ async def test_served_endpoint_uses_authenticated_owner_and_sees_new_installs(
                 )
                 assert disabled.enabled is False
                 with pytest.raises(ToolError, match="Unknown tool"):
-                    await alice_client.call_tool("personal_research_answer", {})
+                    await alice_client.call_tool("research_answer", {})
                 await alice_client.call_tool(ENABLE_MCP, {"mcp_id": str(instance.id)})
-                await alice_client.call_tool("personal_research_answer", {})
+                await alice_client.call_tool("research_answer", {})
                 await alice_client.call_tool(
                     UNINSTALL_MCP, {"mcp_id": str(instance.id)}
                 )
@@ -126,19 +126,22 @@ async def test_inkling_and_claude_mount_personal_discovery_without_tentacles(
     server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
     toolset = MCPToolset[None](server)
     context = RunContext(deps=None, model=TestModel(), usage=RunUsage())
-    tools = await toolset.get_tools(context)
-    listed = await toolset.call_tool(LIST_MCPS, {}, context, tools[LIST_MCPS])
-    assert "Private research" in str(listed)
-    claude = await octomate_mcp_server(
-        scope,
-        host.threads,
-        manager=host.mcp,
-        conversations=host.conversations,
-        skills=host.skills,
-        artifacts=host.artifacts,
-    )
-    assert claude["name"] == "octomate"
-    assert "mcp_list_servers" in [tool.name for tool in await server.list_tools()]
+    upstream, _ = an_upstream("answer")
+    async with upstream_of(upstream) as transport:
+        host.mcp.httpx_client_factory = into(transport)
+        tools = await toolset.get_tools(context)
+        listed = await toolset.call_tool(LIST_MCPS, {}, context, tools[LIST_MCPS])
+        assert "Private research" in str(listed)
+        claude = await octomate_mcp_server(
+            scope,
+            host.threads,
+            manager=host.mcp,
+            conversations=host.conversations,
+            skills=host.skills,
+            artifacts=host.artifacts,
+        )
+        assert claude["name"] == "octomate"
+        assert "mcp_list_servers" in [tool.name for tool in await server.list_tools()]
 
 
 async def test_upstream_tool_errors_are_retries_in_inkling(

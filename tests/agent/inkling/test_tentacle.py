@@ -616,6 +616,7 @@ async def test_a_teleport_follows_the_approval_posture(
             assert result.output == "Staying here."
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_a_question_batched_with_a_teleport_suspends_whole() -> None:
     """The normal approval flow presents the question and teleport approval together."""
 
@@ -1088,6 +1089,7 @@ async def test_subagent_run_mounts_the_tentacle_capabilities_too() -> None:
     assert "ask_questions" in chosen_tools
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_inkling_loads_todo_tools_from_mcp() -> None:
     """The shared MCP todos become visible when the model loads their group."""
 
@@ -1115,6 +1117,7 @@ async def test_inkling_loads_todo_tools_from_mcp() -> None:
     assert "read_todos" in seen_tools[1]
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_inkling_default_output_is_segments() -> None:
     """The real inkling contract: with no output_type override the reply is a
     list of output segments (TestModel auto-generates from the segment schema)."""
@@ -1151,6 +1154,7 @@ async def test_inkling_default_output_is_segments() -> None:
     assert [str(segment) for segment in result.output] == ["hello from the reef"]
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_inkling_applies_its_configured_request_limit() -> None:
     agent = _inkling_agent()
     conversations = FakeConversationManager()

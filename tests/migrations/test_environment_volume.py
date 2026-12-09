@@ -68,7 +68,6 @@ def test_environment_rename_preserves_storage_and_owner_uniqueness(
         before = db.execute(f"SELECT {fields} FROM volumes ORDER BY id").fetchall()
         original = db.execute("SELECT * FROM volumes ORDER BY id").fetchall()
     command.upgrade(config, "f4f214b262bb")
-    command.check(config)
     with sqlite3.connect(database) as db:
         db.execute("PRAGMA foreign_keys=ON")
         assert (

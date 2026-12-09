@@ -79,7 +79,7 @@ export function McpInstallDialog({ preset, onClose, onInstalled }: {
           <dl className="trk-dialog-summary">
             <div><dt>Source</dt><dd>{tentacle?.name ?? 'Custom'}</dd></div>
             <div><dt>Auth</dt><dd>{authKind === 'oauth' ? 'OAuth' : authKind === 'bearer' ? 'Bearer token' : 'None'}</dd></div>
-            <div><dt>Namespace</dt><dd>{namespace ? `personal/${namespace}` : '—'}</dd></div>
+            <div><dt>Namespace</dt><dd>{namespace || '—'}</dd></div>
           </dl>
           <div className="trk-dialog-caption">
             <span>Endpoint</span>
@@ -118,9 +118,9 @@ export function McpInstallDialog({ preset, onClose, onInstalled }: {
                 <input className="trk-input" name="name" required maxLength={100} value={name} placeholder="Linear · Work" onChange={(event) => setName(event.target.value)} />
               </Field>
               <Field name="Namespace">
-                <input className="trk-input" name="namespace" required maxLength={64} pattern="[a-z][a-z0-9_\-]{0,63}" title="Start with a lowercase letter; use lowercase letters, digits, underscores or hyphens." autoCapitalize="none" spellCheck={false} value={namespace} placeholder="linear_work" onChange={(event) => setNamespace(event.target.value)} />
+                <input className="trk-input" name="namespace" required maxLength={129} pattern="([a-z][a-z0-9_\-]{0,63}\/)?[a-z][a-z0-9_\-]{0,63}" title="Use a name such as slack or work/slack. Each part starts with a lowercase letter." autoCapitalize="none" spellCheck={false} value={namespace} placeholder="slack or work/slack" onChange={(event) => setNamespace(event.target.value)} />
               </Field>
-              <p className="trk-dialog-hint">A unique name for your tools. It cannot be changed after installation.</p>
+              <p className="trk-dialog-hint">A unique name for your tools. A domain is optional, and you can change it later.</p>
               <Field name="Endpoint">
                 <input className="trk-input" type="url" name="url" required maxLength={2083} pattern="https://.*" title="Use the MCP server’s HTTPS URL." autoCapitalize="none" spellCheck={false} readOnly={!!tentacle} value={tentacle?.url ?? url} placeholder="https://mcp.example.com/mcp" onChange={(event) => setUrl(event.target.value)} />
               </Field>

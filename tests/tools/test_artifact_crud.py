@@ -9,6 +9,7 @@ import httpx2
 import pytest
 from arcanus import Page
 from arcanus.materia.sqlalchemy import AsyncSession
+from fastmcp import FastMCP
 from mcp.shared.exceptions import MCPError
 from pydantic import AnyHttpUrl, JsonValue
 from uuid_utils.compat import uuid7
@@ -34,6 +35,7 @@ from tests.support.users import a_api_key, a_user, an_owned_profile
 from tests.tools.test_file_routes import browser as browser
 from tests.tools.test_mcp_app_ledger import app_artifact as app_artifact
 from tests.tools.test_mcp_app_ledger import app_entry as app_entry
+from tests.tools.test_mcp_manager import connected
 from tests.tools.test_mcp_serving import NATIVE, over, served
 
 
@@ -408,6 +410,7 @@ async def test_mcp_app_metadata_and_ledger_refusal(
     await a_api_key(owner, "artifact-app", scopes=["mcp"])
     ids = {"artifact_id": str(app_artifact.id)}
     async with (
+        connected(host.mcp, FastMCP("artifact source")),
         served(host) as (_, app),
         over(
             host, app, {**NATIVE, "Authorization": "Bearer artifact-app"}, mode=mode

@@ -45,6 +45,7 @@ from octomate.mcp.server import (
     LIST_MCP_TOOLS,
     LIST_MCPS,
     OCTOMATE_MCP_PATH,
+    REFRESH_MCP_CATALOG,
     SEARCH_MCP_TOOLS,
     UNINSTALL_MCP,
     history_tool,
@@ -259,6 +260,7 @@ async def test_a_provider_adds_the_link_tools_and_lists_nothing_of_its_own() -> 
         ENABLE_MCP,
         DISABLE_MCP,
         UNINSTALL_MCP,
+        REFRESH_MCP_CATALOG,
         LIST_MCP_TOOLS,
         CONNECT_TOOL,
         CONFIRM_TOOL,
@@ -392,6 +394,7 @@ async def test_an_api_token_opens_the_shared_spells_and_the_history_tools(
     async with served(await a_driven_deployment()) as (octomate, app):
         async with over(octomate, app, DRIVEN_BEARER, mode=mode) as client:
             tools = await client.list_tools()
+            assert await client.list_resources() == []
 
     assert [tool.name for tool in tools] == [
         *OCTOMATE_TOOLS,
@@ -401,6 +404,7 @@ async def test_an_api_token_opens_the_shared_spells_and_the_history_tools(
         ENABLE_MCP,
         DISABLE_MCP,
         UNINSTALL_MCP,
+        REFRESH_MCP_CATALOG,
         LIST_MCP_TOOLS,
         CONNECT_TOOL,
         CONFIRM_TOOL,

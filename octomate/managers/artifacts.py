@@ -31,7 +31,7 @@ from octomate.schemas.artifacts import (
     McpAppView,
 )
 from octomate.schemas.files import File, Html
-from octomate.schemas.mcp import McpAppResource, McpAppResourceCSP
+from octomate.schemas.mcp import McpAppResource
 from octomate.schemas.thread import ThreadArtifact
 from octomate.schemas.user import User
 
@@ -326,10 +326,14 @@ class ArtifactManager(Manager, Locks[UUID7]):
                     raise ArtifactUnavailable(
                         "Artifact installation unavailable"
                     ) from error
-        policy = ArtifactSandboxPolicy(
-            parent_origin=console_origin,
-            content_kind=artifact.kind,
-            csp=(resource.ui.csp if resource else None) or McpAppResourceCSP(),
+        policy = ArtifactSandboxPolicy.model_validate(
+            {
+                "parent_origin": console_origin,
+                "content_kind": artifact.kind,
+                "csp": resource.ui.csp.model_dump(by_alias=True)
+                if resource is not None and resource.ui.csp is not None
+                else {},
+            }
         )
         query = urlencode({"policy": policy.model_dump_json(by_alias=True)})
         if isinstance(artifact, HtmlArtifact):

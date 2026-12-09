@@ -143,7 +143,7 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
   height: 2px;
   background: var(--color-accent);
 }
-.trk-table-scroll td button:not(.trk-mcp-status) {
+.trk-table-scroll td button:not(.trk-mcp-status):not(.trk-mcp-namespace) {
   padding: 2px 7px !important;
   font-family: var(--font-mono) !important;
   font-size: 7.5px !important;
@@ -418,6 +418,22 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 .trk-mcp-connection { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 10px; }
 .trk-mcp-status { background: none; border: 0; padding: 0; font: inherit; text-align: left; cursor: pointer; }
 .trk-mcp-status:disabled { cursor: default; opacity: .55; }
+.trk-mcp-namespace { border: 0; padding: 0; background: transparent; color: color-mix(in srgb, var(--color-accent) 60%, var(--fg-1)); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.trk-mcp-namespace:hover { text-decoration: underline; }
+.trk-mcp-actions { display: flex; align-items: center; gap: 6px; }
+.trk-mcp-actions button { box-sizing: border-box; min-width: 24px; height: 18px; justify-content: center; line-height: 1; }
+.trk-mcp-actions svg { width: 10px; height: 10px; }
+.trk-mcp-actions > button { flex-shrink: 0; }
+.trk-mcp-catalog { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 90px; }
+.trk-mcp-catalog-status { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--fg-2); transition: color var(--motion-fast); }
+.trk-mcp-catalog-status i { width: 6px; height: 6px; background: currentColor; flex-shrink: 0; }
+.trk-mcp-catalog[data-state='ready'] .trk-mcp-catalog-status { color: color-mix(in srgb, var(--color-teal) 50%, var(--fg-1)); }
+.trk-mcp-catalog[data-state='ready'] .trk-mcp-catalog-status i { background: var(--color-teal); }
+.trk-mcp-catalog[data-state='failure'] .trk-mcp-catalog-status { color: var(--color-red); }
+.trk-mcp-catalog[data-state='refreshing'] .trk-mcp-catalog-status { color: var(--color-accent); }
+.trk-mcp-catalog > .lt-scanbar { position: absolute; left: 0; right: 0; bottom: -4px; opacity: 0; transition: opacity var(--motion-fast); }
+.trk-mcp-catalog:not([data-busy]) > .lt-scanbar::after { animation: none; }
+.trk-mcp-catalog[data-busy] > .lt-scanbar { opacity: 1; }
 .trk-create-button {
   display: flex;
   align-items: center;

@@ -49,6 +49,8 @@ from tests.support.mcp import install_tentacle
 from tests.support.users import a_user, an_owned_profile
 from tests.tools.test_mcp import ENCRYPTION_KEY, an_upstream, upstream_of
 
+pytestmark = pytest.mark.usefixtures("in_memory_engine")
+
 CLAUDE_ROUTE = AgentRoute(
     agent_id="claude",
     model="opus",

@@ -551,6 +551,11 @@ class OAuthManager(Manager, Locks[OAuthLockKey]):
                 )
             )
             operation.consumed_at = datetime.now(UTC)
+            if operation.mcp_id is not None:
+                installation = await session.get(OAuthMcp, operation.mcp_id)
+                if installation is None or not installation.enabled:
+                    raise ValueError("MCP installation is no longer available")
+                installation.updated_at = datetime.now(UTC)
             await session.commit()
         return result
 
@@ -714,6 +719,11 @@ class OAuthManager(Manager, Locks[OAuthLockKey]):
                     mcp_id=operation.mcp_id,
                 )
             )
+            if operation.mcp_id is not None:
+                installation = await session.get(OAuthMcp, operation.mcp_id)
+                if installation is None or not installation.enabled:
+                    raise ValueError("MCP installation is no longer available")
+                installation.updated_at = datetime.now(UTC)
             await session.commit()
         return OAuthCallback(grant=grant, user=user)
 

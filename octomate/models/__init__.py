@@ -57,6 +57,7 @@ from octomate.models.mcp import (
     NoAuthMcp,
     OAuthMcp,
 )
+from octomate.models.mcp_catalog import McpCatalog
 from octomate.models.messages import (
     ModelMessage,
     ModelRequest,
@@ -120,6 +121,7 @@ __all__ = [
     "Markdown",
     "Mcp",
     "McpAppArtifact",
+    "McpCatalog",
     "MessageBinding",
     "ModelMessage",
     "ModelRequest",

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Literal
 
+import httpx2
 import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -51,6 +52,50 @@ class BlockedTools(Provider):
 @pytest.fixture(autouse=True)
 async def db(in_memory_engine: AsyncEngine) -> None:
     return
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("listing", ["tools", "resources"])
+async def test_missing_catalog_discovery_failure_reaches_downstream(
+    mode: Literal["auto", "legacy"], listing: Literal["tools", "resources"]
+) -> None:
+    host = await a_driven_deployment()
+    async with served(host) as (_, app):
+        scope = await a_driven_turn(host)
+        user = await scope.owner()
+        instance = await host.mcp.install(user.id, install_request())
+        async with (
+            connected(host.mcp, FastMCP("empty")) as requests,
+            over(
+                host,
+                app,
+                {**DRIVEN_BEARER, CONVERSATION_HEADER: str(scope.conversation_id)},
+                mode=mode,
+            ) as client,
+        ):
+            upstream = requests.upstream
+            requests.upstream = httpx2.MockTransport(
+                lambda request: httpx2.Response(503, request=request)
+            )
+            list_catalog = (
+                client.list_tools if listing == "tools" else client.list_resources
+            )
+            with pytest.raises(MCPError):
+                await list_catalog()
+            failed = await host.mcp.catalog_status(user, instance.id)
+            profile = next(item for item in failed.profiles if item.mode == mode)
+            assert not profile.available
+            assert profile.revision is None
+            assert profile.last_refresh is not None
+            assert profile.last_refresh.status == "failure"
+
+            requests.upstream = upstream
+            await list_catalog()
+            recovered = await host.mcp.catalog_status(user, instance.id)
+            profile = next(item for item in recovered.profiles if item.mode == mode)
+            assert profile.available
+            assert profile.last_refresh is not None
+            assert profile.last_refresh.status == "success"
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])

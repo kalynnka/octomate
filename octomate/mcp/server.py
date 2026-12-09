@@ -20,7 +20,7 @@ from pydantic import UUID7, Field, WithJsonSchema
 from octomate.managers.artifacts import ArtifactManager
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.mcp import McpManager, McpUnavailable
+from octomate.managers.mcp import McpCatalogChanged, McpManager, McpUnavailable
 from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.mcp.artifacts import artifacts_mcp
@@ -44,6 +44,7 @@ from octomate.mcp.skills import skills_mcp
 from octomate.mcp.todos import todo_instructions, todos_mcp
 from octomate.nerve import Nerves
 from octomate.schemas.mcp import (
+    McpCatalogSummary,
     McpInstallRequest,
     McpServerSummary,
     McpTentacleInfo,
@@ -59,6 +60,7 @@ LIST_MCP_TOOLS = "mcp_list_tools"
 LIST_MCPS = "mcp_list_servers"
 LIST_MCP_TENTACLES = "mcp_list_tentacles"
 INSTALL_MCP = "mcp_install"
+REFRESH_MCP_CATALOG = "mcp_refresh_catalog"
 UNINSTALL_MCP = "mcp_uninstall"
 ENABLE_MCP = "mcp_enable"
 DISABLE_MCP = "mcp_disable"
@@ -174,7 +176,7 @@ def proxy_mcp(
         description=(
             "Install an MCP for the current user. For a configured tentacle, pass its "
             "id as tentacle_id and its URL from mcp_list_tentacles; omit auth. For a remote URL, "
-            "choose none or oauth. Namespace is a unique local name without personal/. "
+            "choose none or oauth. Namespace is a unique local name with an optional domain prefix. "
             "Installation enables the MCP; OAuth authorization is a separate step."
         ),
         annotations={"destructiveHint": False},
@@ -186,7 +188,7 @@ def proxy_mcp(
         namespace: Annotated[
             str,
             Field(
-                description="Choose a unique local name: 1-64 characters, starting with a lowercase letter, then lowercase letters, digits, hyphens or underscores. Omit personal/; the returned namespace includes that prefix. Use the returned namespace for discovery and OAuth."
+                description="Choose a unique name such as slack or work/slack. Each part is 1-64 characters, starting with a lowercase letter, then lowercase letters, digits, hyphens or underscores. No domain is added automatically. Use the returned namespace for discovery and OAuth."
             ),
         ],
         url: Annotated[
@@ -290,6 +292,25 @@ def proxy_mcp(
         return "MCP uninstalled."
 
     @mcp.tool(
+        name=REFRESH_MCP_CATALOG,
+        description=(
+            "Refresh an installed MCP's default tool and UI resource catalogs and "
+            "any client capability profiles already in use. Returns catalog availability and each refresh outcome. "
+            "An upstream failure keeps a previously usable catalog."
+        ),
+        annotations={"destructiveHint": False},
+    )
+    async def refresh_catalog(
+        namespace: str,
+        user: User = Depends(resolve_owner),  # noqa: B008
+    ) -> McpCatalogSummary:
+        try:
+            _, instance = await manager.resolve(user, namespace)
+            return await manager.refresh_catalogs(user, instance.id)
+        except (McpUnavailable, McpCatalogChanged) as error:
+            raise ToolError(str(error)) from error
+
+    @mcp.tool(
         name=LIST_MCP_TOOLS,
         description="Load tool schemas for one of the current user's installed MCPs.",
         annotations={"readOnlyHint": True},
@@ -335,6 +356,7 @@ def octomate_mcp(
         instructions=octomate_instructions(),
         auth=auth,
     )
+    mcp.provider_error_strategy = "raise"
     mcp.mount(
         gateway_mcp(
             resolve_session, thread_manager, nerves, conversations=conversations
