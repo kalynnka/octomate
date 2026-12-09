@@ -782,7 +782,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const saved = new Set(detail.ledger.map((item) => item.uid))
       set((s) => ({
         detail,
-        live: s.live.filter((item) => !saved.has(item.uid) && (turnItems.has(item.uid) || item.kind === 'artifact')),
+        live: s.live.filter((item) => !saved.has(item.uid) && (turnItems.has(item.uid) || item.kind === 'artifact' || item.kind === 'notice')),
         running: fold !== undefined,
         readyThreads: fold ? s.readyThreads : s.readyThreads.filter(id => id !== thId),
         interruptingThreads: fold ? s.interruptingThreads : s.interruptingThreads.filter(id => id !== thId),
@@ -822,7 +822,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         reflex = event.event_kind === 'reflex_awake'
         joined = joining
         fold = makeFold(event)
-        set({ running: true })
+        set(s => ({ running: true, notices: [], live: s.live.filter(item => item.kind !== 'notice') }))
         if (!reflex) fold.feed(event)
       } else if (event.event_kind === 'reflex_asleep' || (event.event_kind === 'run_ended' && !reflex)) {
         set(s => ({ interruptingThreads: s.interruptingThreads.filter(id => id !== thId) }))
@@ -902,6 +902,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     const { quietClose = 'the run settled without a result', intercept, joinsAwake = false } = options
     // The thread the run streams into, until a run starts in another.
     let selId = from
+    if (!joinsAwake && get().selThreadId === selId) set(s => ({ notices: [], live: s.live.filter(item => item.kind !== 'notice') }))
     streamStart(selId)
     if (!joinsAwake) setRunReady(selId, false)
     const here = () => get().selThreadId === selId && !get().selConversationId

@@ -927,10 +927,10 @@ export class TurnFold {
         break
       }
       case 'run_error':
-        if (this.ended) break
         this.closeThink()
         this.closeStream()
-        this.sink.push({ kind: 'notice', text: `run failed — ${event.message}`, tone: 'error' })
+        this.sink.push({ kind: 'notice', text: `run failed — ${event.message}`, tone: 'error', traceId: event.trace_id })
+        if (this.ended) break
         this.ended = true
         this.sink.done()
         break
