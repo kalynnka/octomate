@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import pytest
 from fastmcp import Client
 
 from octomate.events import MessageSentEvent
@@ -62,6 +63,7 @@ def test_split_reply_takes_first_reply_anywhere_and_strips_all() -> None:
     assert split_reply(body) == (None, body)
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_send_tool_accepts_reply_and_mention() -> None:
     threads = FakeThreadManager()
     session = OctomateSession(

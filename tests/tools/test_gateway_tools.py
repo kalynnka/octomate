@@ -64,6 +64,9 @@ from tests.support.mcp import core_tool_server
 from tests.support.nerve import drawing, held
 from tests.support.users import a_user, an_owned_profile
 
+pytestmark = pytest.mark.usefixtures("in_memory_engine")
+
+
 CLAUDE_ROUTE = AgentRoute(
     agent_id="claude",
     model="opus",
