@@ -26,6 +26,7 @@ function Row<R>({
   entering,
   exiting,
   onSettled,
+  onClick,
 }: {
   row: R
   columns: TableColumn<R>[]
@@ -33,6 +34,7 @@ function Row<R>({
   entering: boolean
   exiting: boolean
   onSettled: () => void
+  onClick?: (row: R) => void
 }) {
   const [hover, setHover] = useState(false)
   return (
@@ -40,6 +42,8 @@ function Row<R>({
       className="trk-table-row"
       data-entering={entering ? '' : undefined}
       data-exiting={exiting ? '' : undefined}
+      data-clickable={onClick ? '' : undefined}
+      tabIndex={onClick ? 0 : undefined}
       inert={exiting}
       aria-hidden={exiting || undefined}
       onAnimationEnd={(event) => {
@@ -47,6 +51,15 @@ function Row<R>({
       }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
+      onClick={onClick ? event => {
+        if (event.target instanceof Element && event.target.closest('button, a, input, select, textarea')) return
+        onClick(row)
+      } : undefined}
+      onKeyDown={onClick ? event => {
+        if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
+        event.preventDefault()
+        onClick(row)
+      } : undefined}
       style={{
         background: hover ? 'var(--card-bg-hover)' : 'transparent',
         transition: 'background .15s',
@@ -82,6 +95,7 @@ export function Table<R>({
   className,
   empty,
   rowKey,
+  onRowClick,
 }: {
   columns: TableColumn<R>[]
   rows: R[]
@@ -90,6 +104,7 @@ export function Table<R>({
   /** Shown in place of the body when there is nothing to list. */
   empty?: string
   rowKey: (row: R) => string
+  onRowClick?: (row: R) => void
 }) {
   const pad = dense ? '7px 8px' : '11px 14px'
   const [display, setDisplay] = useState(() => ({
@@ -142,6 +157,7 @@ export function Table<R>({
           {display.entries.map((entry) => (
             <Row key={entry.key} row={entry.row} columns={columns} pad={pad}
               entering={entry.entering} exiting={entry.exiting}
+              onClick={onRowClick}
               onSettled={() => setDisplay(current => ({
                 ...current,
                 entries: current.entries.flatMap(item => item.key !== entry.key ? [item]

@@ -13,12 +13,12 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from unittest.mock import AsyncMock, call
 
 import httpx2
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
@@ -29,6 +29,7 @@ from uuid_utils.compat import uuid7
 from octomate.base import Octomate
 from octomate.config.base import OctomateConfig
 from octomate.config.channels import ChannelConfig
+from octomate.dependencies import http_client
 from octomate.managers.gateway import OctomateSession
 from octomate.mcp.gateway import (
     CLIENT_HEADER,
@@ -108,6 +109,32 @@ async def served(
     app = octomate
     async with app.router.lifespan_context(app), octomate.run_tentacles():
         yield octomate, app
+
+
+async def test_http_client_dependency_is_shared_and_closed_with_the_service() -> None:
+    octomate = Octomate()
+    assert type(octomate.http_client._transport) is httpx2.AsyncHTTPTransport
+    assert octomate.http_client._transport is not octomate.mcp.http_transport
+
+    @octomate.get("/test/http-client")
+    async def client_identity(
+        client: Annotated[httpx2.AsyncClient, Depends(http_client)],
+    ) -> dict[str, bool]:
+        return {"shared": client is octomate.skills.http_client}
+
+    async with (
+        octomate.lifespan(octomate),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=octomate), base_url="http://octomate"
+        ) as browser,
+    ):
+        for _ in range(2):
+            assert (await browser.get("/test/http-client")).json() == {"shared": True}
+        assert not octomate.http_client.is_closed
+        assert not octomate.http_client.follow_redirects
+        assert not octomate.http_client.trust_env
+        assert octomate.http_client.timeout.read == 15
+    assert octomate.http_client.is_closed
 
 
 async def test_tentacles_start_after_api_lifespan_and_agents_before_channels() -> None:
@@ -266,6 +293,7 @@ async def test_a_provider_adds_the_link_tools_and_lists_nothing_of_its_own() -> 
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
         "skill_install",
+        "skill_remove",
         "artifact_create",
         "artifact_get",
         "artifact_list",
@@ -410,6 +438,7 @@ async def test_an_api_token_opens_the_shared_spells_and_the_history_tools(
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
         "skill_install",
+        "skill_remove",
         "artifact_create",
         "artifact_get",
         "artifact_list",

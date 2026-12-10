@@ -66,7 +66,7 @@ from octomate.models.messages import (
 from octomate.models.oauth import OAuthConnection, OAuthOperation
 from octomate.models.project import Project
 from octomate.models.runs import AgentRun, ExternalAgentRun
-from octomate.models.skills import Skill, SkillFile
+from octomate.models.skills import Skill, SkillFile, SkillPack
 from octomate.models.spills import ToolOutputSpill
 from octomate.models.steps import (
     Snapshot,
@@ -139,6 +139,7 @@ __all__ = [
     "RuntimeApiKey",
     "Skill",
     "SkillFile",
+    "SkillPack",
     "Snapshot",
     "SnapshotMembership",
     "SnapshotMessage",

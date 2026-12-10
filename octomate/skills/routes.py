@@ -2,14 +2,17 @@
 
 from typing import Annotated
 
-import httpx2
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from pydantic import UUID7
 
 from octomate.auth import browser_request, current_user
 from octomate.dependencies import skill_manager
 from octomate.managers.skills import SkillManager
-from octomate.schemas.skills import Skill, SkillInfo, SkillInstallRequest
+from octomate.schemas.skills import (
+    Skill,
+    SkillInstallRequest,
+    SkillPack,
+)
 from octomate.schemas.user import User
 
 skill_router = APIRouter(
@@ -17,7 +20,7 @@ skill_router = APIRouter(
 )
 
 
-@skill_router.get("", response_model=list[SkillInfo])
+@skill_router.get("", response_model=list[Skill])
 async def list_skills(
     user: Annotated[User, Depends(current_user)],
     manager: Annotated[SkillManager, Depends(skill_manager)],
@@ -25,28 +28,32 @@ async def list_skills(
     return await manager.list(user.id)
 
 
-@skill_router.post("", status_code=201, response_model=SkillInfo)
+@skill_router.get("/packs", response_model=list[SkillPack])
+async def list_packs(
+    user: Annotated[User, Depends(current_user)],
+    manager: Annotated[SkillManager, Depends(skill_manager)],
+) -> list[SkillPack]:
+    return await manager.list_packs(user.id)
+
+
+@skill_router.post("", status_code=201, response_model=SkillPack)
 async def install_skill(
     body: SkillInstallRequest,
     user: Annotated[User, Depends(current_user)],
     manager: Annotated[SkillManager, Depends(skill_manager)],
-) -> Skill:
+) -> SkillPack:
     try:
         return await manager.install_from_github(user.id, body)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    except httpx2.HTTPError as error:
-        raise HTTPException(
-            status_code=400, detail="Could not download the public GitHub skill"
-        ) from error
 
 
-@skill_router.post("/upload", status_code=201, response_model=SkillInfo)
+@skill_router.post("/upload", status_code=201, response_model=SkillPack)
 async def upload_skill(
     package: UploadFile,
     user: Annotated[User, Depends(current_user)],
     manager: Annotated[SkillManager, Depends(skill_manager)],
-) -> Skill:
+) -> SkillPack:
     data = await package.read(20 * 1024 * 1024 + 1)
     if len(data) > 20 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Skill ZIP must be at most 20 MiB")
@@ -86,6 +93,19 @@ async def delete_skill(
 ) -> Response:
     try:
         await manager.delete(user.id, skill_id)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return Response(status_code=204)
+
+
+@skill_router.delete("/packs/{pack_id}", status_code=204)
+async def delete_pack(
+    pack_id: UUID7,
+    user: Annotated[User, Depends(current_user)],
+    manager: Annotated[SkillManager, Depends(skill_manager)],
+) -> Response:
+    try:
+        await manager.delete_pack(user.id, pack_id)
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     return Response(status_code=204)

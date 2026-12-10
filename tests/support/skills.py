@@ -1,13 +1,14 @@
 """Standard skill packages served without contacting GitHub."""
 
+import hashlib
 from io import BytesIO
+from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
-import httpx2
 import pytest
 from fastmcp import Skill
 
-from octomate.managers.skills import GitHubTreeEntry
+from octomate.skills.fetch import GitFetchState, GitSkillFetcher, SkillFetcher
 
 
 def skill_zip(skill: Skill, prefix: str = "") -> bytes:
@@ -23,33 +24,53 @@ def github_skill(
     skill: Skill,
     *,
     mode: str = "100644",
-    truncated: bool = False,
-) -> list[httpx2.Request]:
-    requests: list[httpx2.Request] = []
-    sha = "a" * 40
-    prefix = f"skills/{skill.name}/"
-    entries: list[GitHubTreeEntry] = [
-        {"path": prefix + path, "mode": mode, "type": "blob"} for path in skill.files
-    ]
-    entries.append({"path": "unrelated.txt", "mode": "100644", "type": "blob"})
-
-    def respond(request: httpx2.Request) -> httpx2.Response:
-        requests.append(request)
-        if request.url.host == "api.github.com":
-            if request.url.path.endswith("/commits/main"):
-                return httpx2.Response(200, json={"sha": sha})
-            assert request.url.path.endswith(f"/git/trees/{sha}")
-            assert request.url.params["recursive"] == "1"
-            return httpx2.Response(200, json={"tree": entries, "truncated": truncated})
-        assert request.url.host == "raw.githubusercontent.com"
-        expected = f"/example/skills/{sha}/{prefix}"
-        assert request.url.path.startswith(expected)
-        return httpx2.Response(
-            200, content=skill.files[request.url.path.removeprefix(expected)]
+    directory: str | None = None,
+    other_skills: dict[str, Skill] | None = None,
+) -> list[str]:
+    reads: list[str] = []
+    prefix = f"{directory}/" if directory is not None else f"skills/{skill.name}/"
+    contents = {prefix + path: data for path, data in skill.files.items()}
+    for folder, other in (other_skills or {}).items():
+        contents.update(
+            {f"{folder}/{path}": data for path, data in other.files.items()}
         )
+    contents["unrelated.txt"] = b"Unrelated repository file"
+    blobs = {
+        hashlib.sha256(path.encode()).hexdigest()[:40]: (path, data)
+        for path, data in contents.items()
+    }
 
+    async def run(
+        self: GitSkillFetcher,
+        state: GitFetchState,
+        args: list[str],
+        data: bytes = b"",
+        limit: int = 17 * 1024 * 1024,
+    ) -> bytes:
+        if args[0] == "init":
+            return b""
+        if args[1] == "fetch":
+            assert args[-2] == "https://github.com/example/skills.git"
+            assert args[-1] in {"HEAD", "main"}
+            return b""
+        if args[1] == "ls-tree":
+            assert args[-1] == "FETCH_HEAD"
+            return b"".join(
+                f"{mode} blob {oid} {len(content)}\t{path}\0".encode()
+                for oid, (path, content) in blobs.items()
+            )
+        assert args[1:] == ["cat-file", "--batch"]
+        output = bytearray()
+        for oid in data.decode().splitlines():
+            path, content = blobs[oid]
+            reads.append(path)
+            output.extend(f"{oid} blob {len(content)}\n".encode() + content + b"\n")
+        return bytes(output)
+
+    monkeypatch.setattr(GitSkillFetcher, "run", run)
     monkeypatch.setattr(
-        "octomate.managers.skills.PublicMcpTransport",
-        lambda: httpx2.MockTransport(respond),
+        SkillFetcher,
+        "fetch_repository_description",
+        AsyncMock(return_value="Skills for reviewing and shipping code."),
     )
-    return requests
+    return reads

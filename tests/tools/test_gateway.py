@@ -24,7 +24,6 @@ from octomate.managers.gateway import (
     PrivateBlocker,
 )
 from octomate.managers.mcp import McpManager
-from octomate.managers.skills import SkillManager
 from octomate.managers.user import UserManager
 from octomate.mcp.gateway import gateway_instructions, handoff_instructions
 from octomate.mcp.server import octomate_mcp
@@ -1030,14 +1029,15 @@ async def test_summon_refuses_a_brief_over_the_cap() -> None:
         schema["properties"]
     )
     assert properties["brief"]["maxLength"] == 8_000
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(capability),
         FakeThreadManager(),
         nerves=capability.nerves,
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
-        artifacts=Octomate().artifacts,
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
     async with Client(server) as client:
         with pytest.raises(ToolError, match="at most 8000 characters"):
@@ -1073,14 +1073,15 @@ async def test_scheme_refuses_a_brief_over_the_cap() -> None:
         schema["properties"]
     )
     assert properties["brief"]["maxLength"] == 8_000
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(capability),
         FakeThreadManager(),
         nerves=capability.nerves,
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
-        artifacts=Octomate().artifacts,
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
     async with Client(server) as client:
         with pytest.raises(ToolError, match="at most 8000 characters"):
