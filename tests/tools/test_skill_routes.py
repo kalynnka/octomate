@@ -59,7 +59,7 @@ async def client(
         yield client
 
 
-@pytest.mark.parametrize("source", ["github", "upload"])
+@pytest.mark.parametrize("source", ["github", "vercel", "upload"])
 async def test_human_installs_and_inspects_only_their_own_skills(
     client: httpx2.AsyncClient,
     package: Skill,
@@ -67,10 +67,21 @@ async def test_human_installs_and_inspects_only_their_own_skills(
     source: str,
 ) -> None:
     github_skill(monkeypatch, package)
-    if source == "github":
+    if source == "vercel":
         response = await client.post(
             "/api/skills",
-            json={"url": "https://github.com/example/skills/tree/main/skills/review"},
+            json={
+                "source": "vercel",
+                "command": "npx skills add example/skills --skill review",
+            },
+        )
+    elif source == "github":
+        response = await client.post(
+            "/api/skills",
+            json={
+                "source": "github",
+                "url": "https://github.com/example/skills/tree/main/skills/review",
+            },
         )
     else:
         response = await client.post(
@@ -111,7 +122,7 @@ async def test_browser_auth_csrf_and_standard_package_validation(
     package: Skill,
 ) -> None:
     response = await client.post(
-        "/api/skills", json={"url": "https://localhost/secret"}
+        "/api/skills", json={"source": "github", "url": "https://localhost/secret"}
     )
     assert response.status_code == 422
     response = await client.post(

@@ -2,7 +2,6 @@
 
 from typing import Annotated
 
-import httpx2
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from pydantic import UUID7
 
@@ -35,10 +34,6 @@ async def install_skill(
         return await manager.install_from_github(user.id, body)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    except httpx2.HTTPError as error:
-        raise HTTPException(
-            status_code=400, detail="Could not download the public GitHub skill"
-        ) from error
 
 
 @skill_router.post("/upload", status_code=201, response_model=SkillInfo)

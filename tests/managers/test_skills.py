@@ -16,7 +16,7 @@ from octomate.database import async_session
 from octomate.managers.files import FileManager
 from octomate.managers.skills import SkillManager
 from octomate.schemas.files import File
-from octomate.schemas.skills import Skill, SkillInstallRequest
+from octomate.schemas.skills import GitHubSkillSource, Skill, VercelSkillSource
 from octomate.schemas.user import User
 from tests.support.skills import github_skill, skill_zip
 from tests.support.users import a_user
@@ -189,40 +189,45 @@ async def test_github_install_downloads_only_the_selected_skill_at_one_commit(
     requests = github_skill(monkeypatch, authored)
     installed = await manager.install_from_github(
         owner.id,
-        SkillInstallRequest.model_validate(
-            {"url": f"https://github.com/example/skills/{suffix}"}
+        GitHubSkillSource.model_validate(
+            {"source": "github", "url": f"https://github.com/example/skills/{suffix}"}
         ),
     )
     assert installed.manifest == authored.manifest
-    assert len(requests) == len(authored.files) + 2
+    assert len(requests) == len(authored.files)
     for path, data in authored.files.items():
         assert await manager.read(owner.id, installed.id, path) == data
 
 
-@pytest.mark.parametrize(
-    ("mode", "truncated"), [("120000", False), ("160000", False), ("100644", True)]
-)
-async def test_github_refuses_special_files_and_incomplete_trees_before_download(
+@pytest.mark.parametrize("mode", ["120000", "160000"])
+@pytest.mark.parametrize("select_by_name", [False, True])
+async def test_github_refuses_special_files_before_reading_blobs(
     owner: User,
     manager: SkillManager,
     authored: AuthoredSkill,
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
-    truncated: bool,
+    select_by_name: bool,
 ) -> None:
-    requests = github_skill(monkeypatch, authored, mode=mode, truncated=truncated)
+    requests = github_skill(monkeypatch, authored, mode=mode)
     with pytest.raises(
-        ValueError, match=r"symlinks or submodules|incomplete repository tree"
+        ValueError,
+        match=r"symlinks or submodules|incomplete repository tree|regular files|found 0",
     ):
         await manager.install_from_github(
             owner.id,
-            SkillInstallRequest.model_validate(
+            VercelSkillSource(
+                source="vercel", command="npx skills add example/skills --skill review"
+            )
+            if select_by_name
+            else GitHubSkillSource.model_validate(
                 {
+                    "source": "github",
                     "url": "https://github.com/example/skills/tree/main/skills/review",
                 }
             ),
         )
-    assert len(requests) == 2
+    assert not requests
     assert await manager.list(owner.id) == []
 
 
@@ -273,3 +278,87 @@ async def test_agent_prepared_files_must_be_a_standard_skill(
     with pytest.raises(ValueError, match=r"SKILL\.md|name"):
         await manager.install_files(owner.id, files, "utf-8")
     assert await manager.list(owner.id) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npx skills add example/skills --skill review",
+        "npx -y skills@latest add example/skills -s 'review' --copy --yes",
+        "npx skills add https://github.com/example/skills --skill review",
+        "npx skills add https://github.com/example/skills/tree/main/skills --skill review",
+    ],
+)
+async def test_vercel_source_selects_frontmatter_name_and_preserves_package(
+    command: str,
+    owner: User,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = github_skill(
+        monkeypatch,
+        authored,
+        directory="skills/different-directory-name",
+        other_skills={
+            "skills/other": AuthoredSkill(
+                name="other",
+                description="Another skill.",
+                instructions="Other instructions.",
+                files={"assets/private.bin": b"\x00\xff"},
+            )
+        },
+    )
+    installed = await manager.install_from_github(
+        owner.id,
+        VercelSkillSource(source="vercel", command=command),
+    )
+    assert installed.manifest == authored.manifest
+    for path, data in authored.files.items():
+        assert await manager.read(owner.id, installed.id, path) == data
+    assert len(requests) == 2 + len(authored.files)
+    assert not any("private.bin" in request for request in requests)
+
+
+@pytest.mark.parametrize("name", ["review", "missing"])
+async def test_vercel_selection_rejects_ambiguous_or_missing_names(
+    owner: User,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    requests = github_skill(
+        monkeypatch, authored, other_skills={"other/review": authored}
+    )
+    with pytest.raises(ValueError, match="Expected one skill"):
+        await manager.install_from_github(
+            owner.id,
+            VercelSkillSource(
+                source="vercel", command=f"npx skills add example/skills --skill {name}"
+            ),
+        )
+    assert len(requests) == 2
+    assert await manager.list(owner.id) == []
+
+
+async def test_github_directory_selects_package_without_name_discovery(
+    owner: User,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = github_skill(
+        monkeypatch, authored, other_skills={"other/review": authored}
+    )
+    installed = await manager.install_from_github(
+        owner.id,
+        GitHubSkillSource.model_validate(
+            {
+                "source": "github",
+                "url": "https://github.com/example/skills/tree/main/skills/review",
+            }
+        ),
+    )
+    assert installed.manifest == authored.manifest
+    assert len(requests) == len(authored.files)

@@ -2,7 +2,9 @@
 
 from datetime import UTC, datetime
 from pathlib import PureWindowsPath
-from typing import Annotated
+from re import fullmatch
+from shlex import split
+from typing import Annotated, Literal
 from urllib.parse import unquote
 
 from arcanus import BaseTransmuter, Identity, MappedRelationship, RelationMap
@@ -84,11 +86,12 @@ class SkillInfo(BaseModel):
     created_at: AwareDatetime
 
 
-class SkillInstallRequest(BaseModel):
+class GitHubSkillSource(BaseModel):
     """Import one standard skill directory from a public GitHub repository."""
 
     model_config = ConfigDict(extra="forbid")
 
+    source: Literal["github"] = Field(description="Import a GitHub skill directory.")
     url: HttpsUrl = Field(
         description="Public GitHub repository, directory, or SKILL.md URL."
     )
@@ -115,3 +118,57 @@ class SkillInstallRequest(BaseModel):
         if any(unquote(part) in {"", ".", ".."} for part in parts):
             raise ValueError("GitHub skill URL contains an invalid path")
         return url
+
+
+class VercelSkillSource(BaseModel):
+    """Select a named Vercel ecosystem skill from a public GitHub repository."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["vercel"] = Field(
+        description="Select a skill by its published name."
+    )
+    command: str = Field(
+        min_length=1,
+        description="Vercel npx skills add <public GitHub source> --skill <name> command; parsed, never executed.",
+    )
+
+    def resolve(self) -> tuple[GitHubSkillSource, str]:
+        """Resolve one install hint into a public source and exact skill name.
+
+        Confirmation and copy flags do not affect service snapshots. Other CLI
+        behavior, including agent targeting and filesystem scope, is rejected.
+        """
+        args = split(self.command)
+        if args[:2] in (["npx", "-y"], ["npx", "--yes"]):
+            args.pop(1)
+        if (
+            len(args) < 4
+            or args[0] != "npx"
+            or args[1] not in {"skills", "skills@latest"}
+            or args[2] != "add"
+        ):
+            raise ValueError("Use npx skills add <public GitHub source> --skill <name>")
+        url = args[3]
+        name: str | None = None
+        options = iter(args[4:])
+        for option in options:
+            if option in {"-y", "--yes", "--copy"}:
+                continue
+            if option not in {"-s", "--skill"} or name is not None:
+                raise ValueError("Select exactly one skill; unsupported command option")
+            name = next(options, "")
+        if (
+            name is None
+            or len(name) > 64
+            or not fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
+        ):
+            raise ValueError("Select one exact skill name with --skill")
+        if fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", url):
+            url = f"https://github.com/{url}"
+        return GitHubSkillSource.model_validate({"source": "github", "url": url}), name
+
+
+SkillInstallRequest = Annotated[
+    GitHubSkillSource | VercelSkillSource, Field(discriminator="source")
+]

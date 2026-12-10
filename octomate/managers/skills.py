@@ -8,41 +8,25 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import PurePosixPath
-from typing import Annotated, Literal
-from urllib.parse import quote, unquote
+from typing import Literal
+from urllib.parse import unquote
 from zipfile import BadZipFile, ZipFile
 
-import httpx2
 from arcanus.materia.sqlalchemy import noload
 from fastapi import UploadFile
 from fastmcp import Skill as AuthoredSkill
-from pydantic import UUID7, Field, TypeAdapter
-from typing_extensions import TypedDict
+from pydantic import UUID7
 
 from octomate.database import async_session
 from octomate.managers.base import Manager
 from octomate.managers.files import FileManager
-from octomate.mcp.transport import PublicMcpTransport
-from octomate.schemas.skills import Skill, SkillFilePath, SkillInstallRequest
-
-
-class GitHubCommit(TypedDict):
-    sha: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
-
-
-class GitHubTreeEntry(TypedDict):
-    path: str
-    mode: str
-    type: Literal["blob", "tree", "commit"]
-
-
-class GitHubTree(TypedDict):
-    tree: list[GitHubTreeEntry]
-    truncated: bool
-
-
-GITHUB_COMMIT = TypeAdapter(GitHubCommit)
-GITHUB_TREE = TypeAdapter(GitHubTree)
+from octomate.schemas.skills import (
+    Skill,
+    SkillFilePath,
+    SkillInstallRequest,
+    VercelSkillSource,
+)
+from octomate.skills.fetch import fetch_skill
 
 
 @dataclass
@@ -115,67 +99,22 @@ class SkillManager(Manager):
             raise ValueError("Skill directory name must match its SKILL.md name")
         return await self.install(owner_id, authored)
 
-    async def download_file(
-        self, client: httpx2.AsyncClient, url: str, remaining: int
-    ) -> bytes:
-        """Enforce the package byte budget while streaming one GitHub file."""
-        async with client.stream("GET", url) as download:
-            download.raise_for_status()
-            data = bytearray()
-            async for chunk in download.aiter_bytes():
-                if len(data) + len(chunk) > remaining:
-                    raise ValueError("A skill may contain at most 16 MiB")
-                data.extend(chunk)
-        return bytes(data)
-
     async def install_from_github(
         self, owner_id: UUID7, source: SkillInstallRequest
     ) -> Skill:
         """Snapshot a single public skill at one commit, without running its code."""
-        parts = (source.url.path or "").strip("/").split("/")
+        if isinstance(source, VercelSkillSource):
+            github, skill_name = source.resolve()
+        else:
+            github = source
+            skill_name = None
+        parts = (github.url.path or "").strip("/").split("/")
         repository = "/".join(parts[:2]).removesuffix(".git")
         revision = unquote(parts[3]) if len(parts) >= 4 else "HEAD"
         directory = unquote("/".join(parts[4:]))
         if len(parts) >= 4 and parts[2] == "blob":
             directory = directory.removesuffix("SKILL.md").rstrip("/")
-        prefix = f"{directory}/" if directory else ""
-        api = f"https://api.github.com/repos/{repository}"
-        async with httpx2.AsyncClient(
-            transport=PublicMcpTransport(), trust_env=False, timeout=30
-        ) as client:
-            response = await client.get(f"{api}/commits/{quote(revision, safe='')}")
-            response.raise_for_status()
-            commit = GITHUB_COMMIT.validate_json(response.content)
-            response = await client.get(
-                f"{api}/git/trees/{commit['sha']}", params={"recursive": "1"}
-            )
-            response.raise_for_status()
-            tree = GITHUB_TREE.validate_json(response.content)
-            if tree["truncated"]:
-                raise ValueError("GitHub returned an incomplete repository tree")
-            entries = [item for item in tree["tree"] if item["path"].startswith(prefix)]
-            if any(
-                item["mode"] not in {"040000", "100644", "100755"} for item in entries
-            ):
-                raise ValueError(
-                    "Skill directories cannot contain symlinks or submodules"
-                )
-            paths = [item["path"] for item in entries if item["type"] == "blob"]
-            if f"{prefix}SKILL.md" not in paths:
-                raise ValueError("Choose one skill directory containing SKILL.md")
-            # Bound downloads before FastMCP validates the complete package.
-            if len(paths) > 512:
-                raise ValueError("A skill may contain at most 512 files")
-            contents: dict[str, bytes] = {}
-            remaining = 16 * 1024 * 1024
-            for path in paths:
-                url = f"https://raw.githubusercontent.com/{repository}/{commit['sha']}/{quote(path)}"
-                data = await self.download_file(client, url, remaining)
-                remaining -= len(data)
-                contents[path.removeprefix(prefix)] = data
-        authored = AuthoredSkill.from_files(contents)
-        if directory and PurePosixPath(directory).name != authored.name:
-            raise ValueError("Skill directory name must match its SKILL.md name")
+        authored = await fetch_skill(repository, revision, directory, skill_name)
         return await self.install(owner_id, authored)
 
     async def install(self, owner_id: UUID7, skill: AuthoredSkill) -> Skill:

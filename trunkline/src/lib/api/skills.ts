@@ -17,8 +17,12 @@ export async function fetchSkills(): Promise<ApiSkill[]> {
   return response.json()
 }
 
-export async function installSkill(url: string): Promise<ApiSkill> {
-  const response = await apiFetch('/api/skills', { method: 'POST', json: { url } })
+export type SkillInstallSource =
+  | { source: 'github'; url: string }
+  | { source: 'vercel'; command: string }
+
+export async function installSkill(source: SkillInstallSource): Promise<ApiSkill> {
+  const response = await apiFetch('/api/skills', { method: 'POST', json: source })
   if (!response.ok) return refuse(response)
   return response.json()
 }

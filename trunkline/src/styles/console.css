@@ -143,6 +143,8 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
   height: 2px;
   background: var(--color-accent);
 }
+.trk-table-row[data-clickable] { cursor: pointer; }
+.trk-table-row[data-clickable]:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
 .trk-table-scroll td button:not(.trk-mcp-status):not(.trk-mcp-namespace) {
   padding: 2px 7px !important;
   font-family: var(--font-mono) !important;
@@ -332,6 +334,7 @@ html[data-interface-size='large'] { --trk-interface-scale: 1; }
 }
 html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 .trk-dialog::backdrop { background: rgb(46 41 35 / .45); }
+.trk-dialog > .lt-scanbar { position: absolute; inset: auto 0 0; height: 3px; pointer-events: none; }
 .trk-dialog-layout {
   display: grid;
   grid-template-columns: 228px minmax(0, 1fr);

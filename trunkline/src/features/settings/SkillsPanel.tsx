@@ -60,7 +60,10 @@ function SkillDetails({ skill, onClose }: { skill: ApiSkill; onClose: () => void
             <span className="trk-skill-current-file" title={view === 'manifest' ? 'Manifest' : path}>{view === 'manifest' ? 'Manifest' : path}</span>
             <button type="button" className="trk-dialog-close hov-wash" aria-label="Close skill manager" onClick={close}>×</button>
           </header>
-          {view === 'manifest' ? <SkillManifest skill={skill} /> : <>
+          {view === 'manifest' ? <SkillManifest skill={skill} onSelect={selected => {
+            setPath(selected)
+            setView('file')
+          }} /> : <>
             <div className="trk-skill-file-controls">
               <span>{files[path].size.toLocaleString()} bytes</span>
               <a href={skillFileUrl(skill.id, path)} download={path.split('/').at(-1)}>Download file</a>

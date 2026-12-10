@@ -4,7 +4,7 @@ import asyncio
 import base64
 import hashlib
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import opendal
@@ -24,6 +24,7 @@ from octomate.mcp.server import OCTOMATE_MCP_PATH
 from octomate.schemas.skills import Skill as InstalledSkill
 from octomate.schemas.user import User
 from tests.support.agents import FakeAgent
+from tests.support.skills import github_skill
 from tests.support.users import a_api_key, a_user, auth_config
 from tests.tools.test_mcp_serving import NATIVE, over, served
 
@@ -282,7 +283,7 @@ async def test_agent_installs_prepared_files_for_its_authenticated_owner(
         tool = next(
             tool for tool in await client.list_tools() if tool.name == "skill_install"
         )
-        assert set(tool.input_schema["properties"]) == {"files", "encoding"}
+        assert set(tool.input_schema["properties"]) == {"files", "encoding", "source"}
         result = await client.call_tool(
             "skill_install", {"files": files, "encoding": encoding}
         )
@@ -339,3 +340,200 @@ async def test_install_rejects_unsafe_path_keys_before_calling_manager(
         )
         assert result.is_error
     install.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source", ["vercel", "github"])
+async def test_source_installs_and_publishes_for_authenticated_owner(
+    source: str,
+    host: Octomate,
+    owner: User,
+    library: Skill,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    github_skill(monkeypatch, library)
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport,
+            extensions=[SkillsClientExtension()],
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "skill_install",
+            {
+                "source": {
+                    "source": "vercel",
+                    "command": "npx skills add example/skills --skill handoff",
+                }
+            }
+            if source == "vercel"
+            else {
+                "source": {
+                    "source": "github",
+                    "url": "https://github.com/example/skills/tree/main/skills/handoff",
+                }
+            },
+        )
+        assert not result.is_error
+        entries = await client.list_skills()
+        assert len(entries) == 2
+        for entry in entries:
+            assert (await client.read_skill(entry.uri)).files == library.files
+    assert len(await host.skills.list(owner.id)) == 2
+    other = await a_user("other")
+    assert await host.skills.list(other.id) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {},
+        {"source": "unknown"},
+        {"source": "vercel", "repository": "example/skills"},
+        {
+            "source": "vercel",
+            "repository": "https://github.com/example/skills",
+            "skill": "review",
+        },
+        {
+            "source": "vercel",
+            "repository": "example/skills;touch marker",
+            "skill": "review",
+        },
+        {"source": "vercel", "repository": "example/skills", "skill": "*"},
+        {
+            "source": "vercel",
+            "command": "npx skills add example/skills --skill review",
+            "url": "https://github.com/example/skills",
+        },
+        {"source": "github", "url": "https://localhost/secret"},
+        {"source": "github", "url": "https://user:token@github.com/example/skills"},
+        {
+            "source": "github",
+            "url": "https://github.com/example/skills",
+            "skill": "review",
+        },
+    ],
+)
+async def test_invalid_sources_fail_before_download(
+    host: Octomate, monkeypatch: pytest.MonkeyPatch, source: dict[str, JsonValue]
+) -> None:
+    install = AsyncMock()
+    monkeypatch.setattr(host.skills, "install_from_github", install)
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "skill_install", {"source": source}, raise_on_error=False
+        )
+        assert result.is_error
+    install.assert_not_awaited()
+
+
+@pytest.mark.parametrize("both", [False, True])
+async def test_install_requires_exactly_one_input(
+    host: Octomate, owner: User, library: Skill, both: bool
+) -> None:
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "skill_install",
+            {
+                "source": {
+                    "source": "vercel",
+                    "command": "npx skills add example/skills --skill handoff",
+                },
+                "files": {"SKILL.md": library.files["SKILL.md"].decode()},
+            }
+            if both
+            else {},
+            raise_on_error=False,
+        )
+        assert result.is_error
+        assert "exactly one" in str(result.content)
+    assert len(await host.skills.list(owner.id)) == 1
+
+
+async def test_vercel_download_failure_is_a_tool_error(
+    host: Octomate, owner: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        host.skills,
+        "install_from_github",
+        AsyncMock(side_effect=ValueError("Sandboxed Git failed")),
+    )
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "skill_install",
+            {
+                "source": {
+                    "source": "vercel",
+                    "command": "npx skills add example/skills --skill handoff",
+                }
+            },
+            raise_on_error=False,
+        )
+        assert result.is_error
+        assert "Sandboxed Git failed" in str(result.content)
+    assert len(await host.skills.list(owner.id)) == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npx @aiforui/install --skill review",
+        "npx skills add example/skills",
+        "npx skills add example/skills --skill review extra",
+        "npx skills add example/skills --skill review --skill other",
+        "npx skills add example/skills --skill '*'",
+        "npx skills add example/skills --skill",
+        "npx skills add example/skills --skill review --global",
+        "npx skills add example/skills --skill review --agent codex",
+        "npx skills add example/skills --skill review; touch /tmp/marker",
+        "npx skills add example/skills --skill '$(touch /tmp/marker)'",
+        "npx skills add example/skills --skill 'review",
+        "npx skills add https://gitlab.com/example/skills --skill review",
+        "npx skills add https://localhost/skills --skill review",
+        "npx skills add https://user:token@github.com/example/skills --skill review",
+    ],
+)
+async def test_invalid_vercel_command_fails_before_network_access(
+    host: Octomate, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    transport = Mock(side_effect=AssertionError("Unexpected network access"))
+    monkeypatch.setattr("octomate.managers.skills.fetch_skill", transport)
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "skill_install",
+            {"source": {"source": "vercel", "command": command}},
+            raise_on_error=False,
+        )
+        assert result.is_error
+    transport.assert_not_called()

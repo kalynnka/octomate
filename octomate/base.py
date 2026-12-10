@@ -429,7 +429,7 @@ class Octomate(FastAPI):
         from octomate.oauth.design import design_router
         from octomate.oauth.routes import oauth_router
         from octomate.projects import project_router
-        from octomate.skills import skill_router
+        from octomate.skills.routes import skill_router
         from octomate.tentacles.trunkline.base import ConsoleFiles, TrunklineTentacle
         from octomate.workspaces import workspace_router
 

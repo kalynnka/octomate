@@ -14,7 +14,7 @@ from pydantic import Field
 
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.skills import SkillManager
-from octomate.schemas.skills import SkillFilePath, SkillInfo
+from octomate.schemas.skills import SkillFilePath, SkillInfo, SkillInstallRequest
 
 
 class InstalledSkillProvider(SkillManifestProvider):
@@ -59,18 +59,18 @@ def skills_mcp(
     @server.tool(
         name="skill_install",
         description=(
-            "Install one prepared standard Agent Skill for the current user. Pass "
-            "files keyed by relative POSIX paths, including the complete SKILL.md "
-            "with name and description frontmatter. Prepare files from any source "
-            "yourself. Use utf-8 for text or base64 for every file when the package "
-            "includes binary content. Does not execute scripts or install CLI "
-            "dependencies. Each call creates a separate installation."
+            "Install one standard Agent Skill for the current user. Choose source "
+            "vercel with the pasted npx skills add command, or source github "
+            "with a public skill directory "
+            "URL. Alternatively pass prepared files including SKILL.md, using "
+            "utf-8 or base64 encoding. Sources are fetched by sandboxed Git; pasted "
+            "commands and skill scripts are never executed. Each call creates a separate owned installation."
         ),
         annotations={"destructiveHint": False, "idempotentHint": False},
     )
     async def install(
         files: Annotated[
-            dict[SkillFilePath, str],
+            dict[SkillFilePath, str] | None,
             Field(
                 description=(
                     "Package-relative POSIX paths mapped to file contents, including "
@@ -78,16 +78,32 @@ def skills_mcp(
                     "base64-encoded bytes, as selected by encoding."
                 )
             ),
-        ],
+        ] = None,
         encoding: Annotated[
             Literal["utf-8", "base64"],
             Field(description="Content encoding used by every value in files."),
         ] = "utf-8",
+        source: Annotated[
+            SkillInstallRequest | None,
+            Field(
+                description="Explicit Vercel or GitHub source; mutually exclusive with files."
+            ),
+        ] = None,
         # Depends declares injection; FastMCP resolves it separately for each call.
         scope: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> SkillInfo:
         try:
-            installed = await manager.install_files(scope.owner_id, files, encoding)
+            match files, source:
+                case None, source if source is not None:
+                    installed = await manager.install_from_github(
+                        scope.owner_id, source
+                    )
+                case files, None if files is not None:
+                    installed = await manager.install_files(
+                        scope.owner_id, files, encoding
+                    )
+                case _:
+                    raise ValueError("Provide exactly one of files or source")
         except ValueError as error:
             raise ToolError(str(error)) from error
         return SkillInfo.model_validate(installed)
