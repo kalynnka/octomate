@@ -5,13 +5,19 @@ import httpx2
 import opendal
 import pytest
 from fastmcp import Skill
-from pydantic import SecretStr
+from pydantic import UUID7, SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.database import async_session
 from octomate.managers.files import FileManager
+from octomate.managers.skills import SkillManager
+from octomate.schemas.skills import (
+    ArchiveSkillSource,
+    SkillInstallRequest,
+    SkillPack,
+)
 from octomate.schemas.user import User
 from tests.support.skills import github_skill, skill_zip
 from tests.support.users import auth_config
@@ -95,12 +101,21 @@ async def test_human_installs_and_inspects_only_their_own_skills(
             },
         )
     assert response.status_code == 201, response.text
-    skill_id = response.json()["id"]
+    installed = response.json()
+    [member] = installed["skills"]
+    skill_id = member["id"]
     listing = await client.get("/api/skills")
     assert listing.status_code == 200
     assert listing.headers["cache-control"] == "no-store"
-    assert listing.json() == [response.json()]
-    assert set(response.json()) == {"id", "manifest", "created_at"}
+    assert listing.json() == installed["skills"]
+    assert set(installed) == {"id", "name", "source", "created_at", "skills"}
+    assert set(member) == {"id", "pack_id", "manifest", "created_at"}
+    assert member["pack_id"] == installed["id"]
+    async with async_session() as session:
+        [pack] = await session.list(SkillPack)
+        assert str(pack.id) == installed["id"]
+        assert pack.source is not None
+        assert pack.source.source == source
     for path, data in package.files.items():
         read = await client.get(f"/api/skills/{skill_id}/files/{path}")
         assert read.status_code == 200
@@ -140,6 +155,54 @@ async def test_browser_auth_csrf_and_standard_package_validation(
     assert (await client.get("/api/skills")).status_code == 401
 
 
+@pytest.mark.parametrize("upload", [False, True])
+async def test_install_response_contains_every_pack_member(
+    client: httpx2.AsyncClient,
+    package: Skill,
+    monkeypatch: pytest.MonkeyPatch,
+    upload: bool,
+) -> None:
+    second = Skill(name="ship", description="Ship code.", instructions="Ship.")
+
+    async def install(
+        manager: SkillManager, owner_id: UUID7, source: SkillInstallRequest | bytes
+    ) -> SkillPack:
+        return await manager.install_pack(
+            owner_id,
+            "Engineering",
+            [package, second],
+            source=ArchiveSkillSource() if isinstance(source, bytes) else source,
+        )
+
+    monkeypatch.setattr(
+        SkillManager, "install_archive" if upload else "install_from_github", install
+    )
+    response = (
+        await client.post(
+            "/api/skills/upload", files={"package": ("pack.zip", b"fixture")}
+        )
+        if upload
+        else await client.post(
+            "/api/skills",
+            json={"source": "github", "url": "https://github.com/example/skills"},
+        )
+    )
+    assert response.status_code == 201, response.text
+    pack = response.json()
+    assert set(pack) == {"id", "name", "source", "created_at", "skills"}
+    assert pack["name"] == "Engineering"
+    assert [skill["manifest"] for skill in pack["skills"]] == [
+        package.manifest.model_dump(mode="json"),
+        second.manifest.model_dump(mode="json"),
+    ]
+    assert all(skill["pack_id"] == pack["id"] for skill in pack["skills"])
+    assert (await client.get("/api/skills")).json() == pack["skills"]
+    for member, expected in zip(pack["skills"], [package, second], strict=True):
+        assert set(member) == {"id", "pack_id", "manifest", "created_at"}
+        read = await client.get(f"/api/skills/{member['id']}/files/SKILL.md")
+        assert read.content == expected.files["SKILL.md"]
+
+
 async def test_delete_requires_owner_and_browser_protection(
     client: httpx2.AsyncClient, package: Skill
 ) -> None:
@@ -148,7 +211,8 @@ async def test_delete_requires_owner_and_browser_protection(
         files={"package": ("review.zip", skill_zip(package))},
     )
     assert response.status_code == 201
-    url = f"/api/skills/{response.json()['id']}"
+    [member] = response.json()["skills"]
+    url = f"/api/skills/{member['id']}"
     await client.post(
         "/api/auth/login",
         json={"username": "bob", "password": "correct horse battery staple"},

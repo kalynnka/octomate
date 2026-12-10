@@ -1,12 +1,18 @@
 """Skill snapshots preserve file ownership and use storage only for requested bytes."""
 
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock
+from typing import Literal
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID
 from zipfile import ZipFile, ZipInfo
 
 import opendal
 import pytest
+from fastapi import UploadFile
 from fastmcp import Skill as AuthoredSkill
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -15,8 +21,15 @@ from uuid_utils.compat import uuid7
 from octomate.database import async_session
 from octomate.managers.files import FileManager
 from octomate.managers.skills import SkillManager
-from octomate.schemas.files import File
-from octomate.schemas.skills import GitHubSkillSource, Skill, VercelSkillSource
+from octomate.schemas.files import File, FileVariant
+from octomate.schemas.skills import (
+    ArchiveSkillSource,
+    GitHubSkillSource,
+    PreparedSkillSource,
+    Skill,
+    SkillPack,
+    VercelSkillSource,
+)
 from octomate.schemas.user import User
 from tests.support.skills import github_skill, skill_zip
 from tests.support.users import a_user
@@ -52,7 +65,11 @@ def authored() -> AuthoredSkill:
 async def test_snapshot_and_file_relationships_survive_manager_recreation(
     owner: User, manager: SkillManager, authored: AuthoredSkill
 ) -> None:
-    installed = await manager.install(owner.id, authored)
+    [installed] = (
+        await manager.install_pack(
+            owner.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
     restored = SkillManager(files=FileManager(storage=manager.files.storage))
     [listed] = await restored.list(owner.id)
     assert listed.id == installed.id
@@ -73,7 +90,11 @@ async def test_listing_and_foreign_reads_do_not_access_content_storage(
     authored: AuthoredSkill,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    installed = await manager.install(owner.id, authored)
+    [installed] = (
+        await manager.install_pack(
+            owner.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
     other = await a_user("other")
     read = AsyncMock(side_effect=AssertionError("Unexpected content read"))
     monkeypatch.setattr(manager.files, "read", read)
@@ -93,9 +114,12 @@ async def test_failed_install_rolls_back_all_metadata_and_uploads(
     tmp_path: Path,
 ) -> None:
     with pytest.raises(IntegrityError, match="FOREIGN KEY"):
-        await manager.install(uuid7(), authored)
+        await manager.install_pack(
+            uuid7(), authored.name, [authored], source=PreparedSkillSource()
+        )
     async with async_session() as session:
         assert await session.list(Skill) == []
+        assert await session.list(SkillPack) == []
         assert await session.list(File) == []
     assert not [path for path in (tmp_path / "contents").rglob("*") if path.is_file()]
 
@@ -103,15 +127,24 @@ async def test_failed_install_rolls_back_all_metadata_and_uploads(
 async def test_delete_removes_only_the_owners_skill_and_files(
     owner: User, manager: SkillManager, authored: AuthoredSkill, tmp_path: Path
 ) -> None:
-    installed = await manager.install(owner.id, authored)
+    [installed] = (
+        await manager.install_pack(
+            owner.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
     other = await a_user("other")
-    retained = await manager.install(other.id, authored)
+    [retained] = (
+        await manager.install_pack(
+            other.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
     with pytest.raises(FileNotFoundError):
         await manager.delete(other.id, installed.id)
     assert await manager.read(owner.id, installed.id, "SKILL.md")
 
     await manager.delete(owner.id, installed.id)
     assert await manager.list(owner.id) == []
+    assert await manager.list_packs(owner.id) == []
     async with async_session() as session:
         remaining = await session.list(File, limit=None)
         assert {file.id for file in remaining} == {
@@ -124,10 +157,234 @@ async def test_delete_removes_only_the_owners_skill_and_files(
         await manager.delete(owner.id, installed.id)
 
 
+@pytest.mark.parametrize("remove_member", [False, True])
+async def test_pack_members_keep_individual_reads_and_owner_isolation(
+    owner: User,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    tmp_path: Path,
+    remove_member: bool,
+) -> None:
+    second = AuthoredSkill(name="ship", description="Ship code.", instructions="Ship.")
+    pack = await manager.install_pack(
+        owner.id, "Engineering", [authored, second], source=PreparedSkillSource()
+    )
+    installed_ids = {skill.id for skill in pack.skills}
+    stored = [file for skill in pack.skills for file in skill.files.values()]
+    assert len(installed_ids) == 2
+    assert {skill.id for skill in await manager.list(owner.id)} == installed_ids
+    restored = SkillManager(files=FileManager(storage=manager.files.storage))
+    [listed] = await restored.list_packs(owner.id)
+    assert listed.id == pack.id
+    assert listed.name == "Engineering"
+    assert listed.source == PreparedSkillSource()
+    assert {skill.id for skill in listed.skills} == installed_ids
+    assert all(skill.pack_id == pack.id for skill in listed.skills)
+    assert all(not skill.files for skill in listed.skills)
+    for skill, expected in zip(pack.skills, [authored, second], strict=True):
+        assert (
+            await restored.read(owner.id, skill.id, "SKILL.md")
+            == expected.files["SKILL.md"]
+        )
+
+    other = await a_user("other")
+    [retained] = (
+        await manager.install_pack(
+            other.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
+    assert [item.id for item in await manager.list_packs(other.id)] == [
+        retained.pack_id
+    ]
+    with pytest.raises(FileNotFoundError):
+        await manager.delete_pack(other.id, pack.id)
+    if remove_member:
+        await manager.delete(owner.id, pack.skills[0].id)
+        [remaining] = await manager.list_packs(owner.id)
+        assert [skill.id for skill in remaining.skills] == [pack.skills[1].id]
+        await manager.delete(owner.id, pack.skills[1].id)
+    else:
+        await manager.delete_pack(owner.id, pack.id)
+    assert await manager.list_packs(owner.id) == []
+    assert await manager.list(owner.id) == []
+    assert all(not (tmp_path / "contents" / file.key).exists() for file in stored)
+    assert await manager.read(other.id, retained.id, "SKILL.md")
+    with pytest.raises(FileNotFoundError):
+        await manager.delete_pack(owner.id, pack.id)
+
+
+async def test_pack_commit_failure_rolls_back_every_members_files(
+    in_memory_engine: AsyncEngine,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    tmp_path: Path,
+) -> None:
+    second = AuthoredSkill(name="ship", description="Ship code.", instructions="Ship.")
+    with pytest.raises(IntegrityError, match="FOREIGN KEY"):
+        await manager.install_pack(
+            uuid7(), "Engineering", [authored, second], source=ArchiveSkillSource()
+        )
+    async with async_session() as session:
+        assert await session.list(SkillPack) == []
+        assert await session.list(Skill) == []
+        assert await session.list(File) == []
+    assert not [path for path in (tmp_path / "contents").rglob("*") if path.is_file()]
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
+async def test_pack_uploads_concurrently_before_opening_a_database_session(
+    owner: User,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: Literal["success", "failure", "cancelled"],
+) -> None:
+    second = AuthoredSkill(name="ship", description="Ship code.", instructions="Ship.")
+    total = len(authored.files) + len(second.files)
+    started: list[UploadFile] = []
+    completed = 0
+    all_started = asyncio.Event()
+    release = asyncio.Event()
+    siblings_finished = asyncio.Event()
+    blocked = asyncio.Event()
+    upload = manager.files.upload
+    session = Mock(wraps=async_session)
+    monkeypatch.setattr("octomate.managers.skills.async_session", session)
+
+    @asynccontextmanager
+    async def controlled_upload(
+        file: UploadFile, *, owner_id: UUID | None = None
+    ) -> AsyncGenerator[FileVariant]:
+        nonlocal completed
+        started.append(file)
+        if len(started) == total:
+            all_started.set()
+        await release.wait()
+        assert not session.called
+        if outcome != "success" and file is started[-1]:
+            await siblings_finished.wait()
+            if outcome == "failure":
+                raise ValueError("Upload failed")
+            blocked.set()
+            await asyncio.Event().wait()
+        async with upload(file, owner_id=owner_id) as stored:
+            completed += 1
+            if completed == total - 1:
+                siblings_finished.set()
+            yield stored
+
+    monkeypatch.setattr(manager.files, "upload", controlled_upload)
+    operation = asyncio.create_task(
+        manager.install_pack(
+            owner.id, "Engineering", [authored, second], source=PreparedSkillSource()
+        )
+    )
+    try:
+        await asyncio.wait_for(all_started.wait(), 5)
+        session.assert_not_called()
+        release.set()
+        if outcome == "success":
+            pack = await asyncio.wait_for(operation, 5)
+            session.assert_called_once()
+            assert completed == total
+            assert len(pack.skills) == 2
+        elif outcome == "failure":
+            with pytest.raises(ExceptionGroup) as caught:
+                await asyncio.wait_for(operation, 5)
+            assert len(caught.value.exceptions) == 1
+            assert isinstance(caught.value.exceptions[0], ValueError)
+        else:
+            await asyncio.wait_for(blocked.wait(), 5)
+            operation.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(operation, 5)
+    finally:
+        if not operation.done():
+            operation.cancel()
+            await asyncio.gather(operation, return_exceptions=True)
+    assert all(file.file.closed for file in started)
+    if outcome == "success":
+        return
+    session.assert_not_called()
+    async with async_session() as database_session:
+        assert await database_session.list(SkillPack) == []
+        assert await database_session.list(Skill) == []
+        assert await database_session.list(File) == []
+    assert not [path for path in (tmp_path / "contents").rglob("*") if path.is_file()]
+
+
+@pytest.mark.parametrize("reload", [False, True])
+async def test_pack_serialization_preserves_members_and_excludes_private_fields(
+    owner: User, manager: SkillManager, authored: AuthoredSkill, reload: bool
+) -> None:
+    second = AuthoredSkill(name="ship", description="Ship code.", instructions="Ship.")
+    pack = await manager.install_pack(
+        owner.id, "Engineering", [authored, second], source=PreparedSkillSource()
+    )
+    if reload:
+        [pack] = await manager.list_packs(owner.id)
+    payload = pack.model_dump(mode="json")
+    assert set(payload) == {"id", "name", "source", "created_at", "skills"}
+    assert [member["manifest"] for member in payload["skills"]] == [
+        authored.manifest.model_dump(mode="json"),
+        second.manifest.model_dump(mode="json"),
+    ]
+    for member in payload["skills"]:
+        assert set(member) == {"id", "pack_id", "manifest", "created_at"}
+    assert pack.owner_id == owner.id
+    assert all(member.owner_id == owner.id for member in pack.skills)
+    schema = SkillPack.model_json_schema(mode="serialization")
+    assert set(schema["properties"]) == set(payload)
+    assert set(schema["$defs"]["Skill"]["properties"]) == {
+        "id",
+        "pack_id",
+        "manifest",
+        "created_at",
+    }
+    assert "owner_id" in SkillPack.model_json_schema()["required"]
+
+
+async def test_empty_pack_is_rejected_before_persistence(
+    owner: User, manager: SkillManager
+) -> None:
+    with pytest.raises(ValueError, match="at least one skill"):
+        await manager.install_pack(owner.id, "Empty", [], source=PreparedSkillSource())
+    assert await manager.list_packs(owner.id) == []
+
+
+async def test_pack_membership_cannot_grant_another_owner_access(
+    owner: User, manager: SkillManager, authored: AuthoredSkill
+) -> None:
+    [own_skill] = (
+        await manager.install_pack(
+            owner.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
+    other = await a_user("other")
+    [other_skill] = (
+        await manager.install_pack(
+            other.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
+    async with async_session() as session:
+        skill = await session.get(Skill, own_skill.id)
+        assert skill is not None
+        skill.pack_id = other_skill.pack_id
+        with pytest.raises(IntegrityError, match="FOREIGN KEY"):
+            await session.commit()
+        await session.rollback()
+    assert await manager.read(owner.id, own_skill.id, "SKILL.md")
+
+
 async def test_changed_stored_bytes_fail_snapshot_integrity(
     owner: User, manager: SkillManager, authored: AuthoredSkill
 ) -> None:
-    installed = await manager.install(owner.id, authored)
+    [installed] = (
+        await manager.install_pack(
+            owner.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
     path = "references/checklist.md"
     stored = installed.files[path]
     await manager.files.storage.write(stored.key, b"x" * stored.size)
@@ -138,9 +395,17 @@ async def test_changed_stored_bytes_fail_snapshot_integrity(
 async def test_file_link_cannot_grant_access_to_another_owners_file(
     owner: User, manager: SkillManager, authored: AuthoredSkill
 ) -> None:
-    alice = await manager.install(owner.id, authored)
+    [alice] = (
+        await manager.install_pack(
+            owner.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
     bob = await a_user("bob")
-    other = await manager.install(bob.id, authored)
+    [other] = (
+        await manager.install_pack(
+            bob.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
     path = "SKILL.md"
     async with async_session() as session:
         # Simulate a bad link while keeping the referenced file's real owner.
@@ -160,14 +425,20 @@ async def test_file_link_cannot_grant_access_to_another_owners_file(
 async def test_stored_file_cannot_be_shared_between_paths_or_skills(
     owner: User, manager: SkillManager, authored: AuthoredSkill, same_skill: bool
 ) -> None:
-    installed = await manager.install(owner.id, authored)
+    [installed] = (
+        await manager.install_pack(
+            owner.id, authored.name, [authored], source=PreparedSkillSource()
+        )
+    ).skills
     async with async_session() as session:
         original = await session.get(Skill, installed.id)
         assert original is not None
         target = (
             original
             if same_skill
-            else Skill(owner_id=owner.id, manifest=authored.manifest)
+            else Skill(
+                pack_id=original.pack_id, owner_id=owner.id, manifest=authored.manifest
+            )
         )
         target.files["duplicate.md"] = original.files["SKILL.md"]
         session.add(target)
@@ -187,12 +458,17 @@ async def test_github_install_downloads_only_the_selected_skill_at_one_commit(
     suffix: str,
 ) -> None:
     requests = github_skill(monkeypatch, authored)
-    installed = await manager.install_from_github(
-        owner.id,
-        GitHubSkillSource.model_validate(
-            {"source": "github", "url": f"https://github.com/example/skills/{suffix}"}
-        ),
-    )
+    [installed] = (
+        await manager.install_from_github(
+            owner.id,
+            GitHubSkillSource.model_validate(
+                {
+                    "source": "github",
+                    "url": f"https://github.com/example/skills/{suffix}",
+                }
+            ),
+        )
+    ).skills
     assert installed.manifest == authored.manifest
     assert len(requests) == len(authored.files)
     for path, data in authored.files.items():
@@ -238,7 +514,9 @@ async def test_zip_install_preserves_standard_package_files(
     authored: AuthoredSkill,
     prefix: str,
 ) -> None:
-    installed = await manager.install_archive(owner.id, skill_zip(authored, prefix))
+    [installed] = (
+        await manager.install_archive(owner.id, skill_zip(authored, prefix))
+    ).skills
     assert installed.manifest == authored.manifest
 
 
@@ -309,10 +587,12 @@ async def test_vercel_source_selects_frontmatter_name_and_preserves_package(
             )
         },
     )
-    installed = await manager.install_from_github(
-        owner.id,
-        VercelSkillSource(source="vercel", command=command),
-    )
+    [installed] = (
+        await manager.install_from_github(
+            owner.id,
+            VercelSkillSource(source="vercel", command=command),
+        )
+    ).skills
     assert installed.manifest == authored.manifest
     for path, data in authored.files.items():
         assert await manager.read(owner.id, installed.id, path) == data
@@ -351,14 +631,16 @@ async def test_github_directory_selects_package_without_name_discovery(
     requests = github_skill(
         monkeypatch, authored, other_skills={"other/review": authored}
     )
-    installed = await manager.install_from_github(
-        owner.id,
-        GitHubSkillSource.model_validate(
-            {
-                "source": "github",
-                "url": "https://github.com/example/skills/tree/main/skills/review",
-            }
-        ),
-    )
+    [installed] = (
+        await manager.install_from_github(
+            owner.id,
+            GitHubSkillSource.model_validate(
+                {
+                    "source": "github",
+                    "url": "https://github.com/example/skills/tree/main/skills/review",
+                }
+            ),
+        )
+    ).skills
     assert installed.manifest == authored.manifest
     assert len(requests) == len(authored.files)

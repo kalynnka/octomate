@@ -15,12 +15,14 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import TextResourceContents
 from pydantic import JsonValue
 from sqlalchemy.ext.asyncio import AsyncEngine
+from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.database import async_session
 from octomate.managers.files import FileManager
 from octomate.mcp.server import OCTOMATE_MCP_PATH
+from octomate.schemas.skills import PreparedSkillSource
 from octomate.schemas.skills import Skill as InstalledSkill
 from octomate.schemas.user import User
 from tests.support.agents import FakeAgent
@@ -60,7 +62,9 @@ async def host(owner: User, library: Skill, tmp_path: Path) -> Octomate:
         ),
     )
     host.connect(FakeAgent(id="claude", octomate=host))
-    await host.skills.install(owner.id, library)
+    await host.skills.install_pack(
+        owner.id, library.name, [library], source=PreparedSkillSource()
+    )
     return host
 
 
@@ -99,7 +103,7 @@ async def test_remote_skill_discovery_and_verified_file_reads(
         assert read.await_count == 4
         assert [
             tool.name for tool in await client.list_tools() if "skill" in tool.name
-        ] == ["skill_install"]
+        ] == ["skill_install", "skill_remove"]
 
 
 async def test_legacy_clients_can_read_skills_as_ordinary_resources(
@@ -122,8 +126,9 @@ async def test_legacy_clients_can_read_skills_as_ordinary_resources(
         assert content.text == "Include the current objective.\n"
 
 
-async def test_catalog_tracks_installs_and_removed_records(
-    host: Octomate, owner: User
+@pytest.mark.parametrize("pack_size", [1, 2])
+async def test_catalog_tracks_pack_members_and_removed_records(
+    host: Octomate, owner: User, pack_size: int
 ) -> None:
     async with (
         served(host) as (_, app),
@@ -136,17 +141,24 @@ async def test_catalog_tracks_installs_and_removed_records(
         ) as client,
     ):
         [original] = await client.list_skills()
-        replacement = await host.skills.install(
+        replacement = await host.skills.install_pack(
             owner.id,
-            Skill(
-                name="handoff",
-                description="New snapshot.",
-                instructions="New instructions.",
-            ),
+            "Handoff pack",
+            [
+                Skill(
+                    name="handoff",
+                    description="New snapshot.",
+                    instructions="New instructions.",
+                )
+                for _ in range(pack_size)
+            ],
+            source=PreparedSkillSource(),
         )
         entries = await client.list_skills()
-        assert len(entries) == 2
-        assert len({entry.uri for entry in entries}) == 2
+        assert len(entries) == pack_size + 1
+        assert len({entry.uri for entry in entries}) == pack_size + 1
+        for entry in entries:
+            assert await client.get_skill(entry.uri)
         assert await client.get_skill(original.uri) == original
         # Removal policy is separate; discovery always reflects current records.
         async with async_session() as session:
@@ -154,12 +166,12 @@ async def test_catalog_tracks_installs_and_removed_records(
                 InstalledSkill,
                 expressions=[
                     InstalledSkill["owner_id"] == owner.id,
-                    InstalledSkill["id"] != replacement.id,
+                    InstalledSkill["pack_id"] != replacement.id,
                 ],
             )
             await session.delete(installed)
             await session.commit()
-        assert len(await client.list_skills()) == 1
+        assert len(await client.list_skills()) == pack_size
         with pytest.raises(MCPError):
             await client.get_skill(original.uri)
         with pytest.raises(MCPError):
@@ -189,7 +201,9 @@ async def test_two_users_have_separate_catalogs_and_direct_reads(
         [alice_entry] = await alice_client.list_skills()
         assert await bob_client.list_skills() == []
         assert await bob_client.list_resources() == []
-        await host.skills.install(bob.id, library)
+        await host.skills.install_pack(
+            bob.id, library.name, [library], source=PreparedSkillSource()
+        )
         [alice_entries, bob_entries] = await asyncio.gather(
             alice_client.list_skills(), bob_client.list_skills()
         )
@@ -207,6 +221,113 @@ async def test_two_users_have_separate_catalogs_and_direct_reads(
                     )
 
 
+@pytest.mark.parametrize("members", [1, 2])
+async def test_remove_tool_deletes_only_the_selected_member_and_its_files(
+    host: Octomate, owner: User, library: Skill, members: int
+) -> None:
+    pack = await host.skills.install_pack(
+        owner.id, "Handoffs", [library] * members, source=PreparedSkillSource()
+    )
+    target = pack.skills[0]
+    files = list(target.files.values())
+    retained = {skill.id for skill in await host.skills.list(owner.id)} - {target.id}
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport,
+            extensions=[SkillsClientExtension()],
+            cache=False,
+        ) as client,
+    ):
+        tool = next(
+            tool for tool in await client.list_tools() if tool.name == "skill_remove"
+        )
+        assert set(tool.input_schema["properties"]) == {"skill_id"}
+        assert tool.annotations is not None
+        assert tool.annotations.destructive_hint is True
+        entry = next(
+            entry for entry in await client.list_skills() if str(target.id) in entry.uri
+        )
+        result = await client.call_tool("skill_remove", {"skill_id": str(target.id)})
+        assert not result.is_error
+        assert "Skill removed." in str(result.content)
+        assert entry.uri not in {skill.uri for skill in await client.list_skills()}
+        with pytest.raises(MCPError):
+            await client.get_skill(entry.uri)
+        with pytest.raises(MCPError):
+            await client.read_resource(entry.uri)
+        repeated = await client.call_tool(
+            "skill_remove", {"skill_id": str(target.id)}, raise_on_error=False
+        )
+        assert repeated.is_error
+        assert "Skill unavailable" in str(repeated.content)
+    assert {skill.id for skill in await host.skills.list(owner.id)} == retained
+    assert (
+        pack.id in {item.id for item in await host.skills.list_packs(owner.id)}
+    ) == (members > 1)
+    for stored in files:
+        with pytest.raises(FileNotFoundError):
+            await host.files.get(stored.id, owner_id=owner.id)
+        assert not await host.files.storage.exists(stored.key)
+    for skill_id in retained:
+        assert (
+            await host.skills.read(owner.id, skill_id, "SKILL.md")
+            == library.files["SKILL.md"]
+        )
+
+
+async def test_remove_tool_refuses_foreign_and_unknown_skills(
+    host: Octomate, owner: User, library: Skill
+) -> None:
+    bob = await a_user("bob")
+    [foreign] = (
+        await host.skills.install_pack(
+            bob.id, library.name, [library], source=PreparedSkillSource()
+        )
+    ).skills
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport
+        ) as client,
+    ):
+        for skill_id in (foreign.id, uuid7(), foreign.pack_id):
+            result = await client.call_tool(
+                "skill_remove", {"skill_id": str(skill_id)}, raise_on_error=False
+            )
+            assert result.is_error
+            assert "Skill unavailable" in str(result.content)
+    assert len(await host.skills.list(owner.id)) == 1
+    assert (
+        await host.skills.read(bob.id, foreign.id, "SKILL.md")
+        == library.files["SKILL.md"]
+    )
+
+
+async def test_remove_tool_validates_id_before_calling_manager(
+    host: Octomate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    delete = AsyncMock()
+    monkeypatch.setattr(host.skills, "delete", delete)
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "skill_remove", {"skill_id": "not-a-uuid"}, raise_on_error=False
+        )
+        assert result.is_error
+    delete.assert_not_awaited()
+
+
 @pytest.mark.parametrize("token", [None, "wrong", "hooks-only"])
 @pytest.mark.parametrize(
     ("method", "params"),
@@ -214,6 +335,10 @@ async def test_two_users_have_separate_catalogs_and_direct_reads(
         ("skills/list", {}),
         ("skills/get", {"uri": "skill://handoff/SKILL.md"}),
         ("resources/read", {"uri": "skill://handoff/scripts/check.py"}),
+        (
+            "tools/call",
+            {"name": "skill_remove", "arguments": {"skill_id": str(uuid7())}},
+        ),
     ],
 )
 async def test_skill_discovery_and_reads_require_mcp_authorization(
@@ -284,10 +409,25 @@ async def test_agent_installs_prepared_files_for_its_authenticated_owner(
             tool for tool in await client.list_tools() if tool.name == "skill_install"
         )
         assert set(tool.input_schema["properties"]) == {"files", "encoding", "source"}
+        assert tool.output_schema is not None
+        assert set(tool.output_schema["properties"]) == {
+            "id",
+            "name",
+            "source",
+            "created_at",
+            "skills",
+        }
         result = await client.call_tool(
             "skill_install", {"files": files, "encoding": encoding}
         )
         assert not result.is_error
+        pack = result.structured_content
+        assert pack is not None
+        assert set(pack) == {"id", "name", "source", "created_at", "skills"}
+        [installed] = pack["skills"]
+        assert set(installed) == {"id", "pack_id", "manifest", "created_at"}
+        assert installed["pack_id"] == pack["id"]
+        assert installed["manifest"] == skill.manifest.model_dump(mode="json")
         entry = next(
             entry
             for entry in await client.list_skills()
@@ -377,6 +517,12 @@ async def test_source_installs_and_publishes_for_authenticated_owner(
             },
         )
         assert not result.is_error
+        pack = result.structured_content
+        assert pack is not None
+        [installed] = pack["skills"]
+        assert installed["pack_id"] == pack["id"]
+        assert installed["manifest"] == library.manifest.model_dump(mode="json")
+        assert pack["source"]["source"] == source
         entries = await client.list_skills()
         assert len(entries) == 2
         for entry in entries:
@@ -384,6 +530,44 @@ async def test_source_installs_and_publishes_for_authenticated_owner(
     assert len(await host.skills.list(owner.id)) == 2
     other = await a_user("other")
     assert await host.skills.list(other.id) == []
+
+
+async def test_install_tool_returns_every_member_of_the_installed_pack(
+    host: Octomate,
+    owner: User,
+    library: Skill,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    second = Skill(name="ship", description="Ship code.", instructions="Ship.")
+    installed = await host.skills.install_pack(
+        owner.id, "Engineering", [library, second], source=PreparedSkillSource()
+    )
+    monkeypatch.setattr(host.skills, "install_files", AsyncMock(return_value=installed))
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "skill_install", {"files": {"SKILL.md": library.files["SKILL.md"].decode()}}
+        )
+        assert not result.is_error
+        pack = result.structured_content
+        assert pack is not None
+        assert set(pack) == {"id", "name", "source", "created_at", "skills"}
+        assert pack["id"] == str(installed.id)
+        assert [member["id"] for member in pack["skills"]] == [
+            str(member.id) for member in installed.skills
+        ]
+        assert [member["manifest"] for member in pack["skills"]] == [
+            library.manifest.model_dump(mode="json"),
+            second.manifest.model_dump(mode="json"),
+        ]
+        for member in pack["skills"]:
+            assert set(member) == {"id", "pack_id", "manifest", "created_at"}
 
 
 @pytest.mark.parametrize(

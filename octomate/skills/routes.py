@@ -8,7 +8,11 @@ from pydantic import UUID7
 from octomate.auth import browser_request, current_user
 from octomate.dependencies import skill_manager
 from octomate.managers.skills import SkillManager
-from octomate.schemas.skills import Skill, SkillInfo, SkillInstallRequest
+from octomate.schemas.skills import (
+    Skill,
+    SkillInstallRequest,
+    SkillPack,
+)
 from octomate.schemas.user import User
 
 skill_router = APIRouter(
@@ -16,7 +20,7 @@ skill_router = APIRouter(
 )
 
 
-@skill_router.get("", response_model=list[SkillInfo])
+@skill_router.get("", response_model=list[Skill])
 async def list_skills(
     user: Annotated[User, Depends(current_user)],
     manager: Annotated[SkillManager, Depends(skill_manager)],
@@ -24,24 +28,24 @@ async def list_skills(
     return await manager.list(user.id)
 
 
-@skill_router.post("", status_code=201, response_model=SkillInfo)
+@skill_router.post("", status_code=201, response_model=SkillPack)
 async def install_skill(
     body: SkillInstallRequest,
     user: Annotated[User, Depends(current_user)],
     manager: Annotated[SkillManager, Depends(skill_manager)],
-) -> Skill:
+) -> SkillPack:
     try:
         return await manager.install_from_github(user.id, body)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
-@skill_router.post("/upload", status_code=201, response_model=SkillInfo)
+@skill_router.post("/upload", status_code=201, response_model=SkillPack)
 async def upload_skill(
     package: UploadFile,
     user: Annotated[User, Depends(current_user)],
     manager: Annotated[SkillManager, Depends(skill_manager)],
-) -> Skill:
+) -> SkillPack:
     data = await package.read(20 * 1024 * 1024 + 1)
     if len(data) > 20 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Skill ZIP must be at most 20 MiB")

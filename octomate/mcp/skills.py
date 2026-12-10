@@ -10,11 +10,11 @@ from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillManifest
 from fastmcp.skills.provider import SkillFileResource, SkillManifestProvider
 from fastmcp.tools import Tool
-from pydantic import Field
+from pydantic import UUID7, Field, WithJsonSchema
 
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.skills import SkillManager
-from octomate.schemas.skills import SkillFilePath, SkillInfo, SkillInstallRequest
+from octomate.schemas.skills import SkillFilePath, SkillInstallRequest, SkillPack
 
 
 class InstalledSkillProvider(SkillManifestProvider):
@@ -51,7 +51,7 @@ def skills_mcp(
     *,
     manager: SkillManager,
 ) -> FastMCP:
-    """Publish skills and one installation tool under the same caller identity."""
+    """Publish skill discovery, reads, installation, and removal for one owner."""
     server = FastMCP("skills")
     provider = InstalledSkillProvider(manager, resolve_session)
     server.add_provider(provider)
@@ -64,7 +64,8 @@ def skills_mcp(
             "with a public skill directory "
             "URL. Alternatively pass prepared files including SKILL.md, using "
             "utf-8 or base64 encoding. Sources are fetched by sandboxed Git; pasted "
-            "commands and skill scripts are never executed. Each call creates a separate owned installation."
+            "commands and skill scripts are never executed. Each call returns an owned "
+            "pack containing all installed skill manifests and their individual IDs."
         ),
         annotations={"destructiveHint": False, "idempotentHint": False},
     )
@@ -91,7 +92,7 @@ def skills_mcp(
         ] = None,
         # Depends declares injection; FastMCP resolves it separately for each call.
         scope: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> SkillInfo:
+    ) -> SkillPack:
         try:
             match files, source:
                 case None, source if source is not None:
@@ -106,6 +107,30 @@ def skills_mcp(
                     raise ValueError("Provide exactly one of files or source")
         except ValueError as error:
             raise ToolError(str(error)) from error
-        return SkillInfo.model_validate(installed)
+        return installed
+
+    @server.tool(
+        name="skill_remove",
+        description=(
+            "Remove one installed skill and its stored files from the current user's "
+            "account. Other skills in its pack remain installed; removing the last "
+            "member also removes the empty pack. Use the individual skill ID returned "
+            "by skill_install or embedded in its skill resource URI."
+        ),
+        annotations={"destructiveHint": True},
+    )
+    async def remove(
+        skill_id: Annotated[
+            UUID7,
+            WithJsonSchema({"type": "string", "format": "uuid"}),
+            Field(description="ID of the individual installed skill to remove."),
+        ],
+        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
+    ) -> str:
+        try:
+            await manager.delete(scope.owner_id, skill_id)
+        except FileNotFoundError as error:
+            raise ToolError(str(error)) from error
+        return "Skill removed."
 
     return server

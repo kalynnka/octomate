@@ -4,6 +4,7 @@ export type SkillMetadataValue = string | number | boolean | null | SkillMetadat
 
 export interface ApiSkill {
   id: string
+  pack_id: string
   created_at: string
   manifest: {
     frontmatter: Record<string, SkillMetadataValue> & { name: string; description: string; license?: string; compatibility?: string }
@@ -21,13 +22,21 @@ export type SkillInstallSource =
   | { source: 'github'; url: string }
   | { source: 'vercel'; command: string }
 
-export async function installSkill(source: SkillInstallSource): Promise<ApiSkill> {
+export interface ApiSkillPack {
+  id: string
+  name: string
+  source: SkillInstallSource | { source: 'upload' | 'prepared' } | null
+  created_at: string
+  skills: ApiSkill[]
+}
+
+export async function installSkill(source: SkillInstallSource): Promise<ApiSkillPack> {
   const response = await apiFetch('/api/skills', { method: 'POST', json: source })
   if (!response.ok) return refuse(response)
   return response.json()
 }
 
-export async function uploadSkill(packageFile: File): Promise<ApiSkill> {
+export async function uploadSkill(packageFile: File): Promise<ApiSkillPack> {
   const body = new FormData()
   body.append('package', packageFile)
   const response = await apiFetch('/api/skills/upload', { method: 'POST', form: body })

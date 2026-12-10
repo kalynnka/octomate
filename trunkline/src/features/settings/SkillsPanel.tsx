@@ -101,8 +101,9 @@ export function SkillsPanel({ skills, error }: { skills: ApiSkill[] | undefined;
       {skills ? <Table className="trk-skill-table" columns={columns} rows={skills} rowKey={skill => skill.id} dense empty="No skills installed yet." />
         : error ? <div role="alert"><Refusal>{refusalText(error) ?? 'Could not load your skills.'}</Refusal></div>
           : <p className="trk-settings-note" role="status">Loading skills…</p>}
-      {installing && <SkillInstallDialog onClose={() => setInstalling(false)} onInstalled={skill => {
-        setInstalledName(skill.manifest.frontmatter.name)
+      {installing && <SkillInstallDialog onClose={() => setInstalling(false)} onInstalled={pack => {
+        setInstalledName(pack.name)
+        setSelectedId(pack.skills.length === 1 ? pack.skills[0].id : null)
         setInstalling(false)
       }} />}
       {selected && <SkillDetails key={selected.id} skill={selected} onClose={() => setSelectedId(null)} />}

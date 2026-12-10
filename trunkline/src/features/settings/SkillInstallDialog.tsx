@@ -3,14 +3,14 @@ import { Button } from '@/components/Button'
 import { Field, Refusal } from '@/features/auth/parts'
 import { refusalText } from '@/lib/api/auth'
 import { installSkill, uploadSkill } from '@/lib/api/skills'
-import type { ApiSkill } from '@/lib/api/skills'
+import type { ApiSkill, ApiSkillPack } from '@/lib/api/skills'
 import { closeDialog } from '@/lib/dialog'
 import { queryClient } from '@/lib/queryClient'
 import { useDialogDrag } from '@/lib/useDialogDrag'
 
 export function SkillInstallDialog({ onClose, onInstalled }: {
   onClose: () => void
-  onInstalled: (skill: ApiSkill) => void
+  onInstalled: (pack: ApiSkillPack) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const drag = useDialogDrag(dialog)
@@ -34,14 +34,14 @@ export function SkillInstallDialog({ onClose, onInstalled }: {
     setBusy(true)
     setError(null)
     try {
-      const skill = source === 'upload' && packageFile ? await uploadSkill(packageFile) : await installSkill(
+      const pack = source === 'upload' && packageFile ? await uploadSkill(packageFile) : await installSkill(
         source === 'vercel'
           ? { source, command: command.trim() }
           : { source: 'github', url: url.trim() },
       )
-      queryClient.setQueryData<ApiSkill[]>(['skills'], current => [...(current ?? []), skill])
+      queryClient.setQueryData<ApiSkill[]>(['skills'], current => [...(current ?? []), ...pack.skills])
       void queryClient.invalidateQueries({ queryKey: ['skills'] })
-      await closeDialog(dialog.current, () => onInstalled(skill))
+      await closeDialog(dialog.current, () => onInstalled(pack))
     } catch (failure) {
       setError(refusalText(failure) ?? 'Could not install the skill. Try again.')
       setBusy(false)

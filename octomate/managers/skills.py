@@ -12,7 +12,8 @@ from typing import Literal
 from urllib.parse import unquote
 from zipfile import BadZipFile, ZipFile
 
-from arcanus.materia.sqlalchemy import noload
+from arcanus import RelationCollection
+from arcanus.materia.sqlalchemy import noload, selectinload
 from fastapi import UploadFile
 from fastmcp import Skill as AuthoredSkill
 from pydantic import UUID7
@@ -20,10 +21,15 @@ from pydantic import UUID7
 from octomate.database import async_session
 from octomate.managers.base import Manager
 from octomate.managers.files import FileManager
+from octomate.schemas.files import FileVariant
 from octomate.schemas.skills import (
+    ArchiveSkillSource,
+    PreparedSkillSource,
     Skill,
     SkillFilePath,
     SkillInstallRequest,
+    SkillPack,
+    SkillSource,
     VercelSkillSource,
 )
 from octomate.skills.fetch import fetch_skill
@@ -45,7 +51,7 @@ class SkillManager(Manager):
         owner_id: UUID7,
         files: dict[SkillFilePath, str],
         encoding: Literal["utf-8", "base64"],
-    ) -> Skill:
+    ) -> SkillPack:
         """Decode a JSON mapping of package-relative paths to file contents.
 
         Values are strings because JSON cannot carry raw bytes: ``encoding``
@@ -58,9 +64,12 @@ class SkillManager(Manager):
             else content.encode("utf-8")
             for path, content in files.items()
         }
-        return await self.install(owner_id, AuthoredSkill.from_files(contents))
+        authored = AuthoredSkill.from_files(contents)
+        return await self.install_pack(
+            owner_id, authored.name, [authored], source=PreparedSkillSource()
+        )
 
-    async def install_archive(self, owner_id: UUID7, data: bytes) -> Skill:
+    async def install_archive(self, owner_id: UUID7, data: bytes) -> SkillPack:
         """Read one standard skill ZIP in memory, with no filesystem extraction."""
         try:
             with ZipFile(BytesIO(data)) as archive:
@@ -97,11 +106,13 @@ class SkillManager(Manager):
         authored = AuthoredSkill.from_files(contents)
         if prefix and prefix.removesuffix("/") != authored.name:
             raise ValueError("Skill directory name must match its SKILL.md name")
-        return await self.install(owner_id, authored)
+        return await self.install_pack(
+            owner_id, authored.name, [authored], source=ArchiveSkillSource()
+        )
 
     async def install_from_github(
         self, owner_id: UUID7, source: SkillInstallRequest
-    ) -> Skill:
+    ) -> SkillPack:
         """Snapshot a single public skill at one commit, without running its code."""
         if isinstance(source, VercelSkillSource):
             github, skill_name = source.resolve()
@@ -115,22 +126,72 @@ class SkillManager(Manager):
         if len(parts) >= 4 and parts[2] == "blob":
             directory = directory.removesuffix("SKILL.md").rstrip("/")
         authored = await fetch_skill(repository, revision, directory, skill_name)
-        return await self.install(owner_id, authored)
+        return await self.install_pack(
+            owner_id, authored.name, [authored], source=source
+        )
 
-    async def install(self, owner_id: UUID7, skill: AuthoredSkill) -> Skill:
-        """Install an upstream-validated skill without executing any of its files."""
-        installed = Skill(owner_id=owner_id, manifest=skill.manifest)
-        async with AsyncExitStack() as uploads, async_session() as session:
-            for path, data in skill.files.items():
-                upload = UploadFile(BytesIO(data), filename=PurePosixPath(path).name)
-                uploads.push_async_callback(upload.close)
-                stored = await uploads.enter_async_context(
-                    self.files.upload(upload, owner_id=owner_id)
+    async def install_pack(
+        self,
+        owner_id: UUID7,
+        name: str,
+        skills: list[AuthoredSkill],
+        *,
+        source: SkillSource,
+    ) -> SkillPack:
+        """Publish all validated members together; any failure removes all uploads."""
+        if not skills:
+            raise ValueError("A skill pack must contain at least one skill")
+        pack = SkillPack(
+            owner_id=owner_id, name=name, source=source, skills=RelationCollection()
+        )
+        pack.skills.extend(
+            [
+                Skill(
+                    pack_id=pack.id,
+                    owner_id=owner_id,
+                    manifest=skill.manifest,
                 )
-                installed.files[path] = stored
-            session.add(installed)
-            await session.commit()
-        return installed
+                for skill in skills
+            ]
+        )
+        contents = (
+            (installed, path, data)
+            for installed, skill in zip(pack.skills, skills, strict=True)
+            for path, data in skill.files.items()
+        )
+        async with AsyncExitStack() as uploads:
+            pending: list[tuple[Skill, str, asyncio.Task[FileVariant]]] = []
+            async with asyncio.TaskGroup() as tasks:
+                for installed, path, data in contents:
+                    upload = UploadFile(
+                        BytesIO(data), filename=PurePosixPath(path).name
+                    )
+                    uploads.push_async_callback(upload.close)
+                    task = tasks.create_task(
+                        uploads.enter_async_context(
+                            self.files.upload(upload, owner_id=owner_id)
+                        )
+                    )
+                    pending.append((installed, path, task))
+            for installed, path, task in pending:
+                installed.files[path] = task.result()
+            async with async_session() as session:
+                session.add(pack)
+                await session.commit()
+        return pack
+
+    async def list_packs(self, owner_id: UUID7) -> list[SkillPack]:
+        """Read owned packs and member manifests without loading their file links."""
+        async with async_session() as session:
+            return list(
+                await session.list(
+                    SkillPack,
+                    expressions=[SkillPack["owner_id"] == owner_id],
+                    options=[selectinload(SkillPack["skills"]).noload("*")],
+                    order_bys=[SkillPack["id"]],
+                    limit=None,
+                )
+            )
 
     async def list(self, owner_id: UUID7) -> list[Skill]:
         """Read manifests without loading file links or accessing content storage."""
@@ -184,7 +245,36 @@ class SkillManager(Manager):
                 raise FileNotFoundError("Skill unavailable")
             file_ids = [stored.id for stored in skill.files.values()]
             await session.delete(skill)
+            await session.flush()
+            if not await session.count(
+                Skill, expressions=[Skill["pack_id"] == skill.pack_id]
+            ):
+                pack = await session.get(SkillPack, skill.pack_id)
+                if pack is None:
+                    raise FileNotFoundError("Skill pack unavailable")
+                await session.delete(pack)
             # Remove the restricting file links before FileManager deletes the files.
+            await session.commit()
+        async with asyncio.TaskGroup() as tasks:
+            for file_id in file_ids:
+                tasks.create_task(self.files.delete(file_id, owner_id=owner_id))
+
+    async def delete_pack(self, owner_id: UUID7, pack_id: UUID7) -> None:
+        """Remove an owned pack, all its members, and their exclusively owned files."""
+        async with async_session() as session:
+            pack = await session.one_or_none(
+                SkillPack,
+                expressions=[
+                    SkillPack["id"] == pack_id,
+                    SkillPack["owner_id"] == owner_id,
+                ],
+            )
+            if pack is None:
+                raise FileNotFoundError("Skill pack unavailable")
+            file_ids = [
+                stored.id for skill in pack.skills for stored in skill.files.values()
+            ]
+            await session.delete(pack)
             await session.commit()
         async with asyncio.TaskGroup() as tasks:
             for file_id in file_ids:

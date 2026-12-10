@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { ApiSkill } from '../../src/lib/api/skills'
+import type { ApiSkill, ApiSkillPack } from '../../src/lib/api/skills'
 
 for (const theme of ['dark', 'light'] as const) {
   test(`install and manage standard skills (${theme})`, async ({ page }) => {
@@ -39,11 +39,11 @@ for (const theme of ['dark', 'light'] as const) {
       if (path === '/api/skills' || path === '/api/skills/upload') {
         await installResponse
         expect(request.headers()['x-octomate-request']).toBe('1')
+        const source: ApiSkillPack['source'] = path.endsWith('/upload') ? { source: 'upload' } : request.postDataJSON()
         if (path === '/api/skills') {
-          const source = request.postDataJSON()
-          if (source.source === 'vercel') {
+          if (source?.source === 'vercel') {
             expect(source).toEqual({ source: 'vercel', command: 'npx skills add example/skills --skill review' })
-          } else {
+          } else if (source?.source === 'github') {
             expect(source.source).toBe('github')
             expect(Object.keys(source).sort()).toEqual(['source', 'url'])
             if (source.url.includes('missing')) {
@@ -53,12 +53,20 @@ for (const theme of ['dark', 'light'] as const) {
         }
         if (path.endsWith('/upload')) expect(request.headers()['content-type']).toContain('multipart/form-data')
         const installed: ApiSkill = {
-          id: `skill-${skills.length}`, created_at: '2026-11-29T02:00:00Z',
+          id: `skill-${skills.length}`, pack_id: `pack-${skills.length}`, created_at: '2026-11-29T02:00:00Z',
           manifest: { frontmatter: { name: 'review', description, license: 'MIT', 'allowed-tools': ['Read', 'Bash'], metadata: { author: 'Example', review: { required: true } } },
             files: Object.fromEntries(Object.entries(files).map(([name, data]) => [name, { size: Buffer.byteLength(data), digest: `sha256:${'a'.repeat(64)}` }])) },
         }
-        skills.push(installed)
-        return route.fulfill({ status: 201, json: installed })
+        const members = source?.source === 'vercel' ? [installed, {
+          ...installed, id: `${installed.id}-second`,
+          manifest: { ...installed.manifest, frontmatter: { ...installed.manifest.frontmatter, name: 'ship' } },
+        }] : [installed]
+        const pack: ApiSkillPack = {
+          id: installed.pack_id, name: members.length === 1 ? 'review' : 'Review pack',
+          source, created_at: installed.created_at, skills: members,
+        }
+        skills.push(...members)
+        return route.fulfill({ status: 201, json: pack })
       }
       if (path.startsWith('/api/skills/') && request.method() === 'DELETE') {
         expect(request.headers()['x-octomate-request']).toBe('1')
@@ -103,6 +111,9 @@ for (const theme of ['dark', 'light'] as const) {
     await installDialog.getByLabel('GitHub skill URL').fill('https://github.com/example/skills/tree/main/skills/review')
     await installDialog.getByRole('button', { name: 'Install skill', exact: true }).click()
     await expect(installDialog).not.toBeVisible()
+    const details = page.getByRole('dialog', { name: 'review', exact: true })
+    await expect(details).toBeVisible()
+    await details.getByRole('button', { name: 'Close skill manager' }).click()
     await expect(page.getByRole('status').filter({ hasText: 'Installed review.' })).toBeVisible()
     await expect(page.locator('.trk-settings-header')).toContainText('1 Installed')
     expect(fileReads).toEqual([])
@@ -113,7 +124,6 @@ for (const theme of ['dark', 'light'] as const) {
     const inspectBounds = await inspect.boundingBox()
     expect(inspectBounds!.width).toBeGreaterThan(inspectBounds!.height)
     await inspect.press('Enter')
-    const details = page.getByRole('dialog', { name: 'review', exact: true })
     const tree = details.getByRole('navigation', { name: 'Skill files' })
     await expect(details.getByRole('heading', { name: 'Package details' })).toBeVisible()
     await expect(tree.locator('details[open]')).toHaveCount(0)
@@ -193,7 +203,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.locator('.trk-skill-table tbody tr')).toHaveCount(2)
     await expect(page.locator('.trk-settings-header')).toContainText('2 Installed')
     await expect(page.locator('.trk-settings-footer')).toContainText('2 records')
-    await page.getByRole('button', { name: 'Manage', exact: true }).last().click()
+    await expect(details).toBeVisible()
     const manifest = details.getByRole('region', { name: 'Skill manifest' })
     await expect(manifest.getByRole('heading', { name: 'Package details' })).toBeVisible()
     await expect(manifest.getByText('MIT', { exact: true })).toBeVisible()
@@ -320,8 +330,13 @@ for (const theme of ['dark', 'light'] as const) {
     releaseInstall()
     await expect(installDialog).not.toBeVisible()
     await expect(progress).toHaveCount(0)
-    await expect(page.getByRole('status').filter({ hasText: 'Installed review.' })).toBeVisible()
-    await expect(page.locator('.trk-settings-header')).toContainText('1 Installed')
+    await expect(details).not.toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: 'Installed Review pack.' })).toBeVisible()
+    await expect(page.locator('.trk-settings-header')).toContainText('2 Installed')
+    await expect(page.locator('.trk-skill-table tbody tr')).toHaveCount(2)
+    await expect(page.getByRole('button', { name: 'Manage', exact: true })).toHaveCount(2)
+    await page.getByRole('button', { name: 'Manage', exact: true }).last().click()
+    await expect(page.getByRole('dialog', { name: 'ship', exact: true })).toBeVisible()
     expect(errors).toEqual([])
   })
 }
