@@ -81,6 +81,7 @@ LISTED_TO_ALL = [
     LINK_PROFILE_TOOL,
     SEARCH_MCP_TOOLS,
     "skill_install",
+    "skill_remove",
     "artifact_create",
     "artifact_get",
     "artifact_list",
