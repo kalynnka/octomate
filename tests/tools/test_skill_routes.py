@@ -108,7 +108,18 @@ async def test_human_installs_and_inspects_only_their_own_skills(
     assert listing.status_code == 200
     assert listing.headers["cache-control"] == "no-store"
     assert listing.json() == installed["skills"]
-    assert set(installed) == {"id", "name", "source", "created_at", "skills"}
+    packs = await client.get("/api/skills/packs")
+    assert packs.status_code == 200
+    assert packs.headers["cache-control"] == "no-store"
+    assert packs.json() == [installed]
+    assert set(installed) == {
+        "id",
+        "name",
+        "description",
+        "source",
+        "created_at",
+        "skills",
+    }
     assert set(member) == {"id", "pack_id", "manifest", "created_at"}
     assert member["pack_id"] == installed["id"]
     async with async_session() as session:
@@ -127,6 +138,7 @@ async def test_human_installs_and_inspects_only_their_own_skills(
         json={"username": "bob", "password": "correct horse battery staple"},
     )
     assert (await client.get("/api/skills")).json() == []
+    assert (await client.get("/api/skills/packs")).json() == []
     assert (
         await client.get(f"/api/skills/{skill_id}/files/SKILL.md")
     ).status_code == 404
@@ -153,6 +165,69 @@ async def test_browser_auth_csrf_and_standard_package_validation(
     ).status_code == 403
     client.cookies.clear()
     assert (await client.get("/api/skills")).status_code == 401
+    assert (await client.get("/api/skills/packs")).status_code == 401
+
+
+async def test_vercel_repository_command_installs_a_pack(
+    client: httpx2.AsyncClient, package: Skill, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    second = Skill(name="ship", description="Ship code.", instructions="Ship.")
+    github_skill(monkeypatch, package, other_skills={"skills/ship": second})
+    response = await client.post(
+        "/api/skills",
+        json={"source": "vercel", "command": "npx skills@latest add example/skills"},
+    )
+    assert response.status_code == 201, response.text
+    pack = response.json()
+    assert pack["name"] == "example/skills"
+    assert pack["description"] == "Skills for reviewing and shipping code."
+    assert [member["manifest"] for member in pack["skills"]] == [
+        package.manifest.model_dump(mode="json"),
+        second.manifest.model_dump(mode="json"),
+    ]
+    assert (await client.get("/api/skills")).json() == pack["skills"]
+    assert (await client.get("/api/skills/packs")).json() == [pack]
+    removed, retained = pack["skills"]
+    assert (await client.delete(f"/api/skills/{removed['id']}")).status_code == 204
+    pack["skills"] = [retained]
+    assert (await client.get("/api/skills/packs")).json() == [pack]
+    assert (await client.delete(f"/api/skills/{retained['id']}")).status_code == 204
+    assert (await client.get("/api/skills/packs")).json() == []
+
+
+async def test_delete_pack_removes_only_the_owners_members(
+    client: httpx2.AsyncClient, package: Skill, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    second = Skill(name="ship", description="Ship code.", instructions="Ship.")
+    github_skill(monkeypatch, package, other_skills={"skills/ship": second})
+    response = await client.post(
+        "/api/skills",
+        json={"source": "vercel", "command": "npx skills add example/skills"},
+    )
+    assert response.status_code == 201
+    pack = response.json()
+    path = f"/api/skills/packs/{pack['id']}"
+    client.headers.pop("X-Octomate-Request")
+    assert (await client.delete(path)).status_code == 403
+    client.headers["X-Octomate-Request"] = "1"
+    await client.post(
+        "/api/auth/login",
+        json={"username": "bob", "password": "correct horse battery staple"},
+    )
+    assert (await client.delete(path)).status_code == 404
+    await client.post(
+        "/api/auth/login",
+        json={"username": "alice", "password": "correct horse battery staple"},
+    )
+    assert (await client.get("/api/skills/packs")).json() == [pack]
+    assert (await client.delete(path)).status_code == 204
+    assert (await client.get("/api/skills/packs")).json() == []
+    assert (await client.get("/api/skills")).json() == []
+    for member in pack["skills"]:
+        assert (
+            await client.get(f"/api/skills/{member['id']}/files/SKILL.md")
+        ).status_code == 404
+    assert (await client.delete(path)).status_code == 404
 
 
 @pytest.mark.parametrize("upload", [False, True])
@@ -189,7 +264,7 @@ async def test_install_response_contains_every_pack_member(
     )
     assert response.status_code == 201, response.text
     pack = response.json()
-    assert set(pack) == {"id", "name", "source", "created_at", "skills"}
+    assert set(pack) == {"id", "name", "description", "source", "created_at", "skills"}
     assert pack["name"] == "Engineering"
     assert [skill["manifest"] for skill in pack["skills"]] == [
         package.manifest.model_dump(mode="json"),

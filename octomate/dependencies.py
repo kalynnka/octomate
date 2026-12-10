@@ -1,5 +1,6 @@
 from typing import Annotated
 
+import httpx2
 from fastapi import Depends, HTTPException
 from starlette.requests import HTTPConnection
 
@@ -23,6 +24,10 @@ from octomate.nerve import Nerves
 
 def application(connection: HTTPConnection) -> Octomate:
     return connection.app  # ty: ignore[unsound-return]
+
+
+def http_client(app: Annotated[Octomate, Depends(application)]) -> httpx2.AsyncClient:
+    return app.http_client
 
 
 def user_manager(app: Annotated[Octomate, Depends(application)]) -> UserManager:

@@ -43,6 +43,11 @@ class SkillPack(Base, TransmuterProxiedMixin):
     name: Mapped[str] = mapped_column(
         String, nullable=False, comment="Display name of this installed skill pack."
     )
+    description: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+        comment="Published description captured when this skill pack was installed.",
+    )
     source: Mapped[JsonValue | None] = mapped_column(
         JSON,
         nullable=True,

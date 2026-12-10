@@ -5,13 +5,14 @@ import base64
 import hashlib
 import stat
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import PurePosixPath
 from typing import Literal
 from urllib.parse import unquote
 from zipfile import BadZipFile, ZipFile
 
+import httpx2
 from arcanus import RelationCollection
 from arcanus.materia.sqlalchemy import noload, selectinload
 from fastapi import UploadFile
@@ -32,7 +33,7 @@ from octomate.schemas.skills import (
     SkillSource,
     VercelSkillSource,
 )
-from octomate.skills.fetch import fetch_skill
+from octomate.skills.fetch import SkillFetcher
 
 
 @dataclass
@@ -45,6 +46,11 @@ class SkillManager(Manager):
     """
 
     files: FileManager
+    http_client: httpx2.AsyncClient
+    fetcher: SkillFetcher = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.fetcher = SkillFetcher(self.http_client)
 
     async def install_files(
         self,
@@ -113,7 +119,7 @@ class SkillManager(Manager):
     async def install_from_github(
         self, owner_id: UUID7, source: SkillInstallRequest
     ) -> SkillPack:
-        """Snapshot a single public skill at one commit, without running its code."""
+        """Snapshot selected public skills at one commit, without running their code."""
         if isinstance(source, VercelSkillSource):
             github, skill_name = source.resolve()
         else:
@@ -125,9 +131,21 @@ class SkillManager(Manager):
         directory = unquote("/".join(parts[4:]))
         if len(parts) >= 4 and parts[2] == "blob":
             directory = directory.removesuffix("SKILL.md").rstrip("/")
-        authored = await fetch_skill(repository, revision, directory, skill_name)
+        authored = await self.fetcher.fetch_skill(
+            repository, revision, directory, skill_name
+        )
+        pack_name = (
+            authored[0].name
+            if len(authored) == 1
+            else f"{repository}/{directory}".rstrip("/")
+        )
+        description = (
+            authored[0].description
+            if len(authored) == 1
+            else await self.fetcher.fetch_repository_description(repository)
+        )
         return await self.install_pack(
-            owner_id, authored.name, [authored], source=source
+            owner_id, pack_name, authored, source=source, description=description
         )
 
     async def install_pack(
@@ -137,12 +155,17 @@ class SkillManager(Manager):
         skills: list[AuthoredSkill],
         *,
         source: SkillSource,
+        description: str | None = None,
     ) -> SkillPack:
         """Publish all validated members together; any failure removes all uploads."""
         if not skills:
             raise ValueError("A skill pack must contain at least one skill")
         pack = SkillPack(
-            owner_id=owner_id, name=name, source=source, skills=RelationCollection()
+            owner_id=owner_id,
+            name=name,
+            description=description,
+            source=source,
+            skills=RelationCollection(),
         )
         pack.skills.extend(
             [

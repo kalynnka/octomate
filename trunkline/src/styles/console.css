@@ -1683,13 +1683,25 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
 .trk-thinking-toggle .lt-disclose > svg, .trk-tool-toggle .lt-disclose > svg, .trk-trace-summary .lt-disclose > svg { display: block; }
 .trk-thinking-toggle .lt-text-swap, .trk-tool-toggle .lt-text-swap { vertical-align: middle; }
 
+.trk-skill-browser { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.trk-skill-level { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.trk-skill-level[data-direction='forward'] { animation: trk-skill-forward 240ms var(--ease-out); }
+.trk-skill-level[data-direction='back'] { animation: trk-skill-back 240ms var(--ease-out); }
+.trk-skill-breadcrumb { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; padding-bottom: 12px; }
+.trk-skill-breadcrumb strong { overflow-wrap: anywhere; font: 600 13px/1.5 var(--font-mono); }
+.trk-skill-breadcrumb > span { color: var(--fg-2); font: 12px/1.5 var(--font-mono); }
+@keyframes trk-skill-forward { from { opacity: 0; transform: translateX(-32px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes trk-skill-back { from { opacity: 0; transform: translateX(32px); } to { opacity: 1; transform: translateX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .trk-skill-level[data-direction] { animation: none; }
+}
 .trk-skill-table table { min-width: 720px; table-layout: fixed; }
 .trk-skill-table td { overflow-wrap: anywhere; }
 .trk-skill-table time, .trk-skill-table button { white-space: nowrap; }
 .trk-skill-table .trk-skill-actions button { min-width: 54px; justify-content: center; }
-.trk-skill-table .trk-skill-removal { text-align: right; }
-.trk-skill-table .trk-skill-removal > div:first-child { justify-content: flex-end; }
+.trk-skill-table .trk-skill-removal > div:first-child { justify-content: flex-end; padding-right: 8px; }
 .trk-skill-description { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trk-skill-pack-count { display: block; margin-top: 3px; color: var(--fg-2); font: 400 11px/1.5 var(--font-mono); }
 .trk-skill-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 .trk-skill-dialog { width: min(1200px, calc(100vw / var(--trk-zoom) - 32px)); height: min(720px, calc(72dvh / var(--trk-zoom))); min-width: min(620px, calc(100vw / var(--trk-zoom) - 32px)); min-height: min(440px, calc(100dvh / var(--trk-zoom) - 32px)); max-width: calc(100vw / var(--trk-zoom) - 32px); resize: both; }
 .trk-skill-dialog .trk-dialog-layout { height: 100%; min-height: 0; }

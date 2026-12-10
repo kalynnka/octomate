@@ -14,6 +14,103 @@ from sqlalchemy.engine import make_url
 from uuid_utils.compat import uuid7
 
 from octomate.config.database import database_settings
+from octomate.schemas.skills import (
+    GitHubSkillSource,
+    SkillInstallRequest,
+    VercelSkillSource,
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "expected"),
+    [
+        (
+            GitHubSkillSource.model_validate(
+                {"source": "github", "url": "https://github.com/example/skills"}
+            ),
+            "skills",
+            "example/skills",
+        ),
+        (
+            VercelSkillSource(
+                source="vercel", command="npx skills@latest add example/skills"
+            ),
+            "skills",
+            "example/skills",
+        ),
+        (
+            VercelSkillSource(source="vercel", command="npx skills add example/skills"),
+            "Curated",
+            "Curated",
+        ),
+    ],
+)
+def test_pack_metadata_migration_preserves_members_and_custom_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: SkillInstallRequest,
+    name: str,
+    expected: str,
+) -> None:
+    config = Config(str(deployment.ALEMBIC_INI))
+    original = tmp_path / "before.sqlite3"
+    original_url = f"sqlite+aiosqlite:///{original}"
+    monkeypatch.setenv("OCTOMATE_DB_URL", original_url)
+    monkeypatch.setattr(database_settings, "db_url", original_url)
+    monkeypatch.setattr("logging.config.fileConfig", Mock())
+    assert Path(make_url(database_settings.db_url).database or "").resolve() == original
+    command.upgrade(config, "913c9a6f0c8f")
+    owner_id, pack_id = uuid7().hex, uuid7().hex
+    skill_ids = [uuid7().hex, uuid7().hex]
+    authored = Skill(name="review", description="Review code.", instructions="Review.")
+    timestamp = "2026-12-01 10:00:00.000000"
+    with closing(sqlite3.connect(original)) as connection, connection:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute(
+            "INSERT INTO users (id, username, name) VALUES (?, ?, ?)",
+            (owner_id, "owner", "Owner"),
+        )
+        connection.execute(
+            "INSERT INTO skill_packs (id, owner_id, name, source, created_at) VALUES (?, ?, ?, ?, ?)",
+            (pack_id, owner_id, name, source.model_dump_json(), timestamp),
+        )
+        for skill_id in skill_ids:
+            connection.execute(
+                "INSERT INTO skills (id, pack_id, owner_id, manifest, created_at) VALUES (?, ?, ?, ?, ?)",
+                (
+                    skill_id,
+                    pack_id,
+                    owner_id,
+                    authored.manifest.model_dump_json(),
+                    timestamp,
+                ),
+            )
+    migrated = tmp_path / "copy.sqlite3"
+    with (
+        closing(sqlite3.connect(f"file:{original}?mode=ro", uri=True)) as original_db,
+        closing(sqlite3.connect(migrated)) as copy_db,
+    ):
+        original_db.backup(copy_db)
+    migrated_url = f"sqlite+aiosqlite:///{migrated}"
+    monkeypatch.setenv("OCTOMATE_DB_URL", migrated_url)
+    monkeypatch.setattr(database_settings, "db_url", migrated_url)
+    assert Path(make_url(database_settings.db_url).database or "").resolve() == migrated
+    command.upgrade(config, "head")
+    command.check(config)
+    with closing(sqlite3.connect(migrated)) as connection:
+        assert connection.execute(
+            "SELECT name, description FROM skill_packs"
+        ).fetchall() == [(expected, None)]
+        assert connection.execute(
+            "SELECT id, pack_id FROM skills ORDER BY id"
+        ).fetchall() == [(skill_id, pack_id) for skill_id in skill_ids]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert deployment.revisions(original) == ("913c9a6f0c8f",)
+    command.downgrade(config, "913c9a6f0c8f")
+    with closing(sqlite3.connect(migrated)) as connection:
+        assert connection.execute(
+            "SELECT id, pack_id FROM skills ORDER BY id"
+        ).fetchall() == [(skill_id, pack_id) for skill_id in skill_ids]
 
 
 @pytest.mark.parametrize("count", [0, 2])

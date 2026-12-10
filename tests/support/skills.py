@@ -2,12 +2,13 @@
 
 import hashlib
 from io import BytesIO
+from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
 from fastmcp import Skill
 
-from octomate.skills.fetch import SkillFetcher
+from octomate.skills.fetch import GitFetchState, GitSkillFetcher, SkillFetcher
 
 
 def skill_zip(skill: Skill, prefix: str = "") -> bytes:
@@ -40,7 +41,8 @@ def github_skill(
     }
 
     async def run(
-        self: SkillFetcher,
+        self: GitSkillFetcher,
+        state: GitFetchState,
         args: list[str],
         data: bytes = b"",
         limit: int = 17 * 1024 * 1024,
@@ -65,5 +67,10 @@ def github_skill(
             output.extend(f"{oid} blob {len(content)}\n".encode() + content + b"\n")
         return bytes(output)
 
-    monkeypatch.setattr(SkillFetcher, "run", run)
+    monkeypatch.setattr(GitSkillFetcher, "run", run)
+    monkeypatch.setattr(
+        SkillFetcher,
+        "fetch_repository_description",
+        AsyncMock(return_value="Skills for reviewing and shipping code."),
+    )
     return reads

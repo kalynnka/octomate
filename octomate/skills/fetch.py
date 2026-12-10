@@ -6,15 +6,48 @@ import os
 import platform
 import signal
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote
 
 import anyio
+import httpx2
 from fastmcp import Skill
 from httpcore2 import AsyncNetworkStream, NetworkError
+from pydantic import AliasPath, BaseModel, Field, ValidationError
 
 from octomate.mcp.transport import PublicMcpNetwork
+
+
+class GitHubRepository(BaseModel):
+    description: str | None = Field(
+        validation_alias=AliasPath("payload", "sidebarAbout", "description"),
+        description="Repository owner's published About summary, when provided.",
+    )
+
+
+class GitHubRepositoryPage(HTMLParser):
+    reading: bool
+    data: list[str]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reading = False
+        self.data = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.reading = (
+            tag == "script" and ("data-target", "react-app.embeddedData") in attrs
+        )
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script":
+            self.reading = False
+
+    def handle_data(self, data: str) -> None:
+        if self.reading:
+            self.data.append(data)
 
 
 @dataclass(frozen=True)
@@ -26,11 +59,13 @@ class GitFile:
 
 
 @dataclass
-class SkillFetcher:
+class GitFetchState:
     root: Path
     received: int = 0  # Aggregate upstream bytes for this installation.
 
-    def sandbox(self) -> list[str]:
+
+class GitSkillFetcher:
+    def sandbox(self, state: GitFetchState) -> list[str]:
         """Expose OS tools and one scratch directory, with no direct networking."""
         if platform.system() == "Darwin":
             paths = [
@@ -41,8 +76,8 @@ class SkillFetcher:
                 "/Library/Developer/CommandLineTools",
             ]
             reads = " ".join(f"(subpath {json.dumps(path)})" for path in paths)
-            root = json.dumps(str(self.root))
-            socket = json.dumps(str(self.root / "proxy.sock"))
+            root = json.dumps(str(state.root))
+            socket = json.dumps(str(state.root / "proxy.sock"))
             policy = (
                 "(version 1)(deny default)"
                 "(allow process-exec process-fork sysctl-read)"
@@ -76,14 +111,18 @@ class SkillFetcher:
             "--dev",
             "/dev",
             "--bind",
-            str(self.root),
-            str(self.root),
+            str(state.root),
+            str(state.root),
             "--remount-ro",
             "/",
         ]
 
     async def run(
-        self, args: list[str], data: bytes = b"", limit: int = 17 * 1024 * 1024
+        self,
+        state: GitFetchState,
+        args: list[str],
+        data: bytes = b"",
+        limit: int = 17 * 1024 * 1024,
     ) -> bytes:
         """Bound subprocess output and kill the process group on cancellation."""
         git = (
@@ -92,9 +131,9 @@ class SkillFetcher:
             else "/usr/bin/git"
         )
         # Git decodes the proxy host but drops its path before calling libcurl.
-        proxy = "socks5h://localhost" + quote(str(self.root / "proxy.sock"), safe="")
+        proxy = "socks5h://localhost" + quote(str(state.root / "proxy.sock"), safe="")
         command = [
-            *self.sandbox(),
+            *self.sandbox(state),
             git,
             "-c",
             "credential.helper=",
@@ -121,11 +160,11 @@ class SkillFetcher:
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,
-                cwd=self.root,
+                cwd=state.root,
                 env={
                     "PATH": "/usr/bin:/bin",
-                    "HOME": str(self.root),
-                    "TMPDIR": str(self.root),
+                    "HOME": str(state.root),
+                    "TMPDIR": str(state.root),
                     "GIT_CONFIG_NOSYSTEM": "1",
                     "GIT_CONFIG_GLOBAL": "/dev/null",
                     "GIT_TERMINAL_PROMPT": "0",
@@ -157,7 +196,7 @@ class SkillFetcher:
                     raise ValueError("Skill fetch exceeded its output budget")
                 output.extend(chunk)
             code = await process.wait()
-            if self.received > 64 * 1024 * 1024:
+            if state.received > 64 * 1024 * 1024:
                 raise ValueError("Skill fetch exceeded its network budget")
             if code != 0:
                 raise ValueError(
@@ -176,17 +215,23 @@ class SkillFetcher:
             await upstream.write(data)
 
     async def receive(
-        self, upstream: AsyncNetworkStream, writer: asyncio.StreamWriter
+        self,
+        state: GitFetchState,
+        upstream: AsyncNetworkStream,
+        writer: asyncio.StreamWriter,
     ) -> None:
         while data := await upstream.read(65536):
-            self.received += len(data)
-            if self.received > 64 * 1024 * 1024:
+            state.received += len(data)
+            if state.received > 64 * 1024 * 1024:
                 return
             writer.write(data)
             await writer.drain()
 
     async def proxy(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self,
+        state: GitFetchState,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
     ) -> None:
         """Accept only SOCKS5 domain requests for public github.com:443."""
         try:
@@ -204,7 +249,7 @@ class SkillFetcher:
                 port = int.from_bytes(await reader.readexactly(2))
                 if host != b"github.com" or port != 443:
                     return
-                await self.tunnel(reader, writer)
+                await self.tunnel(state, reader, writer)
         except (OSError, NetworkError, asyncio.IncompleteReadError, TimeoutError):
             return
         finally:
@@ -213,7 +258,10 @@ class SkillFetcher:
                 await writer.wait_closed()
 
     async def tunnel(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self,
+        state: GitFetchState,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
     ) -> None:
         upstream = await PublicMcpNetwork().connect_tcp("github.com", 443, timeout=15)
         try:
@@ -222,7 +270,7 @@ class SkillFetcher:
             try:
                 async with asyncio.TaskGroup() as tasks:
                     outgoing = tasks.create_task(self.send(reader, upstream))
-                    incoming = tasks.create_task(self.receive(upstream, writer))
+                    incoming = tasks.create_task(self.receive(state, upstream, writer))
                     await asyncio.wait(
                         (outgoing, incoming), return_when=asyncio.FIRST_COMPLETED
                     )
@@ -233,16 +281,19 @@ class SkillFetcher:
         finally:
             await upstream.aclose()
 
-    async def blobs(self, entries: list[GitFile]) -> dict[str, bytes]:
+    async def blobs(
+        self, state: GitFetchState, entries: list[GitFile]
+    ) -> dict[str, bytes]:
         """Read only regular blobs, bounding the package before object expansion."""
         if (
             len(entries) > 512
             or sum(entry.size for entry in entries) > 16 * 1024 * 1024
         ):
-            raise ValueError("A skill may contain at most 512 files and 16 MiB")
+            raise ValueError("A skill pack may contain at most 512 files and 16 MiB")
         if any(entry.mode not in {"100644", "100755"} for entry in entries):
             raise ValueError("Skill directories cannot contain symlinks or submodules")
         raw = await self.run(
+            state,
             ["--git-dir=repo", "cat-file", "--batch"],
             "".join(f"{entry.oid}\n" for entry in entries).encode(),
         )
@@ -262,10 +313,16 @@ class SkillFetcher:
         return contents
 
     async def fetch(
-        self, repository: str, revision: str, directory: str, name: str | None
-    ) -> Skill:
-        await self.run(["init", "--bare", "--template=", "repo"])
+        self,
+        state: GitFetchState,
+        repository: str,
+        revision: str,
+        directory: str,
+        name: str | None,
+    ) -> list[Skill]:
+        await self.run(state, ["init", "--bare", "--template=", "repo"])
         await self.run(
+            state,
             [
                 "--git-dir=repo",
                 "fetch",
@@ -275,9 +332,10 @@ class SkillFetcher:
                 "--",
                 f"https://github.com/{repository}.git",
                 revision,
-            ]
+            ],
         )
         tree = await self.run(
+            state,
             ["--git-dir=repo", "ls-tree", "-r", "-z", "-l", "FETCH_HEAD"],
             limit=4 * 1024 * 1024,
         )
@@ -291,12 +349,13 @@ class SkillFetcher:
         prefix = f"{directory}/" if directory else ""
         if name is not None:
             manifests = await self.blobs(
+                state,
                 [
                     entry
                     for entry in entries
                     if entry.path.startswith(prefix)
                     and entry.path.split("/")[-1] == "SKILL.md"
-                ]
+                ],
             )
             matches = [
                 path
@@ -307,38 +366,103 @@ class SkillFetcher:
                 raise ValueError(
                     f"Expected one skill named {name!r}; found {len(matches)}. Select GitHub source and provide the skill directory URL."
                 )
-            prefix = matches[0].removesuffix("SKILL.md")
-        selected = [entry for entry in entries if entry.path.startswith(prefix)]
-        if not any(entry.path == f"{prefix}SKILL.md" for entry in selected):
-            raise ValueError("Choose one skill directory containing SKILL.md")
-        contents = await self.blobs(selected)
-        authored = Skill.from_files(
-            {path.removeprefix(prefix): data for path, data in contents.items()}
+            roots = [matches[0].removesuffix("SKILL.md")]
+        elif any(entry.path == f"{prefix}SKILL.md" for entry in entries):
+            roots = [prefix]
+        else:
+            roots = [
+                entry.path.removesuffix("SKILL.md")
+                for entry in entries
+                if entry.path.startswith(prefix)
+                and entry.path.split("/")[-1] == "SKILL.md"
+            ]
+        if not roots:
+            raise ValueError("No skills containing SKILL.md found in this source")
+        groups: dict[str, list[GitFile]] = {root: [] for root in roots}
+        deepest_first = sorted(roots, key=len, reverse=True)
+        for entry in entries:
+            root = next(
+                (root for root in deepest_first if entry.path.startswith(root)), None
+            )
+            if root is not None:
+                groups[root].append(entry)
+        contents = await self.blobs(
+            state, [entry for group in groups.values() for entry in group]
         )
-        if name is None and directory and directory.split("/")[-1] != authored.name:
+        authored = [
+            Skill.from_files(
+                {entry.path.removeprefix(root): contents[entry.path] for entry in group}
+            )
+            for root, group in groups.items()
+        ]
+        if (
+            name is None
+            and directory
+            and roots == [prefix]
+            and directory.split("/")[-1] != authored[0].name
+        ):
             raise ValueError("Skill directory name must match its SKILL.md name")
         return authored
 
 
-async def fetch_skill(
-    repository: str, revision: str, directory: str, name: str | None
-) -> Skill:
-    """Fetch in the service's temporary directory and remove the scratch on exit."""
-    try:
-        async with (
-            anyio.TemporaryDirectory(prefix="skill-") as temporary,
-            asyncio.timeout(120),
-            asyncio.TaskGroup() as tasks,
-        ):
-            fetcher = SkillFetcher(Path(await anyio.Path(temporary).resolve()))
-            server = await asyncio.start_unix_server(
-                lambda reader, writer: tasks.create_task(fetcher.proxy(reader, writer)),
-                path=fetcher.root / "proxy.sock",
-            )
-            async with server:
-                return await fetcher.fetch(repository, revision, directory, name)
-    except* (ValueError, TimeoutError) as errors:
-        error = errors.exceptions[0]
-        if isinstance(error, TimeoutError):
-            raise ValueError("Skill fetch exceeded its two-minute deadline") from error
-        raise error from None
+@dataclass
+class SkillFetcher:
+    http_client: httpx2.AsyncClient
+    git_fetcher: GitSkillFetcher = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.git_fetcher = GitSkillFetcher()
+
+    async def fetch_repository_description(self, repository: str) -> str | None:
+        """Read bounded public GitHub metadata without credentials or redirects."""
+        try:
+            async with self.http_client.stream(
+                "GET",
+                f"https://github.com/{quote(repository, safe='/')}",
+                headers={"Accept": "text/html"},
+            ) as response:
+                response.raise_for_status()
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    content.extend(chunk)
+                    if len(content) > 2 * 1024 * 1024:
+                        raise ValueError("GitHub repository page exceeds 2 MiB")
+                page = GitHubRepositoryPage()
+                page.feed(content.decode("utf-8"))
+                page.close()
+                return GitHubRepository.model_validate_json(
+                    "".join(page.data)
+                ).description
+        except (httpx2.HTTPError, ValidationError, UnicodeDecodeError) as error:
+            raise ValueError(
+                "Could not fetch the public GitHub repository description"
+            ) from error
+
+    async def fetch_skill(
+        self, repository: str, revision: str, directory: str, name: str | None
+    ) -> list[Skill]:
+        """Fetch in the service's temporary directory and remove the scratch on exit."""
+        try:
+            async with (
+                anyio.TemporaryDirectory(prefix="skill-") as temporary,
+                asyncio.timeout(120),
+                asyncio.TaskGroup() as tasks,
+            ):
+                state = GitFetchState(Path(await anyio.Path(temporary).resolve()))
+                server = await asyncio.start_unix_server(
+                    lambda reader, writer: tasks.create_task(
+                        self.git_fetcher.proxy(state, reader, writer)
+                    ),
+                    path=state.root / "proxy.sock",
+                )
+                async with server:
+                    return await self.git_fetcher.fetch(
+                        state, repository, revision, directory, name
+                    )
+        except* (ValueError, TimeoutError) as errors:
+            error = errors.exceptions[0]
+            if isinstance(error, TimeoutError):
+                raise ValueError(
+                    "Skill fetch exceeded its two-minute deadline"
+                ) from error
+            raise error from None

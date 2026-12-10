@@ -3,7 +3,7 @@ import { Button } from '@/components/Button'
 import { Field, Refusal } from '@/features/auth/parts'
 import { refusalText } from '@/lib/api/auth'
 import { installSkill, uploadSkill } from '@/lib/api/skills'
-import type { ApiSkill, ApiSkillPack } from '@/lib/api/skills'
+import type { ApiSkillPack } from '@/lib/api/skills'
 import { closeDialog } from '@/lib/dialog'
 import { queryClient } from '@/lib/queryClient'
 import { useDialogDrag } from '@/lib/useDialogDrag'
@@ -39,8 +39,8 @@ export function SkillInstallDialog({ onClose, onInstalled }: {
           ? { source, command: command.trim() }
           : { source: 'github', url: url.trim() },
       )
-      queryClient.setQueryData<ApiSkill[]>(['skills'], current => [...(current ?? []), ...pack.skills])
-      void queryClient.invalidateQueries({ queryKey: ['skills'] })
+      queryClient.setQueryData<ApiSkillPack[]>(['skill-packs'], current => [...(current ?? []), pack])
+      void queryClient.invalidateQueries({ queryKey: ['skill-packs'] })
       await closeDialog(dialog.current, () => onInstalled(pack))
     } catch (failure) {
       setError(refusalText(failure) ?? 'Could not install the skill. Try again.')
@@ -61,7 +61,7 @@ export function SkillInstallDialog({ onClose, onInstalled }: {
           </dl>
           <div className="trk-dialog-caption">
             <span>Package</span>
-            <p>{source === 'vercel' ? 'A named skill from Vercel’s ecosystem' : source === 'github' ? url || 'A public GitHub skill directory' : packageFile?.name || 'One skill folder as a ZIP'}</p>
+            <p>{source === 'vercel' ? 'Skills from Vercel’s ecosystem' : source === 'github' ? url || 'A public GitHub skill repository or directory' : packageFile?.name || 'One skill folder as a ZIP'}</p>
           </div>
         </aside>
         <div className="trk-dialog-main">
@@ -94,9 +94,9 @@ export function SkillInstallDialog({ onClose, onInstalled }: {
                   onChange={event => setPackageFile(event.target.files?.[0] ?? null)} />
               </Field>}
               <p className="trk-dialog-hint">{source === 'vercel'
-                ? 'Paste the Vercel install command for one skill from a public GitHub repository.'
+                ? 'Omit --skill to install the repository as a pack. Add --skill <name> to install one skill.'
                 : source === 'github'
-                ? 'Choose a public skill directory containing SKILL.md.'
+                ? 'Choose a public repository of skills or a directory containing SKILL.md.'
                 : 'Upload one skill folder or its contents as a ZIP, including SKILL.md.'}</p>
             </fieldset>
             {error && <div role="alert"><Refusal>{error}</Refusal></div>}

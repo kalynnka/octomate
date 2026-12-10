@@ -413,6 +413,7 @@ async def test_agent_installs_prepared_files_for_its_authenticated_owner(
         assert set(tool.output_schema["properties"]) == {
             "id",
             "name",
+            "description",
             "source",
             "created_at",
             "skills",
@@ -423,7 +424,14 @@ async def test_agent_installs_prepared_files_for_its_authenticated_owner(
         assert not result.is_error
         pack = result.structured_content
         assert pack is not None
-        assert set(pack) == {"id", "name", "source", "created_at", "skills"}
+        assert set(pack) == {
+            "id",
+            "name",
+            "description",
+            "source",
+            "created_at",
+            "skills",
+        }
         [installed] = pack["skills"]
         assert set(installed) == {"id", "pack_id", "manifest", "created_at"}
         assert installed["pack_id"] == pack["id"]
@@ -532,6 +540,46 @@ async def test_source_installs_and_publishes_for_authenticated_owner(
     assert await host.skills.list(other.id) == []
 
 
+async def test_repository_command_publishes_all_members_through_mcp(
+    host: Octomate, library: Skill, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    second = Skill(name="ship", description="Ship code.", instructions="Ship.")
+    github_skill(monkeypatch, library, other_skills={"skills/ship": second})
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport,
+            extensions=[SkillsClientExtension()],
+            cache=False,
+        ) as client,
+    ):
+        result = await client.call_tool(
+            "skill_install",
+            {
+                "source": {
+                    "source": "vercel",
+                    "command": "npx skills@latest add example/skills",
+                }
+            },
+        )
+        assert not result.is_error
+        pack = result.structured_content
+        assert pack is not None
+        assert [member["manifest"] for member in pack["skills"]] == [
+            library.manifest.model_dump(mode="json"),
+            second.manifest.model_dump(mode="json"),
+        ]
+        assert len(await client.list_skills()) == 3
+        entry = next(
+            entry
+            for entry in await client.list_skills()
+            if entry.frontmatter.name == "ship"
+        )
+        assert (await client.read_skill(entry.uri)).files == second.files
+
+
 async def test_install_tool_returns_every_member_of_the_installed_pack(
     host: Octomate,
     owner: User,
@@ -557,7 +605,14 @@ async def test_install_tool_returns_every_member_of_the_installed_pack(
         assert not result.is_error
         pack = result.structured_content
         assert pack is not None
-        assert set(pack) == {"id", "name", "source", "created_at", "skills"}
+        assert set(pack) == {
+            "id",
+            "name",
+            "description",
+            "source",
+            "created_at",
+            "skills",
+        }
         assert pack["id"] == str(installed.id)
         assert [member["id"] for member in pack["skills"]] == [
             str(member.id) for member in installed.skills
@@ -686,7 +741,6 @@ async def test_vercel_download_failure_is_a_tool_error(
     "command",
     [
         "npx @aiforui/install --skill review",
-        "npx skills add example/skills",
         "npx skills add example/skills --skill review extra",
         "npx skills add example/skills --skill review --skill other",
         "npx skills add example/skills --skill '*'",
@@ -705,7 +759,7 @@ async def test_invalid_vercel_command_fails_before_network_access(
     host: Octomate, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     transport = Mock(side_effect=AssertionError("Unexpected network access"))
-    monkeypatch.setattr("octomate.managers.skills.fetch_skill", transport)
+    monkeypatch.setattr("octomate.managers.skills.SkillFetcher.fetch_skill", transport)
     async with (
         served(host) as (_, app),
         Client(

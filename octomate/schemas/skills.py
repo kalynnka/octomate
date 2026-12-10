@@ -123,20 +123,20 @@ class GitHubSkillSource(BaseModel):
 
 
 class VercelSkillSource(BaseModel):
-    """Select a named Vercel ecosystem skill from a public GitHub repository."""
+    """Install a public repository's skills, optionally selecting one by name."""
 
     model_config = ConfigDict(extra="forbid")
 
     source: Literal["vercel"] = Field(
-        description="Select a skill by its published name."
+        description="Install repository skills through a Vercel install command."
     )
     command: str = Field(
         min_length=1,
-        description="Vercel npx skills add <public GitHub source> --skill <name> command; parsed, never executed.",
+        description="Vercel npx skills add <public GitHub source> [--skill <name>] command; parsed, never executed.",
     )
 
-    def resolve(self) -> tuple[GitHubSkillSource, str]:
-        """Resolve one install hint into a public source and exact skill name.
+    def resolve(self) -> tuple[GitHubSkillSource, str | None]:
+        """Resolve an install hint into a public source and optional skill name.
 
         Confirmation and copy flags do not affect service snapshots. Other CLI
         behavior, including agent targeting and filesystem scope, is rejected.
@@ -150,7 +150,9 @@ class VercelSkillSource(BaseModel):
             or args[1] not in {"skills", "skills@latest"}
             or args[2] != "add"
         ):
-            raise ValueError("Use npx skills add <public GitHub source> --skill <name>")
+            raise ValueError(
+                "Use npx skills add <public GitHub source> [--skill <name>]"
+            )
         url = args[3]
         name: str | None = None
         options = iter(args[4:])
@@ -160,12 +162,10 @@ class VercelSkillSource(BaseModel):
             if option not in {"-s", "--skill"} or name is not None:
                 raise ValueError("Select exactly one skill; unsupported command option")
             name = next(options, "")
-        if (
-            name is None
-            or len(name) > 64
-            or not fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
+        if name is not None and (
+            len(name) > 64 or not fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
         ):
-            raise ValueError("Select one exact skill name with --skill")
+            raise ValueError("Provide one exact skill name after --skill")
         if fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", url):
             url = f"https://github.com/{url}"
         return GitHubSkillSource.model_validate({"source": "github", "url": url}), name
@@ -210,6 +210,10 @@ class SkillPack(BaseTransmuter):
         description="Registered user who installed this pack.",
     )
     name: str = Field(min_length=1, description="Display name of this skill pack.")
+    description: str | None = Field(
+        default=None,
+        description="Published description captured at installation, when available.",
+    )
     source: SkillSource | None = Field(
         description="Installation source, or unknown for installations predating packs."
     )

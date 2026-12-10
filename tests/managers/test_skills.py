@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 from zipfile import ZipFile, ZipInfo
 
+import httpx2
 import opendal
 import pytest
 from fastapi import UploadFile
@@ -31,6 +32,7 @@ from octomate.schemas.skills import (
     VercelSkillSource,
 )
 from octomate.schemas.user import User
+from octomate.skills.fetch import GitFetchState, GitSkillFetcher
 from tests.support.skills import github_skill, skill_zip
 from tests.support.users import a_user
 
@@ -41,12 +43,14 @@ async def owner(in_memory_engine: AsyncEngine) -> User:
 
 
 @pytest.fixture
-def manager(tmp_path: Path) -> SkillManager:
-    return SkillManager(
-        files=FileManager(
-            storage=opendal.AsyncOperator("fs", root=str(tmp_path / "contents"))
+async def manager(tmp_path: Path) -> AsyncGenerator[SkillManager]:
+    async with httpx2.AsyncClient() as client:
+        yield SkillManager(
+            files=FileManager(
+                storage=opendal.AsyncOperator("fs", root=str(tmp_path / "contents"))
+            ),
+            http_client=client,
         )
-    )
 
 
 @pytest.fixture
@@ -62,6 +66,50 @@ def authored() -> AuthoredSkill:
     )
 
 
+async def test_cached_fetcher_keeps_concurrent_downloads_isolated(
+    manager: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetcher = manager.fetcher
+    assert manager.fetcher is fetcher
+    assert fetcher.http_client is manager.http_client
+    git_fetcher = fetcher.git_fetcher
+    assert fetcher.git_fetcher is git_fetcher
+    roots: list[Path] = []
+    barrier = asyncio.Barrier(2)
+
+    async def fetch(
+        self: GitSkillFetcher,
+        state: GitFetchState,
+        repository: str,
+        revision: str,
+        directory: str,
+        name: str | None,
+    ) -> list[AuthoredSkill]:
+        assert self is git_fetcher
+        assert state.received == 0
+        roots.append(state.root)
+        state.received = len(repository)
+        marker = state.root / "repository"
+        marker.write_text(repository)
+        await barrier.wait()
+        assert marker.read_text() == repository
+        assert state.root == marker.parent
+        assert state.received == len(repository)
+        return [
+            AuthoredSkill(
+                name="review", description="Review code.", instructions="Review."
+            )
+        ]
+
+    monkeypatch.setattr(GitSkillFetcher, "fetch", fetch)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        for repository in ("first/skills", "second/skills"):
+            tasks.create_task(fetcher.fetch_skill(repository, "HEAD", "", None))
+    assert len(set(roots)) == 2
+    assert all(not root.exists() for root in roots)
+    assert not manager.http_client.is_closed
+
+
 async def test_snapshot_and_file_relationships_survive_manager_recreation(
     owner: User, manager: SkillManager, authored: AuthoredSkill
 ) -> None:
@@ -70,7 +118,10 @@ async def test_snapshot_and_file_relationships_survive_manager_recreation(
             owner.id, authored.name, [authored], source=PreparedSkillSource()
         )
     ).skills
-    restored = SkillManager(files=FileManager(storage=manager.files.storage))
+    restored = SkillManager(
+        files=FileManager(storage=manager.files.storage),
+        http_client=manager.http_client,
+    )
     [listed] = await restored.list(owner.id)
     assert listed.id == installed.id
     assert listed.manifest == authored.manifest
@@ -173,7 +224,10 @@ async def test_pack_members_keep_individual_reads_and_owner_isolation(
     stored = [file for skill in pack.skills for file in skill.files.values()]
     assert len(installed_ids) == 2
     assert {skill.id for skill in await manager.list(owner.id)} == installed_ids
-    restored = SkillManager(files=FileManager(storage=manager.files.storage))
+    restored = SkillManager(
+        files=FileManager(storage=manager.files.storage),
+        http_client=manager.http_client,
+    )
     [listed] = await restored.list_packs(owner.id)
     assert listed.id == pack.id
     assert listed.name == "Engineering"
@@ -325,7 +379,14 @@ async def test_pack_serialization_preserves_members_and_excludes_private_fields(
     if reload:
         [pack] = await manager.list_packs(owner.id)
     payload = pack.model_dump(mode="json")
-    assert set(payload) == {"id", "name", "source", "created_at", "skills"}
+    assert set(payload) == {
+        "id",
+        "name",
+        "description",
+        "source",
+        "created_at",
+        "skills",
+    }
     assert [member["manifest"] for member in payload["skills"]] == [
         authored.manifest.model_dump(mode="json"),
         second.manifest.model_dump(mode="json"),
@@ -473,6 +534,89 @@ async def test_github_install_downloads_only_the_selected_skill_at_one_commit(
     assert len(requests) == len(authored.files)
     for path, data in authored.files.items():
         assert await manager.read(owner.id, installed.id, path) == data
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npx skills add example/skills",
+        "npx skills@latest add example/skills",
+        "npx --yes skills@latest add https://github.com/example/skills --yes --copy",
+        None,
+    ],
+)
+async def test_repository_install_keeps_every_skill_in_one_pack(
+    owner: User,
+    manager: SkillManager,
+    authored: AuthoredSkill,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str | None,
+) -> None:
+    second = AuthoredSkill(
+        name="ship",
+        description="Ship code.",
+        instructions="Ship.",
+        files={"scripts/ship.py": b"print('ship')"},
+    )
+    reads = github_skill(monkeypatch, authored, other_skills={"skills/ship": second})
+    source = (
+        VercelSkillSource(source="vercel", command=command)
+        if command is not None
+        else GitHubSkillSource.model_validate(
+            {"source": "github", "url": "https://github.com/example/skills"}
+        )
+    )
+    pack = await manager.install_from_github(owner.id, source)
+    assert pack.name == "example/skills"
+    assert pack.description == "Skills for reviewing and shipping code."
+    assert (await manager.list_packs(owner.id))[0].description == pack.description
+    assert pack.source == source
+    assert [skill.manifest for skill in pack.skills] == [
+        authored.manifest,
+        second.manifest,
+    ]
+    for installed, expected in zip(pack.skills, [authored, second], strict=True):
+        assert installed.pack_id == pack.id
+        for path, data in expected.files.items():
+            assert await manager.read(owner.id, installed.id, path) == data
+    assert len(reads) == len(authored.files) + len(second.files)
+    assert "unrelated.txt" not in reads
+
+
+async def test_repository_pack_applies_limits_to_all_members_before_reading_blobs(
+    owner: User, manager: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skills = [
+        AuthoredSkill(
+            name=name,
+            description="Check code.",
+            instructions="Check.",
+            files={f"references/{index}.md": b"Check." for index in range(256)},
+        )
+        for name in ("review", "ship")
+    ]
+    reads = github_skill(
+        monkeypatch, skills[0], other_skills={"skills/ship": skills[1]}
+    )
+    with pytest.raises(ValueError, match="512 files"):
+        await manager.install_from_github(
+            owner.id,
+            VercelSkillSource(source="vercel", command="npx skills add example/skills"),
+        )
+    assert reads == []
+    assert await manager.list_packs(owner.id) == []
+
+
+async def test_repository_without_skills_is_rejected(
+    owner: User, manager: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(GitSkillFetcher, "run", AsyncMock(return_value=b""))
+    with pytest.raises(ValueError, match=r"No skills containing SKILL\.md"):
+        await manager.install_from_github(
+            owner.id,
+            VercelSkillSource(source="vercel", command="npx skills add example/skills"),
+        )
+    assert await manager.list_packs(owner.id) == []
 
 
 @pytest.mark.parametrize("mode", ["120000", "160000"])

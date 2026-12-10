@@ -5,7 +5,7 @@ import { useConsole } from '@/state/console'
 import { useAgents, useManagedProjects, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
 import { refusalText } from '@/lib/api/auth'
 import { enableMcp, uninstallMcp } from '@/lib/api/client'
-import { fetchSkills } from '@/lib/api/skills'
+import { fetchSkillPacks } from '@/lib/api/skills'
 import { queryClient } from '@/lib/queryClient'
 import type { SettingsSection } from '@/state/console'
 import { Button } from '@/components/Button'
@@ -493,11 +493,13 @@ export function SettingsPage() {
   const [installSource, setInstallSource] = useState<ApiMcpTentacle | 'custom' | null>(null)
   const [authorization, setAuthorization] = useState<ApiMcp | null>(null)
   const [installed, setInstalled] = useState<ApiMcp | null>(null)
+  const [skillPackId, setSkillPackId] = useState<string | null>(null)
+
   const agentsQuery = useAgents()
   const serversQuery = useMcpServers()
   const tentaclesQuery = useMcpTentacles()
   const profileQuery = useProfile()
-  const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: fetchSkills, enabled: mgmtSec === 'skills', refetchInterval: 15_000 })
+  const skillsQuery = useQuery({ queryKey: ['skill-packs'], queryFn: fetchSkillPacks, enabled: mgmtSec === 'skills', refetchInterval: 15_000 })
   const activeProjectsQuery = useManagedProjects('active', '', mgmtSec === 'projects')
   const agents = agentsQuery.data
   const servers = serversQuery.data
@@ -579,12 +581,12 @@ export function SettingsPage() {
     mgmtSec === 'agents' ? agents?.length
       : mgmtSec === 'projects' ? activeProjectsTotal
         : mgmtSec === 'mcp' ? (mcpView === 'installed' ? servers && servers.length + builtinMcps.length : tentacles?.length)
-          : mgmtSec === 'skills' ? skillsQuery.data?.length : undefined
+          : mgmtSec === 'skills' ? (skillsQuery.data?.find(pack => pack.id === skillPackId)?.skills.length ?? skillsQuery.data?.length) : undefined
   const menu =
     mgmtSec === 'agents' ? `${routeCount ?? '—'} Routes`
       : mgmtSec === 'projects' ? `${activeProjectsTotal ?? '—'} Active`
         : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
-          : mgmtSec === 'skills' ? `${skillsQuery.data?.length ?? '—'} Installed`
+          : mgmtSec === 'skills' ? `${skillsQuery.data?.reduce((total, pack) => total + pack.skills.length, 0) ?? '—'} Installed`
             : mgmtSec === 'profile' && profile ? `@${profile.user.username}`
               : mgmtSec === 'appearance' ? 'This browser' : ''
 
@@ -715,7 +717,7 @@ export function SettingsPage() {
           {mgmtSec === 'projects' && <ProjectsPanel />}
           {mgmtSec === 'habitats' && <div className="trk-settings-scroll"><HabitatsPanel /></div>}
           {mgmtSec === 'appearance' && <AppearancePanel />}
-          {mgmtSec === 'skills' && <SkillsPanel skills={skillsQuery.data} error={skillsQuery.error} />}
+          {mgmtSec === 'skills' && <SkillsPanel packs={skillsQuery.data} error={skillsQuery.error} packId={skillPackId} onPackChange={setSkillPackId} />}
         </div>
 
         <footer className="trk-settings-footer">

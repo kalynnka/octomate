@@ -1,26 +1,104 @@
 """Skill fetch boundaries, bounded object reads, and disposable process lifetime."""
 
 import asyncio
+import json
 import sys
 import tempfile
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock
 
 import anyio
+import httpx2
 import pytest
 from fastmcp import Skill
 
-from octomate.skills.fetch import GitFile, SkillFetcher, fetch_skill
+from octomate.skills.fetch import (
+    GitFetchState,
+    GitFile,
+    GitSkillFetcher,
+    SkillFetcher,
+)
+
+
+@pytest.fixture
+async def fetcher() -> AsyncGenerator[SkillFetcher]:
+    async with httpx2.AsyncClient() as client:
+        yield SkillFetcher(client)
+
+
+@pytest.fixture
+def git_fetcher() -> GitSkillFetcher:
+    return GitSkillFetcher()
+
+
+@pytest.fixture
+def state(tmp_path: Path) -> GitFetchState:
+    return GitFetchState(tmp_path)
+
+
+@pytest.mark.parametrize("description", ["Animation skills for interfaces.", None])
+async def test_repository_description_reads_public_metadata(
+    description: str | None,
+) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert str(request.url) == "https://github.com/example/skills"
+        assert "authorization" not in request.headers
+        data = json.dumps({"payload": {"sidebarAbout": {"description": description}}})
+        return httpx2.Response(
+            200,
+            text=f'<script>unrelated()</script><script type="application/json" data-target="react-app.embeddedData">{data}</script><p>Other text</p>',
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+        fetcher = SkillFetcher(client)
+        assert (
+            await fetcher.fetch_repository_description("example/skills") == description
+        )
+        assert not client.is_closed
+        assert (
+            await fetcher.fetch_repository_description("example/skills") == description
+        )
+
+
+@pytest.mark.parametrize(
+    ("status", "content"),
+    [
+        (403, b"{}"),
+        (302, b"{}"),
+        (200, b"{}"),
+        (
+            200,
+            b'<script data-target="react-app.embeddedData">{"payload":{"sidebarAbout":{"description":123}}}</script>',
+        ),
+        (200, b"x" * (2 * 1024 * 1024 + 1)),
+    ],
+)
+async def test_repository_metadata_failure_is_explicit(
+    status: int, content: bytes
+) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            status, content=content, headers={"Location": "https://example.com"}
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+        fetcher = SkillFetcher(client)
+        with pytest.raises(ValueError, match="GitHub"):
+            await fetcher.fetch_repository_description("example/skills")
+        assert not client.is_closed
 
 
 @pytest.mark.parametrize("oversized", [False, True])
 async def test_package_limits_precede_object_expansion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, oversized: bool
+    git_fetcher: GitSkillFetcher,
+    state: GitFetchState,
+    monkeypatch: pytest.MonkeyPatch,
+    oversized: bool,
 ) -> None:
-    fetcher = SkillFetcher(tmp_path)
     run = AsyncMock()
-    monkeypatch.setattr(fetcher, "run", run)
+    monkeypatch.setattr(git_fetcher, "run", run)
     entries = [
         GitFile(
             f"file-{index}",
@@ -31,7 +109,7 @@ async def test_package_limits_precede_object_expansion(
         for index in range(1 if oversized else 513)
     ]
     with pytest.raises(ValueError, match="at most"):
-        await fetcher.blobs(entries)
+        await git_fetcher.blobs(state, entries)
     run.assert_not_awaited()
 
 
@@ -39,12 +117,14 @@ async def test_package_limits_precede_object_expansion(
     "raw", [b"wrong blob 1\nx\n", b"abc blob 1\nx", b"abc blob 1\nx\nextra"]
 )
 async def test_invalid_git_object_framing_is_rejected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: bytes
+    git_fetcher: GitSkillFetcher,
+    state: GitFetchState,
+    monkeypatch: pytest.MonkeyPatch,
+    raw: bytes,
 ) -> None:
-    fetcher = SkillFetcher(tmp_path)
-    monkeypatch.setattr(fetcher, "run", AsyncMock(return_value=raw))
+    monkeypatch.setattr(git_fetcher, "run", AsyncMock(return_value=raw))
     with pytest.raises(ValueError, match="Git returned"):
-        await fetcher.blobs([GitFile("SKILL.md", "100644", "abc", 1)])
+        await git_fetcher.blobs(state, [GitFile("SKILL.md", "100644", "abc", 1)])
 
 
 @pytest.mark.parametrize(
@@ -58,15 +138,17 @@ async def test_invalid_git_object_framing_is_rejected(
     ],
 )
 async def test_proxy_rejects_other_hosts_ports_addresses_and_operations(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packet: bytes
+    git_fetcher: GitSkillFetcher,
+    state: GitFetchState,
+    monkeypatch: pytest.MonkeyPatch,
+    packet: bytes,
 ) -> None:
-    fetcher = SkillFetcher(tmp_path)
     connect = AsyncMock(side_effect=AssertionError("Unexpected connection"))
     monkeypatch.setattr("octomate.skills.fetch.PublicMcpNetwork.connect_tcp", connect)
     # Keep the socket path short enough for macOS's Unix socket limit.
     async with anyio.TemporaryDirectory(dir="/tmp", prefix="skill-test-") as directory:
         server = await asyncio.start_unix_server(
-            fetcher.proxy,
+            lambda reader, writer: git_fetcher.proxy(state, reader, writer),
             path=f"{directory}/proxy.sock",
         )
         async with server:
@@ -88,6 +170,7 @@ async def test_proxy_rejects_other_hosts_ports_addresses_and_operations(
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
 async def test_fetch_uses_service_temp_and_removes_only_its_scratch(
+    fetcher: SkillFetcher,
     monkeypatch: pytest.MonkeyPatch,
     outcome: Literal["success", "failure", "cancelled"],
 ) -> None:
@@ -95,36 +178,39 @@ async def test_fetch_uses_service_temp_and_removes_only_its_scratch(
     entered = asyncio.Event()
 
     async def fetch(
-        self: SkillFetcher,
+        self: GitSkillFetcher,
+        state: GitFetchState,
         repository: str,
         revision: str,
         directory: str,
         name: str | None,
-    ) -> Skill:
-        roots.append(self.root)
-        assert await anyio.Path(self.root / "proxy.sock").exists()
+    ) -> list[Skill]:
+        roots.append(state.root)
+        assert await anyio.Path(state.root / "proxy.sock").exists()
         entered.set()
         if outcome == "success":
-            return Skill(
-                name="review", description="Review code.", instructions="Review."
-            )
+            return [
+                Skill(name="review", description="Review code.", instructions="Review.")
+            ]
         if outcome == "cancelled":
             await asyncio.Event().wait()
         raise ValueError("Invalid skill")
 
-    monkeypatch.setattr(SkillFetcher, "fetch", fetch)
+    monkeypatch.setattr(GitSkillFetcher, "fetch", fetch)
     async with anyio.TemporaryDirectory(prefix="service-", dir="/tmp") as service_temp:
         parent = await anyio.Path(service_temp).resolve()
         sentinel = parent / "unrelated"
         await sentinel.write_text("Keep this file")
         monkeypatch.setenv("TMPDIR", str(parent))
         monkeypatch.setattr(tempfile, "tempdir", None)
-        task = asyncio.create_task(fetch_skill("example/skills", "HEAD", "", None))
+        task = asyncio.create_task(
+            fetcher.fetch_skill("example/skills", "HEAD", "", None)
+        )
         await entered.wait()
         if outcome == "cancelled":
             task.cancel()
         if outcome == "success":
-            assert (await task).name == "review"
+            assert [skill.name for skill in await task] == ["review"]
         else:
             with pytest.raises(
                 asyncio.CancelledError if outcome == "cancelled" else ValueError
@@ -138,7 +224,10 @@ async def test_fetch_uses_service_temp_and_removes_only_its_scratch(
 
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_run_kills_process_on_cancellation_or_output_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel: bool
+    git_fetcher: GitSkillFetcher,
+    state: GitFetchState,
+    monkeypatch: pytest.MonkeyPatch,
+    cancel: bool,
 ) -> None:
     process = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -155,10 +244,10 @@ async def test_run_kills_process_on_cancellation_or_output_limit(
         if cancel:
             with pytest.raises(TimeoutError):
                 async with asyncio.timeout(0.2):
-                    await SkillFetcher(tmp_path).run(["--version"])
+                    await git_fetcher.run(state, ["--version"])
         else:
             with pytest.raises(ValueError, match="output budget"):
-                await SkillFetcher(tmp_path).run(["--version"], limit=1)
+                await git_fetcher.run(state, ["--version"], limit=1)
         assert process.returncode == -9
         assert "GITHUB_TOKEN" not in launch.call_args.kwargs["env"]
     finally:
@@ -168,10 +257,12 @@ async def test_run_kills_process_on_cancellation_or_output_limit(
 
 
 async def test_missing_sandbox_never_falls_back_to_host_execution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    git_fetcher: GitSkillFetcher,
+    state: GitFetchState,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     launch = AsyncMock(side_effect=FileNotFoundError)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     with pytest.raises(ValueError, match="native sandbox"):
-        await SkillFetcher(tmp_path).run(["--version"])
+        await git_fetcher.run(state, ["--version"])
     assert launch.await_count == 1

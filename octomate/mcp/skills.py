@@ -59,10 +59,11 @@ def skills_mcp(
     @server.tool(
         name="skill_install",
         description=(
-            "Install one standard Agent Skill for the current user. Choose source "
+            "Install standard Agent Skills for the current user. Choose source "
             "vercel with the pasted npx skills add command, or source github "
-            "with a public skill directory "
-            "URL. Alternatively pass prepared files including SKILL.md, using "
+            "with a public repository or skill directory URL. A repository command "
+            "without --skill installs its skills as a pack; --skill <name> selects one. "
+            "Alternatively pass prepared files including SKILL.md, using "
             "utf-8 or base64 encoding. Sources are fetched by sandboxed Git; pasted "
             "commands and skill scripts are never executed. Each call returns an owned "
             "pack containing all installed skill manifests and their individual IDs."

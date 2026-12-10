@@ -27,7 +27,6 @@ from octomate.managers import ThreadManager, UserManager
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayRefusal, OctomateSession
 from octomate.managers.mcp import McpManager
-from octomate.managers.skills import SkillManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.mcp.server import octomate_mcp
 from octomate.nerve import Nerve, Nerves
@@ -379,14 +378,15 @@ async def test_an_mcp_runtime_reads_the_list_and_hears_a_refusal_as_a_tool_error
     tmp_path: Path,
 ) -> None:
     harness = await a_harness(tmp_path)
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(harness.session),
         FakeThreadManager(),
         nerves=harness.session.nerves,
         manager=McpManager(users=harness.threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
-        artifacts=Octomate().artifacts,
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
 
     async with Client(server) as client:

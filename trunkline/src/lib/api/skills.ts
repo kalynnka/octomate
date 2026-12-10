@@ -12,12 +12,6 @@ export interface ApiSkill {
   }
 }
 
-export async function fetchSkills(): Promise<ApiSkill[]> {
-  const response = await apiFetch('/api/skills')
-  if (!response.ok) return refuse(response)
-  return response.json()
-}
-
 export type SkillInstallSource =
   | { source: 'github'; url: string }
   | { source: 'vercel'; command: string }
@@ -25,9 +19,16 @@ export type SkillInstallSource =
 export interface ApiSkillPack {
   id: string
   name: string
+  description: string | null
   source: SkillInstallSource | { source: 'upload' | 'prepared' } | null
   created_at: string
   skills: ApiSkill[]
+}
+
+export async function fetchSkillPacks(): Promise<ApiSkillPack[]> {
+  const response = await apiFetch('/api/skills/packs')
+  if (!response.ok) return refuse(response)
+  return response.json()
 }
 
 export async function installSkill(source: SkillInstallSource): Promise<ApiSkillPack> {
@@ -46,6 +47,11 @@ export async function uploadSkill(packageFile: File): Promise<ApiSkillPack> {
 
 export async function deleteSkill(id: string): Promise<void> {
   const response = await apiFetch(`/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!response.ok) return refuse(response)
+}
+
+export async function deleteSkillPack(id: string): Promise<void> {
+  const response = await apiFetch(`/api/skills/packs/${encodeURIComponent(id)}`, { method: 'DELETE' })
   if (!response.ok) return refuse(response)
 }
 
