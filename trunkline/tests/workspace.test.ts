@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict'
+import { beforeEach, afterEach, test } from 'node:test'
+import { WorkspaceClient, WorkspaceError, type WorkspaceChange, type WorkspaceResource } from '../src/lib/api/workspace.ts'
+import { decodeWorkspaceFrame, encodeWorkspaceFrame, type WorkspaceRpcValue } from '../src/lib/api/workspaceProtocol.ts'
+
+const root: WorkspaceResource = { scheme: 'vscode-remote', authority: 'octomate', path: '/01a188dd-9bd4-7252-ab06-dfc69e7263a9' }
+const NativeWebSocket = globalThis.WebSocket
+const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+
+class Socket {
+  static sockets: Socket[] = []
+  static autoReady = true
+  url: string
+  binaryType = 'blob'
+  onmessage: ((event: { data: unknown }) => void) | null = null
+  onclose: (() => void) | null = null
+  onerror: (() => void) | null = null
+  closed = false
+  sent: { header: unknown; body: unknown }[] = []
+  constructor(url: string) {
+    this.url = url
+    Socket.sockets.push(this)
+    if (Socket.autoReady) queueMicrotask(() => this.deliver([200], null))
+  }
+  send(data: Uint8Array<ArrayBuffer>) { this.sent.push(decodeWorkspaceFrame(data.buffer)) }
+  deliver(header: (number | string)[], body: WorkspaceRpcValue) { this.onmessage?.({ data: encodeWorkspaceFrame(header, body).buffer }) }
+  close() { this.closed = true; this.onclose?.() }
+}
+
+beforeEach(() => {
+  Socket.sockets = []
+  Socket.autoReady = true
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: Socket })
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { protocol: 'https:', host: 'console.test' } })
+})
+afterEach(() => {
+  for (const socket of Socket.sockets) socket.close()
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: NativeWebSocket })
+  if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation)
+  else Reflect.deleteProperty(globalThis, 'location')
+})
+
+test('connect waits for workspace initialization and scopes the same-origin socket to the thread', async () => {
+  Socket.autoReady = false
+  const connecting = WorkspaceClient.connect('thread/child')
+  const socket = Socket.sockets[0]
+  assert.equal(socket.url, 'wss://console.test/api/threads/thread%2Fchild/workspace/rpc')
+  assert.equal(socket.binaryType, 'arraybuffer')
+  let connected = false
+  void connecting.then(() => { connected = true })
+  await Promise.resolve()
+  assert.equal(connected, false)
+  socket.deliver([200], null)
+  const client = await connecting
+  client.close()
+  assert.equal(socket.closed, true)
+})
+
+test('roots, directory and metadata replies resolve by ID, including symlink flags', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const socket = Socket.sockets[0]
+  const roots = client.roots()
+  const directory = client.readdir(root)
+  const stat = client.stat(root)
+  assert.deepEqual(socket.sent, [
+    { header: [100, 1, 'workspace', 'roots'], body: null },
+    { header: [100, 2, 'remoteFilesystem', 'readdir'], body: [root] },
+    { header: [100, 3, 'remoteFilesystem', 'stat'], body: [root] },
+  ])
+  socket.deliver([201, 3], { type: 65, size: 12, ctime: 1, mtime: 2, permissions: 6 })
+  socket.deliver([201, 2], [['目录', 2], ['file.txt', 65]])
+  socket.deliver([201, 1], [{ ...root, name: 'kraken' }])
+  assert.deepEqual(await roots, [{ ...root, name: 'kraken' }])
+  assert.deepEqual(await directory, [{ name: '目录', type: 2 }, { name: 'file.txt', type: 65 }])
+  assert.deepEqual(await stat, { type: 65, size: 12, ctime: 1, mtime: 2, permissions: 6 })
+})
+
+test('file reads preserve binary bytes and streamed reads deliver ordered chunks with limits', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const socket = Socket.sockets[0]
+  const reading = client.readFile(root)
+  socket.deliver([201, 1], Uint8Array.of(0, 128, 255))
+  assert.deepEqual(await reading, Uint8Array.of(0, 128, 255))
+  const chunks: Uint8Array[] = []
+  const stream = client.readStream(root, { position: 2, length: 3, limits: { size: 5 } }, chunk => chunks.push(chunk))
+  assert.deepEqual(socket.sent.at(-1), { header: [102, 2, 'remoteFilesystem', 'readFileStream'], body: [root, { position: 2, length: 3, limits: { size: 5 } }] })
+  socket.deliver([204, 2], Uint8Array.of(1, 2))
+  socket.deliver([204, 2], Uint8Array.of(3))
+  socket.deliver([204, 2], 'end')
+  await stream
+  assert.deepEqual(chunks, [Uint8Array.of(1, 2), Uint8Array.of(3)])
+  assert.deepEqual(socket.sent.at(-1), { header: [103, 2], body: null })
+})
+
+for (const code of ['NoPermissions', 'EntryNotFound', 'EntryTooLarge', 'Unavailable']) {
+  test(`call and stream preserve ${code} errors`, async () => {
+    const client = await WorkspaceClient.connect('thread')
+    const socket = Socket.sockets[0]
+    const body = { name: `${code} (FileSystemError)`, code, message: code }
+    const reading = assert.rejects(client.readFile(root), { code, message: code })
+    socket.deliver([202, 1], body)
+    await reading
+    const stream = assert.rejects(client.readStream(root, {}, () => {}), { code })
+    socket.deliver([204, 2], body)
+    await stream
+    assert.deepEqual(socket.sent.at(-1), { header: [103, 2], body: null })
+    assert.equal(socket.closed, false)
+  })
+}
+
+test('abort cancels only its call or stream and ignores late replies', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const socket = Socket.sockets[0]
+  const controller = new AbortController()
+  const aborted = assert.rejects(client.roots(controller.signal), { name: 'AbortError' })
+  const other = client.roots()
+  controller.abort()
+  await aborted
+  assert.deepEqual(socket.sent.at(-1), { header: [101, 1], body: null })
+  socket.deliver([201, 1], [{ ...root, name: 'old' }])
+  socket.deliver([201, 2], [{ ...root, name: 'current' }])
+  assert.equal((await other)[0].name, 'current')
+  const streaming = new AbortController()
+  const stream = assert.rejects(client.readStream(root, {}, () => assert.fail('late chunk'), streaming.signal), { name: 'AbortError' })
+  streaming.abort()
+  await stream
+  socket.deliver([204, 3], Uint8Array.of(1))
+  assert.deepEqual(socket.sent.at(-1), { header: [103, 3], body: null })
+})
+
+test('watch subscribes before registration and disposal delegates unwatch to the server-owned listener', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const socket = Socket.sockets[0]
+  const changes: WorkspaceChange[][] = []
+  const watched = client.watch(root, batch => changes.push(batch), error => assert.fail(error))
+  assert.deepEqual(socket.sent, [
+    { header: [102, 1, 'remoteFilesystem', 'fileChange'], body: ['1'] },
+    { header: [100, 2, 'remoteFilesystem', 'watch'], body: ['1', '1', root, { recursive: false, excludes: [] }] },
+  ])
+  socket.deliver([201, 2], null)
+  const dispose = await watched
+  socket.deliver([204, 1], [{ type: 1, resource: root, cId: 0 }])
+  assert.deepEqual(changes, [[{ type: 1, resource: root }]])
+  dispose()
+  dispose()
+  socket.deliver([204, 1], [{ type: 2, resource: root }])
+  assert.equal(changes.length, 1)
+  assert.deepEqual(socket.sent.slice(2), [{ header: [103, 1], body: null }])
+})
+
+test('a rejected watch registration releases its subscription', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const socket = Socket.sockets[0]
+  const watched = assert.rejects(client.watch(root, () => {}, () => {}), { code: 'NoPermissions' })
+  socket.deliver([202, 2], { code: 'NoPermissions', message: 'NoPermissions' })
+  await watched
+  assert.deepEqual(socket.sent.at(-1), { header: [103, 1], body: null })
+})
+
+test('watch failure notifies its owner and cancels the event listener', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const socket = Socket.sockets[0]
+  const errors: Error[] = []
+  const watched = client.watch(root, () => {}, error => errors.push(error))
+  socket.deliver([201, 2], null)
+  await watched
+  socket.deliver([204, 1], 'Workspace watcher failed')
+  assert.equal(errors.length, 1)
+  assert.ok(errors[0] instanceof WorkspaceError)
+  assert.equal(errors[0].code, 'Unavailable')
+  assert.deepEqual(socket.sent.at(-1), { header: [103, 1], body: null })
+})
+
+test('connection lifetime abort rejects pending operations and releases watches', async () => {
+  const lifetime = new AbortController()
+  const client = await WorkspaceClient.connect('thread', lifetime.signal)
+  const socket = Socket.sockets[0]
+  const errors: Error[] = []
+  const watched = client.watch(root, () => {}, error => errors.push(error))
+  socket.deliver([201, 2], null)
+  const dispose = await watched
+  const pending = assert.rejects(client.roots(), { name: 'AbortError' })
+  const stream = assert.rejects(client.readStream(root, {}, () => {}), { name: 'AbortError' })
+  lifetime.abort()
+  await Promise.all([pending, stream])
+  assert.equal(errors[0]?.name, 'AbortError')
+  assert.equal(socket.closed, true)
+  assert.equal(socket.onmessage, null)
+  const sent = socket.sent.length
+  dispose()
+  client.close()
+  assert.equal(socket.sent.length, sent)
+  await assert.rejects(client.roots(), { name: 'AbortError' })
+})
+
+test('abort before and during connection setup never leaves an open socket', async () => {
+  const aborted = AbortSignal.abort()
+  await assert.rejects(WorkspaceClient.connect('thread', aborted), { name: 'AbortError' })
+  assert.equal(Socket.sockets.length, 0)
+  Socket.autoReady = false
+  const controller = new AbortController()
+  const connecting = assert.rejects(WorkspaceClient.connect('thread', controller.signal), { name: 'AbortError' })
+  controller.abort()
+  await connecting
+  assert.equal(Socket.sockets[0].closed, true)
+})
+
+for (const mode of ['error', 'close', 'malformed', 'bad error', 'wrong kind'] as const) {
+  test(`${mode} settles every pending call and stream`, async () => {
+    const client = await WorkspaceClient.connect('thread')
+    const socket = Socket.sockets[0]
+    const code = ['error', 'close'].includes(mode) ? 'Unavailable' : 'ProtocolError'
+    const call = assert.rejects(client.roots(), { code })
+    const stream = assert.rejects(client.readStream(root, {}, () => {}), { code })
+    if (mode === 'error') socket.onerror?.()
+    if (mode === 'close') socket.close()
+    if (mode === 'malformed') socket.onmessage?.({ data: 'not binary' })
+    if (mode === 'bad error') socket.deliver([202, 1], { surprise: true })
+    if (mode === 'wrong kind') socket.deliver([204, 1], [])
+    await Promise.all([call, stream])
+    assert.equal(socket.closed, true)
+  })
+}
+
+test('invalid typed replies are rejected without stranding requests', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const socket = Socket.sockets[0]
+  const roots = assert.rejects(client.roots(), /Invalid workspace resource/)
+  socket.deliver([201, 1], [{ scheme: 'file', authority: '', path: '/host', name: 'wrong' }])
+  await roots
+  const directory = assert.rejects(client.readdir(root), /Invalid workspace entry/)
+  socket.deliver([201, 2], [['file', 'not a type']])
+  await directory
+  const stat = assert.rejects(client.stat(root), /Invalid workspace metadata/)
+  socket.deliver([201, 3], { type: 1, size: -1, ctime: 0, mtime: 0 })
+  await stat
+  const read = assert.rejects(client.readFile(root), /Invalid workspace file contents/)
+  socket.deliver([201, 4], 'not binary')
+  await read
+  const stream = assert.rejects(client.readStream(root, {}, () => {}), { code: 'ProtocolError' })
+  socket.deliver([204, 5], 'not an end marker')
+  await stream
+})
+
+test('request capacity is bounded and closing releases all callers', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const pending = Array.from({ length: 64 }, () => assert.rejects(client.roots(), { code: 'Closed' }))
+  await assert.rejects(client.roots(), { code: 'Busy' })
+  assert.equal(Socket.sockets[0].sent.length, 64)
+  client.close()
+  await Promise.all(pending)
+})

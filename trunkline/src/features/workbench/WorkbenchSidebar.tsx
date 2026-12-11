@@ -5,6 +5,7 @@ import { useRailDrag } from '@/lib/useRailDrag'
 import { useConsole } from '@/state/console'
 import { useWorkbench } from '@/state/workbench'
 import { TimelinePanel } from '@/features/timeline/TimelinePanel'
+import { WorkspaceExplorer } from './WorkspaceExplorer'
 import './workbench.css'
 
 export function WorkbenchSidebar() {
@@ -18,7 +19,6 @@ export function WorkbenchSidebar() {
   const threadId = useConsole(s => s.selThreadId)
   const thread = useThreadSummary(threadId)
   const threadKey = detail?.key ?? (thread?.key || thread?.tag) ?? '—'
-  const dir = newThread ? undefined : detail?.cwd ?? detail?.vscode?.dir ?? detail?.project?.path
   const { toggleTrace, setRailWidth } = useConsole(s => s.actions)
   const drag = useRailDrag('trace', 'trk-trace-panel', 240, 480, true)
   const title = sidebar === 'workspace' ? 'Workspace' : 'Timeline'
@@ -53,18 +53,7 @@ export function WorkbenchSidebar() {
     </div>
     <div id="trk-sidebar-workspace" role="tabpanel" aria-labelledby="trk-sidebar-workspace-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'workspace'}>
-      <div className="trk-workbench-file-filter">
-        <label><Icon name="search" size={10} /><input aria-label="Filter files" placeholder="Filter files…" disabled /></label>
-      </div>
-      {dir && <div className="trk-workbench-directory" title={dir}>
-        <Icon name="folder" size={12} />
-        <span>{detail?.project?.name ?? 'Working directory'}</span>
-      </div>}
-      <p className="trk-workbench-explorer-status" role="status">
-        {newThread ? 'Open a thread to browse its workspace.' : !detail ? 'Loading workspace…'
-          : !dir ? 'No working directory is available for this thread.' : 'File browsing is not available yet.'}
-      </p>
-      <div className="trk-workbench-sidebar-footer">Read-only workspace</div>
+      {show && sidebar === 'workspace' && <WorkspaceExplorer key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} />}
     </div>
     <div id="trk-sidebar-timeline" role="tabpanel" aria-labelledby="trk-sidebar-timeline-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'timeline'}><TimelinePanel /></div>

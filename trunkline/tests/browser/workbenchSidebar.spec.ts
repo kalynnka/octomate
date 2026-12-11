@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { decodeWorkspaceFrame, encodeWorkspaceFrame } from '../../src/lib/api/workspaceProtocol'
 
 for (const width of [1440, 390]) {
   test(`workspace and timeline share the sidebar at ${width}px`, async ({ page }) => {
@@ -13,6 +14,18 @@ for (const width of [1440, 390]) {
       status: 'active', created_at: timestamp, updated_at: timestamp, handoffs: [], active_agent_tentacle_id: 'codex' }
     const second = { ...first, id: '01a18bed-47d7-75d0-b346-54d52be38615', channel_thread_id: 'second-key', title: 'CI triage', project_id: null }
     await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
+      socket.onMessage(message => {
+        if (typeof message === 'string') throw new Error('Expected binary workspace frame')
+        const { header } = decodeWorkspaceFrame(Uint8Array.from(message).buffer)
+        if (!Array.isArray(header) || header[0] !== 100) return
+        const body = header[3] === 'roots' ? socket.url().includes(first.id)
+          ? [{ scheme: 'vscode-remote', authority: 'octomate', path: '/01a188dd-9bd4-7252-ab06-dfc69e7263a9', name: 'kraken' }] : []
+          : header[3] === 'readdir' ? [] : null
+        socket.send(Buffer.from(encodeWorkspaceFrame([201, header[1]], body)))
+      })
+      socket.send(Buffer.from(encodeWorkspaceFrame([200], null)))
+    })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     await page.route(url => url.pathname.startsWith('/api/'), route => {
       const path = new URL(route.request().url()).pathname
@@ -46,8 +59,8 @@ for (const width of [1440, 390]) {
     await expect(workspace).toHaveAttribute('aria-selected', 'true')
     const panel = sidebar.getByRole('tabpanel', { name: 'Workspace', exact: true })
     await expect(panel).toContainText('kraken')
-    await expect(panel).toContainText('File browsing is not available yet.')
-    await expect(panel.getByRole('textbox', { name: 'Filter files' })).toBeDisabled()
+    await expect(panel).toContainText('Empty folder')
+    await expect(panel.getByRole('textbox', { name: 'Filter loaded files' })).toBeEnabled()
     await expect(page.locator('#trk-timeline')).toBeHidden()
     await workspace.press('End')
     await expect(timeline).toBeFocused()
@@ -78,10 +91,10 @@ for (const width of [1440, 390]) {
             return { name: (animation as CSSAnimation).animationName, delay, clips }
           })
         }, action)
-        if (reducedMotion === 'reduce') expect(motion).toEqual([null, null, null, null])
+        if (reducedMotion === 'reduce') expect(motion).toEqual([null, null, null])
         else {
-          expect(motion.map(item => item?.name)).toEqual(['trkScan', 'trkScan', 'trkScan', 'trkScan'])
-          expect(motion.map(item => item?.delay)).toEqual([0, 12, 24, 36])
+          expect(motion.map(item => item?.name)).toEqual(['trkScan', 'trkScan', 'trkScan'])
+          expect(motion.map(item => item?.delay)).toEqual([0, 12, 24])
           for (const item of motion) expect(new Set(item!.clips).size).toBe(3)
         }
       }
@@ -134,7 +147,7 @@ for (const width of [1440, 390]) {
       const { useConsole } = await import(path)
       await useConsole.getState().actions.selectThread('trunkline', id)
     }, second.id)
-    await expect(panel).toContainText('No working directory is available for this thread.')
+    await expect(panel).toContainText('No workspace roots are available.')
     await expect(panel).not.toContainText('kraken')
     await expect(page.getByRole('button', { name: 'Open in VS Code', exact: true })).toBeDisabled()
     await page.evaluate(async () => {
