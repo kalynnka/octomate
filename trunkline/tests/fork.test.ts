@@ -46,6 +46,29 @@ test('an imported session displays its conversation agent without a handoff', ()
   assert.equal(liveThreadSummary(imported).agentLabel, 'codex')
 })
 
+for (const root of [null, '/volumes/tree/host/projects/project', '/volumes']) {
+  test(`the latest run supplies an absolute working directory with project root ${root}`, () => {
+    const source: ApiConversation = {
+      ...conversation,
+      runs: [
+        { id: 'latest', kind: 'external', conversation_id: conversation.id, name: 'codex',
+          cwd: '/volumes/projects/project', model_name: null, permission_mode: null,
+          parent_run_id: null, parent_tool_call_id: null, started_at: '2026-12-11T02:00:00Z' },
+        { id: 'first', kind: 'external', conversation_id: conversation.id, name: 'codex',
+          cwd: '/previous', model_name: null, permission_mode: null,
+          parent_run_id: null, parent_tool_call_id: null, started_at: '2026-12-11T01:00:00Z' },
+      ],
+    }
+    const detail = liveThreadDetail({
+      thread: { ...thread, project_id: root ? 'project' : null }, conversations: [source], modelMessages: [], unbound: [],
+      cursors: { model: null, unbound: null }, totals: { model: 0, unbound: 0 },
+      projects: root ? [{ id: 'project', name: 'Project', root, enabled: true, description: null }] : [], batches: [], usage: {},
+    })
+    assert.equal(detail.cwd, '/volumes/projects/project')
+    assert.equal(detail.vscode?.dir, root ?? '/previous')
+  })
+}
+
 for (const owner of ['codex', 'coding']) {
   test(`a native address owned by ${owner} preserves its marker and runtime session link`, () => {
     const native: ApiThread = { ...thread, channel_tentacle_id: owner, active_agent_tentacle_id: owner }

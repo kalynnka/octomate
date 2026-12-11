@@ -74,9 +74,10 @@ for (const width of [1280, 390]) {
     expect(routeBox.height).toBeCloseTo(sendBox.height, 0)
     const resize = page.getByRole('button', { name: 'Resize input area' })
     const grip = (await resize.boundingBox())!
-    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
+    const dragStart = Math.round(grip.y + grip.height / 2)
+    await page.mouse.move(grip.x + grip.width / 2, dragStart)
     await page.mouse.down()
-    await page.mouse.move(grip.x + grip.width / 2, grip.y + 205, { steps: 8 })
+    await page.mouse.move(grip.x + grip.width / 2, dragStart + 200, { steps: 8 })
     await page.mouse.up()
     expect(Math.abs((await frame.boundingBox())!.height - (full.height - 200))).toBeLessThan(1)
     expect((await page.locator('.trk-chat-history').boundingBox())!.height).toBeGreaterThan(190)
