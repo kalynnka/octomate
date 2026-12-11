@@ -94,6 +94,7 @@ export function Table<R>({
   dense = false,
   className,
   empty,
+  loading = false,
   rowKey,
   onRowClick,
 }: {
@@ -103,6 +104,8 @@ export function Table<R>({
   className?: string
   /** Shown in place of the body when there is nothing to list. */
   empty?: string
+  /** Keeps headers and existing rows visible while data is being fetched. */
+  loading?: boolean
   rowKey: (row: R) => string
   onRowClick?: (row: R) => void
 }) {
@@ -126,8 +129,8 @@ export function Table<R>({
   }
   return (
     <div className={`trk-table-scroll ${className ?? ''}`} tabIndex={0}>
-      <table style={{ borderCollapse: 'separate', borderSpacing: 0, width: '100%' }}>
-        <thead>
+      <table aria-busy={loading} style={{ borderCollapse: 'separate', borderSpacing: 0, width: '100%' }}>
+        <thead style={{ position: 'sticky', top: 0, zIndex: 1 }}>
           <tr>
             {columns.map((column) => (
               <th
@@ -135,15 +138,11 @@ export function Table<R>({
                 scope="col"
                 aria-label={column.ariaLabel}
                 style={{
-                  position: 'sticky',
-                  top: 0,
-                  zIndex: 1,
                   background: 'var(--card-bg-hover)',
                   ...label(10, '.15em'),
                   color: 'var(--fg-2)',
                   textAlign: 'left',
                   padding: pad,
-                  borderBottom: '2px solid var(--color-ink)',
                   width: column.width,
                   whiteSpace: 'nowrap',
                 }}
@@ -151,6 +150,16 @@ export function Table<R>({
                 {column.label}
               </th>
             ))}
+          </tr>
+          <tr>
+            <td colSpan={columns.length} style={{ padding: 0 }}>
+              <div
+                className={loading ? 'lt-scanbar' : undefined}
+                role={loading ? 'progressbar' : undefined}
+                aria-label={loading ? 'Loading table' : undefined}
+                style={{ height: 2, background: 'var(--color-ink)' }}
+              />
+            </td>
           </tr>
         </thead>
         <tbody>
@@ -165,7 +174,7 @@ export function Table<R>({
               }))}
             />
           ))}
-          {display.entries.length === 0 && (
+          {!loading && display.entries.length === 0 && (
             <tr>
               <td
                 colSpan={columns.length}

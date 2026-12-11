@@ -76,8 +76,9 @@ function SkillDetails({ skill, onClose }: { skill: ApiSkill; onClose: () => void
   )
 }
 
-export function SkillsPanel({ packs, error, packId, onPackChange }: {
+export function SkillsPanel({ packs, loading, error, packId, onPackChange }: {
   packs: ApiSkillPack[] | undefined
+  loading: boolean
   error: Error | null
   packId: string | null
   onPackChange: (id: string | null) => void
@@ -130,7 +131,7 @@ export function SkillsPanel({ packs, error, packId, onPackChange }: {
         setInstalledName('')
         setInstalling(true)
       }}>+ Install skill</button>
-      {packs ? <div className="trk-skill-browser">
+      {packs || !error ? <div className="trk-skill-browser">
         <section key={pack?.id ?? 'root'} className="trk-skill-level" data-direction={direction ?? undefined}
           tabIndex={-1} aria-label={pack ? `${pack.name} skills` : 'Installed skills'}
           ref={focusLevel}
@@ -170,11 +171,10 @@ export function SkillsPanel({ packs, error, packId, onPackChange }: {
             <span>{pack.skills.length} skills</span>
           </nav>}
           <Table className="trk-skill-table" columns={columns} rows={rows} rowKey={item => item.id}
-            onRowClick={inspect} dense empty="No skills installed yet." />
+            loading={loading} onRowClick={inspect} dense empty="No skills installed yet." />
         </section>
       </div>
-        : error ? <div role="alert"><Refusal>{refusalText(error) ?? 'Could not load your skills.'}</Refusal></div>
-          : <p className="trk-settings-note" role="status">Loading skills…</p>}
+        : <div role="alert"><Refusal>{refusalText(error) ?? 'Could not load your skills.'}</Refusal></div>}
       {installing && <SkillInstallDialog onClose={() => setInstalling(false)} onInstalled={pack => {
         setInstalledName(pack.name)
         setSelectedId(pack.skills.length === 1 ? pack.skills[0].id : null)
