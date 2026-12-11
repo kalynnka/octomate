@@ -409,6 +409,7 @@ export interface RunActivityChangedEvent {
 }
 
 export interface RunEndedEvent {
+  external?: boolean
   thread_message_id?: string | null
   event_kind: 'run_ended'
   outcome?: 'completed' | 'failed' | 'cancelled' | 'deferred' | null

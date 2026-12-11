@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import shlex
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
 from io import BytesIO
@@ -19,6 +20,8 @@ from anyio.abc import ObjectSendStream
 from fastapi import UploadFile
 from octomate_protocol.visualizations import HtmlSnapshot
 from pydantic import UUID7, ValidationError
+from pydantic_ai import AgentRunResult, AgentRunResultEvent
+from pydantic_ai._agent_graph import GraphAgentState
 from pydantic_ai.messages import (
     AgentStreamEvent,
     FunctionToolCallEvent,
@@ -36,11 +39,16 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.usage import RequestUsage
+from pydantic_ai.usage import RequestUsage, RunUsage
 from starlette.datastructures import Headers
 from uuid_utils import UUID
 
-from octomate.events import ArtifactAvailableEvent, RunEndedEvent
+from octomate.events import (
+    ArtifactAvailableEvent,
+    RunActivityChangedEvent,
+    RunEndedEvent,
+    RunStartedEvent,
+)
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
 from octomate.managers.thread import ThreadManager
@@ -77,7 +85,8 @@ from octomate.tentacles.codex.transcript import (
     session_metadata_adapter,
 )
 from octomate.tentacles.locks import SessionLocks
-from octomate.tentacles.tailer import NativeTurn
+from octomate.tentacles.stream import ReactStreamEvent
+from octomate.tentacles.tailer import NativeRun
 from octomate.types.json import JsonObject
 
 logger = logging.getLogger(__name__)
@@ -115,7 +124,7 @@ class OpenTurn:
     pending_calls: dict[str, NativeToolCallPart] = field(default_factory=dict)
     usage: RequestUsage | None = None
     part_index: int = 0
-    native: NativeTurn | None = None
+    native: NativeRun | None = None
     compacted: bool = False  # A validated compaction completed within this task.
     has_response_items: bool = False  # Includes pending or unsupported model items.
     compaction: PendingCompaction | None = None
@@ -133,32 +142,35 @@ class OpenTurn:
         Pair across representations rather than deduplicating by text: the user
         can send identical prompts twice in one turn, including while it runs.
         """
-        if line.type == "event_msg" and payload_type(line) == "user_message":
-            text = line.payload.get("message")
-            if not isinstance(text, str):
-                return None
-        elif line.type == "response_item" and line.payload.get("role") == "user":
-            try:
-                item = UserMessageItem.model_validate(line.payload)
-            except ValidationError:
-                return None
-            kinds = item.metadata.content_item_kinds
-            if item.metadata.turn_id != self.turn_id or len(kinds) != len(item.content):
-                return None
-            for part, kind in zip(item.content, kinds, strict=True):
-                if (
-                    kind == "additional_content.ide_context"
-                    and part.type == "input_text"
-                    and part.text
+        match line.type:
+            case "event_msg" if payload_type(line) == "user_message":
+                text = line.payload.get("message")
+                if not isinstance(text, str):
+                    return None
+            case "response_item" if line.payload.get("role") == "user":
+                try:
+                    item = UserMessageItem.model_validate(line.payload)
+                except ValidationError:
+                    return None
+                kinds = item.metadata.content_item_kinds
+                if item.metadata.turn_id != self.turn_id or len(kinds) != len(
+                    item.content
                 ):
-                    self.ide_context = part.text
-            text = "\n".join(
-                part.text
-                for part, kind in zip(item.content, kinds, strict=True)
-                if kind == "user.text" and part.type == "input_text" and part.text
-            )
-        else:
-            return None
+                    return None
+                for part, kind in zip(item.content, kinds, strict=True):
+                    if (
+                        kind == "additional_content.ide_context"
+                        and part.type == "input_text"
+                        and part.text
+                    ):
+                        self.ide_context = part.text
+                text = "\n".join(
+                    part.text
+                    for part, kind in zip(item.content, kinds, strict=True)
+                    if kind == "user.text" and part.type == "input_text" and part.text
+                )
+            case _:
+                return None
         if not text:
             return None
         for index, (source, previous, position) in enumerate(self.unpaired_prompts):
@@ -252,6 +264,10 @@ class TailState:
     # Stop requests a drain after this turn's terminal transcript line commits.
     drain_turn: str | None = None
 
+    @property
+    def replay(self) -> bool:
+        return self.offset <= self.catchup_end and self.catchup_end > 0
+
 
 class CodexTranscriptTailer:
     """Assembles Codex turns from rollout lines streamed in by `octomate codex tail`.
@@ -259,7 +275,7 @@ class CodexTranscriptTailer:
     The stream is the only assembler — the server never opens a rollout file, even
     for a session on this machine. Hooks establish sessions; only the rollout
     writes runs, prompts, response items, tool activity, reasoning and usage.
-    Each connection publishes run brackets and whole-item events at its native
+    Each connection yields run brackets and whole-item events for its native
     address. Committed and driven turns stay silent; replay of an open turn starts
     a fresh fold. The end is published only after the run and ledger are durable. Codex
     documents `transcript_path` for hook convenience while warning that its format
@@ -357,8 +373,8 @@ class CodexTranscriptTailer:
         end: int,
         *,
         visualizations: list[HtmlSnapshot] | None = None,
-    ) -> None:
-        """Advance a remote session by one framed line — the pumps' per-line body,
+    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+        """Yield agent events decoded from one uploaded transcript record,
         against offsets the client measured in its own file. Takes the state rather
         than a session id so a superseded connection keeps feeding the state it
         attached, never whoever registered after it. `key` is None for the session's
@@ -372,16 +388,20 @@ class CodexTranscriptTailer:
                 line = None
             if state.open_turn is not None and state.open_turn.native is not None:
                 state.open_turn.native.replay = end <= state.catchup_end
-            if line is not None:
-                await self.process_line(
+            async with aclosing(
+                self.process_line(
                     state, line, start, end, visualizations=visualizations
                 )
+            ) as events:
+                async for event in events:
+                    yield event
             if state.catchup_end and end >= state.catchup_end:
                 state.catchup_end = 0
                 if state.open_turn is not None and state.open_turn.native is not None:
-                    await state.open_turn.native.caught_up()
+                    state.open_turn.native.replay = False
+                    yield RunActivityChangedEvent(activity="working")
                 else:
-                    await state.impulses.send(Impulse(RunEndedEvent(), state.address))
+                    yield RunEndedEvent()
             return
         tail = await self.remote_subagent(state, key, raw)
         if tail is None:
@@ -454,57 +474,63 @@ class CodexTranscriptTailer:
     async def process_line(
         self,
         state: TailState,
-        line: RolloutLine,
+        line: RolloutLine | None,
         start: int,
         end: int,
         *,
         visualizations: list[HtmlSnapshot] | None = None,
-    ) -> None:
+    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+        if line is None:
+            return
         state.message_identities.consume(line, state.session_id)
         if line.type == "response_item" and not is_injected_message(line.payload):
             state.last_item_id = context_item_id(line.payload)
-        if line.type == "compacted":
-            await self.record_compaction(state, line, start, end)
-            return
+        match line.type:
+            case "compacted":
+                await self.record_compaction(state, line, start, end)
+                return
+            case "session_meta":
+                try:
+                    metadata = session_metadata_adapter.validate_python(line.payload)
+                except ValidationError:
+                    logger.debug("skipping malformed Codex session metadata")
+                    return
+                state.thread_id = metadata.id or state.thread_id or state.session_id
+                state.cwd = metadata.cwd
+                state.source = metadata.originator or (
+                    metadata.source if isinstance(metadata.source, str) else None
+                )
+                return
+            case "event_msg" if payload_type(line) == "task_started":
+                turn_id = line.payload.get("turn_id")
+                if not isinstance(turn_id, str) or not turn_id:
+                    return
+                if state.open_turn is not None:
+                    for event in await self.close_turn(state):
+                        yield event
+                state.open_turn = OpenTurn(
+                    turn_id=turn_id,
+                    start_offset=start,
+                    end_offset=end,
+                    timestamp=line.timestamp,
+                    source=state.source,
+                )
+                state.open_turn.native = await NativeRun.open(
+                    run_id=turn_id,
+                    recorded=state.recorded,
+                    conversations=self.conversation_manager,
+                    threads=self.thread_manager,
+                    locks=self.locks,
+                    address=state.address,
+                    sender=state.sender,
+                    impulses=state.impulses,
+                    messages=state.open_turn.messages,
+                    replay=end <= state.catchup_end,
+                )
+                if state.open_turn.native is not None:
+                    yield RunStartedEvent(address=state.address, sender=state.sender)
+                return
         kind = payload_type(line)
-        if line.type == "session_meta":
-            try:
-                metadata = session_metadata_adapter.validate_python(line.payload)
-            except ValidationError:
-                logger.debug("skipping malformed Codex session metadata")
-                return
-            state.thread_id = metadata.id or state.thread_id or state.session_id
-            state.cwd = metadata.cwd
-            state.source = metadata.originator or (
-                metadata.source if isinstance(metadata.source, str) else None
-            )
-            return
-        if line.type == "event_msg" and kind == "task_started":
-            turn_id = line.payload.get("turn_id")
-            if not isinstance(turn_id, str) or not turn_id:
-                return
-            if state.open_turn is not None:
-                await self.close_turn(state)
-            state.open_turn = OpenTurn(
-                turn_id=turn_id,
-                start_offset=start,
-                end_offset=end,
-                timestamp=line.timestamp,
-                source=state.source,
-            )
-            state.open_turn.native = await NativeTurn.open(
-                run_id=turn_id,
-                recorded=state.recorded,
-                conversations=self.conversation_manager,
-                threads=self.thread_manager,
-                locks=self.locks,
-                address=state.address,
-                sender=state.sender,
-                impulses=state.impulses,
-                messages=state.open_turn.messages,
-                replay=end <= state.catchup_end,
-            )
-            return
         turn = state.open_turn
         if turn is None:
             return
@@ -518,7 +544,7 @@ class CodexTranscriptTailer:
             turn.native is not None
             and (prompt := turn.consume_prompt(line)) is not None
         ):
-            await turn.native.prompt(
+            event = await turn.native.prompt(
                 message_id=turn.turn_id
                 if not turn.native.prompts
                 else f"{turn.turn_id}:{start}",
@@ -531,6 +557,8 @@ class CodexTranscriptTailer:
                     else [],
                 },
             )
+            if event is not None:
+                yield event
             return
         if line.type == "response_item" and turn.native is not None:
             turn.has_response_items = True
@@ -540,47 +568,53 @@ class CodexTranscriptTailer:
                         "HTML capture requires a registered artifact owner"
                     )
                 turn.visualizations[len(turn.messages)] = visualizations
-            await turn.native.fold(
-                self.consume_response_item(turn, line, captured=bool(visualizations))
-            )
+            for event in self.consume_response_item(
+                turn, line, captured=bool(visualizations)
+            ):
+                yield event
             return
         if line.type != "event_msg":
             return
-        if kind == "item_completed" and turn.native is not None:
-            await turn.native.fold(self.consume_completed_command(turn, line))
-        elif kind == "token_count":
-            turn.usage = self.parse_usage(line.payload)
-        elif kind == "sub_agent_activity":
-            child_thread_id = line.payload.get("agent_thread_id")
-            tool_call_id = line.payload.get("event_id")
-            occurred_at_ms = line.payload.get("occurred_at_ms")
-            activity_kind = line.payload.get("kind")
-            if (
-                isinstance(child_thread_id, str)
-                and isinstance(tool_call_id, str)
-                and isinstance(occurred_at_ms, int)
-                and activity_kind in {"started", "interacted"}
-            ):
-                state.subagent_calls.setdefault(child_thread_id, []).append(
-                    SubagentCall(turn.turn_id, tool_call_id, occurred_at_ms)
-                )
-        elif kind in {"task_complete", "turn_aborted"}:
-            ended_id = line.payload.get("turn_id")
-            if ended_id == turn.turn_id:
-                # An aborted turn is still real work in the file — commit what it
-                # reached, as an interrupted Claude turn commits at the next
-                # prompt. (`turn_aborted` carries no last message; the fallback
-                # read is a no-op there.)
-                fallback = line.payload.get("last_agent_message")
-                if not turn.answer and isinstance(fallback, str):
-                    turn.answer = answer_part(
-                        visualization_text(fallback, final=True)[0]
-                        if turn.visualizations
-                        else fallback
-                    ).content
-                await self.close_turn(state)
-                if ended_id == state.drain_turn:
-                    state.stop_event.set()
+        match kind:
+            case "item_completed" if turn.native is not None:
+                for event in self.consume_completed_command(turn, line):
+                    yield event
+            case "token_count":
+                turn.usage = self.parse_usage(line.payload)
+            case "sub_agent_activity":
+                child_thread_id = line.payload.get("agent_thread_id")
+                tool_call_id = line.payload.get("event_id")
+                occurred_at_ms = line.payload.get("occurred_at_ms")
+                activity_kind = line.payload.get("kind")
+                if (
+                    isinstance(child_thread_id, str)
+                    and isinstance(tool_call_id, str)
+                    and isinstance(occurred_at_ms, int)
+                    and activity_kind in {"started", "interacted"}
+                ):
+                    state.subagent_calls.setdefault(child_thread_id, []).append(
+                        SubagentCall(turn.turn_id, tool_call_id, occurred_at_ms)
+                    )
+            case "task_complete" | "turn_aborted":
+                ended_id = line.payload.get("turn_id")
+                if ended_id == turn.turn_id:
+                    # An aborted turn is still real work in the file — commit what it
+                    # reached, as an interrupted Claude turn commits at the next
+                    # prompt. (`turn_aborted` carries no last message; the fallback
+                    # read is a no-op there.)
+                    fallback = line.payload.get("last_agent_message")
+                    if not turn.answer and isinstance(fallback, str):
+                        turn.answer = answer_part(
+                            visualization_text(fallback, final=True)[0]
+                            if turn.visualizations
+                            else fallback
+                        ).content
+                    for event in await self.close_turn(
+                        state, interrupted=kind == "turn_aborted"
+                    ):
+                        yield event
+                    if ended_id == state.drain_turn:
+                        state.stop_event.set()
 
     def subagent_from_metadata(
         self, state: TailState, metadata: SessionMetadata, path: Path
@@ -644,28 +678,29 @@ class CodexTranscriptTailer:
         tail.message_identities.consume(line, tail.thread_id)
         if line.type == "response_item" and not is_injected_message(line.payload):
             tail.last_item_id = context_item_id(line.payload)
-        if line.type == "compacted":
-            if tail.own_turns_started:
-                await self.record_compaction(state, line, start, end, tail=tail)
-            return
-        kind = payload_type(line)
-        if line.type == "event_msg" and kind == "task_started":
-            turn_id = line.payload.get("turn_id")
-            if not isinstance(turn_id, str) or not turn_id:
+        match line.type:
+            case "compacted":
+                if tail.own_turns_started:
+                    await self.record_compaction(state, line, start, end, tail=tail)
                 return
-            if not tail.own_turns_started:
-                if not self.turn_belongs_to_subagent(tail.thread_id, turn_id):
+            case "event_msg" if payload_type(line) == "task_started":
+                turn_id = line.payload.get("turn_id")
+                if not isinstance(turn_id, str) or not turn_id:
                     return
-                tail.own_turns_started = True
-            await self.close_subagent_turn(state, tail)
-            tail.open_turn = OpenTurn(
-                turn_id=turn_id,
-                start_offset=start,
-                end_offset=end,
-                timestamp=line.timestamp,
-                source="subagent",
-            )
-            return
+                if not tail.own_turns_started:
+                    if not self.turn_belongs_to_subagent(tail.thread_id, turn_id):
+                        return
+                    tail.own_turns_started = True
+                await self.close_subagent_turn(state, tail)
+                tail.open_turn = OpenTurn(
+                    turn_id=turn_id,
+                    start_offset=start,
+                    end_offset=end,
+                    timestamp=line.timestamp,
+                    source="subagent",
+                )
+                return
+        kind = payload_type(line)
         turn = tail.open_turn
         if turn is not None and line.type == "event_msg" and kind == "item_completed":
             await self.identify_compaction(state, turn, line, tail=tail)
@@ -704,18 +739,19 @@ class CodexTranscriptTailer:
             return
         if line.type != "event_msg":
             return
-        if kind == "item_completed":
-            for _ in self.consume_completed_command(turn, line):
-                pass
-        elif kind == "token_count":
-            turn.usage = self.parse_usage(line.payload)
-        elif kind in {"task_complete", "turn_aborted"}:
-            ended_id = line.payload.get("turn_id")
-            if ended_id == turn.turn_id:
-                fallback = line.payload.get("last_agent_message")
-                if not turn.answer and isinstance(fallback, str):
-                    turn.answer = answer_part(fallback).content
-                await self.close_subagent_turn(state, tail)
+        match kind:
+            case "item_completed":
+                for _ in self.consume_completed_command(turn, line):
+                    pass
+            case "token_count":
+                turn.usage = self.parse_usage(line.payload)
+            case "task_complete" | "turn_aborted":
+                ended_id = line.payload.get("turn_id")
+                if ended_id == turn.turn_id:
+                    fallback = line.payload.get("last_agent_message")
+                    if not turn.answer and isinstance(fallback, str):
+                        turn.answer = answer_part(fallback).content
+                    await self.close_subagent_turn(state, tail)
 
     async def record_compaction(
         self,
@@ -889,7 +925,9 @@ class CodexTranscriptTailer:
                     turn.end_offset,
                 )
 
-    async def close_turn(self, state: TailState) -> None:
+    async def close_turn(
+        self, state: TailState, *, interrupted: bool = False
+    ) -> list[ReactStreamEvent[str]]:
         turn = state.open_turn
         state.open_turn = None
         if turn is None or turn.native is None:
@@ -898,7 +936,7 @@ class CodexTranscriptTailer:
                     state.conversation, state.session_id
                 )
                 state.compactions_pending = False
-            return
+            return []
         for message in reversed(turn.messages):
             if isinstance(message, ModelResponse):
                 if turn.usage is not None:
@@ -912,13 +950,14 @@ class CodexTranscriptTailer:
             and not turn.answer
             and not turn.has_response_items
         ):
-            await turn.native.settle(turn.turn_id)
             if state.compactions_pending:
                 await self.conversation_manager.record_native_memberships(
                     conversation, state.session_id
                 )
                 state.compactions_pending = False
-            return
+            state.recorded.add(turn.turn_id)
+            return [RunEndedEvent(external=True)]
+        events: list[ReactStreamEvent[str]] = []
         with codex_logfire.span(
             "codex.tailer.commit_turn {turn_id} [{session_id}]",
             turn_id=turn.turn_id,
@@ -951,13 +990,17 @@ class CodexTranscriptTailer:
                 )
                 span.set_attribute("committed", run is not None)
                 if run is not None:
-                    await self.capture_html(state, turn, run)
+                    events.extend(await self.capture_html(state, turn, run))
                 if state.compactions_pending:
                     await self.conversation_manager.record_native_memberships(
                         conversation, state.session_id
                     )
                     state.compactions_pending = False
-                await turn.native.close(run, run_id=turn.turn_id, answer=turn.answer)
+                if run is None:
+                    state.recorded.add(turn.turn_id)
+                    return []
+                reply_id = await turn.native.bind(run, answer=turn.answer)
+                state.recorded.add(turn.turn_id)
                 logger.info(
                     "session %s: turn %s synced — %d messages, bytes %d-%d",
                     state.session_id,
@@ -966,22 +1009,49 @@ class CodexTranscriptTailer:
                     turn.start_offset,
                     turn.end_offset,
                 )
+        usage = RunUsage()
+        for message in turn.messages:
+            if isinstance(message, ModelResponse):
+                usage.incr(message.usage)
+                usage.requests += 1
+        events.extend(
+            [
+                AgentRunResultEvent(
+                    AgentRunResult(
+                        output=turn.answer,
+                        _state=GraphAgentState(
+                            message_history=turn.messages,
+                            usage=usage,
+                            run_id=run.id,
+                            conversation_id=str(run.conversation_id),
+                        ),
+                    )
+                ),
+                RunEndedEvent(
+                    external=True,
+                    thread_message_id=reply_id,
+                    outcome="cancelled" if interrupted else "completed",
+                ),
+            ]
+        )
+        return events
 
     async def capture_html(
         self, state: TailState, turn: OpenTurn, run: ExternalAgentRun
-    ) -> None:
+    ) -> list[ArtifactAvailableEvent]:
         """Persist client snapshots and bind them to the completed native response.
 
         The bearer supplies ownership; client paths are labels only. Artifacts use
         the existing file storage, ledger and event stream before the run closes.
         """
         if not turn.visualizations:
-            return
+            return []
         owner_id = state.sender.user_id
         conversation = state.conversation
         assert owner_id is not None
         assert turn.native is not None
         assert conversation is not None
+        events: list[ArtifactAvailableEvent] = []
         for position, snapshots in turn.visualizations.items():
             for snapshot in snapshots:
                 reference = snapshot.reference
@@ -1013,13 +1083,12 @@ class CodexTranscriptTailer:
                     kind="assistant_reply",
                     run_id=run.id,
                 )
-                await turn.native.fold(
-                    [
-                        ArtifactAvailableEvent(
-                            message_id=message.id, artifact_id=message.artifact_id
-                        )
-                    ]
+                events.append(
+                    ArtifactAvailableEvent(
+                        message_id=message.id, artifact_id=message.artifact_id
+                    )
                 )
+        return events
 
     @staticmethod
     def turn_belongs_to_subagent(thread_id: str, turn_id: str) -> bool:
@@ -1159,156 +1228,157 @@ class CodexTranscriptTailer:
         """Yield whole items, hiding captured references without editing the rollout."""
         payload = line.payload
         kind = payload_type(line)
-        if kind == "message" and payload.get("role") == "assistant":
-            texts: list[str] = []
-            content = payload.get("content")
-            if not isinstance(content, list):
+        match kind:
+            case "message" if payload.get("role") == "assistant":
+                texts: list[str] = []
+                content = payload.get("content")
+                if not isinstance(content, list):
+                    return
+                for part in content:
+                    if isinstance(part, dict) and isinstance(
+                        part_text := part.get("text"), str
+                    ):
+                        texts.append(part_text)
+                text = "\n".join(texts)
+                if text:
+                    text = visualization_text(text, final=True)[0] if captured else text
+                    response_id = payload.get("id")
+                    part = answer_part(text)
+                    turn.messages.append(
+                        ModelResponse(
+                            parts=[part],
+                            timestamp=line.timestamp,
+                            provider_name=CODEX_PROVIDER_NAME,
+                            provider_response_id=response_id
+                            if isinstance(response_id, str)
+                            else None,
+                            metadata={
+                                **codex_metadata(),
+                                "native_item_ids": [context_item_id(payload)]
+                                if context_item_id(payload)
+                                else [],
+                            },
+                        )
+                    )
+                    yield PartStartEvent(index=turn.part_index, part=part)
+                    yield PartEndEvent(index=turn.part_index, part=part)
+                    turn.part_index += 1
+                    if (
+                        payload.get("phase") == "final_answer"
+                        or payload.get("phase") is None
+                    ):
+                        turn.answer = part.content
                 return
-            for part in content:
-                if isinstance(part, dict) and isinstance(
-                    part_text := part.get("text"), str
-                ):
-                    texts.append(part_text)
-            text = "\n".join(texts)
-            if text:
-                text = visualization_text(text, final=True)[0] if captured else text
-                response_id = payload.get("id")
-                part = answer_part(text)
-                turn.messages.append(
-                    ModelResponse(
-                        parts=[part],
-                        timestamp=line.timestamp,
-                        provider_name=CODEX_PROVIDER_NAME,
-                        provider_response_id=response_id
-                        if isinstance(response_id, str)
-                        else None,
-                        metadata={
-                            **codex_metadata(),
-                            "native_item_ids": [context_item_id(payload)]
-                            if context_item_id(payload)
-                            else [],
-                        },
+            case "reasoning":
+                parts: list[ThinkingPart] = []
+                for field in ("content", "summary"):
+                    blocks = payload.get(field)
+                    if not isinstance(blocks, list):
+                        continue
+                    texts = [
+                        fragment
+                        for block in blocks
+                        if isinstance(block, str | dict)
+                        if isinstance(
+                            fragment := block
+                            if isinstance(block, str)
+                            else block.get("text"),
+                            str,
+                        )
+                    ]
+                    content = "\n\n".join(texts)
+                    if not content:
+                        continue
+                    parts.append(
+                        ThinkingPart(
+                            content=content,
+                            provider_name=CODEX_PROVIDER_NAME,
+                            provider_details={
+                                "reasoning_format": "summary"
+                                if field == "summary"
+                                else "reasoning"
+                            },
+                        )
                     )
-                )
-                yield PartStartEvent(index=turn.part_index, part=part)
-                yield PartEndEvent(index=turn.part_index, part=part)
-                turn.part_index += 1
-                if (
-                    payload.get("phase") == "final_answer"
-                    or payload.get("phase") is None
-                ):
-                    turn.answer = part.content
-            return
-        if kind == "reasoning":
-            parts: list[ThinkingPart] = []
-            for field in ("content", "summary"):
-                blocks = payload.get(field)
-                if not isinstance(blocks, list):
-                    continue
-                texts = [
-                    fragment
-                    for block in blocks
-                    if isinstance(block, str | dict)
-                    if isinstance(
-                        fragment := block
-                        if isinstance(block, str)
-                        else block.get("text"),
-                        str,
+                encrypted = payload.get("encrypted_content")
+                if not parts and isinstance(encrypted, str) and encrypted:
+                    response_id = payload.get("id")
+                    parts.append(
+                        ThinkingPart(
+                            content="",
+                            id=response_id if isinstance(response_id, str) else None,
+                            provider_name=CODEX_PROVIDER_NAME,
+                        )
                     )
-                ]
-                content = "\n\n".join(texts)
-                if not content:
-                    continue
-                parts.append(
-                    ThinkingPart(
-                        content=content,
-                        provider_name=CODEX_PROVIDER_NAME,
-                        provider_details={
-                            "reasoning_format": "summary"
-                            if field == "summary"
-                            else "reasoning"
-                        },
+                for part in parts:
+                    turn.messages.append(
+                        ModelResponse(
+                            parts=[part],
+                            timestamp=line.timestamp,
+                            provider_name=CODEX_PROVIDER_NAME,
+                            metadata={
+                                **codex_metadata(),
+                                "native_item_ids": [context_item_id(payload)]
+                                if context_item_id(payload)
+                                else [],
+                            },
+                        )
                     )
-                )
-            encrypted = payload.get("encrypted_content")
-            if not parts and isinstance(encrypted, str) and encrypted:
-                response_id = payload.get("id")
-                parts.append(
-                    ThinkingPart(
-                        content="",
-                        id=response_id if isinstance(response_id, str) else None,
-                        provider_name=CODEX_PROVIDER_NAME,
-                    )
-                )
-            for part in parts:
-                turn.messages.append(
-                    ModelResponse(
-                        parts=[part],
-                        timestamp=line.timestamp,
-                        provider_name=CODEX_PROVIDER_NAME,
-                        metadata={
-                            **codex_metadata(),
-                            "native_item_ids": [context_item_id(payload)]
-                            if context_item_id(payload)
-                            else [],
-                        },
-                    )
-                )
-                yield PartStartEvent(index=turn.part_index, part=part)
-                yield PartEndEvent(index=turn.part_index, part=part)
-                turn.part_index += 1
-            return
-        if kind in {"custom_tool_call", "function_call"}:
-            call_id = payload.get("call_id")
-            name = payload.get("name")
-            if isinstance(call_id, str) and isinstance(name, str):
-                args = payload.get("input", payload.get("arguments", {}))
-                call = NativeToolCallPart(
-                    tool_name=name,
-                    args=args if isinstance(args, str | dict) else {},
-                    tool_call_id=call_id,
-                    provider_name=CODEX_PROVIDER_NAME,
-                )
-                turn.pending_calls[call_id] = call
-                yield FunctionToolCallEvent(
-                    part=ToolCallPart(
-                        tool_name=call.tool_name,
-                        args=call.args,
+                    yield PartStartEvent(index=turn.part_index, part=part)
+                    yield PartEndEvent(index=turn.part_index, part=part)
+                    turn.part_index += 1
+                return
+            case "custom_tool_call" | "function_call":
+                call_id = payload.get("call_id")
+                name = payload.get("name")
+                if isinstance(call_id, str) and isinstance(name, str):
+                    args = payload.get("input", payload.get("arguments", {}))
+                    call = NativeToolCallPart(
+                        tool_name=name,
+                        args=args if isinstance(args, str | dict) else {},
                         tool_call_id=call_id,
                         provider_name=CODEX_PROVIDER_NAME,
                     )
+                    turn.pending_calls[call_id] = call
+                    yield FunctionToolCallEvent(
+                        part=ToolCallPart(
+                            tool_name=call.tool_name,
+                            args=call.args,
+                            tool_call_id=call_id,
+                            provider_name=CODEX_PROVIDER_NAME,
+                        )
+                    )
+                return
+            case "custom_tool_call_output" | "function_call_output":
+                call_id = payload.get("call_id")
+                if not isinstance(call_id, str):
+                    return
+                call = turn.pending_calls.pop(call_id, None)
+                if call is None:
+                    return
+                output = payload.get("output", "")
+                yield FunctionToolResultEvent(
+                    part=ToolReturnPart(
+                        tool_name=call.tool_name,
+                        content=output,
+                        tool_call_id=call_id,
+                    )
                 )
-            return
-        if kind in {"custom_tool_call_output", "function_call_output"}:
-            call_id = payload.get("call_id")
-            if not isinstance(call_id, str):
-                return
-            call = turn.pending_calls.pop(call_id, None)
-            if call is None:
-                return
-            output = payload.get("output", "")
-            yield FunctionToolResultEvent(
-                part=ToolReturnPart(
+                result = NativeToolReturnPart(
                     tool_name=call.tool_name,
                     content=output,
                     tool_call_id=call_id,
-                )
-            )
-            result = NativeToolReturnPart(
-                tool_name=call.tool_name,
-                content=output,
-                tool_call_id=call_id,
-                provider_name=CODEX_PROVIDER_NAME,
-            )
-            turn.messages.append(
-                ModelResponse(
-                    parts=[call, result],
-                    timestamp=line.timestamp,
                     provider_name=CODEX_PROVIDER_NAME,
-                    provider_response_id=call_id,
-                    metadata={
-                        **codex_metadata(),
-                        "native_item_ids": ["call:" + call_id, "return:" + call_id],
-                    },
                 )
-            )
+                turn.messages.append(
+                    ModelResponse(
+                        parts=[call, result],
+                        timestamp=line.timestamp,
+                        provider_name=CODEX_PROVIDER_NAME,
+                        provider_response_id=call_id,
+                        metadata={
+                            **codex_metadata(),
+                            "native_item_ids": ["call:" + call_id, "return:" + call_id],
+                        },
+                    )
+                )

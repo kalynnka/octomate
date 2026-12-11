@@ -115,6 +115,7 @@ from octomate.events import (
     ActionBatchEvent,
     ArtifactAvailableEvent,
     RunReadyEvent,
+    to_wire,
 )
 from octomate.managers.habitat import Invocation
 from octomate.mcp.server import OCTOMATE_MCP_PATH
@@ -167,7 +168,7 @@ from octomate.tentacles.codex.hooks import CodexHookInput
 from octomate.tentacles.codex.ingest import CodexHookIngest
 from octomate.tentacles.codex.ink import CodexInk
 from octomate.tentacles.codex.schemas import CodexCommandDescriptor
-from octomate.tentacles.codex.tailer import CodexTranscriptTailer
+from octomate.tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from octomate.tentacles.codex.transcript import rollout_line_adapter
 from octomate.tentacles.deferred import DeferredSuspender, Interjections
 from octomate.tentacles.hooks import hook_guard, hook_sender
@@ -580,8 +581,15 @@ class CodexTentacle(AgentTentacle[str, None]):
             state.catchup_end = max(state.catchup_end, len(slot.prefix))
             for raw in slot.prefix.split(b"\n")[:-1]:
                 end = slot.offset + len(raw) + 1
-                await self.session_tailer.feed_remote(
-                    state, None, raw.decode("utf-8", errors="replace"), slot.offset, end
+                await self.carry_transcript(
+                    state,
+                    self.session_tailer.feed_remote(
+                        state,
+                        None,
+                        raw.decode("utf-8", errors="replace"),
+                        slot.offset,
+                        end,
+                    ),
                 )
                 slot.offset = end
             slot.stored_offset = len(slot.prefix)
@@ -638,13 +646,16 @@ class CodexTentacle(AgentTentacle[str, None]):
                     )
                     return
                 expected_offsets[key] = message.end
-                await self.session_tailer.feed_remote(
+                await self.carry_transcript(
                     state,
-                    None if key == conversation.id else subagents[key],
-                    message.line,
-                    message.start,
-                    message.end,
-                    visualizations=message.visualizations,
+                    self.session_tailer.feed_remote(
+                        state,
+                        None if key == conversation.id else subagents[key],
+                        message.line,
+                        message.start,
+                        message.end,
+                        visualizations=message.visualizations,
+                    ),
                 )
         except WebSocketDisconnect:
             pass
@@ -660,6 +671,18 @@ class CodexTentacle(AgentTentacle[str, None]):
             if clean:
                 with contextlib.suppress(Exception):
                     await websocket.close()
+
+    async def carry_transcript(
+        self, state: TailState, source: AsyncGenerator[ReactStreamEvent[str], None]
+    ) -> None:
+        """Publish decoded events with the upload's current replay position."""
+        async with contextlib.aclosing(source):
+            async for event in source:
+                wire = to_wire(event)
+                if wire is not None:
+                    await state.impulses.send(
+                        Impulse(wire, state.address, replay=state.replay)
+                    )
 
     async def read_fork_transcript(
         self, source: Conversation, *, owner_id: UUID7

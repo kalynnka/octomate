@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import aclosing
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -33,9 +34,10 @@ from octomate.events import (
     RunEndedEvent,
     RunStartedEvent,
     StreamEvents,
+    to_wire,
 )
 from octomate.managers.conversation import ConversationManager
-from octomate.nerve import ThreadTopic
+from octomate.nerve import Impulse, ThreadTopic
 from octomate.schemas.compactions import ExternalCompaction
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
@@ -585,6 +587,7 @@ async def test_encrypted_reasoning_placeholder_is_published_and_saved() -> None:
             "run_started",
             "part_start",
             "part_end",
+            "run_result",
             "run_ended",
         ]
         completed = events[2]
@@ -616,7 +619,15 @@ async def test_live_turn_restarts_then_settles_and_committed_replay_is_silent(
                 offset = 0
                 for raw in records if finished else records[:-1]:
                     end = offset + len(raw.encode()) + 1
-                    await tailer.feed_remote(state, None, raw, offset, end)
+                    async with aclosing(
+                        tailer.feed_remote(state, None, raw, offset, end)
+                    ) as events:
+                        async for decoded in events:
+                            wire = to_wire(decoded)
+                            if wire is not None:
+                                await state.impulses.send(
+                                    Impulse(wire, state.address, replay=state.replay)
+                                )
                     offset = end
                 tailer.detach_remote(state)
             events = held(live)
@@ -871,6 +882,7 @@ async def test_empty_reserved_turn_commits_its_checkpoint_and_settles(
             tailer.detach_remote(state)
         assert [impulse.event.event_kind for impulse in held(live)] == [
             "run_started",
+            "run_result",
             "run_ended",
         ]
 
@@ -900,7 +912,15 @@ async def test_catchup_offset_preserves_history_without_replaying_activity(
             offset = 0
             for raw in prefix:
                 end = offset + len(raw.encode()) + 1
-                await tailer.feed_remote(state, None, raw, offset, end)
+                async with aclosing(
+                    tailer.feed_remote(state, None, raw, offset, end)
+                ) as events:
+                    async for decoded in events:
+                        wire = to_wire(decoded)
+                        if wire is not None:
+                            await state.impulses.send(
+                                Impulse(wire, state.address, replay=state.replay)
+                            )
                 offset = end
         events = held(live)
         assert events
@@ -917,9 +937,17 @@ async def test_catchup_offset_preserves_history_without_replaying_activity(
                 assert state.open_turn.native is not None
                 state.open_turn.native.impulses = publisher
                 raw = records[-1]
-                await tailer.feed_remote(
-                    state, None, raw, offset, offset + len(raw.encode()) + 1
-                )
+                async with aclosing(
+                    tailer.feed_remote(
+                        state, None, raw, offset, offset + len(raw.encode()) + 1
+                    )
+                ) as events:
+                    async for decoded in events:
+                        wire = to_wire(decoded)
+                        if wire is not None:
+                            await state.impulses.send(
+                                Impulse(wire, state.address, replay=state.replay)
+                            )
             assert all(not impulse.replay for impulse in held(live))
         assert state.conversation is not None
         stored = await app.conversations.get(state.conversation.id)

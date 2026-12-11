@@ -322,6 +322,10 @@ class RunEndedEvent(BaseModel):
     counterpart of `RunStartedEvent`."""
 
     event_kind: Literal["run_ended"] = "run_ended"
+    external: bool = Field(
+        default=False,
+        description="Whether this reports a provider-confirmed end of an externally started turn.",
+    )
     thread_message_id: UUID7 | None = Field(
         default=None,
         description="The ledger row of the run's reply, for the channel to mark "
@@ -632,6 +636,10 @@ type StreamEvents[OutputT] = (
     | HabitatPreparationEvent
     | RunReadyEvent
     | RunActivityChangedEvent
+    | RunStartedEvent
+    | RunEndedEvent
+    | AgentMessageEvent
+    | SystemMessageEvent
 )
 
 

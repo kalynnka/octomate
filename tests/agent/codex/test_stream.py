@@ -12,11 +12,11 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncGenerator
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, aclosing, asynccontextmanager
 from io import BytesIO
 from pathlib import Path
 from typing import Literal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import opendal
 import pytest
@@ -52,7 +52,7 @@ from octomate.auth import current_user
 from octomate.config import OctomateConfig
 from octomate.config.agents import CodexConfig
 from octomate.database import async_session
-from octomate.events import ArtifactAvailableEvent, RunEndedEvent
+from octomate.events import ArtifactAvailableEvent, RunEndedEvent, to_wire
 from octomate.managers.files import FileManager
 from octomate.nerve import Impulse, ThreadTopic
 from octomate.schemas.artifacts import HtmlArtifact, HtmlView
@@ -136,7 +136,15 @@ async def feed(
     tailer: CodexTranscriptTailer, state: TailState, framed: list[Frame]
 ) -> None:
     for agent_id, start, end, line in framed:
-        await tailer.feed_remote(state, agent_id, line, start, end)
+        async with aclosing(
+            tailer.feed_remote(state, agent_id, line, start, end)
+        ) as events:
+            async for decoded in events:
+                wire = to_wire(decoded)
+                if wire is not None:
+                    await state.impulses.send(
+                        Impulse(wire, state.address, replay=state.replay)
+                    )
 
 
 def remote_tailer() -> tuple[Octomate, CodexTranscriptTailer]:
@@ -385,9 +393,10 @@ async def test_a_stop_returns_before_the_late_reply_and_completion(
         "enqueued_messages",
         "part_start",
         "part_end",
+        "run_result",
         "run_ended",
     ]
-    part = events[-2].event
+    part = events[-3].event
     assert isinstance(part, PartEndEvent)
     assert isinstance(part.part, TextPart)
     assert part.part.content == "first answer"
@@ -462,7 +471,9 @@ def test_stream_failure_closes_socket_and_releases_session(
     monkeypatch.setattr(
         tentacle.session_tailer,
         failure,
-        AsyncMock(side_effect=RuntimeError("storage failed")),
+        (AsyncMock if failure == "attach_remote" else Mock)(
+            side_effect=RuntimeError("storage failed")
+        ),
     )
     with client, client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
         websocket.send_text(hello_json())
@@ -1011,7 +1022,7 @@ async def test_an_accepted_stream_continues_when_octomate_starts_driving(
     monkeypatch: pytest.MonkeyPatch, eof: bool, tmp_path: Path
 ) -> None:
     client, tentacle = stream_client(storage=tmp_path)
-    feed_remote = AsyncMock()
+    feed_remote = Mock(wraps=tentacle.session_tailer.feed_remote)
     monkeypatch.setattr(tentacle.session_tailer, "feed_remote", feed_remote)
 
     with client:
@@ -1038,7 +1049,7 @@ async def test_an_accepted_stream_continues_when_octomate_starts_driving(
                 assert disconnect.value.code == 1000
         assert tentacle.session_tailer.sessions == {}
         assert tentacle.native_sessions == {}
-        assert feed_remote.await_count == int(not eof)
+        assert feed_remote.call_count == int(not eof)
 
 
 @pytest.mark.parametrize("clean", [False, True])

@@ -47,6 +47,16 @@ def test_phase_and_activity_use_the_existing_wire(
         assert to_wire(event) is event
 
 
+@pytest.mark.parametrize("external", [False, True])
+def test_run_end_preserves_its_origin_on_the_existing_wire(external: bool) -> None:
+    event = RunEndedEvent(external=external, outcome="completed")
+    restored = wire_event_adapter.validate_json(
+        wire_event_adapter.dump_json(event, warnings=False)
+    )
+    assert restored == event
+    assert to_wire(event) is event
+
+
 def test_standard_activity_survives_without_a_harness_label() -> None:
     event = RunActivityChangedEvent(activity="thinking")
     restored = RunActivityChangedEvent.model_validate_json(
@@ -131,6 +141,7 @@ def test_async_question_and_thinking_remain_separate_facts() -> None:
 
 
 def test_legacy_events_do_not_invent_outcomes_or_waits() -> None:
+    assert not RunEndedEvent.model_validate({"event_kind": "run_ended"}).external
     assert RunEndedEvent.model_validate({"event_kind": "run_ended"}).outcome is None
     assert (
         ReflexAsleepEvent.model_validate({"event_kind": "reflex_asleep"}).outcome

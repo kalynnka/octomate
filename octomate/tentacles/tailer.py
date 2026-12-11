@@ -20,7 +20,6 @@ from octomate.events import (
     AgentMessageEvent,
     RunActivityChangedEvent,
     RunEndedEvent,
-    RunStartedEvent,
     StreamEvents,
     SystemMessageEvent,
     to_wire,
@@ -38,7 +37,7 @@ from octomate.types.threads import ChannelActorKind
 
 
 @dataclass
-class NativeTurn:
+class NativeRun:
     """One transcript turn's live events and prompt bindings.
 
     Tailers supply native boundaries, source message identities, and their own
@@ -47,6 +46,7 @@ class NativeTurn:
     caller commits the run. Subagent transcripts do not publish on this surface.
     """
 
+    run_id: str
     threads: ThreadManager
     locks: SessionLocks
     address: ChannelAddress
@@ -74,8 +74,8 @@ class NativeTurn:
         impulses: ObjectSendStream[Impulse],
         messages: list[ModelMessage],
         replay: bool = False,
-    ) -> NativeTurn | None:
-        """Publish the opening bracket unless this turn already has an owner."""
+    ) -> NativeRun | None:
+        """Claim transcript bookkeeping unless this run already has an owner."""
         if run_id in recorded:
             return None
         if (
@@ -87,12 +87,15 @@ class NativeTurn:
             recorded.add(run_id)
             return None
         turn = cls(
-            threads, locks, address, sender, impulses, messages, recorded, replay=replay
-        )
-        await impulses.send(
-            Impulse(
-                RunStartedEvent(address=address, sender=sender), address, replay=replay
-            )
+            run_id,
+            threads,
+            locks,
+            address,
+            sender,
+            impulses,
+            messages,
+            recorded,
+            replay=replay,
         )
         return turn
 
@@ -111,8 +114,8 @@ class NativeTurn:
         timestamp: datetime,
         metadata: JsonObject | None = None,
         actor_kind: ChannelActorKind = "human",
-    ) -> None:
-        """Record a source prompt once and deliver its request at this point.
+    ) -> AgentMessageEvent | EnqueuedMessagesEvent | SystemMessageEvent | None:
+        """Record a source prompt once and return its event at this point.
 
         The ledger row grants access before the run is complete. Its id is also
         the enqueue id, so the console reconciles the live prompt with that row.
@@ -146,38 +149,23 @@ class NativeTurn:
         )
         self.messages.append(request)
         self.prompts[inbound.id] = request
-        if agent is not None:
-            await self.impulses.send(
-                Impulse(
-                    AgentMessageEvent(
-                        message_id=inbound.id,
-                        agent=agent,
-                        text=inbound.message_text or "",
-                    ),
-                    self.address,
-                    replay=self.replay,
+        match agent, actor_kind:
+            case origin, _ if origin is not None:
+                return AgentMessageEvent(
+                    message_id=inbound.id,
+                    agent=origin,
+                    text=inbound.message_text or "",
                 )
-            )
-        elif actor_kind == "human":
-            await self.impulses.send(
-                Impulse(
-                    EnqueuedMessagesEvent(
-                        enqueue_id=str(inbound.id), messages=(request,)
-                    ),
-                    self.address,
-                    replay=self.replay,
+            case _, "human":
+                return EnqueuedMessagesEvent(
+                    enqueue_id=str(inbound.id), messages=(request,)
                 )
-            )
-        elif actor_kind == "system":
-            await self.impulses.send(
-                Impulse(
-                    SystemMessageEvent(
-                        message_id=inbound.id, text=inbound.message_text or ""
-                    ),
-                    self.address,
-                    replay=self.replay,
+            case _, "system":
+                return SystemMessageEvent(
+                    message_id=inbound.id, text=inbound.message_text or ""
                 )
-            )
+            case _:
+                return None
 
     async def fold(self, events: Iterable[StreamEvents[str]]) -> None:
         """Consume and publish the accumulator's events on the native thread."""
@@ -205,6 +193,13 @@ class NativeTurn:
         if run is None:
             self.recorded.add(run_id)
             return
+        reply_id = await self.bind(run, answer=answer)
+        await self.settle(run_id, thread_message_id=reply_id, interrupted=interrupted)
+
+    async def bind(self, run: ExternalAgentRun, *, answer: str) -> UUID7 | None:
+        """Bind this turn's prompt identities and reply to its committed history."""
+        if run.id != self.run_id or run.native_session_id != self.address.chat_id:
+            raise ValueError("External result belongs to another turn")
         sources = {id(request): row_id for row_id, request in self.prompts.items()}
         prompts = {
             sources[id(message)]: stored.id
@@ -213,10 +208,9 @@ class NativeTurn:
         }
         if len(prompts) != len(self.prompts):
             raise ValueError("A native prompt disappeared from the committed history")
-        reply_id = await self.threads.bind_native_run(
+        return await self.threads.bind_native_run(
             self.address, run, prompts=prompts, answer=answer, sender=self.sender
         )
-        await self.settle(run_id, thread_message_id=reply_id, interrupted=interrupted)
 
     async def settle(
         self,
@@ -230,6 +224,7 @@ class NativeTurn:
         await self.impulses.send(
             Impulse(
                 RunEndedEvent(
+                    external=True,
                     thread_message_id=thread_message_id,
                     outcome="cancelled" if interrupted else None,
                 ),

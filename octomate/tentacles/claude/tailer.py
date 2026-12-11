@@ -19,7 +19,12 @@ from pydantic import UUID7, ValidationError
 from pydantic_ai.messages import ModelMessage as PydanticModelMessage
 from pydantic_ai.messages import TextContent, UserPromptPart
 
-from octomate.events import RunEndedEvent, SubagentSettledEvent, SubagentStartedEvent
+from octomate.events import (
+    RunEndedEvent,
+    RunStartedEvent,
+    SubagentSettledEvent,
+    SubagentStartedEvent,
+)
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.thread import ThreadManager
 from octomate.nerve import Impulse
@@ -45,7 +50,7 @@ from octomate.tentacles.claude.transcript import (
     transcript_line_adapter,
 )
 from octomate.tentacles.locks import SessionLocks
-from octomate.tentacles.tailer import NativeTurn
+from octomate.tentacles.tailer import NativeRun
 from octomate.types.compactions import CompactionTrigger
 from octomate.types.permissions import is_claude_mode
 
@@ -105,7 +110,7 @@ class OpenTurn:
     accumulator: ClaudeRunAccumulator
     last_line_uuid: str | None
     permission_mode: str | None  # Permission mode on the turn's opening prompt.
-    native: NativeTurn | None = None
+    native: NativeRun | None = None
     interrupted: bool = False  # The person stopped it; Claude fires no `Stop` then.
     # A child's assistant lines, by uuid: a result line names the one it answers.
     calls: set[str] = field(default_factory=set)
@@ -457,41 +462,42 @@ class ClaudeTranscriptTailer:
         skipped — transcripts since 2.1.177 keep subagents in their own files
         (`pump_subagents`), so this guards only against an older transcript's inline
         relics."""
-        if isinstance(line, TranscriptUserLine):
-            if line.is_sidechain:
-                return
-            if line.is_compact_summary:
-                await self.record_compaction(state, line, start, end)
-                return
-            state.last_item_id = line.uuid
-            await self.harvest_subagent_call(state, line)
-            if line.prompt_source is not None:
-                await self.close_turn(state)
-                await self.record_permission_mode(state, line.permission_mode)
-                state.open_turn = await self.begin_turn(state, line, start, end)
-            elif state.open_turn is not None:
-                await self.fold(state, line, end)
-            if state.open_turn is not None and state.open_turn.interrupted:
-                await self.close_turn(state)
-        elif isinstance(line, TranscriptAssistantLine):
-            if line.is_sidechain:
-                return
-            state.last_item_id = line.uuid
-            if state.open_turn is not None:
-                await self.fold(state, line, end)
-        elif isinstance(line, TranscriptSystemLine):
-            state.omitted_uuids.add(line.uuid)
-            if line.subtype == "compact_boundary" and not line.is_sidechain:
-                await self.record_compaction(state, line, start, end)
-                return
-            # Claude writes it once the turn's `Stop` hooks have run, delivered or
-            # not: a server down through the stop never hears the hook.
-            if line.subtype == "stop_hook_summary" and not line.is_sidechain:
-                await self.close_turn(state)
-        elif isinstance(line, TranscriptAiTitleLine):
-            await self.record_title(state, line.ai_title)
-        elif isinstance(line, TranscriptAttachmentLine) and not line.is_sidechain:
-            await self.fold_attachment(state, line, end)
+        match line:
+            case TranscriptUserLine():
+                if line.is_sidechain:
+                    return
+                if line.is_compact_summary:
+                    await self.record_compaction(state, line, start, end)
+                    return
+                state.last_item_id = line.uuid
+                await self.harvest_subagent_call(state, line)
+                if line.prompt_source is not None:
+                    await self.close_turn(state)
+                    await self.record_permission_mode(state, line.permission_mode)
+                    state.open_turn = await self.begin_turn(state, line, start, end)
+                elif state.open_turn is not None:
+                    await self.fold(state, line, end)
+                if state.open_turn is not None and state.open_turn.interrupted:
+                    await self.close_turn(state)
+            case TranscriptAssistantLine():
+                if line.is_sidechain:
+                    return
+                state.last_item_id = line.uuid
+                if state.open_turn is not None:
+                    await self.fold(state, line, end)
+            case TranscriptSystemLine():
+                state.omitted_uuids.add(line.uuid)
+                if line.subtype == "compact_boundary" and not line.is_sidechain:
+                    await self.record_compaction(state, line, start, end)
+                    return
+                # Claude writes it once the turn's `Stop` hooks have run, delivered or
+                # not: a server down through the stop never hears the hook.
+                if line.subtype == "stop_hook_summary" and not line.is_sidechain:
+                    await self.close_turn(state)
+            case TranscriptAiTitleLine():
+                await self.record_title(state, line.ai_title)
+            case TranscriptAttachmentLine(is_sidechain=False):
+                await self.fold_attachment(state, line, end)
 
     async def record_compaction(
         self,
@@ -652,13 +658,15 @@ class ClaudeTranscriptTailer:
         written = len(turn.accumulator.messages)
         if isinstance(line, TranscriptUserLine) and (text := prompt_text(line.message)):
             turn.interrupted = text.startswith(INTERRUPTED)
-            await turn.native.prompt(
+            event = await turn.native.prompt(
                 message_id=line.uuid,
                 text=prompt_content(text, line.origin),
                 timestamp=line.timestamp,
                 metadata={"native_item_ids": [line.uuid]},
                 actor_kind="system" if turn.interrupted else "human",
             )
+            if event is not None:
+                await turn.native.fold([event])
         await turn.native.fold(turn.accumulator.consume(line))
         stamp(turn.accumulator.messages[written:], line.timestamp)
         turn.end_offset = end
@@ -725,12 +733,14 @@ class ClaudeTranscriptTailer:
         text = prompt_content(attached.prompt, attached.origin)
         if not isinstance(text, TextContent):
             return
-        await turn.native.prompt(
+        event = await turn.native.prompt(
             message_id=line.uuid,
             text=text,
             timestamp=line.timestamp,
             metadata={"native_item_ids": [line.uuid]},
         )
+        if event is not None:
+            await turn.native.fold([event])
         turn.end_offset = end
 
     async def record_permission_mode(
@@ -769,7 +779,7 @@ class ClaudeTranscriptTailer:
     ) -> OpenTurn:
         """Open the native lifecycle at the transcript's prompt boundary."""
         accumulator = ClaudeRunAccumulator()
-        native = await NativeTurn.open(
+        native = await NativeRun.open(
             run_id=line.prompt_id,
             recorded=state.recorded,
             conversations=self.conversation_manager,
@@ -783,12 +793,17 @@ class ClaudeTranscriptTailer:
         )
         text = prompt_text(line.message)
         if native is not None:
-            await native.prompt(
+            await native.fold(
+                [RunStartedEvent(address=state.address, sender=state.sender)]
+            )
+            event = await native.prompt(
                 message_id=line.prompt_id,
                 text=prompt_content(text, line.origin),
                 timestamp=line.timestamp,
                 metadata={"native_item_ids": [line.uuid]},
             )
+            if event is not None:
+                await native.fold([event])
         return OpenTurn(
             prompt_id=line.prompt_id,
             source=line.entrypoint,
@@ -989,52 +1004,49 @@ class ClaudeTranscriptTailer:
         A result stays with its call. A background child works on while its parent
         takes the next prompt, and the results it writes then carry that prompt's
         id: splitting there would cut one piece of work in two."""
-        if (
-            isinstance(line, TranscriptSystemLine)
-            and line.subtype == "compact_boundary"
-        ):
-            await self.record_compaction(state, line, start, end, tail=tail)
-            return
-        if isinstance(line, TranscriptUserLine) and line.is_compact_summary:
-            await self.record_compaction(state, line, start, end, tail=tail)
-            return
-        if isinstance(line, TranscriptUserLine | TranscriptAssistantLine):
-            tail.last_item_id = line.uuid
-        elif isinstance(line, TranscriptSystemLine):
-            tail.omitted_uuids.add(line.uuid)
-        if isinstance(line, TranscriptUserLine) and start == 0 and tail.call_id:
-            # An interrupted call's result never names this child; its meta file did.
-            await self.record_spawn(state, tail, line.prompt_id, tail.call_id)
-        if isinstance(line, TranscriptUserLine):
-            turn = tail.open_turn
-            if turn is not None and (
-                line.prompt_id == turn.prompt_id
-                or line.source_tool_assistant_uuid in turn.calls
+        match line:
+            case (
+                TranscriptSystemLine(subtype="compact_boundary")
+                | TranscriptUserLine(is_compact_summary=True)
             ):
-                self.fold_subagent(tail, line, end)
-            else:
-                await self.close_subagent_turn(state, tail)
-                tail.open_turn = self.begin_subagent_turn(line, start, end)
-            working = self.working_subagents.get(state.session_id, [])
-            if (
-                prompt_text(line.message).startswith(INTERRUPTED)
-                and tail.agent_id in working
-            ):
-                # Claude writes the marker into the child's own file and fires no hook.
-                await self.close_subagent_turn(state, tail)
-                working.remove(tail.agent_id)
-                await state.impulses.send(
-                    Impulse(
-                        SubagentSettledEvent(
-                            invocation_id=tail.agent_id, status="cancelled"
-                        ),
-                        state.address,
-                        replay=end <= tail.catchup_end,
+                await self.record_compaction(state, line, start, end, tail=tail)
+            case TranscriptUserLine():
+                tail.last_item_id = line.uuid
+                if start == 0 and tail.call_id:
+                    # An interrupted call's result never names this child; its meta file did.
+                    await self.record_spawn(state, tail, line.prompt_id, tail.call_id)
+                turn = tail.open_turn
+                if turn is not None and (
+                    line.prompt_id == turn.prompt_id
+                    or line.source_tool_assistant_uuid in turn.calls
+                ):
+                    self.fold_subagent(tail, line, end)
+                else:
+                    await self.close_subagent_turn(state, tail)
+                    tail.open_turn = self.begin_subagent_turn(line, start, end)
+                working = self.working_subagents.get(state.session_id, [])
+                if (
+                    prompt_text(line.message).startswith(INTERRUPTED)
+                    and tail.agent_id in working
+                ):
+                    # Claude writes the marker into the child's own file and fires no hook.
+                    await self.close_subagent_turn(state, tail)
+                    working.remove(tail.agent_id)
+                    await state.impulses.send(
+                        Impulse(
+                            SubagentSettledEvent(
+                                invocation_id=tail.agent_id, status="cancelled"
+                            ),
+                            state.address,
+                            replay=end <= tail.catchup_end,
+                        )
                     )
-                )
-        elif isinstance(line, TranscriptAssistantLine):
-            if tail.open_turn is not None:
-                self.fold_subagent(tail, line, end)
+            case TranscriptAssistantLine():
+                tail.last_item_id = line.uuid
+                if tail.open_turn is not None:
+                    self.fold_subagent(tail, line, end)
+            case TranscriptSystemLine():
+                tail.omitted_uuids.add(line.uuid)
 
     def begin_subagent_turn(
         self, line: TranscriptUserLine, start: int, end: int
