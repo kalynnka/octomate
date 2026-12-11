@@ -6,6 +6,7 @@ import { useThreadActivity } from '@/state/activity'
 import { useConsole } from '@/state/console'
 import { threadTabId, useWorkbench, type WorkbenchTab } from '@/state/workbench'
 import { WorkspaceFile } from './WorkspaceFile'
+import { useFileChanges } from './fileChanges'
 import './workbench.css'
 
 function ThreadTab({ tab, active, onClose }: {
@@ -42,6 +43,7 @@ export function Workbench({ children }: { children: ReactNode }) {
   const conversationId = useConsole(s => s.selConversationId)
   const newThread = useConsole(s => s.ntOn)
   const tabs = useWorkbench(s => s.tabs)
+  const watchErrors = useFileChanges(tabs)
   const split = useWorkbench(s => s.split)
   const ratio = useWorkbench(s => s.ratio)
   const activeFile = useWorkbench(s => s.activeFile)
@@ -124,6 +126,7 @@ export function Workbench({ children }: { children: ReactNode }) {
           <button type="button" className="trk-workbench-pane-action" aria-label="Close file pane" onClick={() => setSplit(false)}><Icon name="close" size={12} /></button>
         </div>
         <div id="trk-file-panel" role="tabpanel" aria-label={file?.name ?? 'Files'} className="trk-workbench-file-panel">
+          {watchErrors.length > 0 && <p role="alert" className="trk-workbench-empty">Live file updates stopped: {watchErrors.join('; ')}. Use Refresh to read the latest contents.</p>}
           {file ? <WorkspaceFile key={`${file.id}:${file.line ?? ''}`} file={file} /> : <p className="trk-workbench-empty">No file selected</p>}
         </div>
       </section>

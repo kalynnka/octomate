@@ -1,15 +1,19 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Icon } from '@/components/Icon'
 import { useWorkbench } from '@/state/workbench'
-import { WorkspaceTree, treeRows, type TreeRow } from './tree'
+import { WorkspaceTree, treeRows, type TreeRow, type TreeSnapshot } from './tree'
 
 const rowHeight = 26
 
-export function WorkspaceExplorer({ threadId }: { threadId: string }) {
-  const [tree] = useState(() => new WorkspaceTree(threadId))
+export function WorkspaceExplorer({ threadId, actions }: { threadId: string; actions?: ReactNode }) {
+  const queryClient = useQueryClient()
+  const cached = useQuery<TreeSnapshot>({ queryKey: ['workspace-tree', threadId], queryFn: skipToken })
+  const [tree] = useState(() => new WorkspaceTree(threadId, cached.data))
   const snapshot = useSyncExternalStore(tree.subscribe, tree.getSnapshot)
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState('')
+  const folder = useWorkbench(s => s.folder)
   const [viewport, setViewport] = useState({ top: 0, height: 600 })
   const container = useRef<HTMLDivElement>(null)
   const id = useId()
@@ -18,6 +22,9 @@ export function WorkspaceExplorer({ threadId }: { threadId: string }) {
   const active = Math.max(0, rows.findIndex(row => row.resource.path === selected))
   const start = Math.max(0, Math.floor(viewport.top / rowHeight) - 4)
   const end = Math.min(rows.length, Math.ceil((viewport.top + viewport.height) / rowHeight) + 4)
+  useEffect(() => {
+    if (snapshot.status === 'ready') queryClient.setQueryData(['workspace-tree', threadId], snapshot)
+  }, [queryClient, threadId, snapshot])
   useEffect(() => { void tree.start(); return () => tree.close() }, [tree])
   useEffect(() => {
     const element = container.current!
@@ -26,7 +33,7 @@ export function WorkspaceExplorer({ threadId }: { threadId: string }) {
     return () => observer.disconnect()
   }, [])
 
-  const focus = (index: number) => {
+  const focus = useCallback((index: number) => {
     const row = rows[index]
     if (!row) return
     setSelected(row.resource.path)
@@ -35,15 +42,32 @@ export function WorkspaceExplorer({ threadId }: { threadId: string }) {
     if (top < element.scrollTop) element.scrollTop = top
     else if (top + rowHeight > element.scrollTop + element.clientHeight) element.scrollTop = top + rowHeight - element.clientHeight
     setViewport({ top: element.scrollTop, height: element.clientHeight })
-  }
+  }, [rows])
   const activate = (row: TreeRow) => {
     if (row.type & 2) {
-      if (snapshot.status === 'ready' && snapshot.folders.has(row.resource.path)) tree.collapse(row.resource.path)
+      if (snapshot.status === 'ready' && snapshot.folders.get(row.resource.path)?.expanded) tree.collapse(row.resource.path)
       else tree.expand(row.resource)
       return
     }
     useWorkbench.getState().open({ kind: 'file', id: `${threadId}:${row.resource.path}`, threadId, path: row.resource.path, name: row.name })
   }
+
+  useEffect(() => {
+    if (!folder || folder.threadId !== threadId || snapshot.status !== 'ready') return
+    if (filter) { setFilter(''); return }
+    for (const [index, row] of rows.entries()) {
+      if (!(row.type & 2) || (folder.path !== row.resource.path && !folder.path.startsWith(`${row.resource.path}/`))) continue
+      const expanded = snapshot.folders.get(row.resource.path)
+      if (!expanded?.expanded) tree.expand(row.resource)
+      if (folder.path === row.resource.path) {
+        focus(index)
+        container.current?.focus()
+        useWorkbench.setState({ folder: null })
+        return
+      }
+      if (!expanded?.expanded || expanded.loading || expanded.error) return
+    }
+  }, [folder, threadId, snapshot, filter, rows, tree, focus])
 
   return <>
     <div className="trk-workbench-file-filter">
@@ -51,9 +75,12 @@ export function WorkspaceExplorer({ threadId }: { threadId: string }) {
         value={filter} disabled={snapshot.status !== 'ready' || !snapshot.roots.length}
         onChange={event => { setFilter(event.target.value); container.current!.scrollTop = 0; setViewport(value => ({ ...value, top: 0 })) }}
         onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); container.current?.focus(); focus(0) } }} /></label>
-      <button type="button" className="trk-workbench-pane-action" aria-label="Refresh workspace" title="Refresh workspace" disabled={!threadId || snapshot.status === 'loading'} onClick={() => void tree.refresh()}>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M5 7a8 8 0 0 1 13-2l2 2M4 17l2 2a8 8 0 0 0 13-2" /></svg>
-      </button>
+      <div className="trk-workbench-sidebar-actions">
+        <button type="button" aria-label="Refresh workspace" title="Refresh workspace" disabled={!threadId || snapshot.status === 'loading'} onClick={() => void tree.refresh()}>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M5 7a8 8 0 0 1 13-2l2 2M4 17l2 2a8 8 0 0 0 13-2" /></svg>
+        </button>
+        {actions}
+      </div>
     </div>
     <div ref={container} role="tree" aria-label="Workspace files" tabIndex={0} className="trk-workbench-tree"
       aria-busy={snapshot.status === 'loading'} aria-activedescendant={rows.length && active >= start && active < end ? `${id}-${active}` : undefined}
@@ -61,7 +88,7 @@ export function WorkspaceExplorer({ threadId }: { threadId: string }) {
       onKeyDown={event => {
         const row = rows[active]
         if (!row) return
-        const expanded = snapshot.status === 'ready' && snapshot.folders.has(row.resource.path)
+        const expanded = snapshot.status === 'ready' && snapshot.folders.get(row.resource.path)?.expanded
         if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowRight', 'ArrowLeft', 'Enter', ' '].includes(event.key)) event.preventDefault()
         if (event.key === 'ArrowDown') focus(Math.min(rows.length - 1, active + 1))
         else if (event.key === 'ArrowUp') focus(Math.max(0, active - 1))
@@ -79,7 +106,8 @@ export function WorkspaceExplorer({ threadId }: { threadId: string }) {
       <div role="none" style={{ height: rows.length * rowHeight, position: 'relative' }}>
         {rows.slice(start, end).map((row, offset) => {
           const index = start + offset
-          const folder = snapshot.status === 'ready' ? snapshot.folders.get(row.resource.path) : undefined
+          const cachedFolder = snapshot.status === 'ready' ? snapshot.folders.get(row.resource.path) : undefined
+          const folder = cachedFolder?.expanded ? cachedFolder : undefined
           const status = folder?.error ?? folder?.watchError ?? (folder && !folder.loading && !folder.entries.length ? 'Empty folder' : '')
           return <div key={row.resource.path} id={`${id}-${index}`} role="treeitem" aria-label={row.name} aria-description={status || undefined}
             aria-level={row.level} aria-posinset={row.position} aria-setsize={row.siblings} aria-selected={active === index}
@@ -95,7 +123,7 @@ export function WorkspaceExplorer({ threadId }: { threadId: string }) {
             <Icon name={row.type & 2 ? 'folder' : 'file'} size={12} />
             <span className="trk-workbench-tree-name">{row.name}</span>
             {row.type & 64 ? <span title="Symbolic link" aria-label="Symbolic link">↗</span> : null}
-            {folder?.loading && <span className="lt-skeleton trk-workbench-folder-skeleton" aria-hidden="true" />}
+            {folder?.loading && !folder.entries.length && <span className="lt-skeleton trk-workbench-folder-skeleton" aria-hidden="true" />}
             {status && <span className="trk-workbench-tree-status">{status}</span>}
           </div>
         })}

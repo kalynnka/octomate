@@ -33,6 +33,7 @@ for (const width of [1440, 390]) {
         if (!Array.isArray(header)) return
         const [kind, id, , command] = header
         if (kind === 100 && command === 'roots') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], [])))
+        if (kind === 100 && command === 'watch') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], null)))
         if (kind === 100 && command === 'stat') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], { type: 1, size: 0, ctime: 0, mtime: 0 })))
         if (kind === 102 && command === 'readFileStream') socket.send(Buffer.from(encodeWorkspaceFrame([204, id], 'end')))
       })

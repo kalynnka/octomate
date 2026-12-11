@@ -1,4 +1,4 @@
-import { Fragment, useRef } from 'react'
+import { Fragment, useRef, type ReactNode } from 'react'
 import { goLedgerTarget, syncRails, useConsole } from '@/state/console'
 import { chipLabel, ellipsis, label, microSection, mono, serif } from '@/components/text'
 import { Disclose, Fold } from '@/components/Fold'
@@ -78,7 +78,7 @@ const skeletonBars = [
 ]
 
 /** Per-session event index of the thread. */
-export function TimelinePanel() {
+export function TimelinePanel({ actions }: { actions?: ReactNode }) {
   const { data: agents } = useAgents(true, false)
   const {
     selThreadId,
@@ -113,21 +113,23 @@ export function TimelinePanel() {
         style={{
           display: 'flex',
           alignItems: 'center',
-          flexWrap: 'wrap',
           gap: '4px 7px',
-          minHeight: 30,
+          height: 34,
           boxSizing: 'border-box',
-          padding: '5px 14px',
+          padding: '0 8px',
           borderBottom: '1px solid var(--line-divider)',
           flexShrink: 0,
           ...mono(8),
           color: 'var(--fg-3)',
         }}
       >
-        <TextSwap title={route} style={{ flex: '1 1 auto', minWidth: 0, color: 'var(--fg-2)', overflowWrap: 'anywhere' }}>{route}</TextSwap>
-        <span style={{ whiteSpace: 'nowrap', flexShrink: 0, marginLeft: 'auto' }}>
-          <TextSwap>{`${sessions.length} cnv · ${runCount} runs · ${eventTally} msg`}</TextSwap>
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 7px', flex: 1, minWidth: 0, maxHeight: '100%', overflow: 'hidden' }}>
+          <TextSwap title={route} style={{ flex: '1 1 auto', minWidth: 0, color: 'var(--fg-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{route}</TextSwap>
+          <span style={{ whiteSpace: 'nowrap', flexShrink: 0, marginLeft: 'auto' }}>
+            <TextSwap>{`${sessions.length} cnv · ${runCount} runs · ${eventTally} msg`}</TextSwap>
+          </span>
+        </div>
+        {actions}
       </div>
       <div
         id="trk-timeline"

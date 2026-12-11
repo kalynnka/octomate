@@ -23,29 +23,30 @@ export function WorkbenchSidebar() {
   const drag = useRailDrag('trace', 'trk-trace-panel', 240, 480, true)
   const title = sidebar === 'workspace' ? 'Workspace' : 'Timeline'
 
+  const viewSwitch = <div role="tablist" aria-label="Sidebar view" className="trk-workbench-sidebar-tabs"
+    onKeyDown={event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+      event.preventDefault()
+      const next = event.key === 'Home' ? 'workspace' : event.key === 'End' ? 'timeline' : sidebar === 'workspace' ? 'timeline' : 'workspace'
+      setSidebar(next)
+      requestAnimationFrame(() => document.getElementById(`trk-sidebar-${next}-tab`)?.focus())
+    }}>
+    <button type="button" role="tab" id="trk-sidebar-workspace-tab" aria-label="Workspace" title="Workspace"
+      aria-selected={sidebar === 'workspace'} aria-controls="trk-sidebar-workspace" tabIndex={sidebar === 'workspace' ? 0 : -1}
+      onClick={() => setSidebar('workspace')}><Icon name="folder" size={11} /></button>
+    <button type="button" role="tab" id="trk-sidebar-timeline-tab" aria-label="Timeline" title="Timeline"
+      aria-selected={sidebar === 'timeline'} aria-controls="trk-sidebar-timeline" tabIndex={sidebar === 'timeline' ? 0 : -1}
+      onClick={() => setSidebar('timeline')}>
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg>
+    </button>
+  </div>
+
   return <aside id="trk-trace-panel" className="trk-rail trk-workbench-sidebar" aria-label="Workbench sidebar"
     data-folded={show ? undefined : ''} data-dragging={dragging || undefined} inert={!show}
     style={{ width: width ? `${width}px` : 'clamp(240px,25%,330px)' }}>
     <div className="trk-workbench-sidebar-head">
       <TextSwap className="trk-workbench-sidebar-title">{title}</TextSwap>
       <TextSwap data-testid="timeline-thread-key" className="trk-workbench-sidebar-key">{threadKey}</TextSwap>
-      <div role="tablist" aria-label="Sidebar view" className="trk-workbench-sidebar-tabs"
-        onKeyDown={event => {
-          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-          event.preventDefault()
-          const next = event.key === 'Home' ? 'workspace' : event.key === 'End' ? 'timeline' : sidebar === 'workspace' ? 'timeline' : 'workspace'
-          setSidebar(next)
-          event.currentTarget.querySelector<HTMLButtonElement>(`#trk-sidebar-${next}-tab`)!.focus()
-        }}>
-        <button type="button" role="tab" id="trk-sidebar-workspace-tab" aria-label="Workspace" title="Workspace"
-          aria-selected={sidebar === 'workspace'} aria-controls="trk-sidebar-workspace" tabIndex={sidebar === 'workspace' ? 0 : -1}
-          onClick={() => setSidebar('workspace')}><Icon name="folder" size={11} /></button>
-        <button type="button" role="tab" id="trk-sidebar-timeline-tab" aria-label="Timeline" title="Timeline"
-          aria-selected={sidebar === 'timeline'} aria-controls="trk-sidebar-timeline" tabIndex={sidebar === 'timeline' ? 0 : -1}
-          onClick={() => setSidebar('timeline')}>
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg>
-        </button>
-      </div>
       <button type="button" aria-label={`Close ${title.toLowerCase()}`} onClick={() => {
         toggleTrace()
         document.querySelector<HTMLButtonElement>('#trk-chathead [aria-controls="trk-trace-panel"]')?.focus()
@@ -53,10 +54,10 @@ export function WorkbenchSidebar() {
     </div>
     <div id="trk-sidebar-workspace" role="tabpanel" aria-labelledby="trk-sidebar-workspace-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'workspace'}>
-      {show && sidebar === 'workspace' && <WorkspaceExplorer key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} />}
+      {show && sidebar === 'workspace' && <WorkspaceExplorer key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
     </div>
     <div id="trk-sidebar-timeline" role="tabpanel" aria-labelledby="trk-sidebar-timeline-tab"
-      className="trk-workbench-sidebar-content" hidden={sidebar !== 'timeline'}><TimelinePanel /></div>
+      className="trk-workbench-sidebar-content" hidden={sidebar !== 'timeline'}><TimelinePanel actions={sidebar === 'timeline' ? viewSwitch : undefined} /></div>
     <div role="separator" tabIndex={show ? 0 : -1} aria-label="Resize sidebar" aria-orientation="vertical"
       aria-valuemin={240} aria-valuemax={480} aria-valuenow={width || 330} aria-valuetext={width ? `${width} pixels` : 'Automatic width'}
       onMouseDown={drag} className="trk-workbench-sidebar-resizer hov-resize" title="Drag to resize"

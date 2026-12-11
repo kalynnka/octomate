@@ -5,13 +5,14 @@ import { FileReferenceLocation } from '@/components/fileReferenceContext'
 import { Markdown } from '@/components/Markdown'
 import { WorkspaceClient, WorkspaceError, type WorkspaceResource } from '@/lib/api/workspace'
 import { useWorkbench, type WorkbenchTab } from '@/state/workbench'
+import type { FileContents } from './fileChanges'
 
 type FileTab = Extract<WorkbenchTab, { kind: 'file' }>
-type Contents = { resource: WorkspaceResource; text: string; size: number }
 const previewLimit = 1024 * 1024
 
 function Source({ text, name, line }: { text: string; name: string; line?: number }) {
   const root = useRef<HTMLDivElement>(null)
+  const initialLine = useRef(line)
   const language = name.split('.').at(-1)?.toLowerCase() ?? ''
   const count = text.split('\n').length
   useEffect(() => {
@@ -20,9 +21,13 @@ function Source({ text, name, line }: { text: string; name: string; line?: numbe
     const code = element.querySelector('code')!
     code.textContent = text
     void import('@/components/highlight').then(({ highlightCode }) => { if (active) highlightCode(element) })
-    element.scrollTop = line ? (Math.min(line, count) - 1) * parseFloat(getComputedStyle(code).lineHeight) : 0
     return () => { active = false }
-  }, [text, line, count])
+  }, [text])
+  useEffect(() => {
+    const element = root.current!
+    const code = element.querySelector('code')!
+    element.scrollTop = initialLine.current ? (initialLine.current - 1) * parseFloat(getComputedStyle(code).lineHeight) : 0
+  }, [])
   return <div ref={root} className="trk-workbench-source" role="region" aria-label={`${name} source`} tabIndex={0} data-language={language}>
     <div className="trk-workbench-source-lines">
       {line && line <= count && <span className="trk-workbench-source-selection" style={{ top: (line - 1) * 19 }} aria-hidden="true" />}
@@ -39,7 +44,7 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
     queryKey: ['workspace-file', file.threadId, file.path, file.reference ?? false, file.base ?? null],
     staleTime: Infinity,
     retry: false,
-    queryFn: async ({ signal }): Promise<Contents> => {
+    queryFn: async ({ signal }): Promise<FileContents> => {
       const client = await WorkspaceClient.connect(file.threadId, signal)
       try {
         const base = file.base ? { scheme: 'vscode-remote' as const, authority: 'octomate' as const, path: file.base } : null
@@ -72,7 +77,7 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
     if (contents) useWorkbench.getState().resolveFile(file.id, contents.resource.path)
   }, [file.id, contents])
   const messages: Record<string, string> = { NoPermissions: 'This file is outside the authorized workspace or access was denied.',
-    EntryNotFound: 'This file no longer exists.', EntryTooLarge: 'This file exceeds the 1 MiB text preview limit.',
+    EntryNotFound: contents ? 'File deleted. Showing the last loaded contents.' : 'This file no longer exists.', EntryTooLarge: 'This file exceeds the 1 MiB text preview limit.',
     Unavailable: 'The workspace is unavailable. Use Refresh to retry.', Closed: 'The workspace connection closed. Use Refresh to retry.' }
   const error = query.error
   const message = error instanceof WorkspaceError ? messages[error.code] ?? error.message : error?.message

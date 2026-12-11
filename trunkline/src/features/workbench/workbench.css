@@ -53,20 +53,20 @@
 .trk-workbench-sidebar-head { display: flex; align-items: center; gap: 6px; height: var(--trk-head-h, 44px); padding: 0 10px; box-sizing: border-box; flex-shrink: 0; border-bottom: 1px solid var(--line-divider); }
 .trk-workbench-sidebar-title { flex-shrink: 0; color: var(--fg-1); font: 700 9px var(--font-mono); letter-spacing: .16em; text-transform: uppercase; }
 .trk-workbench-sidebar-key { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font: 700 8.5px var(--font-mono); color: var(--color-accent); }
-.trk-workbench-sidebar-tabs { display: flex; flex-shrink: 0; border: 1px solid var(--line-divider); background: var(--surface-raised); }
-.trk-workbench-sidebar-tabs > button { display: flex; align-items: center; justify-content: center; width: 24px; height: 20px; border: 0; border-radius: 0; padding: 0; cursor: pointer; background: transparent; color: var(--fg-3); }
+.trk-workbench-sidebar-tabs, .trk-workbench-sidebar-actions { display: flex; flex-shrink: 0; border: 1px solid var(--line-divider); background: var(--surface-raised); }
+.trk-workbench-sidebar-actions > .trk-workbench-sidebar-tabs { border: 0; border-left: 1px solid var(--line-divider); }
+.trk-workbench-sidebar-tabs > button, .trk-workbench-sidebar-actions > button { display: flex; align-items: center; justify-content: center; width: 24px; height: 20px; border: 0; border-radius: 0; padding: 0; cursor: pointer; background: transparent; color: var(--fg-3); }
 .trk-workbench-sidebar-tabs > button + button { border-left: 1px solid var(--line-divider); }
-.trk-workbench-sidebar-tabs > button:hover { background: var(--hover); color: var(--fg-1); }
+.trk-workbench-sidebar-tabs > button:hover, .trk-workbench-sidebar-actions > button:hover { background: var(--hover); color: var(--fg-1); }
 .trk-workbench-sidebar-tabs > button[aria-selected='true'] { background: var(--card-bg-hover); color: var(--color-accent); }
-.trk-workbench-sidebar-tabs > button:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
+.trk-workbench-sidebar-tabs > button:focus-visible, .trk-workbench-sidebar-actions > button:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
 .trk-workbench-sidebar-content { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .trk-workbench-sidebar-content[hidden] { display: none; }
-.trk-workbench-file-filter { display: flex; align-items: center; height: 34px; padding: 0 8px; flex-shrink: 0; border-bottom: 1px solid var(--line-divider); }
-.trk-workbench-file-filter > label { display: flex; align-items: center; gap: 5px; width: 100%; height: 22px; box-sizing: border-box; padding: 0 7px; background: var(--surface-raised); border: 1px solid var(--line-divider); color: var(--fg-3); }
+.trk-workbench-file-filter { display: flex; align-items: center; height: 34px; padding: 0 8px; box-sizing: border-box; flex-shrink: 0; border-bottom: 1px solid var(--line-divider); }
+.trk-workbench-file-filter > label { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; height: 22px; box-sizing: border-box; padding: 0 7px; background: var(--surface-raised); border: 1px solid var(--line-divider); color: var(--fg-3); }
 .trk-workbench-file-filter input { width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--fg-2); font: 400 9.5px var(--font-mono); }
 .trk-workbench-file-filter input::placeholder { color: var(--fg-2); opacity: 1; }
 .trk-workbench-file-filter { gap: 5px; }
-.trk-workbench-file-filter > button { width: 22px; height: 22px; }
 .trk-workbench-file-filter button:disabled { opacity: .45; cursor: default; }
 .trk-workbench-file-filter input:focus-visible { outline: none; }
 .trk-workbench-file-filter label:focus-within { border-color: var(--color-accent); }
@@ -95,7 +95,7 @@
   #trk-sidebar-workspace > :nth-child(4) { --workspace-entry: 36ms; }
 }
 @media (pointer: coarse) {
-  .trk-workbench-sidebar-tabs > button { width: 32px; height: 32px; }
+  .trk-workbench-sidebar-tabs > button, .trk-workbench-sidebar-actions > button { width: 32px; height: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .trk-workbench-tab[data-running] .trk-workbench-tab-dot { animation: none; }

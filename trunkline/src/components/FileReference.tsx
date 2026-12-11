@@ -2,17 +2,24 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type R
 import { createPortal } from 'react-dom'
 import { useConsole } from '@/state/console'
 import { useWorkbench } from '@/state/workbench'
+import { WorkspaceClient } from '@/lib/api/workspace'
 import { Icon } from './Icon'
 import { FileReferenceLocation } from './fileReferenceContext'
+
+let opening: AbortController | undefined
 
 export function FileReference({ path, label = path, chip = false, target, children }: { path: string; label?: string; chip?: boolean; target?: HTMLElement; children?: ReactNode }) {
   const location = useContext(FileReferenceLocation)
   const selectedThread = useConsole(s => s.selThreadId)
   const [unavailable, setUnavailable] = useState(false)
   const [open, setOpen] = useState(false)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const request = useRef<AbortController>(undefined)
+  useEffect(() => () => request.current?.abort(), [])
   const trigger = useRef<HTMLAnchorElement>(null)
   const href = path.startsWith('/') ? `file://${encodeURI(path)}` : undefined
-  const openFile = () => {
+  const openFile = async () => {
     const threadId = location?.threadId ?? selectedThread
     if (!threadId) { setUnavailable(true); setOpen(true); return }
     const suffix = path.match(/(?::(\d+)(?::\d+)?(?:[-–]\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/)
@@ -26,10 +33,34 @@ export function FileReference({ path, label = path, chip = false, target, childr
         filename = decodeURIComponent(url.pathname)
       } else filename = decodeURIComponent(address.replace(/^sandbox:/i, ''))
     } catch { setUnavailable(true); setOpen(true); return }
-    useWorkbench.getState().open({ kind: 'file', id: `${threadId}:reference:${location?.directory ?? ''}:${filename}`, threadId,
-      path: filename, name: filename.split('/').at(-1) || filename, reference: true, base: location?.directory,
-      line: line && Number.isSafeInteger(line) ? line : undefined })
-    setOpen(false)
+    opening?.abort()
+    const controller = new AbortController()
+    opening = controller
+    request.current = controller
+    setLoading(true)
+    try {
+      const client = await WorkspaceClient.connect(threadId, controller.signal)
+      try {
+        const base = location ? { scheme: 'vscode-remote' as const, authority: 'octomate' as const, path: location.directory } : null
+        const resource = await client.resolvePath(filename, base, controller.signal)
+        const info = await client.stat(resource, controller.signal)
+        if (info.type & 2) {
+          useWorkbench.getState().revealFolder(threadId, resource.path.replace(/\/$/, ''))
+        } else {
+          useWorkbench.getState().open({ kind: 'file', id: `${threadId}:${resource.path}`, threadId,
+            path: resource.path, name: resource.path.split('/').at(-1)!,
+            line: line && Number.isSafeInteger(line) ? line : undefined })
+        }
+        if (info.type & 2 && !(useConsole.getState().traceOn ?? true)) useConsole.getState().actions.toggleTrace()
+        setUnavailable(false)
+        setOpen(false)
+      } finally { client.close() }
+    } catch (error) {
+      if (controller.signal.aborted) return
+      setError(error instanceof Error ? error.message : 'Could not open this path.')
+      setUnavailable(true)
+      setOpen(true)
+    } finally { if (request.current === controller) setLoading(false) }
   }
   const tooltip = useRef<HTMLSpanElement>(null)
   const tooltipId = useId()
@@ -71,6 +102,7 @@ export function FileReference({ path, label = path, chip = false, target, childr
       aria-label={`${unavailable ? 'Unavailable file' : 'Open file'}: ${path}`}
       aria-describedby={shown ? tooltipId : undefined}
       aria-disabled={unavailable || undefined}
+      aria-busy={loading || undefined}
       data-unavailable={unavailable ? '' : undefined}
       onMouseEnter={() => { stay(); setOpen(true) }}
       onMouseLeave={leave}
@@ -81,12 +113,12 @@ export function FileReference({ path, label = path, chip = false, target, childr
         // Without an address it is a button, which the keyboard presses itself.
         if (!href && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault()
-          openFile()
+          void openFile()
         }
       }}
       onClick={event => {
         event.preventDefault()
-        openFile()
+        void openFile()
       }}
     >
       {chip && !unavailable && <Icon name="file" size={12} />}
@@ -94,7 +126,7 @@ export function FileReference({ path, label = path, chip = false, target, childr
     </a>
     {shown && createPortal(<span ref={tooltip} id={tooltipId} role="tooltip" className="trk-reference-tooltip" onMouseEnter={stay} onMouseLeave={leave}>
       <strong>{path}</strong>
-      <span>This file can’t be opened here yet. Ask the agent to show its contents or check the path.</span>
+      <span>{error || 'This file can’t be opened here yet. Ask the agent to show its contents or check the path.'}</span>
       {children}
     </span>, document.body)}
   </>

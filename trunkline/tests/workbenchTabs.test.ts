@@ -4,6 +4,24 @@ import { threadTabId, useWorkbench } from '../src/state/workbench.ts'
 
 beforeEach(() => useWorkbench.getState().reset())
 
+test('revealing a folder preserves the current preview tab and pane layout', () => {
+  const workbench = useWorkbench.getState()
+  const file = { kind: 'file', id: 'file', threadId: 'thread', path: '/volume/file', name: 'file' } as const
+  workbench.open(file)
+  workbench.setSplit(false)
+  workbench.setSidebar('timeline')
+  workbench.revealFolder('thread', '/volume/src')
+  const state = useWorkbench.getState()
+  assert.deepEqual(state.tabs, [file])
+  assert.equal(state.previewFile, file.id)
+  assert.equal(state.activeFile, file.id)
+  assert.equal(state.split, false)
+  assert.equal(state.sidebar, 'workspace')
+  assert.deepEqual(state.folder, { threadId: 'thread', path: '/volume/src' })
+  workbench.reset()
+  assert.equal(useWorkbench.getState().folder, null)
+})
+
 test('resolved message references and tree selections reuse the same file tab and update its line', () => {
   const workbench = useWorkbench.getState()
   const tree = { kind: 'file', id: 'tree', threadId: 'thread', path: '/volume/src/main.ts', name: 'main.ts' } as const

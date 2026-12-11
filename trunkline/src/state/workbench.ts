@@ -12,6 +12,7 @@ interface WorkbenchState {
   split: boolean
   ratio: number
   sidebar: 'workspace' | 'timeline'
+  folder: { threadId: string; path: string } | null
   drafts: Record<string, string>
   open(tab: WorkbenchTab): void
   resolveFile(id: string, path: string): void
@@ -20,6 +21,7 @@ interface WorkbenchState {
   setSplit(split: boolean): void
   setRatio(ratio: number): void
   setSidebar(sidebar: 'workspace' | 'timeline'): void
+  revealFolder(threadId: string, path: string): void
   saveDraft(id: string, text: string): void
   reset(): void
 }
@@ -36,6 +38,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   split: false,
   ratio: 50,
   sidebar: 'timeline',
+  folder: null,
   drafts: {},
   open: tab => set(state => {
     if (tab.kind === 'file') {
@@ -91,6 +94,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   setSplit: split => set({ split }),
   setRatio: ratio => set({ ratio: Math.min(75, Math.max(25, ratio)) }),
   setSidebar: sidebar => set({ sidebar }),
+  revealFolder: (threadId, path) => set({ folder: { threadId, path }, sidebar: 'workspace' }),
   saveDraft: (id, text) => set(state => ({ drafts: { ...state.drafts, [id]: text } })),
-  reset: () => set({ tabs: [], previewThread: null, previewFile: null, activeFile: null, split: false, ratio: 50, sidebar: 'timeline', drafts: {} }),
+  reset: () => set({ tabs: [], previewThread: null, previewFile: null, activeFile: null, split: false, ratio: 50, sidebar: 'timeline', folder: null, drafts: {} }),
 }))
