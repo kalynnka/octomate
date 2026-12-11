@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useConsole } from '@/state/console'
+import { useWorkbench } from '@/state/workbench'
 import { useNestedSessions, useThreadOperations, useThreadSummary } from '@/lib/api/hooks'
 import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
@@ -28,6 +29,7 @@ export function ChatHeader() {
   const pending = useConsole((s) => s.gatewayPending)
   const running = useConsole((s) => s.running)
   const traceOn = useConsole((s) => (s.traceOn ?? true) && !s.mgmtSec && !s.pvOpen)
+  const sidebar = useWorkbench(s => s.sidebar)
   const theme = useConsole((s) => s.theme)
   const sysDark = useConsole((s) => s.sysDark)
   const gatewayMode = useConsole((s) => s.gatewayMode)
@@ -289,7 +291,7 @@ export function ChatHeader() {
       {iconBtn(toggleTheme, isDark ? 'Switch to light' : 'Switch to dark', false, (
         <Icon name={isDark ? 'moon' : 'sun'} size={13} />
       ))}
-      {iconBtn(toggleTrace, 'Timeline panel', traceOn, <Icon name="panelRight" size={13} />, traceOn)}
+      {iconBtn(toggleTrace, sidebar === 'workspace' ? 'Workspace panel' : 'Timeline panel', traceOn, <Icon name="panelRight" size={13} />, traceOn)}
     </div>
   )
 }

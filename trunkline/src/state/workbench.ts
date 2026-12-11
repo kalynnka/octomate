@@ -10,12 +10,14 @@ interface WorkbenchState {
   activeFile: string | null
   split: boolean
   ratio: number
+  sidebar: 'workspace' | 'timeline'
   drafts: Record<string, string>
   open(tab: WorkbenchTab): void
   pin(id: string): void
   close(id: string): void
   setSplit(split: boolean): void
   setRatio(ratio: number): void
+  setSidebar(sidebar: 'workspace' | 'timeline'): void
   saveDraft(id: string, text: string): void
   reset(): void
 }
@@ -30,6 +32,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   activeFile: null,
   split: false,
   ratio: 50,
+  sidebar: 'timeline',
   drafts: {},
   open: tab => set(state => {
     const exists = state.tabs.some(item => item.id === tab.id)
@@ -64,6 +67,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   }),
   setSplit: split => set({ split }),
   setRatio: ratio => set({ ratio: Math.min(75, Math.max(25, ratio)) }),
+  setSidebar: sidebar => set({ sidebar }),
   saveDraft: (id, text) => set(state => ({ drafts: { ...state.drafts, [id]: text } })),
-  reset: () => set({ tabs: [], previewThread: null, activeFile: null, split: false, ratio: 50, drafts: {} }),
+  reset: () => set({ tabs: [], previewThread: null, activeFile: null, split: false, ratio: 50, sidebar: 'timeline', drafts: {} }),
 }))

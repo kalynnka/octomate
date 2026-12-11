@@ -67,6 +67,7 @@ test('hiding a file pane keeps its tabs, while signing out clears all workbench 
   const workbench = useWorkbench.getState()
   workbench.open({ kind: 'file', id: 'file', threadId: 'thread', path: '/volume/file', name: 'file' })
   workbench.saveDraft('thread', 'Private draft')
+  workbench.setSidebar('workspace')
   workbench.setSplit(false)
   assert.equal(useWorkbench.getState().activeFile, 'file')
   assert.equal(useWorkbench.getState().tabs.length, 1)
@@ -75,4 +76,5 @@ test('hiding a file pane keeps its tabs, while signing out clears all workbench 
   assert.deepEqual(useWorkbench.getState().drafts, {})
   assert.equal(useWorkbench.getState().activeFile, null)
   assert.equal(useWorkbench.getState().previewThread, null)
+  assert.equal(useWorkbench.getState().sidebar, 'timeline')
 })

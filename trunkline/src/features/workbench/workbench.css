@@ -25,6 +25,39 @@
 .trk-workbench-resizer::after { content: ''; position: absolute; inset: 0 -3px; }
 .trk-workbench-resizer:hover, .trk-workbench-resizer:focus-visible { background: var(--color-accent); }
 .trk-workbench-empty { display: grid; place-content: center; flex: 1; padding: 20px; color: var(--fg-2); font: var(--meta); overflow-wrap: anywhere; }
+.trk-workbench-sidebar { display: flex; flex-direction: column; flex-shrink: 0; min-height: 0; max-width: 100%; position: relative; box-sizing: border-box; background: var(--card-bg); }
+.trk-workbench-sidebar:not([data-folded]) { border-left: 1px solid var(--line-divider); }
+.trk-workbench-sidebar-head { display: flex; align-items: center; gap: 6px; height: var(--trk-head-h, 44px); padding: 0 10px; box-sizing: border-box; flex-shrink: 0; border-bottom: 1px solid var(--line-divider); }
+.trk-workbench-sidebar-title { flex-shrink: 0; color: var(--fg-1); font: 700 9px var(--font-mono); letter-spacing: .16em; text-transform: uppercase; }
+.trk-workbench-sidebar-key { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font: 700 8.5px var(--font-mono); color: var(--color-accent); }
+.trk-workbench-sidebar-tabs { display: flex; flex-shrink: 0; border: 1px solid var(--line-divider); background: var(--surface-raised); }
+.trk-workbench-sidebar-tabs > button { display: flex; align-items: center; justify-content: center; width: 24px; height: 20px; border: 0; border-radius: 0; padding: 0; cursor: pointer; background: transparent; color: var(--fg-3); }
+.trk-workbench-sidebar-tabs > button + button { border-left: 1px solid var(--line-divider); }
+.trk-workbench-sidebar-tabs > button:hover { background: var(--hover); color: var(--fg-1); }
+.trk-workbench-sidebar-tabs > button[aria-selected='true'] { background: var(--card-bg-hover); color: var(--color-accent); }
+.trk-workbench-sidebar-tabs > button:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
+.trk-workbench-sidebar-content { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.trk-workbench-sidebar-content[hidden] { display: none; }
+.trk-workbench-file-filter { display: flex; align-items: center; height: 34px; padding: 0 8px; flex-shrink: 0; border-bottom: 1px solid var(--line-divider); }
+.trk-workbench-file-filter > label { display: flex; align-items: center; gap: 5px; width: 100%; height: 22px; box-sizing: border-box; padding: 0 7px; background: var(--surface-raised); border: 1px solid var(--line-divider); color: var(--fg-3); }
+.trk-workbench-file-filter input { width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--fg-2); font: 400 9.5px var(--font-mono); cursor: not-allowed; }
+.trk-workbench-file-filter input::placeholder { color: var(--fg-2); opacity: 1; }
+.trk-workbench-directory { display: grid; grid-template-columns: 12px minmax(0, 1fr); align-items: center; gap: 5px 6px; padding: 10px; font: 700 9px var(--font-mono); color: var(--fg-1); }
+.trk-workbench-directory > svg { color: var(--color-accent); }
+.trk-workbench-directory > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trk-workbench-explorer-status { margin: 0; flex: 1; overflow: auto; padding: 14px; color: var(--fg-2); font: 400 11px/1.6 var(--font-mono); }
+.trk-workbench-sidebar-footer { display: flex; align-items: center; flex-shrink: 0; height: 30px; padding: 0 10px; border-top: 1px solid var(--line-divider); color: var(--fg-3); font: 400 8px var(--font-mono); }
+.trk-workbench-sidebar-resizer { position: absolute; top: 0; left: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 40; }
+.trk-workbench-sidebar-resizer:focus-visible { outline: 1px solid var(--color-accent); outline-offset: -1px; }
+@media (prefers-reduced-motion: no-preference) {
+  .trk-workbench-sidebar:not([data-folded]) #trk-sidebar-workspace:not([hidden]) > * { animation: trkScan var(--motion-base) var(--ease-out) var(--workspace-entry, 0ms) backwards; }
+  #trk-sidebar-workspace > :nth-child(2) { --workspace-entry: 12ms; }
+  #trk-sidebar-workspace > :nth-child(3) { --workspace-entry: 24ms; }
+  #trk-sidebar-workspace > :nth-child(4) { --workspace-entry: 36ms; }
+}
+@media (pointer: coarse) {
+  .trk-workbench-sidebar-tabs > button { width: 32px; height: 32px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .trk-workbench-tab[data-running] .trk-workbench-tab-dot { animation: none; }
 }

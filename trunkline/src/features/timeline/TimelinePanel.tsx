@@ -1,9 +1,7 @@
 import { Fragment, useRef } from 'react'
 import { goLedgerTarget, syncRails, useConsole } from '@/state/console'
-import { useRailDrag } from '@/lib/useRailDrag'
 import { chipLabel, ellipsis, label, microSection, mono, serif } from '@/components/text'
 import { Disclose, Fold } from '@/components/Fold'
-import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
 import { useAgents } from '@/lib/api/hooks'
 import { AgentLabel } from '@/features/chat/cards'
@@ -79,12 +77,11 @@ const skeletonBars = [
   { w: '61%', delay: '1.2s' },
 ]
 
-/** The right-hand timeline rail — per-session event index of the thread. */
+/** Per-session event index of the thread. */
 export function TimelinePanel() {
   const { data: agents } = useAgents(true, false)
   const {
     selThreadId,
-    threadKey,
     sessions,
     runsBySession,
     route,
@@ -96,17 +93,10 @@ export function TimelinePanel() {
   const tlFold = useConsole((s) => s.tlFold)
   const ntOn = useConsole((s) => s.ntOn)
   const ntStarted = useConsole((s) => s.ntStarted)
-  const traceOn = useConsole((s) => s.traceOn)
-  const mgmtSec = useConsole((s) => s.mgmtSec)
-  const pvOpen = useConsole((s) => s.pvOpen)
-  const traceW = useConsole((s) => s.widths.trace)
-  const railDrag = useConsole((s) => s.railDrag)
-  const { toggleTimelineFold, openFile, toggleTrace } = useConsole((s) => s.actions)
-  const dragTrace = useRailDrag('trace', 'trk-trace-panel', 240, 480, true)
+  const { toggleTimelineFold, openFile } = useConsole((s) => s.actions)
   const opened = useRef({ thread: selThreadId, at: Date.now() })
   if (opened.current.thread !== selThreadId) opened.current = { thread: selThreadId, at: Date.now() }
 
-  const show = (traceOn ?? true) && !mgmtSec && !pvOpen
   // A loaded row scans in from its top. For two seconds after a thread opens the
   // rows scan one after another down the rail; a row arriving later, such as a
   // live message, scans at once. The rail opens on its tail, so only its last
@@ -118,44 +108,7 @@ export function TimelinePanel() {
   let entry = 0
 
   return (
-    <aside
-      id="trk-trace-panel"
-      className="trk-rail"
-      data-folded={show ? undefined : ''}
-      data-dragging={railDrag === 'trace' ? 'true' : undefined}
-      style={{
-        width: traceW ? `${traceW}px` : 'clamp(240px,25%,330px)',
-        flexShrink: 0,
-        backgroundColor: 'var(--card-bg)',
-        display: 'flex',
-        flexDirection: 'column',
-        minHeight: 0,
-        position: 'relative',
-        borderLeft: show ? '1px solid var(--line-divider)' : 0,
-        boxSizing: 'border-box',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '0 14px',
-          height: 44,
-          boxSizing: 'border-box',
-          borderBottom: '1px solid var(--line-divider)',
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ ...label(10, '.22em'), color: 'var(--fg-1)', whiteSpace: 'nowrap', flexShrink: 0 }}>Timeline</span>
-        <span style={{ ...label(8, '.14em'), color: 'var(--fg-3)', ...ellipsis, minWidth: 0 }}>of this thread</span>
-        <span style={{ flex: 1 }} />
-        <TextSwap data-testid="timeline-thread-key" style={{ ...mono(8.5, 700), color: 'var(--color-accent)', ...ellipsis, minWidth: 0 }}>{threadKey}</TextSwap>
-        <button type="button" aria-label="Close timeline" onClick={() => {
-          toggleTrace()
-          document.querySelector<HTMLButtonElement>('#trk-chathead [aria-controls="trk-trace-panel"]')?.focus()
-        }} className="trk-overlay-close trk-nav-button hov-wash"><Icon name="close" /></button>
-      </div>
+    <>
       <div
         style={{
           display: 'flex',
@@ -671,12 +624,6 @@ export function TimelinePanel() {
         <span style={{ flex: 1 }} />
         <span style={{ ...mono(7.5), color: 'var(--fg-3)', ...ellipsis, minWidth: 0 }}>// end of timeline</span>
       </div>
-      <span
-        onMouseDown={dragTrace}
-        title="Drag to resize"
-        className="hov-resize"
-        style={{ position: 'absolute', top: 0, left: 0, bottom: 0, width: 6, cursor: 'col-resize', zIndex: 40 }}
-      />
-    </aside>
+    </>
   )
 }
