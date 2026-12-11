@@ -4,6 +4,7 @@ channel's timeline, and acts on whatever decision or deferral the run left."""
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import dataclass
 
 from pydantic import UUID7
@@ -31,6 +32,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
     # Set by Teleport to resume the same agent where it landed, with its pending
     # call resolved — against the forked history, or in place.
     tool_results: dict[str, str] | None = None
+    source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = None
 
     @reflex_logfire.instrument("reflex.react", extract_args=False)
     async def run(
@@ -59,6 +61,21 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         ctx: GraphRunContext[ReflexState, ReflexDeps],
     ) -> React | Summon | Scheme | Teleport | End[ReflexGraphResult]:
         state = ctx.state
+        runtime = ctx.deps.runtime
+        if self.source is not None:
+            async with aclosing(self.source):
+                if state.thread is None or state.conversation_id is None:
+                    raise ValueError(
+                        "an attached run requires its thread and conversation"
+                    )
+                session, suspender, _ = await runtime.resources(ctx)
+                async with ctx.deps.gateway.driving(
+                    session, conversation_id=state.conversation_id
+                ):
+                    result = await runtime.drive(
+                        ctx, suspender, self.source, external=True
+                    )
+                    return await runtime.finish(ctx, session, suspender, result)
         decision = state.decision
         target = state.target
         source_target = state.source_target
@@ -92,7 +109,6 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         if state.thread is not None and claim is not None:
             await claim.land(ctx.deps, state.thread, decision)
             state.handoff = None
-        runtime = ctx.deps.runtime
         if state.thread is None:
             raise ValueError("agent run requires a thread to own its conversation")
         conversation = await agent.resolve_conversation(
@@ -174,10 +190,12 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 session, conversation_id=state.conversation_id
             ):
                 result = await runtime.drive(ctx, suspender, events())
-                span.set_attribute("react.run_id", result.run_id)
-                span.set_attribute(
-                    "react.deferred", isinstance(result.output, DeferredToolRequests)
-                )
+                if result is not None:
+                    span.set_attribute("react.run_id", result.run_id)
+                    span.set_attribute(
+                        "react.deferred",
+                        isinstance(result.output, DeferredToolRequests),
+                    )
                 if self.resume_batch_id is not None:
                     await ctx.deps.action_manager.mark_batch(
                         self.resume_batch_id, "completed", completed=True

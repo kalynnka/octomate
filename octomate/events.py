@@ -272,6 +272,10 @@ class RunStartedEvent(BaseModel):
     A kick holds one run or several, one after another."""
 
     event_kind: Literal["run_started"] = "run_started"
+    external: bool = Field(
+        default=False,
+        description="Whether this run was started outside Octomate.",
+    )
     address: ChannelAddress
     sender: UserProfile | None = Field(
         default=None,
@@ -324,7 +328,7 @@ class RunEndedEvent(BaseModel):
     event_kind: Literal["run_ended"] = "run_ended"
     external: bool = Field(
         default=False,
-        description="Whether this reports a provider-confirmed end of an externally started turn.",
+        description="Whether this run was started outside Octomate.",
     )
     thread_message_id: UUID7 | None = Field(
         default=None,

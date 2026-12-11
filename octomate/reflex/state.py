@@ -9,8 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Iterable
-from contextlib import aclosing, asynccontextmanager
+from collections.abc import AsyncGenerator, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
@@ -580,18 +580,6 @@ class ReflexDeps:
         failure = RunErrorEvent(message=str(error), trace_id=trace_id)
         await self.impulses.send(Impulse(failure, source))
 
-    async def carry(
-        self,
-        address: ChannelAddress,
-        stream: AsyncIterator[ReactStreamEvent[ChannelOutput]],
-    ) -> None:
-        """Send a run's stream on the nerve at `address` as wire events, item by
-        item, until it ends."""
-        async for item in stream:
-            wire = to_wire(item)
-            if wire is not None:
-                await self.impulses.send(Impulse(wire, address))
-
     async def record_move(
         self,
         address: ChannelAddress,
@@ -810,58 +798,88 @@ class ReflexRuntime:
         ctx: GraphRunContext[ReflexState, ReflexDeps],
         suspender: ReflexSuspender,
         source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None],
-    ) -> AgentRunResult[ChannelOutput]:
-        """Run the native invocation onto the nerve, closing it before recording
-        its reply: the run's start before anything it streams, and its end after,
-        carrying the reply's ledger row, whatever happened."""
+        *,
+        external: bool = False,
+    ) -> AgentRunResult[ChannelOutput] | None:
+        """Publish one run's lifecycle around consuming and reconciling its source.
+
+        Transcript boundaries supply completion status and the persisted reply;
+        a source closing without its terminal boundary interrupts observation.
+        """
         results: list[AgentRunResult[ChannelOutput]] = []
+        terminal = False
         address = suspender.target_address
-
-        async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
-            async for event in source:
-                if isinstance(event, AgentRunResultEvent):
-                    results.append(event.result)
-                if isinstance(event, MessageSentEvent) and await self.send(
-                    ctx, suspender, event
-                ):
-                    continue
-                yield event
-
-        await ctx.deps.impulses.send(
-            Impulse(
-                RunStartedEvent(
-                    address=address,
-                    sender=ctx.state.user_profile,
-                    agent_tentacle_id=suspender.agent_tentacle_id,
-                ),
-                address,
-            )
-        )
-        ended = RunEndedEvent(outcome="failed")
+        ended = RunEndedEvent(external=external, outcome="failed")
         try:
+            await ctx.deps.impulses.send(
+                Impulse(
+                    RunStartedEvent(
+                        address=address,
+                        sender=ctx.state.user_profile,
+                        agent_tentacle_id=suspender.agent_tentacle_id,
+                        external=external,
+                    ),
+                    address,
+                )
+            )
             await ctx.deps.impulses.send(
                 Impulse(RunActivityChangedEvent(activity="working"), address)
             )
-            async with aclosing(source), aclosing(events()) as stream:
-                await ctx.deps.carry(address, stream)
+            async for event in source:
+                if terminal:
+                    raise ValueError("a react source must contain exactly one run")
+                match event:
+                    case AgentRunResultEvent():
+                        results.append(event.result)
+                    case RunStartedEvent():
+                        continue
+                    case RunEndedEvent():
+                        ended.outcome = event.outcome
+                        ended.thread_message_id = event.thread_message_id
+                        terminal = True
+                        continue
+                    case MessageSentEvent() if await self.send(ctx, suspender, event):
+                        continue
+                if (wire := to_wire(event)) is not None:
+                    await ctx.deps.impulses.send(Impulse(wire, address))
+            ctx.state.interruption.check()
+            if (external and not terminal) or ended.outcome == "cancelled":
+                raise RunInterrupted
+            if terminal and ended.outcome == "failed":
+                raise RuntimeError(f"react source for {address} reported failure")
             if not results:
+                if terminal and ended.outcome == "completed":
+                    return None
                 raise RuntimeError(
                     f"react stream for {address} completed without a result"
                 )
-            ctx.state.interruption.check()
-            reply = await self.record_reply(ctx, suspender, results[-1])
-            ended.thread_message_id = reply.id if reply is not None else None
+            result = results[-1]
+            if not external:
+                reply = await self.record_reply(ctx, suspender, result)
+                ended.thread_message_id = reply.id if reply is not None else None
             ended.outcome = (
                 "deferred"
-                if isinstance(results[-1].output, DeferredToolRequests)
+                if isinstance(result.output, DeferredToolRequests)
                 else "completed"
             )
-            return results[-1]
+            return result
         except (asyncio.CancelledError, RunInterrupted):
             ended.outcome = "cancelled"
             raise
+        except Exception:
+            ended.outcome = "failed"
+            raise
         finally:
-            await ctx.deps.impulses.send(Impulse(ended, address))
+            try:
+                await source.aclose()
+            except (asyncio.CancelledError, RunInterrupted):
+                ended.outcome = "cancelled"
+                raise
+            except Exception:
+                ended.outcome = "failed"
+                raise
+            finally:
+                await ctx.deps.impulses.send(Impulse(ended, address))
 
     async def record_reply(
         self,
@@ -928,7 +946,7 @@ class ReflexRuntime:
         ctx: GraphRunContext[ReflexState, ReflexDeps],
         session: OctomateSession | None,
         suspender: ReflexSuspender,
-        run_result: AgentRunResult[ChannelOutput],
+        run_result: AgentRunResult[ChannelOutput] | None,
     ) -> Summon | Teleport | Scheme | End[ReflexGraphResult]:
         """Follow the gateway decision or deferral left by an actual agent run."""
         # These nodes import the graph types consumed by this runtime.
@@ -943,6 +961,8 @@ class ReflexRuntime:
         decision = state.decision
         agent_id = suspender.agent_tentacle_id
         thread_id = state.thread.id if state.thread else None
+        if run_result is None:
+            return End(ReflexResult(decision=decision, target=target))
         output = run_result.output
         with reflex_logfire.span("reflex.finish", run_id=run_result.run_id) as span:
             # `teleport` is resolved by the graph (fork + resume), not a human. The

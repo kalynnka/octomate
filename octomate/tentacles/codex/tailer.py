@@ -528,7 +528,11 @@ class CodexTranscriptTailer:
                     replay=end <= state.catchup_end,
                 )
                 if state.open_turn.native is not None:
-                    yield RunStartedEvent(address=state.address, sender=state.sender)
+                    yield RunStartedEvent(
+                        address=state.address,
+                        sender=state.sender,
+                        external=True,
+                    )
                 return
         kind = payload_type(line)
         turn = state.open_turn
@@ -956,7 +960,12 @@ class CodexTranscriptTailer:
                 )
                 state.compactions_pending = False
             state.recorded.add(turn.turn_id)
-            return [RunEndedEvent(external=True)]
+            return [
+                RunEndedEvent(
+                    external=True,
+                    outcome="cancelled" if interrupted else "completed",
+                )
+            ]
         events: list[ReactStreamEvent[str]] = []
         with codex_logfire.span(
             "codex.tailer.commit_turn {turn_id} [{session_id}]",

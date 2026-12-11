@@ -387,6 +387,7 @@ export interface RunUsage {
  *  A kick holds one run or several, one after another. */
 export interface RunStartedEvent {
   event_kind: 'run_started'
+  external?: boolean
   address: ChannelAddress
   sender?: ApiUserProfile | null
   agent_tentacle_id?: string | null

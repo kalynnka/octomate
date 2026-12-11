@@ -5,7 +5,7 @@ agent/channel/managers. End-to-end behavior lives in test_dispatch.py."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -27,11 +27,12 @@ from octomate import Octomate
 from octomate.config import ChannelConfig, ChannelStreamConfig
 from octomate.events import (
     GatewayEvent,
-    HabitatPreparationEvent,
     MessageSentEvent,
     ResultSegmentEvent,
     RunErrorEvent,
+    RunResultEvent,
 )
+from octomate.fibers import Fiber
 from octomate.habitat import NativeHabitat
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
@@ -40,7 +41,7 @@ from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
-from octomate.nerve import Nerve
+from octomate.nerve import Impulse, Nerve
 from octomate.reflex import (
     DeferredResult,
     ReflexDeps,
@@ -1918,18 +1919,14 @@ async def test_reception_closes_agent_stream_before_releasing_gateway(
     im = _channel()
     closed_with_gateway: list[bool] = []
     stream_exit = ReactEventStream.__aexit__
+    send = Fiber.send
 
-    async def fail_carry(
-        deps: ReflexDeps,
-        address: ChannelAddress,
-        stream: AsyncIterator[ReactStreamEvent[ChannelOutput]],
-    ) -> None:
-        async for event in stream:
-            if not isinstance(event, HabitatPreparationEvent):
-                break
-        if cancel:
-            raise asyncio.CancelledError
-        raise RuntimeError("the nerve gave out")
+    async def fail_send(fiber: Fiber[Impulse], impulse: Impulse) -> None:
+        if isinstance(impulse.event, RunResultEvent):
+            if cancel:
+                raise asyncio.CancelledError
+            raise RuntimeError("the nerve gave out")
+        await send(fiber, impulse)
 
     async def close_stream(
         stream: ReactEventStream[ChannelOutput],
@@ -1940,7 +1937,7 @@ async def test_reception_closes_agent_stream_before_releasing_gateway(
         closed_with_gateway.append(bool(registry.sessions))
         await stream_exit(stream, exc_type, exc, traceback)
 
-    monkeypatch.setattr(ReflexDeps, "carry", fail_carry)
+    monkeypatch.setattr(Fiber, "send", fail_send)
     monkeypatch.setattr(ReactEventStream, "__aexit__", close_stream)
     target = _source_target(address)
     with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
