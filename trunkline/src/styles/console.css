@@ -1160,33 +1160,33 @@ html[data-theme='dark'] .trk-reference-tooltip { --trk-reference-grain: 1.6%; }
 .trk-md .trk-code-block pre code {
   font: inherit;
 }
-.trk-md {
+:is(.trk-md, .trk-workbench-source) {
   --code-bg: var(--surface-raised);
   --code-string: #38634d;
   --code-number: #914818;
   --code-title: #745093;
 }
-[data-theme="dark"] .trk-md {
+[data-theme="dark"] :is(.trk-md, .trk-workbench-source) {
   --code-string: #a2c99e;
   --code-number: #e8b477;
   --code-title: #d6b5e8;
 }
-.trk-md .hljs-keyword,
-.trk-md .hljs-selector-tag { color: var(--info-strong); }
-.trk-md .hljs-string,
-.trk-md .hljs-regexp,
-.trk-md .hljs-addition { color: var(--code-string); }
-.trk-md .hljs-number,
-.trk-md .hljs-literal,
-.trk-md .hljs-symbol,
-.trk-md .hljs-attr,
-.trk-md .hljs-deletion { color: var(--code-number); }
-.trk-md .hljs-title,
-.trk-md .hljs-built_in,
-.trk-md .hljs-type,
-.trk-md .hljs-meta { color: var(--code-title); }
-.trk-md .hljs-comment,
-.trk-md .hljs-quote { color: color-mix(in srgb, var(--fg-2) 85%, var(--fg-1)); font-style: italic; }
+:is(.trk-md, .trk-workbench-source) .hljs-keyword,
+:is(.trk-md, .trk-workbench-source) .hljs-selector-tag { color: var(--info-strong); }
+:is(.trk-md, .trk-workbench-source) .hljs-string,
+:is(.trk-md, .trk-workbench-source) .hljs-regexp,
+:is(.trk-md, .trk-workbench-source) .hljs-addition { color: var(--code-string); }
+:is(.trk-md, .trk-workbench-source) .hljs-number,
+:is(.trk-md, .trk-workbench-source) .hljs-literal,
+:is(.trk-md, .trk-workbench-source) .hljs-symbol,
+:is(.trk-md, .trk-workbench-source) .hljs-attr,
+:is(.trk-md, .trk-workbench-source) .hljs-deletion { color: var(--code-number); }
+:is(.trk-md, .trk-workbench-source) .hljs-title,
+:is(.trk-md, .trk-workbench-source) .hljs-built_in,
+:is(.trk-md, .trk-workbench-source) .hljs-type,
+:is(.trk-md, .trk-workbench-source) .hljs-meta { color: var(--code-title); }
+:is(.trk-md, .trk-workbench-source) .hljs-comment,
+:is(.trk-md, .trk-workbench-source) .hljs-quote { color: color-mix(in srgb, var(--fg-2) 85%, var(--fg-1)); font-style: italic; }
 .trk-tool-payload { margin: 6px 0 0; font: 400 11.5px/1.6 var(--font-mono); white-space: pre-wrap; tab-size: 2; }
 .trk-tool-payload > code { padding: 0; background: transparent; font: inherit; }
 .trk-tool-payload[data-language="diff"] { overflow-x: auto; white-space: pre; }

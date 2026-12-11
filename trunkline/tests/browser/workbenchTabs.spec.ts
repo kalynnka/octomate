@@ -1,5 +1,6 @@
 import { expect, test, type WebSocketRoute } from '@playwright/test'
 import type { WorkbenchTab } from '../../src/state/workbench'
+import { decodeWorkspaceFrame, encodeWorkspaceFrame } from '../../src/lib/api/workspaceProtocol'
 
 for (const width of [1440, 390]) {
   test(`workbench tabs, drafts and pane layout at ${width}px`, async ({ page }) => {
@@ -26,6 +27,17 @@ for (const width of [1440, 390]) {
       })
     })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
+    await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
+      socket.onMessage(message => {
+        const { header } = decodeWorkspaceFrame(Uint8Array.from(message as Buffer).buffer)
+        if (!Array.isArray(header)) return
+        const [kind, id, , command] = header
+        if (kind === 100 && command === 'roots') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], [])))
+        if (kind === 100 && command === 'stat') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], { type: 1, size: 0, ctime: 0, mtime: 0 })))
+        if (kind === 102 && command === 'readFileStream') socket.send(Buffer.from(encodeWorkspaceFrame([204, id], 'end')))
+      })
+      socket.send(Buffer.from(encodeWorkspaceFrame([200], null)))
+    })
     await page.route(url => url.pathname.startsWith('/api/'), route => {
       const path = new URL(route.request().url()).pathname
       if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
@@ -276,6 +288,7 @@ for (const width of [1440, 390]) {
       const { useWorkbench } = await import(path)
       for (const name of ['README.md', 'config.toml']) {
         useWorkbench.getState().open({ kind: 'file', id: `file:${name}`, threadId: 'fixture', path: `/fixture/${name}`, name })
+        useWorkbench.getState().pin(`file:${name}`)
       }
     })
     const fileTabs = page.getByRole('tablist', { name: 'File tabs' })

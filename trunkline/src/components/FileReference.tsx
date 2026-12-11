@@ -1,17 +1,36 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useConsole } from '@/state/console'
+import { useWorkbench } from '@/state/workbench'
 import { Icon } from './Icon'
+import { FileReferenceLocation } from './fileReferenceContext'
 
-/**
- * Workspace paths are references until the console can serve their contents. One with an
- * absolute path is a real link to that file, so the browser's own menu can copy its address.
- */
 export function FileReference({ path, label = path, chip = false, target, children }: { path: string; label?: string; chip?: boolean; target?: HTMLElement; children?: ReactNode }) {
+  const location = useContext(FileReferenceLocation)
+  const selectedThread = useConsole(s => s.selThreadId)
   const [unavailable, setUnavailable] = useState(false)
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLAnchorElement>(null)
   const href = path.startsWith('/') ? `file://${encodeURI(path)}` : undefined
-  const explain = () => { setUnavailable(true); setOpen(true) }
+  const openFile = () => {
+    const threadId = location?.threadId ?? selectedThread
+    if (!threadId) { setUnavailable(true); setOpen(true); return }
+    const suffix = path.match(/(?::(\d+)(?::\d+)?(?:[-–]\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/)
+    const line = suffix ? Number(suffix[1] ?? suffix[2]) : undefined
+    const address = suffix ? path.slice(0, -suffix[0].length) : path
+    let filename = address
+    try {
+      if (/^file:/i.test(address)) {
+        const url = new URL(address)
+        if (url.hostname && url.hostname !== 'localhost') throw new Error('Remote file URL')
+        filename = decodeURIComponent(url.pathname)
+      } else filename = decodeURIComponent(address.replace(/^sandbox:/i, ''))
+    } catch { setUnavailable(true); setOpen(true); return }
+    useWorkbench.getState().open({ kind: 'file', id: `${threadId}:reference:${location?.directory ?? ''}:${filename}`, threadId,
+      path: filename, name: filename.split('/').at(-1) || filename, reference: true, base: location?.directory,
+      line: line && Number.isSafeInteger(line) ? line : undefined })
+    setOpen(false)
+  }
   const tooltip = useRef<HTMLSpanElement>(null)
   const tooltipId = useId()
   // The card is the fallback for a file that could not be opened; until then the reference is just a link.
@@ -62,12 +81,12 @@ export function FileReference({ path, label = path, chip = false, target, childr
         // Without an address it is a button, which the keyboard presses itself.
         if (!href && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault()
-          explain()
+          openFile()
         }
       }}
       onClick={event => {
         event.preventDefault()
-        explain()
+        openFile()
       }}
     >
       {chip && !unavailable && <Icon name="file" size={12} />}

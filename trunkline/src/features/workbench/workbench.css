@@ -25,6 +25,29 @@
 .trk-workbench-resizer::after { content: ''; position: absolute; inset: 0 -3px; }
 .trk-workbench-resizer:hover, .trk-workbench-resizer:focus-visible { background: var(--color-accent); }
 .trk-workbench-empty { display: grid; place-content: center; flex: 1; padding: 20px; color: var(--fg-2); font: var(--meta); overflow-wrap: anywhere; }
+.trk-workbench-file-panel, .trk-workbench-viewer { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+.trk-workbench-file-head { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 8px 0 12px; flex-shrink: 0; border-bottom: 1px solid var(--line-divider); background: var(--card-bg-hover); color: var(--fg-3); font: 400 9.5px var(--font-mono); }
+.trk-workbench-breadcrumb { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.trk-workbench-file-head button { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 4px; border: 1px solid var(--line-divider); border-radius: 0; background: var(--surface-raised); color: var(--fg-2); font: inherit; cursor: pointer; }
+.trk-workbench-file-head button:hover { color: var(--color-accent); }
+.trk-workbench-source { flex: 1; min-height: 0; overflow: auto; padding: 10px 0; color: var(--fg-1); }
+.trk-workbench-source-lines { display: flex; position: relative; min-width: 100%; width: max-content; }
+.trk-workbench-source pre { margin: 0; padding: 0 12px; background: transparent; position: relative; font: 400 10.5px/19px var(--font-mono); tab-size: 4; }
+.trk-workbench-source code { font: inherit; }
+.trk-workbench-source .trk-workbench-source-gutter { min-width: 40px; box-sizing: border-box; padding: 0 10px; border-right: 1px solid var(--line-divider); text-align: right; color: var(--fg-3); user-select: none; }
+.trk-workbench-source-selection { position: absolute; inset-inline: 0; height: 19px; background: color-mix(in srgb, var(--color-accent) 12%, transparent); }
+.trk-workbench-markdown { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px; }
+.trk-workbench-markdown .trk-md { font: 400 12px/1.6 'Noto Serif SC', serif; }
+.trk-workbench-file-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 7px 10px; border-top: 1px solid var(--line-divider); color: var(--fg-3); font: 400 8px var(--font-mono); }
+.trk-workbench-file-error { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.trk-workbench-file-skeleton { padding: 10px 0; overflow: hidden; }
+.trk-workbench-file-skeleton > div { display: flex; align-items: center; height: 19px; }
+.trk-workbench-file-skeleton > div > span:first-child { width: 10px; height: 7px; margin: 0 15px; flex-shrink: 0; }
+.trk-workbench-file-skeleton > div > span + span { height: 8px; }
+.trk-workbench-tree-skeleton > div { display: flex; align-items: center; gap: 8px; height: 26px; }
+.trk-workbench-tree-skeleton > div > span:first-child { width: 12px; height: 10px; flex-shrink: 0; }
+.trk-workbench-tree-skeleton > div > span + span { height: 8px; }
+.trk-workbench-folder-skeleton { margin-left: auto; width: 56px; height: 8px; flex-shrink: 0; }
 .trk-workbench-sidebar { display: flex; flex-direction: column; flex-shrink: 0; min-height: 0; max-width: 100%; position: relative; box-sizing: border-box; background: var(--card-bg); }
 .trk-workbench-sidebar:not([data-folded]) { border-left: 1px solid var(--line-divider); }
 .trk-workbench-sidebar-head { display: flex; align-items: center; gap: 6px; height: var(--trk-head-h, 44px); padding: 0 10px; box-sizing: border-box; flex-shrink: 0; border-bottom: 1px solid var(--line-divider); }
@@ -65,6 +88,7 @@
 .trk-workbench-sidebar-resizer { position: absolute; top: 0; left: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 40; }
 .trk-workbench-sidebar-resizer:focus-visible { outline: 1px solid var(--color-accent); outline-offset: -1px; }
 @media (prefers-reduced-motion: no-preference) {
+  .trk-workbench-source-lines, .trk-workbench-markdown > .trk-md, .trk-workbench-tree-row { --entry-rise: 3px; animation: lt-fade-up 140ms var(--ease-out) both; }
   .trk-workbench-sidebar:not([data-folded]) #trk-sidebar-workspace:not([hidden]) > * { animation: trkScan var(--motion-base) var(--ease-out) var(--workspace-entry, 0ms) backwards; }
   #trk-sidebar-workspace > :nth-child(2) { --workspace-entry: 12ms; }
   #trk-sidebar-workspace > :nth-child(3) { --workspace-entry: 24ms; }

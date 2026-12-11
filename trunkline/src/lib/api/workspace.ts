@@ -93,6 +93,8 @@ export class WorkspaceClient {
   }
 
   static async connect(threadId: string, signal?: AbortSignal): Promise<WorkspaceClient> {
+    // Let synchronous effect cleanup cancel before opening a server connection.
+    await Promise.resolve()
     signal?.throwIfAborted()
     const client = new WorkspaceClient(threadId, signal)
     await client.ready
@@ -158,6 +160,10 @@ export class WorkspaceClient {
       if (!Array.isArray(item) || item.length !== 2 || typeof item[0] !== 'string' || !Number.isInteger(item[1])) throw new Error('Invalid workspace entry')
       return { name: item[0], type: item[1] }
     })
+  }
+
+  async resolvePath(path: string, base: WorkspaceResource | null, signal?: AbortSignal): Promise<WorkspaceResource> {
+    return resource(await this.call('workspace', 'resolve', [path, base], signal))
   }
 
   async stat(file: WorkspaceResource, signal?: AbortSignal): Promise<WorkspaceStat> {

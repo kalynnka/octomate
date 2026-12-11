@@ -80,24 +80,32 @@ export function WorkspaceExplorer({ threadId }: { threadId: string }) {
         {rows.slice(start, end).map((row, offset) => {
           const index = start + offset
           const folder = snapshot.status === 'ready' ? snapshot.folders.get(row.resource.path) : undefined
-          const status = folder?.error ?? folder?.watchError ?? (folder?.loading ? 'Loading…' : folder && !folder.entries.length ? 'Empty folder' : '')
+          const status = folder?.error ?? folder?.watchError ?? (folder && !folder.loading && !folder.entries.length ? 'Empty folder' : '')
           return <div key={row.resource.path} id={`${id}-${index}`} role="treeitem" aria-label={row.name} aria-description={status || undefined}
             aria-level={row.level} aria-posinset={row.position} aria-setsize={row.siblings} aria-selected={active === index}
             aria-expanded={row.type & 2 ? Boolean(folder) : undefined} aria-busy={folder?.loading || undefined}
             className="trk-workbench-tree-row" data-root={row.level === 1 || undefined} data-error={Boolean(folder?.error || folder?.watchError) || undefined}
             title={`${row.resource.path}${status ? ` — ${status}` : ''}`} style={{ top: index * rowHeight, height: rowHeight, paddingLeft: 8 + (row.level - 1) * 14 }}
-            onClick={() => { focus(index); container.current?.focus(); activate(row) }}>
+            onClick={() => { focus(index); container.current?.focus(); activate(row) }}
+            onDoubleClick={() => {
+              const { activeFile, pin } = useWorkbench.getState()
+              if (!(row.type & 2) && activeFile) pin(activeFile)
+            }}>
             <span className="lt-disclose" data-open={folder ? '' : undefined} aria-hidden="true">{row.type & 2 ? '›' : ''}</span>
             <Icon name={row.type & 2 ? 'folder' : 'file'} size={12} />
             <span className="trk-workbench-tree-name">{row.name}</span>
             {row.type & 64 ? <span title="Symbolic link" aria-label="Symbolic link">↗</span> : null}
+            {folder?.loading && <span className="lt-skeleton trk-workbench-folder-skeleton" aria-hidden="true" />}
             {status && <span className="trk-workbench-tree-status">{status}</span>}
           </div>
         })}
       </div>
-      {!rows.length && <p className="trk-workbench-explorer-status" role={snapshot.status === 'error' ? 'alert' : 'status'}>
-        {!threadId ? 'Open a thread to browse its workspace.' : snapshot.status === 'loading' ? 'Loading workspace…'
-          : snapshot.status === 'error' ? `${snapshot.message} Use Refresh to retry.` : !snapshot.roots.length ? 'No workspace roots are available.' : 'No matching loaded files.'}
+      {snapshot.status === 'loading' ? <div className="trk-workbench-tree-skeleton" role="status" aria-label="Loading workspace files">
+        {[48, 62, 44, 68, 52, 38].map((width, index) => <div key={index} style={{ paddingLeft: index === 0 ? 14 : 28 }} aria-hidden="true">
+          <span className="lt-skeleton" /><span className="lt-skeleton" style={{ width: `${width}%` }} />
+        </div>)}
+      </div> : !rows.length && <p className="trk-workbench-explorer-status" role={snapshot.status === 'error' ? 'alert' : 'status'}>
+        {!threadId ? 'Open a thread to browse its workspace.' : snapshot.status === 'error' ? `${snapshot.message} Use Refresh to retry.` : !snapshot.roots.length ? 'No workspace roots are available.' : 'No matching loaded files.'}
       </p>}
     </div>
     <div className="trk-workbench-sidebar-footer">{filter ? 'Filtering loaded folders' : 'Read-only workspace'}</div>

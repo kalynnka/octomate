@@ -43,6 +43,7 @@ afterEach(() => {
 test('connect waits for workspace initialization and scopes the same-origin socket to the thread', async () => {
   Socket.autoReady = false
   const connecting = WorkspaceClient.connect('thread/child')
+  await Promise.resolve()
   const socket = Socket.sockets[0]
   assert.equal(socket.url, 'wss://console.test/api/threads/thread%2Fchild/workspace/rpc')
   assert.equal(socket.binaryType, 'arraybuffer')
@@ -90,6 +91,15 @@ test('file reads preserve binary bytes and streamed reads deliver ordered chunks
   await stream
   assert.deepEqual(chunks, [Uint8Array.of(1, 2), Uint8Array.of(3)])
   assert.deepEqual(socket.sent.at(-1), { header: [103, 2], body: null })
+})
+
+test('agent paths resolve through the workspace with an optional preview directory', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const socket = Socket.sockets[0]
+  const resolved = client.resolvePath('../report.md', root)
+  assert.deepEqual(socket.sent[0], { header: [100, 1, 'workspace', 'resolve'], body: ['../report.md', root] })
+  socket.deliver([201, 1], { ...root, path: `${root.path}/report.md` })
+  assert.deepEqual(await resolved, { ...root, path: `${root.path}/report.md` })
 })
 
 for (const code of ['NoPermissions', 'EntryNotFound', 'EntryTooLarge', 'Unavailable']) {
@@ -200,9 +210,18 @@ test('abort before and during connection setup never leaves an open socket', asy
   Socket.autoReady = false
   const controller = new AbortController()
   const connecting = assert.rejects(WorkspaceClient.connect('thread', controller.signal), { name: 'AbortError' })
+  await Promise.resolve()
   controller.abort()
   await connecting
   assert.equal(Socket.sockets[0].closed, true)
+})
+
+test('synchronous effect cleanup cancels without opening a workspace socket', async () => {
+  const lifetime = new AbortController()
+  const connecting = WorkspaceClient.connect('thread', lifetime.signal)
+  lifetime.abort()
+  await assert.rejects(connecting, { name: 'AbortError' })
+  assert.equal(Socket.sockets.length, 0)
 })
 
 for (const mode of ['error', 'close', 'malformed', 'bad error', 'wrong kind'] as const) {

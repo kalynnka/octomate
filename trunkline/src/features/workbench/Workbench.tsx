@@ -5,6 +5,7 @@ import { useNestedSessions, useThreadSummary } from '@/lib/api/hooks'
 import { useThreadActivity } from '@/state/activity'
 import { useConsole } from '@/state/console'
 import { threadTabId, useWorkbench, type WorkbenchTab } from '@/state/workbench'
+import { WorkspaceFile } from './WorkspaceFile'
 import './workbench.css'
 
 function ThreadTab({ tab, active, onClose }: {
@@ -44,6 +45,7 @@ export function Workbench({ children }: { children: ReactNode }) {
   const split = useWorkbench(s => s.split)
   const ratio = useWorkbench(s => s.ratio)
   const activeFile = useWorkbench(s => s.activeFile)
+  const previewFile = useWorkbench(s => s.previewFile)
   const { open, close, setSplit, setRatio } = useWorkbench.getState()
   const container = useRef<HTMLDivElement>(null)
   const selected = threadTabId(threadId, conversationId)
@@ -110,8 +112,10 @@ export function Workbench({ children }: { children: ReactNode }) {
       <section id="trk-file-pane" className="trk-workbench-files" aria-label="File pane">
         <div className="trk-workbench-tabbar">
           <div className="trk-workbench-tablist trk-quiet-scroll" role="tablist" aria-label="File tabs">
-            {files.map(tab => <div key={tab.id} className="trk-workbench-tab" data-active={tab.id === activeFile || undefined}>
-              <button type="button" role="tab" aria-selected={tab.id === activeFile} aria-controls="trk-file-panel" title={tab.path} onClick={() => open(tab)}>
+            {files.map(tab => <div key={tab.id} className="trk-workbench-tab" data-active={tab.id === activeFile || undefined} data-preview={tab.id === previewFile || undefined}>
+              <button type="button" role="tab" aria-selected={tab.id === activeFile} aria-controls="trk-file-panel" title={tab.path}
+                aria-description={tab.id === previewFile ? 'Preview file. Double-click to keep open.' : undefined}
+                onDoubleClick={() => useWorkbench.getState().pin(tab.id)} onClick={() => open(tab)}>
                 <Icon name="file" size={12} /><span style={ellipsis}>{tab.name}</span>
               </button>
               <button type="button" className="trk-workbench-tab-close" aria-label={`Close ${tab.name}`} onClick={() => close(tab.id)}><Icon name="close" size={10} /></button>
@@ -119,8 +123,8 @@ export function Workbench({ children }: { children: ReactNode }) {
           </div>
           <button type="button" className="trk-workbench-pane-action" aria-label="Close file pane" onClick={() => setSplit(false)}><Icon name="close" size={12} /></button>
         </div>
-        <div id="trk-file-panel" role="tabpanel" aria-label={file?.name ?? 'Files'} className="trk-workbench-empty">
-          {file ? file.path : 'No file selected'}
+        <div id="trk-file-panel" role="tabpanel" aria-label={file?.name ?? 'Files'} className="trk-workbench-file-panel">
+          {file ? <WorkspaceFile key={`${file.id}:${file.line ?? ''}`} file={file} /> : <p className="trk-workbench-empty">No file selected</p>}
         </div>
       </section>
     </>}
