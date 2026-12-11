@@ -24,7 +24,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
-from octomate.signals import SummonSignal, UserMessageSignal
+from octomate.signals import DrivenAwakeSignal, SummonSignal
 from octomate.tentacles.channel import ChannelSurfaces
 from octomate.tentacles.claude.mcp import sdk_tool
 from octomate.tentacles.trunkline import TrunklineTentacle
@@ -153,7 +153,7 @@ async def test_summon_kicks_a_peer_thread_and_keeps_the_source_running(
         segments=[TextSegment(data={"text": "Continue planning here"})],
     )
     async with drawing(channel):
-        await kick_and_wait(host, UserMessageSignal([event]))
+        await kick_and_wait(host, DrivenAwakeSignal([event]))
     original = await host.threads.get(session.thread_id)
     assert original is not None
     assert original.active_agent_tentacle_id == "inkling"

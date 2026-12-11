@@ -44,7 +44,7 @@ from octomate.schemas.segments import (
 )
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
-from octomate.signals import UserMessageSignal
+from octomate.signals import DrivenAwakeSignal
 from octomate.telemetry import channel_logfire
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.feelers.artifacts import PlainTextArtifactFeeler
@@ -452,7 +452,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                     )
                     or self.agent_ids[0]
                 ),
-                UserMessageSignal([event], trigger_message=thread_message),
+                DrivenAwakeSignal([event], trigger_message=thread_message),
             )
         except Exception:
             # The active `ingest` span carries the full error: one from before the turn

@@ -84,12 +84,13 @@ from octomate.signals import (
     CommandSignal,
     ContinueSignal,
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     DrivenGatewaySignal,
+    NativeAwakeSignal,
     NativeGatewaySignal,
     Signal,
     StillAwake,
     SummonSignal,
-    UserMessageSignal,
 )
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
@@ -108,6 +109,7 @@ if TYPE_CHECKING:
     from octomate.managers.thread import ThreadManager
     from octomate.managers.workspaces import WorkspaceManager
     from octomate.reflex.state import ReflexGraphResult
+    from octomate.tentacles.channel import ChannelOutput
     from octomate.tentacles.deferred import DeferredSuspender
 
 type AgentSpecInput = JsonObject | AgentSpec
@@ -850,7 +852,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 continue
             if batch is not None:
                 origin = batch.source_address
-            elif isinstance(signal, UserMessageSignal):
+            elif isinstance(signal, DrivenAwakeSignal | NativeAwakeSignal):
                 origin = signal.address
             elif isinstance(signal, CommandSignal):
                 origin = signal.context.address
@@ -873,21 +875,28 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             task.add_done_callback(self.relax)
 
     async def reflex(
-        self, signal: AwakeSignal, *, origin: ChannelAddress, interruption: Interruption
+        self,
+        signal: AwakeSignal,
+        *,
+        origin: ChannelAddress,
+        interruption: Interruption,
+        source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = None,
     ) -> ReflexGraphResult | None:
-        """Execute a received awake signal with this agent's graph and resources."""
+        """Execute the driven or native entry under this agent's thread ownership."""
         # Graph nodes depend on AgentTentacle; load them after this class exists.
         from octomate.reflex.graph import run_reflex
         from octomate.reflex.state import ActiveReflex, ReflexDeps, ReflexState
 
         host = self.octomate
         thread = ThreadKey.model_validate(origin)
-        if isinstance(signal, DeferredActionBatchResponse):
+        if isinstance(signal, DeferredActionBatchResponse | NativeGatewaySignal):
             async with self.nerves.events.subscribe(ThreadTopic(thread)) as events:
                 while thread in host.active_reflexes:
                     await events.receive()
         continuation = isinstance(signal, ContinueSignal)
         if not continuation and thread in host.active_reflexes:
+            if isinstance(signal, NativeAwakeSignal):
+                raise StillAwake()
             if isinstance(signal, CommandSignal):
                 refusal = CommandError(status="busy", message=str(StillAwake()))
                 async with self.nerves.events.publish(origin) as events:
@@ -904,7 +913,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 "Thread %s is already awake; leaving input in its ledger", thread
             )
             return None
-        if isinstance(signal, UserMessageSignal):
+        if isinstance(signal, DrivenAwakeSignal):
             profile = signal.messages[-1].sender
         elif isinstance(signal, CommandSignal):
             context = signal.context
@@ -915,7 +924,11 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             )
         elif isinstance(
             signal,
-            SummonSignal | ContinueSignal | NativeGatewaySignal | DrivenGatewaySignal,
+            SummonSignal
+            | ContinueSignal
+            | NativeAwakeSignal
+            | NativeGatewaySignal
+            | DrivenGatewaySignal,
         ):
             profile = signal.user_profile
         elif isinstance(signal, DeferredActionBatchResponse):
@@ -946,6 +959,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                     impulses=impulses,
                     executor=self.id,
                     origin=origin,
+                    source=source,
                 ),
             )
 

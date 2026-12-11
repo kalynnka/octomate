@@ -33,11 +33,11 @@ from octomate.signals import (
     CommandSignal,
     ContinueSignal,
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     DrivenGatewaySignal,
     NativeGatewaySignal,
     Signal,
     SummonSignal,
-    UserMessageSignal,
 )
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelTentacle
@@ -168,7 +168,7 @@ async def publish_signal(octomate: Octomate, signal: Signal) -> None:
             for agent_id in octomate.agents:
                 octomate.nerves.signals.deliver(AgentTopic(agent_id), signal)
             return
-        case UserMessageSignal():
+        case DrivenAwakeSignal():
             thread = await octomate.threads.get(
                 ThreadKey.model_validate(signal.address), with_messages=False
             )
@@ -193,14 +193,14 @@ async def publish_signal(octomate: Octomate, signal: Signal) -> None:
 
 async def interrupt_and_wait(
     agent: AgentTentacle[Any, Any],
-    signal: UserMessageSignal | CommandSignal,
+    signal: DrivenAwakeSignal | CommandSignal,
     ready: asyncio.Event,
     *,
     target: Literal["thread", "invocation"],
 ) -> None:
     address = (
         signal.address
-        if isinstance(signal, UserMessageSignal)
+        if isinstance(signal, DrivenAwakeSignal)
         else signal.context.address
     )
     thread = ThreadKey.model_validate(address)
@@ -256,7 +256,7 @@ async def kick_and_wait(
                 assert isinstance(error, RunErrorEvent)
                 raise RuntimeError(error.message)
         match signal:
-            case UserMessageSignal():
+            case DrivenAwakeSignal():
                 origin = signal.address
             case CommandSignal():
                 origin = signal.context.address

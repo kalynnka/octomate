@@ -10,19 +10,28 @@ import anyio
 import pytest
 from anyio.abc import ObjectReceiveStream
 from pydantic_ai import AgentRunResult, AgentRunResultEvent
+from pydantic_ai._utils import now_utc
 from pydantic_ai.messages import EnqueuedMessagesEvent, PartEndEvent
 from pydantic_graph import End, GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.database import async_session
-from octomate.events import RunEndedEvent, RunResultEvent, RunStartedEvent
-from octomate.managers.habitat import RunInterrupted
+from octomate.events import (
+    ReflexAsleepEvent,
+    RunEndedEvent,
+    RunResultEvent,
+    RunStartedEvent,
+)
+from octomate.managers.habitat import Interruption, RunInterrupted
 from octomate.nerve import Impulse
 from octomate.reflex.graph import React, ReflexDeps, ReflexResult, ReflexState
+from octomate.reflex.state import ActiveReflex
+from octomate.schemas.commands import CommandError
 from octomate.schemas.runs import ExternalAgentRun
-from octomate.schemas.thread import MessageBinding
-from octomate.schemas.triage import AgentRouteKey
+from octomate.schemas.thread import MessageBinding, ThreadKey
+from octomate.schemas.triage import AgentRouteKey, SchemeDecision
+from octomate.signals import NativeAwakeSignal, NativeGatewaySignal, StillAwake
 from octomate.tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from octomate.tentacles.stream import ReactStreamEvent
 from tests.agent.codex.test_native_ingest import (
@@ -36,6 +45,7 @@ from tests.agent.codex.test_native_ingest import (
 )
 from tests.support.agents import FakeAgent
 from tests.support.nerve import held
+from tests.support.users import an_owned_profile
 
 
 @pytest.fixture
@@ -468,3 +478,69 @@ async def test_drive_reports_source_cleanup_failure_before_ending(
     assert len(events) == 1
     assert isinstance(events[0], RunEndedEvent)
     assert events[0].outcome == "failed"
+
+
+async def test_attached_admission_preserves_an_existing_reflex(
+    attached: tuple[CodexTranscriptTailer, TailState, ObjectReceiveStream[Impulse]],
+    transcript: list[str],
+) -> None:
+    tailer, state, _ = attached
+    app = Octomate()
+    agent = app.connect(FakeAgent(id="codex"))
+    key = ThreadKey.model_validate(state.address)
+    active = ActiveReflex(now_utc(), agent.id)
+    app.active_reflexes[key] = active
+    interruption = Interruption()
+    assert state.conversation is not None
+    async with aclosing(uploaded(tailer, state, transcript)) as source:
+        with pytest.raises(StillAwake):
+            await agent.reflex(
+                NativeAwakeSignal(
+                    agent_id=agent.id,
+                    conversation_id=state.conversation.id,
+                    address=state.address,
+                    user_profile=state.sender,
+                ),
+                origin=state.address,
+                interruption=interruption,
+                source=source,
+            )
+    assert app.active_reflexes[key] is active
+
+
+async def test_native_handoff_waits_for_attached_reflex_to_settle() -> None:
+    app = Octomate()
+    agent = app.connect(FakeAgent(id="codex"))
+    profile = an_owned_profile(channel_tentacle_id="codex", channel_user_id="native")
+    assert profile.user_id is not None
+    address = SESSION_ADDRESS
+    key = ThreadKey.model_validate(address)
+    app.active_reflexes[key] = ActiveReflex(now_utc(), agent.id)
+    signal = NativeGatewaySignal(
+        agent_id=agent.id,
+        user_profile=profile,
+        owner_id=profile.user_id,
+        source=address,
+        decision=SchemeDecision(
+            hint="Continue", brief="Continue the work", destination=address
+        ),
+    )
+    interruption = Interruption(requested=True)
+    task = asyncio.create_task(
+        agent.reflex(signal, origin=address, interruption=interruption)
+    )
+    try:
+        await asyncio.sleep(0)
+        assert not task.done()
+        app.active_reflexes.pop(key)
+        async with app.nerves.events.publish(address) as impulses:
+            await impulses.send(
+                Impulse(ReflexAsleepEvent(outcome="completed"), address)
+            )
+        result = await asyncio.wait_for(task, timeout=2)
+        assert isinstance(result, CommandError)
+        assert result.message == "Run interrupted."
+        assert key not in app.active_reflexes
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

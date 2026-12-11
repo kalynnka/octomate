@@ -52,7 +52,14 @@ from octomate.auth import current_user
 from octomate.config import OctomateConfig
 from octomate.config.agents import CodexConfig
 from octomate.database import async_session
-from octomate.events import ArtifactAvailableEvent, RunEndedEvent, to_wire
+from octomate.events import (
+    ArtifactAvailableEvent,
+    ReflexAsleepEvent,
+    ReflexAwakeEvent,
+    RunEndedEvent,
+    RunStartedEvent,
+    to_wire,
+)
 from octomate.managers.files import FileManager
 from octomate.nerve import Impulse, ThreadTopic
 from octomate.schemas.artifacts import HtmlArtifact, HtmlView
@@ -60,7 +67,13 @@ from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import Html
 from octomate.schemas.messages import ModelResponse
 from octomate.schemas.runs import ExternalAgentRun
-from octomate.schemas.thread import MessageBinding, Thread, ThreadArtifact, ThreadKey
+from octomate.schemas.thread import (
+    Kick,
+    MessageBinding,
+    Thread,
+    ThreadArtifact,
+    ThreadKey,
+)
 from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.codex import CodexTentacle
 from octomate.tentacles.codex.tailer import CodexTranscriptTailer, TailState
@@ -611,7 +624,8 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
         assert len(available) == 1
         assert available[0].artifact_id == artifact.id
         assert available[0].message_id == entry.id
-        assert isinstance(events[-1], RunEndedEvent)
+        assert isinstance(events[-1], ReflexAsleepEvent)
+        assert events[-1].outcome == "completed"
         assert artifact.title == "Native counter"
         assert artifact.mode == "wide"
         for url in (
@@ -1091,3 +1105,186 @@ def test_an_offset_gap_closes_for_resync() -> None:
     assert disconnect.value.code == 4000
     assert "offset gap" in (disconnect.value.reason or "")
     assert tentacle.native_sessions == {}
+
+
+@pytest.mark.parametrize("history", ["live", "replay", "partial"])
+@pytest.mark.parametrize("boundary", ["completed", "cancelled", "disconnect"])
+def test_uploaded_turn_enters_reflex_only_when_live(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    history: str,
+    boundary: str,
+) -> None:
+    records = [parent_metadata(), *TURN_A]
+    if boundary == "cancelled":
+        records[-1] = event(3, "turn_aborted", turn_id="turn-a")
+    elif boundary == "disconnect":
+        records = records[:-1]
+    catchup = 0
+    if history == "replay":
+        catchup = sum(len(line_bytes(record)) for record in records)
+    elif history == "partial":
+        catchup = sum(len(line_bytes(record)) for record in records[:3])
+    client, tentacle = stream_client(storage=tmp_path)
+    monkeypatch.setattr(
+        tentacle, "inhabit", Mock(side_effect=AssertionError("launched agent"))
+    )
+    host = tentacle.octomate
+    key = ThreadKey.model_validate(SESSION_ADDRESS)
+    expected_live = history != "replay" or boundary == "disconnect"
+
+    async def kicks() -> list[Kick]:
+        async with async_session() as session:
+            return list(await session.list(Kick, limit=None))
+
+    with client, ExitStack() as subscriptions:
+        assert client.portal is not None
+        live = subscriptions.enter_context(
+            client.portal.wrap_async_context_manager(
+                host.nerves.events.subscribe(ThreadTopic(key))
+            )
+        )
+        with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
+            hello = StreamHello.model_validate_json(hello_json())
+            hello.catchup_end = catchup
+            websocket.send_text(hello.model_dump_json())
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            for _, start, end, line in frames(records):
+                websocket.send_text(
+                    StreamLine(
+                        conversation_id=welcome.conversation_id,
+                        start=start,
+                        end=end,
+                        line=line,
+                    ).model_dump_json()
+                )
+            upload_transcript(
+                websocket, welcome.conversation_id, b"".join(map(line_bytes, records))
+            )
+            websocket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect):
+                websocket.receive_text()
+        impulses = held(live)
+        events = [impulse.event for impulse in impulses if not impulse.replay]
+        awakes = [item for item in events if isinstance(item, ReflexAwakeEvent)]
+        sleeps = [item for item in events if isinstance(item, ReflexAsleepEvent)]
+        assert len(awakes) == len(sleeps) == int(expected_live)
+        if expected_live:
+            assert sleeps[0].outcome == (
+                "cancelled" if boundary != "completed" else "completed"
+            )
+            starts = [item for item in events if isinstance(item, RunStartedEvent)]
+            ends = [item for item in events if isinstance(item, RunEndedEvent)]
+            assert len(starts) == len(ends) == 1
+            assert starts[0].external
+            assert ends[0].external
+        recorded = client.portal.call(kicks)
+        assert len(recorded) == int(expected_live)
+        assert key not in host.active_reflexes
+        assert not tentacle.reflexes
+        assert not host.gateway.sessions
+        assert not tentacle.session_tailer.sessions
+
+
+def test_one_upload_can_run_two_sequential_reflexes(tmp_path: Path) -> None:
+    client, tentacle = stream_client(storage=tmp_path)
+    host = tentacle.octomate
+    key = ThreadKey.model_validate(SESSION_ADDRESS)
+    with client, ExitStack() as subscriptions:
+        assert client.portal is not None
+        live = subscriptions.enter_context(
+            client.portal.wrap_async_context_manager(
+                host.nerves.events.subscribe(ThreadTopic(key))
+            )
+        )
+        with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(hello_json())
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            records = [parent_metadata(), *TURN_A, *TURN_B]
+            for _, start, end, line in frames(records):
+                websocket.send_text(
+                    StreamLine(
+                        conversation_id=welcome.conversation_id,
+                        start=start,
+                        end=end,
+                        line=line,
+                    ).model_dump_json()
+                )
+            upload_transcript(
+                websocket, welcome.conversation_id, b"".join(map(line_bytes, records))
+            )
+            websocket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect):
+                websocket.receive_text()
+        lifecycle = [
+            item.event.event_kind
+            for item in held(live)
+            if isinstance(
+                item.event,
+                ReflexAwakeEvent | RunStartedEvent | RunEndedEvent | ReflexAsleepEvent,
+            )
+        ]
+        assert (
+            lifecycle
+            == ["reflex_awake", "run_started", "run_ended", "reflex_asleep"] * 2
+        )
+        assert key not in host.active_reflexes
+        assert not tentacle.reflexes
+
+
+def test_peer_disconnect_settles_observation_without_committing_run(
+    tmp_path: Path,
+) -> None:
+    client, tentacle = stream_client(storage=tmp_path)
+    host = tentacle.octomate
+    key = ThreadKey.model_validate(SESSION_ADDRESS)
+
+    async def verify_ledger() -> None:
+        async with async_session() as session:
+            assert await session.count(ExternalAgentRun) == 0
+            [kick] = await session.list(Kick, limit=None)
+            assert kick.outcome == "cancelled"
+
+    with client, ExitStack() as subscriptions:
+        assert client.portal is not None
+        live = subscriptions.enter_context(
+            client.portal.wrap_async_context_manager(
+                host.nerves.events.subscribe(ThreadTopic(key))
+            )
+        )
+
+        async def settled_events() -> list[Impulse]:
+            events: list[Impulse] = []
+            async with asyncio.timeout(2):
+                while True:
+                    impulse = await live.receive()
+                    events.append(impulse)
+                    if isinstance(impulse.event, ReflexAsleepEvent):
+                        return events
+
+        with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(hello_json())
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            records = [parent_metadata(), *TURN_A[:-1]]
+            for _, start, end, line in frames(records):
+                websocket.send_text(
+                    StreamLine(
+                        conversation_id=welcome.conversation_id,
+                        start=start,
+                        end=end,
+                        line=line,
+                    ).model_dump_json()
+                )
+            upload_transcript(
+                websocket, welcome.conversation_id, b"".join(map(line_bytes, records))
+            )
+            websocket.close()
+            events = client.portal.call(settled_events)
+        ends = [item.event for item in events if isinstance(item.event, RunEndedEvent)]
+        assert len(ends) == 1
+        assert ends[0].outcome == "cancelled"
+        client.portal.call(verify_ledger)
+        assert key not in host.active_reflexes
+        assert not tentacle.reflexes
+        assert not host.gateway.sessions
+        assert not tentacle.session_tailer.sessions

@@ -82,8 +82,8 @@ from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.signals import (
     ContinueSignal,
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     NativeGatewaySignal,
-    UserMessageSignal,
 )
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.acp.ink import AcpInk
@@ -127,8 +127,8 @@ async def _run(
     ensure_thread: bool = True,
 ) -> ReflexGraphResult:
     """Run the reflex nodes from `entry` on a kick's stream, each channel drawing
-    what it publishes. Production always enters at `Awake`; a test wires the same
-    nodes with a different door to exercise a stretch of them on its own."""
+    what it publishes. Driven runs enter at `Awake`, native streams at `React`;
+    tests can enter intermediate nodes to exercise a stretch on its own."""
     if (
         ensure_thread
         and state.thread is None
@@ -154,9 +154,7 @@ async def _run(
         host.nerves.events.publish(origin) as impulses,
     ):
         if isinstance(entry, Awake):
-            state.thread = await deps.admit(
-                entry.signal, owner_id=state.user_profile.user_id
-            )
+            state.thread = await entry.admit(deps, owner_id=state.user_profile.user_id)
         return await build_reflex_graph(type(entry)).run(
             inputs=entry, state=state, deps=replace(deps, impulses=impulses)
         )
@@ -1994,7 +1992,7 @@ async def test_awake_short_circuits_on_empty_signal() -> None:
     im = _channel()
 
     result = await _run(
-        Awake(signal=UserMessageSignal([])),
+        Awake(signal=DrivenAwakeSignal([])),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
@@ -2024,7 +2022,7 @@ async def test_empty_pending_input_does_not_start_an_agent() -> None:
     )
 
     result = await _run(
-        Awake(signal=UserMessageSignal([event])),
+        Awake(signal=DrivenAwakeSignal([event])),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
@@ -2105,7 +2103,7 @@ async def test_a_group_kick_runs_in_a_sub_thread() -> None:
     [trigger] = await threads.record_inbounds([event])
 
     await _run(
-        Awake(signal=UserMessageSignal([event], trigger_message=trigger)),
+        Awake(signal=DrivenAwakeSignal([event], trigger_message=trigger)),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
@@ -2140,7 +2138,7 @@ async def test_two_kicks_in_a_dm_reuse_the_main_conversation() -> None:
 
     for message_id in ("m1", "m2"):
         await _run(
-            Awake(signal=UserMessageSignal([_chat_message(address, message_id)])),
+            Awake(signal=DrivenAwakeSignal([_chat_message(address, message_id)])),
             state=ReflexState(
                 user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
@@ -2181,7 +2179,7 @@ async def test_a_dm_handoff_routes_the_next_kick_to_its_conversation() -> None:
     deps.tentacles["second"] = owner
 
     result = await _run(
-        Awake(signal=UserMessageSignal([_chat_message(address)])),
+        Awake(signal=DrivenAwakeSignal([_chat_message(address)])),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
@@ -2250,7 +2248,7 @@ async def test_awake_raises_for_unknown_channel_or_agent() -> None:
 
     with pytest.raises(ValueError, match="unknown response endpoint"):
         await _run(
-            Awake(signal=UserMessageSignal([event])),
+            Awake(signal=DrivenAwakeSignal([event])),
             state=ReflexState(
                 user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
@@ -3029,7 +3027,7 @@ async def test_pending_user_attachments_reach_the_selected_agent(
     assert thread is not None
     state = ReflexState(user_profile=sender, thread=thread)
     ctx = GraphRunContext(state=state, deps=deps)
-    signal = UserMessageSignal(
+    signal = DrivenAwakeSignal(
         [events[-1]] if persisted else events, trigger_message=trigger
     )
     await Awake(signal).run(ctx)

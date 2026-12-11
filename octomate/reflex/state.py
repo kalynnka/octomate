@@ -59,19 +59,9 @@ from octomate.schemas.triage import (
     RunName,
     SchemeDecision,
     SummonDecision,
-    TeleportDecision,
 )
 from octomate.schemas.user import UserProfile
-from octomate.signals import (
-    AwakeSignal,
-    CommandSignal,
-    ContinueSignal,
-    DeferredActionBatchResponse,
-    DrivenGatewaySignal,
-    NativeGatewaySignal,
-    SummonSignal,
-    UserMessageSignal,
-)
+from octomate.signals import ContinueSignal
 from octomate.telemetry import reflex_logfire
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.agent import AgentTentacle
@@ -314,6 +304,9 @@ class ReflexDeps:
     origin: ChannelAddress | None = (
         None  # Surface whose kick owns this reflex's lifetime.
     )
+    source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = (
+        None  # Attached event source for a native wake.
+    )
 
     @property
     def channels(self) -> dict[str, ChannelTentacle[Any, Any]]:
@@ -362,35 +355,9 @@ class ReflexDeps:
                 )
 
     async def admit(
-        self, signal: AwakeSignal, *, owner_id: UUID7 | None
-    ) -> Thread | None:
-        """Resolve and authorize an execution target before entering the graph."""
-        match signal:
-            case UserMessageSignal():
-                if not signal:
-                    return None
-                return await self.thread_manager.enter(
-                    signal.address, owner_id=owner_id
-                )
-            case CommandSignal():
-                conversation = signal.context.conversation
-                if conversation is None:
-                    return None
-                thread: Thread | UUID7 | ThreadKey = conversation.thread_id
-            case ContinueSignal() | DrivenGatewaySignal():
-                thread = signal.thread_id
-            case SummonSignal():
-                thread = await self.thread_manager.ensure(
-                    signal.destination, owner_id=owner_id
-                )
-            case NativeGatewaySignal(decision=TeleportDecision()):
-                if signal.source is None:
-                    raise ValueError("A native teleport requires its source address")
-                thread = ThreadKey.model_validate(signal.source)
-            case NativeGatewaySignal() | DeferredActionBatchResponse():
-                return None
-            case _:
-                raise ValueError("Unsupported awake signal")
+        self, thread: Thread | UUID7 | ThreadKey, *, owner_id: UUID7 | None
+    ) -> Thread:
+        """Load an execution thread and verify its owner before entering the graph."""
         if not isinstance(thread, Thread):
             found = await self.thread_manager.get(thread, with_messages=False)
             if found is None:

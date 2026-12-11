@@ -40,7 +40,7 @@ from octomate.schemas.user import UserProfile
 from octomate.signals import (
     AsleepSignal,
     DeferredActionBatchResponse,
-    UserMessageSignal,
+    DrivenAwakeSignal,
 )
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
@@ -667,7 +667,7 @@ async def test_reflex_owns_dispatch_and_history(
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,
-            UserMessageSignal([message], agent_id=tentacle.id, trigger_message=inbound),
+            DrivenAwakeSignal([message], agent_id=tentacle.id, trigger_message=inbound),
         )
         seen = []
         async for impulse in stream:
@@ -807,7 +807,7 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,
-            UserMessageSignal([message], agent_id=tentacle.id, trigger_message=inbound),
+            DrivenAwakeSignal([message], agent_id=tentacle.id, trigger_message=inbound),
         )
         async for impulse in stream:
             if isinstance(impulse.event, ActionBatchEvent):
@@ -849,7 +849,7 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,
-            UserMessageSignal(
+            DrivenAwakeSignal(
                 [continued], agent_id=tentacle.id, trigger_message=inbound
             ),
         )

@@ -39,6 +39,7 @@ from fastapi import (
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
+    WebSocketException,
 )
 from fastapi.responses import JSONResponse
 from httpx2 import URL
@@ -46,6 +47,7 @@ from octomate_protocol.stream import (
     STREAM_PROTOCOL,
     StreamEof,
     StreamHello,
+    StreamLine,
     StreamOpenSubagent,
     StreamSnapshotCursor,
     StreamSubagentOpened,
@@ -114,10 +116,11 @@ from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
     ArtifactAvailableEvent,
+    RunEndedEvent,
     RunReadyEvent,
     to_wire,
 )
-from octomate.managers.habitat import Invocation
+from octomate.managers.habitat import Interruption, Invocation
 from octomate.mcp.server import OCTOMATE_MCP_PATH
 from octomate.nerve import Impulse
 from octomate.schemas.artifacts import (
@@ -149,7 +152,7 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import UserProfile
-from octomate.signals import DeferredActionBatchResponse
+from octomate.signals import DeferredActionBatchResponse, NativeAwakeSignal
 from octomate.streaming.files import FileTransferError, FileTransferSlot
 from octomate.telemetry import (
     agent_input_message_attributes,
@@ -501,6 +504,8 @@ class CodexTentacle(AgentTentacle[str, None]):
                 await self.stream_attached(websocket, hello, sender, address, impulses)
         except WebSocketDisconnect:
             pass
+        except WebSocketException as error:
+            await websocket.close(code=error.code, reason=error.reason)
         except Exception:
             logger.exception("session %s: transcript sync failed", hello.session_id)
             await websocket.close(code=1011, reason="transcript sync failed")
@@ -538,8 +543,47 @@ class CodexTentacle(AgentTentacle[str, None]):
             hello.client_version or "unversioned",
         )
         state.catchup_end = hello.catchup_end
+
+        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+            async for key, message in lines:
+                async with contextlib.aclosing(
+                    self.session_tailer.feed_remote(
+                        state,
+                        key,
+                        message.line,
+                        message.start,
+                        message.end,
+                        visualizations=message.visualizations,
+                    )
+                ) as decoded:
+                    async for event in decoded:
+                        yield event
+
+        try:
+            async with (
+                contextlib.aclosing(
+                    self.upload_lines(websocket, hello, state, offsets)
+                ) as lines,
+                contextlib.aclosing(events()) as source,
+            ):
+                await self.carry_transcript(state, source)
+        finally:
+            self.session_tailer.detach_remote(state)
+        with contextlib.suppress(Exception):
+            await websocket.close()
+
+    async def upload_lines(
+        self,
+        websocket: WebSocket,
+        hello: StreamHello,
+        state: TailState,
+        offsets: dict[UUID7, int],
+    ) -> AsyncGenerator[tuple[str | None, StreamLine], None]:
+        """Read stored history and validated upload frames in transcript order."""
+        sender = state.sender
         conversation = state.conversation
-        assert conversation is not None
+        if conversation is None:
+            raise ValueError("an upload requires its conversation")
         slot = FileTransferSlot(
             websocket=websocket,
             conversation_id=conversation.id,
@@ -570,7 +614,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 )
 
         relay: asyncio.Task[None] | None = None
-        clean = False
         try:
             if conversation.transcript_file_id is not None:
                 if sender.user_id is None:
@@ -581,14 +624,13 @@ class CodexTentacle(AgentTentacle[str, None]):
             state.catchup_end = max(state.catchup_end, len(slot.prefix))
             for raw in slot.prefix.split(b"\n")[:-1]:
                 end = slot.offset + len(raw) + 1
-                await self.carry_transcript(
-                    state,
-                    self.session_tailer.feed_remote(
-                        state,
-                        None,
-                        raw.decode("utf-8", errors="replace"),
-                        slot.offset,
-                        end,
+                yield (
+                    None,
+                    StreamLine(
+                        conversation_id=conversation.id,
+                        line=raw.decode("utf-8", errors="replace"),
+                        start=slot.offset,
+                        end=end,
                     ),
                 )
                 slot.offset = end
@@ -613,11 +655,9 @@ class CodexTentacle(AgentTentacle[str, None]):
             while True:
                 message = await slot.receive()
                 if isinstance(message, StreamEof):
-                    clean = True
                     return
                 if isinstance(message, StreamHello):
-                    await websocket.close(code=1008, reason="hello already received")
-                    return
+                    raise WebSocketException(code=1008, reason="hello already received")
                 if isinstance(message, StreamOpenSubagent):
                     tail = await self.session_tailer.remote_subagent(
                         state, message.name, message.first_line or ""
@@ -639,50 +679,70 @@ class CodexTentacle(AgentTentacle[str, None]):
                     raise FileTransferError("Invalid transcript conversation")
                 want = expected_offsets[key]
                 if message.start != want:
-                    await websocket.close(
+                    raise WebSocketException(
                         code=4000,
                         reason=f"offset gap for {key}: expected {want}, "
                         f"got {message.start}",
                     )
-                    return
                 expected_offsets[key] = message.end
-                await self.carry_transcript(
-                    state,
-                    self.session_tailer.feed_remote(
-                        state,
-                        None if key == conversation.id else subagents[key],
-                        message.line,
-                        message.start,
-                        message.end,
-                        visualizations=message.visualizations,
-                    ),
-                )
+                yield None if key == conversation.id else subagents[key], message
         except WebSocketDisconnect:
             pass
-        except (ValidationError, FileTransferError, FileNotFoundError):
-            await websocket.close(code=1008, reason="invalid stream message")
+        except (ValidationError, FileTransferError, FileNotFoundError) as error:
+            raise WebSocketException(
+                code=1008, reason="invalid stream message"
+            ) from error
         finally:
             if relay is not None:
                 relay.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await relay
             await slot.close()
-            self.session_tailer.detach_remote(state)
-            if clean:
-                with contextlib.suppress(Exception):
-                    await websocket.close()
 
     async def carry_transcript(
         self, state: TailState, source: AsyncGenerator[ReactStreamEvent[str], None]
     ) -> None:
-        """Publish decoded events with the upload's current replay position."""
-        async with contextlib.aclosing(source):
+        """Publish replay and admit each live turn as one reflex event source."""
+
+        async def turn_events(
+            first: ReactStreamEvent[str],
+        ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+            yield first
             async for event in source:
+                yield event
+                if isinstance(event, RunEndedEvent):
+                    return
+
+        async for event in source:
+            turn = state.open_turn
+            if state.replay or turn is None or turn.native is None:
                 wire = to_wire(event)
                 if wire is not None:
                     await state.impulses.send(
                         Impulse(wire, state.address, replay=state.replay)
                     )
+                continue
+            conversation = state.conversation
+            if conversation is None:
+                raise ValueError("an attached run requires its conversation")
+            interruption = Interruption()
+            task = asyncio.create_task(
+                self.reflex(
+                    NativeAwakeSignal(
+                        agent_id=self.id,
+                        conversation_id=conversation.id,
+                        address=state.address,
+                        user_profile=state.sender,
+                    ),
+                    origin=state.address,
+                    interruption=interruption,
+                    source=turn_events(event),
+                )
+            )
+            thread = ThreadKey.model_validate(state.address)
+            self.reflexes.setdefault(thread, {})[task] = interruption
+            task.add_done_callback(self.relax)
+            await task
 
     async def read_fork_transcript(
         self, source: Conversation, *, owner_id: UUID7

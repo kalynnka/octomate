@@ -41,13 +41,24 @@ class AwakeSignal(BaseSignal):
 
 
 @dataclass(config=ConfigDict(extra="forbid"), frozen=True)
-class UserMessageSignal(AwakeSignal):
+class NativeAwakeSignal(AwakeSignal):
+    """Observe an externally running conversation through its attached event source."""
+
+    agent_id: str
+    conversation_id: UUID7
+    address: ChannelAddress
+    user_profile: UserProfile
+    event_kind: Literal["native_awake_signal"] = "native_awake_signal"
+
+
+@dataclass(config=ConfigDict(extra="forbid"), frozen=True)
+class DrivenAwakeSignal(AwakeSignal):
     """Messages using channel routing or a caller-selected agent."""
 
     messages: list[MessageEvent]
     trigger_message: ThreadMessage | None = None  # Persisted incoming message.
     agent_id: str | None = None  # Caller-selected executor; otherwise Route selects it.
-    event_kind: Literal["user_message_signal"] = "user_message_signal"
+    event_kind: Literal["driven_awake_signal"] = "driven_awake_signal"
 
     def __bool__(self) -> bool:
         return bool(self.messages)
@@ -223,13 +234,14 @@ class AsleepSignal(BaseModel, BaseSignal):
 
 
 type Signal = Annotated[
-    UserMessageSignal
-    | DeferredActionBatchResponse
+    DrivenAwakeSignal
+    | NativeAwakeSignal
     | CommandSignal
-    | NativeGatewaySignal
     | DrivenGatewaySignal
+    | NativeGatewaySignal
     | SummonSignal
     | ContinueSignal
+    | DeferredActionBatchResponse
     | AsleepSignal,
     Field(discriminator="event_kind"),
 ]

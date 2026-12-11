@@ -57,7 +57,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import MessageSegment, Segment, TextSegment
 from octomate.schemas.triage import TELEPORT_DEFER_KIND
-from octomate.signals import UserMessageSignal
+from octomate.signals import DrivenAwakeSignal
 from octomate.tentacles.inkling import (
     InklingTentacle,
 )
@@ -1298,7 +1298,7 @@ async def test_signal_interrupts_the_model_stream(
         segments=[TextSegment(data={"text": "Work"})],
     )
     await interrupt_and_wait(
-        agent, UserMessageSignal([message], agent_id=agent.id), ready, target=target
+        agent, DrivenAwakeSignal([message], agent_id=agent.id), ready, target=target
     )
     assert closed.is_set()
     async with async_session() as session:
@@ -1306,7 +1306,7 @@ async def test_signal_interrupts_the_model_stream(
     saved = await agent.conversations.get(run.conversation_id)
     assert len(saved.runs) == 1
     assert saved.runs[0].messages
-    address = UserMessageSignal([message]).address
+    address = DrivenAwakeSignal([message]).address
     async with invocation_for(
         agent,
         conversation_address=address,
