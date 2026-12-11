@@ -128,11 +128,11 @@ class VercelSkillSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source: Literal["vercel"] = Field(
-        description="Install repository skills through a Vercel install command."
+        description="Install repository skills through a Vercel Skills command."
     )
     command: str = Field(
         min_length=1,
-        description="Vercel npx skills add <public GitHub source> [--skill <name>] command; parsed, never executed.",
+        description="Vercel Skills npx skills add <public GitHub source> [--skill <name>] command; parsed, never executed.",
     )
 
     def resolve(self) -> tuple[GitHubSkillSource, str | None]:
@@ -151,7 +151,9 @@ class VercelSkillSource(BaseModel):
             or args[2] != "add"
         ):
             raise ValueError(
-                "Use npx skills add <public GitHub source> [--skill <name>]"
+                "This field accepts npx skills add … commands only. "
+                "For other installation commands, select GitHub repo "
+                "and paste the skill's GitHub URL."
             )
         url = args[3]
         name: str | None = None

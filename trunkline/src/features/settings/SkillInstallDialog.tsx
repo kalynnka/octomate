@@ -57,11 +57,11 @@ export function SkillInstallDialog({ onClose, onInstalled }: {
           <h2 id="skill-install-title">Install skill</h2>
           <p id="skill-install-scope">Install a standard SKILL.md package. Its instructions and files stay private to your account.</p>
           <dl className="trk-dialog-summary">
-            <div><dt>Source</dt><dd>{source === 'vercel' ? 'Vercel' : source === 'github' ? 'GitHub repo' : 'ZIP upload'}</dd></div>
+            <div><dt>Source</dt><dd>{source === 'vercel' ? 'Vercel Skills' : source === 'github' ? 'GitHub repo' : 'ZIP upload'}</dd></div>
           </dl>
           <div className="trk-dialog-caption">
             <span>Package</span>
-            <p>{source === 'vercel' ? 'Skills from Vercel’s ecosystem' : source === 'github' ? url || 'A public GitHub skill repository or directory' : packageFile?.name || 'One skill folder as a ZIP'}</p>
+            <p>{source === 'vercel' ? 'Skills from a public GitHub repository' : source === 'github' ? url || 'A public GitHub skill repository or directory' : packageFile?.name || 'One skill folder as a ZIP'}</p>
           </div>
         </aside>
         <div className="trk-dialog-main">
@@ -78,7 +78,7 @@ export function SkillInstallDialog({ onClose, onInstalled }: {
                   setPackageFile(null)
                   setError(null)
                 }}>
-                  <option value="vercel">Vercel</option>
+                  <option value="vercel">Vercel Skills</option>
                   <option value="github">GitHub repo</option>
                   <option value="upload">ZIP upload</option>
                 </select>
@@ -94,7 +94,7 @@ export function SkillInstallDialog({ onClose, onInstalled }: {
                   onChange={event => setPackageFile(event.target.files?.[0] ?? null)} />
               </Field>}
               <p className="trk-dialog-hint">{source === 'vercel'
-                ? 'Omit --skill to install the repository as a pack. Add --skill <name> to install one skill.'
+                ? 'Accepts npx skills add commands only. Omit --skill to install the repository as a pack. Add --skill <name> to install one skill.'
                 : source === 'github'
                 ? 'Choose a public repository of skills or a directory containing SKILL.md.'
                 : 'Upload one skill folder or its contents as a ZIP, including SKILL.md.'}</p>
