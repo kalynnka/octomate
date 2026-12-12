@@ -19,7 +19,7 @@ from octomate.nerve import EventTopic, Impulse, ThreadTopic, UserTopic
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
-from octomate.signals import UserMessageSignal
+from octomate.signals import DrivenAwakeSignal
 from octomate.tentacles.trunkline import base as trunkline_base
 from octomate.tentacles.trunkline.base import TrunklineSiphon, TrunklineTentacle
 from tests.agent.core.test_inbound_run import WaitingAgent
@@ -111,7 +111,7 @@ async def test_socket_disconnect_does_not_cancel_a_running_reflex(
         TrunklineTentacle("web", host, config=TrunklineChannelConfig(agents=[agent.id]))
     )
     assert isinstance(channel.siphon, TrunklineSiphon)
-    signal = UserMessageSignal(
+    signal = DrivenAwakeSignal(
         [
             MessageEvent(
                 tentacle_id="web",

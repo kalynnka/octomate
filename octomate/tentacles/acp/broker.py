@@ -35,9 +35,9 @@ from octomate.schemas.triage import AgentRouteKey
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     QuestionAnswer,
     StillAwake,
-    UserMessageSignal,
 )
 from octomate.tentacles.acp.adapter import (
     AcpTranslator,
@@ -610,7 +610,7 @@ class AcpBroker:
         translator = AcpTranslator()
         try:
             [inbound] = await app.threads.record_inbounds([event])
-            signal: UserMessageSignal | DeferredActionBatchResponse = UserMessageSignal(
+            signal: DrivenAwakeSignal | DeferredActionBatchResponse = DrivenAwakeSignal(
                 [event],
                 trigger_message=inbound,
             )
@@ -625,7 +625,7 @@ class AcpBroker:
     async def drive(
         self,
         session: AcpSession,
-        signal: UserMessageSignal | DeferredActionBatchResponse,
+        signal: DrivenAwakeSignal | DeferredActionBatchResponse,
         translator: AcpTranslator,
     ) -> DeferredActionBatchResponse | schema.StopReason:
         async with self.nerves.events.subscribe(

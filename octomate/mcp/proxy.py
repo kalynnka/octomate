@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from functools import partial
 from typing import Annotated, Literal, NamedTuple
 from urllib.parse import unquote
@@ -43,7 +43,7 @@ from octomate.mcp.apps import (
     AppProxyResource,
     McpAppRequestMeta,
 )
-from octomate.mcp.gateway import InactiveTurn, MissingIdentity
+from octomate.mcp.dependencies import InactiveTurn, MissingIdentity, SessionResolver
 from octomate.schemas.mcp import Mcp, McpAppToolMeta
 
 SEARCH_MCP_TOOLS = "mcp_search_tools"
@@ -75,11 +75,11 @@ class InstalledMcpProvider(Provider):
     def __init__(
         self,
         manager: McpManager,
-        resolve_session: Callable[[], Awaitable[OctomateSession]],
+        resolve_session: SessionResolver,
     ) -> None:
         super().__init__()
         self.manager: McpManager = manager
-        self.resolve_session: Callable[[], Awaitable[OctomateSession]] = resolve_session
+        self.resolve_session: SessionResolver = resolve_session
         self.wrapped_tools: LRUCache[WrappedToolKey, WrappedToolEntry] = LRUCache(
             maxsize=4096
         )

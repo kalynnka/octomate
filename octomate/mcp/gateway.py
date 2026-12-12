@@ -14,19 +14,14 @@ Inkling, so every runtime corrects from one wording.
 from __future__ import annotations
 
 import logging
-import uuid
 from collections.abc import Awaitable, Callable
 from functools import wraps
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 from fastmcp import FastMCP
 from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
-from fastmcp.server.dependencies import (
-    get_access_token,
-    get_context,
-    get_http_headers,
-)
+from fastmcp.server.dependencies import get_context
 from fastmcp.server.transforms import Namespace
 from octomate_protocol.gateway import GATEWAY_NAMESPACE, GatewayTool
 from pydantic import Field, TypeAdapter
@@ -46,11 +41,6 @@ from octomate.schemas.triage import (
     SendTarget,
 )
 from octomate.types.json import JsonObject
-
-if TYPE_CHECKING:
-    # Runtime dependency runs the other way (the host builds and mounts this
-    # module's servers); the resolver only needs the host's type here.
-    from octomate.base import Octomate
 
 # What a runtime a tool result cannot suspend is told: the decision is recorded, its
 # turn is interrupted on it, and the graph performs the move and resumes it there.
@@ -270,120 +260,19 @@ def spoken[**SpellP, SpellT](
     return cast
 
 
-class InactiveTurn(ToolError):
-    """A driven client has no active turn authorizing gateway operations."""
-
-
-class MissingIdentity(ToolError):
-    """A client has not named a driven conversation or native agent."""
-
-
-def served_session(octomate: Octomate) -> Callable[[], Awaitable[OctomateSession]]:
-    """The session a call served over HTTP runs against.
-
-    Every call speaks for the registered user its verified bearer names. A driven
-    turn names its conversation with `CONVERSATION_HEADER`, written into its
-    launch config by Octomate itself along with the kicker's own secret, and
-    resolves to the session registered while that run is in flight — a bearer
-    other than the kicker's is refused, so no user can drive another's turn. A
-    native session names its agent with `CLIENT_HEADER`, written once at
-    install time, and gets `native_session` built for the bearer's user.
-    Identity is asserted by config and credential either way, never chosen by
-    the model, so a call carrying neither header is refused outright rather than
-    guessed at."""
-
-    async def resolve() -> OctomateSession:
-        headers = get_http_headers()
-        access = get_access_token()
-        principal = access.subject if access is not None else None
-        named = headers.get(CONVERSATION_HEADER.lower())
-        if named is not None:
-            try:
-                conversation_id = uuid.UUID(named)
-            except ValueError:
-                raise ToolError(
-                    f"{CONVERSATION_HEADER} is not a conversation id: {named!r}."
-                ) from None
-            session = octomate.gateway.get(conversation_id)
-            if session is None:
-                raise InactiveTurn(
-                    f"No turn of conversation {named} is at the gateway; a session "
-                    "reaches it only while the run that opened it is in flight.",
-                    log_level=logging.INFO,
-                )
-            kicker = await octomate.users.get(session.owner_id)
-            if kicker is None or kicker.username != principal:
-                raise ToolError(
-                    f"Conversation {named}'s turn is not this bearer's to drive: "
-                    "a driven session speaks with its kicker's own credential, "
-                    "which its launch config carries."
-                )
-            return session
-        client = headers.get(CLIENT_HEADER.lower())
-        if client is None:
-            raise MissingIdentity(
-                "This call names no identity: a driven turn names its conversation "
-                f"with {CONVERSATION_HEADER}, a native session its agent with "
-                f"{CLIENT_HEADER}. Both are written by config, so a call carrying "
-                "neither has nothing the gateway may answer for."
-            )
-        if principal is None:
-            raise ToolError(
-                "A native session speaks for a registered user, and this call's "
-                "bearer names none. Run `octomate configure --token` with "
-                "their API token on their machine, then re-run the harness's "
-                "`mcp install` command."
-            )
-        return await native_session(octomate, client, principal)
-
-    return resolve
-
-
-async def native_session(
-    octomate: Octomate, agent_tentacle_id: str, username: str
-) -> OctomateSession:
-    """An ephemeral gateway for one native call, never registered.
-
-    `username` is the verified bearer's owner, so the session speaks for that
-    person: anchored on a transient profile of theirs, its destinations are
-    their own linked accounts. The call is attributed to the configured agent, never
-    to a terminal session, so the session has no thread and no address — every
-    destination is a crossing. A static MCP config puts the tools in every
-    session once installed, and the bearer is the only control.
-    """
-    agent = octomate.agents.get(agent_tentacle_id)
-    if agent is None:
-        raise ToolError(
-            f"{CLIENT_HEADER} names no configured agent: {agent_tentacle_id!r}."
-        )
-    profile = await octomate.users.native_profile(agent.id, username)
-    if profile is None:
-        raise RuntimeError(
-            f"the bearer verified as {username!r} but the registry holds no such user"
-        )
-    return OctomateSession(
-        channel_routes=octomate.gateway.available_routes(
-            octomate.channels, octomate.agents
-        ),
-        current_agent_id=agent.id,
-        channels=octomate.channels,
-        users=octomate.users,
-        user_profile=profile,
-        agents=octomate.agents,
-        native=True,
-        threads=octomate.threads,
-        workspaces=octomate.workspaces,
-        nerves=octomate.nerves,
-    )
-
-
-def caller_thread() -> str | None:
-    """The native session a call came from, where its runtime says so itself:
-    Codex names its thread in every call's `_meta`."""
+def caller_thread(hook_session_id: str | None = None) -> str | None:
+    """Resolve the native session from Codex metadata or the teleport hook."""
     request = get_context().request_context
     meta = request.meta if request is not None else None
-    thread_id = (meta or {}).get("threadId")
-    return thread_id if isinstance(thread_id, str) and thread_id else None
+    match meta:
+        case {"threadId": str() as thread_id} if thread_id:
+            if hook_session_id and hook_session_id != thread_id:
+                raise GatewayRefusal(
+                    "The teleport session does not match the calling thread."
+                )
+            return thread_id
+        case _:
+            return hook_session_id or None
 
 
 def gateway_mcp(
@@ -398,9 +287,16 @@ def gateway_mcp(
     `resolve_session` supplies each tool's FastMCP dependency: a fixed session for
     a server mounted in-process for one turn, or a per-request lookup over HTTP.
     `thread_manager` is the ledger a delivering spell writes through. `nerves` is how
-    a native session's teleport or scheme becomes its own turn at once.
+    an unobserved native session dispatches a teleport or scheme.
     """
     mcp = FastMCP(GATEWAY_NAMESPACE, transforms=[Namespace(GATEWAY_NAMESPACE)])
+
+    async def native_handoff(session: OctomateSession) -> None:
+        signal = session.native_handoff()
+        if session.reflex is not None:
+            await session.reflex.reconcile(signal)
+        else:
+            nerves.signals.dispatch(AgentTopic(signal.agent_id), signal)
 
     @mcp.tool(
         name=GatewayTool.INSPECT,
@@ -546,9 +442,9 @@ def gateway_mcp(
                 continue when the user next writes there. Ignored when
                 new_thread is false: binding the current thread always resumes.
         """
-        native_session_id = (session_id or caller_thread()) if session.native else None
-        if native_session_id is not None:
-            await session.attach_native_thread(native_session_id)
+        if session.native and (thread_id := caller_thread(session_id)):
+            session = session.native_turn(thread_id)
+            await session.attach_native_thread(thread_id)
         decision = await session.teleport(
             hint=hint,
             destination=destination,
@@ -556,19 +452,15 @@ def gateway_mcp(
             project=project,
             resume=resume,
         )
+        if session.native:
+            await native_handoff(session)
+            return NATIVE_TELEPORT_STARTED
+
         request = get_context().request_context
-        if (
-            not session.native
-            and request is not None
-            and request.meta is not None
-            and request.meta.get("defer_teleport") is True
-        ):
+        meta = request.meta if request is not None else None
+        if meta is not None and meta.get("defer_teleport") is True:
             return decision.metadata()
-        if not session.native:
-            return TELEPORT_RECORDED
-        signal = session.native_handoff()
-        nerves.signals.dispatch(AgentTopic(signal.agent_id), signal)
-        return NATIVE_TELEPORT_STARTED
+        return TELEPORT_RECORDED
 
     @mcp.tool(name=GatewayTool.SCHEME)
     @spoken
@@ -602,10 +494,11 @@ def gateway_mcp(
                 connected channel ID, including from a private source. The user's
                 linked profile determines the recipient.
         """
+        if session.native and (session_id := caller_thread()):
+            session = session.native_turn(session_id)
         sentence = await session.scheme(hint=hint, brief=brief, destination=destination)
         if session.native:
-            signal = session.native_handoff()
-            nerves.signals.dispatch(AgentTopic(signal.agent_id), signal)
+            await native_handoff(session)
         return sentence
 
     @mcp.tool(name=GatewayTool.SEND)

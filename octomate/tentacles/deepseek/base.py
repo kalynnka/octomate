@@ -18,7 +18,6 @@ from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar, overload
 from uuid import uuid4
 
-import anyio
 from anyio.abc import ObjectSendStream
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
@@ -86,7 +85,6 @@ from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.messages import ModelRequest
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
-from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import agent_input_message_attributes, deepseek_logfire
@@ -122,7 +120,7 @@ from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject, JsonValue
-from octomate.utils import drain_task
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -273,14 +271,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             self.session_locks,
         )
 
-    @property
-    def native_running_threads(self) -> set[ThreadKey]:
-        return {
-            ThreadKey.model_validate(state.address)
-            for state in self.session_tailer.sessions.values()
-            if state.open_turn is not None and state.open_turn.native is not None
-        }
-
     @cached_property
     def hook_router(self) -> APIRouter:
         """The hook pipe native dsh sessions POST their events into, and the
@@ -412,41 +402,52 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     "session %s: finalize relay lost its socket", hello.session_id
                 )
 
-        relay = asyncio.create_task(relay_finalize())
-        expected = dict(offsets)
-        clean = False
-        try:
+        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+            expected = offsets[conversation_id]
             while True:
-                message = client_message_adapter.validate_json(
-                    await websocket.receive_text()
-                )
-                if isinstance(message, StreamEof):
-                    clean = True
-                    return
-                if isinstance(message, StreamHello):
-                    await websocket.close(code=1008, reason="hello already received")
-                    return
-                if not isinstance(message, StreamLine):
-                    await websocket.close(
-                        code=1008, reason="expected a transcript line"
+                try:
+                    message = client_message_adapter.validate_json(
+                        await websocket.receive_text()
                     )
+                except WebSocketDisconnect:
                     return
-                if message.conversation_id != conversation_id:
-                    # A dsh session streams as one event sequence; there are no
-                    # sibling files to label.
-                    await websocket.close(
-                        code=1008, reason="deepseek streams a single sequence"
-                    )
-                    return
-                want = expected[conversation_id]
-                if message.start != want:
-                    await websocket.close(
-                        code=4000,
-                        reason=f"seq gap: expected {want}, got {message.start}",
-                    )
-                    return
-                expected[conversation_id] = message.end
-                await self.session_tailer.feed_remote(state, message.line)
+                match message:
+                    case StreamEof():
+                        return
+                    case StreamHello():
+                        await websocket.close(
+                            code=1008, reason="hello already received"
+                        )
+                        return
+                    case StreamLine() if message.conversation_id != conversation_id:
+                        await websocket.close(
+                            code=1008, reason="deepseek streams a single sequence"
+                        )
+                        return
+                    case StreamLine() if message.start != expected:
+                        await websocket.close(
+                            code=4000,
+                            reason=f"seq gap: expected {expected}, got {message.start}",
+                        )
+                        return
+                    case StreamLine():
+                        expected = message.end
+                    case _:
+                        await websocket.close(
+                            code=1008, reason="expected a transcript line"
+                        )
+                        return
+                async with contextlib.aclosing(
+                    self.session_tailer.feed_remote(state, message.line)
+                ) as decoded:
+                    async for event in decoded:
+                        yield event
+
+        relay = asyncio.create_task(relay_finalize())
+        try:
+            async with contextlib.aclosing(events()) as source:
+                while not self.closing and (turn := await state.next_turn(source)):
+                    await self.sense(state.awake_signal, source=turn)
         except WebSocketDisconnect:
             pass
         except ValidationError:
@@ -456,9 +457,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             with contextlib.suppress(asyncio.CancelledError):
                 await relay
             self.session_tailer.detach_remote(state)
-            if clean:
-                with contextlib.suppress(Exception):
-                    await websocket.close()
+        with contextlib.suppress(Exception):
+            await websocket.close()
 
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
         """Read the live session's registry without creating a session or turn."""
@@ -783,21 +783,21 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         exc_value: BaseException | None = None,
         traceback: TracebackType | None = None,
     ) -> None:
+        async def shutdown() -> None:
+            await asyncio.gather(*self.run_tasks)
+            self.session_ingest.shutdown()
+            await self.session_tailer.shutdown()
+            await self.ink.__aexit__(exc_type, exc_value, traceback)
+            for future in list(self.pendings.values()):
+                future.cancel()
+            self.pendings.clear()
+            self.bridge_contexts.clear()
+
         try:
             await super().__aexit__(exc_type, exc_value, traceback)
         finally:
             self.commands.invalidate(agent_id=self.id)
-            with anyio.CancelScope(shield=True):
-                cancelled = await drain_task(asyncio.gather(*self.run_tasks))
-                self.session_ingest.shutdown()
-                await self.session_tailer.shutdown()
-                await self.ink.__aexit__(exc_type, exc_value, traceback)
-                for future in list(self.pendings.values()):
-                    future.cancel()
-                self.pendings.clear()
-                self.bridge_contexts.clear()
-                if cancelled:
-                    raise asyncio.CancelledError
+            await complete_on_cancel(shutdown())
 
     async def answer_interaction(
         self, frame: ApprovalRequestedFrame | QuestionRequestedFrame
@@ -943,13 +943,11 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     asyncio.shield(future), self.config.approval_timeout
                 )
             except (TimeoutError, asyncio.CancelledError) as error:
-                cancelled = await drain_task(
-                    asyncio.create_task(
-                        self.deferred_actions.mark_batch(batch_id, "expired")
-                    )
+                await complete_on_cancel(
+                    self.deferred_actions.mark_batch(batch_id, "expired")
                 )
-                if cancelled or isinstance(error, asyncio.CancelledError):
-                    raise asyncio.CancelledError from error
+                if isinstance(error, asyncio.CancelledError):
+                    raise
                 return batch, None
         finally:
             self.pendings.pop(batch_id, None)

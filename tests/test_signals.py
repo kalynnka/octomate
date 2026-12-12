@@ -23,11 +23,12 @@ from octomate.signals import (
     CommandSignal,
     ContinueSignal,
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     DrivenGatewaySignal,
+    NativeAwakeSignal,
     NativeGatewaySignal,
     Signal,
     SummonSignal,
-    UserMessageSignal,
     signal_adapter,
 )
 from tests.support.nerve import held
@@ -42,6 +43,7 @@ ADDRESS = ChannelAddress("web", "dm", "user", "user")
         "new_command",
         "deferred",
         "native",
+        "native_awake",
         "driven",
         "summon",
         "continue",
@@ -64,7 +66,7 @@ def awake(request: pytest.FixtureRequest) -> Signal:
     )
     match request.param:
         case "message":
-            return UserMessageSignal(
+            return DrivenAwakeSignal(
                 messages=[
                     MessageEvent(
                         tentacle_id="web",
@@ -107,6 +109,13 @@ def awake(request: pytest.FixtureRequest) -> Signal:
                 answers={uuid7(): ["one", "two"]},
                 approvals={uuid7(): True},
                 allow_session=True,
+            )
+        case "native_awake":
+            return NativeAwakeSignal(
+                agent_id="agent",
+                conversation_id=uuid7(),
+                address=ADDRESS,
+                user_profile=profile,
             )
         case "native":
             return NativeGatewaySignal(
@@ -162,7 +171,7 @@ def test_existing_awakes_round_trip_without_translation(awake: Signal) -> None:
     received = signal_adapter.validate_json(encoded)
     assert type(received) is type(awake)
     assert signal_adapter.dump_json(received) == encoded
-    if isinstance(received, UserMessageSignal):
+    if isinstance(received, DrivenAwakeSignal):
         assert received.address == ADDRESS
         assert received.trigger_message is not None
         assert received.trigger_message.platform_message_id == "entry"
@@ -252,5 +261,5 @@ def test_superseded_signal_tags_are_not_accepted(kind: str) -> None:
 def test_message_dispatch_rejects_invented_execution_fields() -> None:
     with pytest.raises(ValidationError, match="Unexpected keyword argument"):
         signal_adapter.validate_python(
-            {"event_kind": "user_message_signal", "messages": [], "priming": {}}
+            {"event_kind": "driven_awake_signal", "messages": [], "priming": {}}
         )

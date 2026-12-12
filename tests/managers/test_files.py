@@ -1,5 +1,6 @@
 """Tracked file lifecycle over OpenDAL filesystem storage."""
 
+import asyncio
 from io import BytesIO
 from pathlib import Path
 from tempfile import SpooledTemporaryFile, TemporaryFile
@@ -93,6 +94,46 @@ async def test_append_preserves_identity_and_updates_persisted_size(
         mocked_storage.write.assert_awaited_once_with(original.key, delta, append=True)
     else:
         mocked_storage.write.assert_not_awaited()
+
+
+async def test_cancelled_append_commits_the_bytes_already_written(
+    in_memory_engine: AsyncEngine,
+    storage: opendal.AsyncOperator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = FileManager(storage=storage)
+    original = await files.write(UploadFile(BytesIO(b"first\n"), filename="note"))
+    committing = asyncio.Event()
+    resume = asyncio.Event()
+    commit = AsyncSession.commit
+
+    def owned_session() -> AsyncSession:
+        session = async_session()
+        session.info["owner"] = asyncio.current_task()
+        return session
+
+    async def pause_commit(session: AsyncSession) -> None:
+        committing.set()
+        await resume.wait()
+        assert asyncio.current_task() is session.info["owner"]
+        await commit(session)
+
+    monkeypatch.setattr("octomate.managers.files.async_session", owned_session)
+    monkeypatch.setattr(AsyncSession, "commit", pause_commit)
+    async with asyncio.timeout(5):
+        append = asyncio.create_task(
+            files.append(original.id, BytesIO(b"second\n"), offset=original.size)
+        )
+        await committing.wait()
+        append.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await append
+
+    assert await files.read(original.id) == b"first\nsecond\n"
+    with pytest.raises(FileOffsetConflict) as conflict:
+        await files.append(original.id, BytesIO(b"second\n"), offset=original.size)
+    assert conflict.value.size == len(b"first\nsecond\n")
 
 
 async def test_append_refuses_a_stale_offset(

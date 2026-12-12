@@ -10,7 +10,7 @@ import zlib
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
-from functools import cached_property, lru_cache
+from functools import cached_property, lru_cache, partial
 from itertools import count
 from typing import Any, TypeVar
 
@@ -46,7 +46,7 @@ from octomate.managers.volumes import VolumeManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.mcp.artifacts import ArtifactMcpMiddleware
 from octomate.mcp.base import KnownBearers
-from octomate.mcp.gateway import served_session
+from octomate.mcp.dependencies import resolve_session
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME, octomate_mcp
 from octomate.nerve import AgentTopic, Nerves
 from octomate.reflex import ActiveReflex
@@ -410,7 +410,13 @@ class Octomate(FastAPI):
         # MCP owns its streaming HTTP requests and bearer enforcement. Its ASGI
         # endpoint shares a single lifespan with Octomate.
         octoate_mcp = octomate_mcp(
-            served_session(self),
+            partial(
+                resolve_session,
+                self.gateway,
+                self.tentacles,
+                self.threads,
+                self.workspaces,
+            ),
             self.threads,
             nerves=self.nerves,
             bearers=self.bearers,

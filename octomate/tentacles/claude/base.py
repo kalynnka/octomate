@@ -155,7 +155,7 @@ from octomate.types.permissions import (
     PermissionMode,
     is_claude_mode,
 )
-from octomate.utils import drain_task
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -313,16 +313,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             conversations=self.conversations,
             threads=self.threads,
         )
-
-    @property
-    def native_running_threads(self) -> set[ThreadKey]:
-        return {
-            ThreadKey.model_validate(state.address)
-            for state in self.session_tailer.sessions.values()
-            if state.open_turn is not None
-            and state.open_turn.native is not None
-            and not state.open_turn.native.replay
-        }
 
     @cached_property
     def hook_router(self) -> APIRouter:
@@ -548,7 +538,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         # instead of a silently mis-assembled turn. The welcome's map, already sent,
         # doubles as the tracker.
         expected_offsets = offsets
-        clean = False
         inbox: asyncio.Queue[str | Exception] = asyncio.Queue(INBOX_FRAMES)
 
         async def read_socket() -> None:
@@ -561,14 +550,10 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             except Exception as error:
                 await inbox.put(error)
 
-        batch: list[tuple[Conversation, StreamLine]] = []
-        waiting = 0
-
-        async def process_batch() -> None:
-            """Keep, then feed, the lines received so far. Kept first, so no run is
-            committed past the bytes that are stored; one write per file, so a long
-            transcript catches up."""
-            nonlocal waiting
+        async def process_batch(
+            batch: list[tuple[Conversation, StreamLine]],
+        ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+            """Keep each file before decoding so commits never outrun stored bytes."""
             if sender.user_id is not None:
                 files: dict[UUID7, list[StreamLine]] = {}
                 for target, line in batch:
@@ -581,75 +566,99 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                         owner_id=sender.user_id,
                     )
             for target, line in batch:
-                await self.session_tailer.feed_remote(
-                    state, target.subagent_id or None, line.line, line.start, line.end
-                )
-            batch.clear()
+                async with contextlib.aclosing(
+                    self.session_tailer.feed_remote(
+                        state,
+                        target.subagent_id or None,
+                        line.line,
+                        line.start,
+                        line.end,
+                    )
+                ) as decoded:
+                    async for event in decoded:
+                        yield event
+
+        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+            batch: list[tuple[Conversation, StreamLine]] = []
             waiting = 0
+            while True:
+                raw = await inbox.get()
+                if isinstance(raw, Exception):
+                    async for event in process_batch(batch):
+                        yield event
+                    if isinstance(raw, WebSocketDisconnect):
+                        return
+                    raise raw
+                message = client_message_adapter.validate_json(raw)
+                if isinstance(message, StreamLine):
+                    key = message.conversation_id
+                    target = transcripts.get(key)
+                    if target is None:
+                        await websocket.close(
+                            code=1008, reason="unopened transcript conversation"
+                        )
+                        return
+                    want = expected_offsets[key]
+                    if message.start != want:
+                        await websocket.close(
+                            code=4000,
+                            reason=f"offset gap for {key}: expected {want}, "
+                            f"got {message.start}",
+                        )
+                        return
+                    expected_offsets[key] = message.end
+                    batch.append((target, message))
+                    waiting += message.end - message.start
+                    if waiting < KEEP_BATCH and not inbox.empty():
+                        continue
+                async for event in process_batch(batch):
+                    yield event
+                batch.clear()
+                waiting = 0
+                match message:
+                    case StreamLine():
+                        continue
+                    case StreamEof():
+                        for event in await self.session_tailer.finish_remote(state):
+                            yield event
+                        return
+                    case StreamHello():
+                        await websocket.close(
+                            code=1008, reason="hello already received"
+                        )
+                        return
+                    case StreamOpenSubagent():
+                        tail = self.session_tailer.subagent_tail(state, message.name)
+                        tail.call_id = message.tool_call_id
+                        tail.catchup_end = message.catchup_end
+                        child = (
+                            tail.conversation
+                            or await self.session_tailer.prepare_subagent(state, tail)
+                        )
+                        if message.description:
+                            await self.conversations.set_name(
+                                child, message.description
+                            )
+                        transcripts[child.id] = child
+                        await websocket.send_text(
+                            StreamSubagentOpened(
+                                conversation_id=child.id,
+                                offset=expected_offsets.setdefault(
+                                    child.id, tail.offset
+                                ),
+                            ).model_dump_json()
+                        )
+                    case _:
+                        await websocket.close(
+                            code=1008, reason="expected a transcript line"
+                        )
+                        return
 
         reader = asyncio.create_task(read_socket())
         try:
-            while True:
-                try:
-                    raw = inbox.get_nowait()
-                except asyncio.QueueEmpty:
-                    await process_batch()
-                    raw = await inbox.get()
-                if isinstance(raw, Exception):
-                    await process_batch()
-                    raise raw
-                message = client_message_adapter.validate_json(raw)
-                if isinstance(message, StreamEof):
-                    await process_batch()
-                    clean = True
-                    return
-                if isinstance(message, StreamHello):
-                    await websocket.close(code=1008, reason="hello already received")
-                    return
-                if isinstance(message, StreamOpenSubagent):
-                    await process_batch()
-                    tail = self.session_tailer.subagent_tail(state, message.name)
-                    tail.call_id = message.tool_call_id
-                    tail.catchup_end = message.catchup_end
-                    child = (
-                        tail.conversation
-                        or await self.session_tailer.prepare_subagent(state, tail)
-                    )
-                    if message.description:
-                        await self.conversations.set_name(child, message.description)
-                    transcripts[child.id] = child
-                    await websocket.send_text(
-                        StreamSubagentOpened(
-                            conversation_id=child.id,
-                            offset=expected_offsets.setdefault(child.id, tail.offset),
-                        ).model_dump_json()
-                    )
-                    continue
-                if not isinstance(message, StreamLine):
-                    await websocket.close(
-                        code=1008, reason="expected a transcript line"
-                    )
-                    return
-                key = message.conversation_id
-                target = transcripts.get(key)
-                if target is None:
-                    await websocket.close(
-                        code=1008, reason="unopened transcript conversation"
-                    )
-                    return
-                want = expected_offsets[key]
-                if message.start != want:
-                    await websocket.close(
-                        code=4000,
-                        reason=f"offset gap for {key}: expected {want}, "
-                        f"got {message.start}",
-                    )
-                    return
-                expected_offsets[key] = message.end
-                batch.append((target, message))
-                waiting += message.end - message.start
-                if waiting >= KEEP_BATCH:
-                    await process_batch()
+            async with contextlib.aclosing(events()) as source:
+                while not self.closing and (turn := await state.next_turn(source)):
+                    await self.sense(state.awake_signal, source=turn)
         except WebSocketDisconnect:
             pass
         except ValidationError:
@@ -659,12 +668,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
-            if clean:
-                await self.session_tailer.finish_remote(state)
-                with contextlib.suppress(Exception):
-                    await websocket.close()
-            else:
-                self.session_tailer.detach_remote(state)
+            self.session_tailer.detach_remote(state)
+        with contextlib.suppress(Exception):
+            await websocket.close()
 
     async def keep_transcript(
         self,
@@ -820,13 +826,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     asyncio.shield(future), self.config.approval_timeout
                 )
             except (TimeoutError, asyncio.CancelledError) as error:
-                cancelled = await drain_task(
-                    asyncio.create_task(
-                        self.deferred_actions.mark_batch(batch_id, "expired")
-                    )
+                await complete_on_cancel(
+                    self.deferred_actions.mark_batch(batch_id, "expired")
                 )
-                if cancelled or isinstance(error, asyncio.CancelledError):
-                    raise asyncio.CancelledError from error
+                if isinstance(error, asyncio.CancelledError):
+                    raise
                 return batch, None
         finally:
             self.pendings.pop(batch_id, None)

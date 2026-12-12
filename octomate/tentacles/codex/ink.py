@@ -63,6 +63,7 @@ from openai_codex.generated.v2_all import (
     ThreadApproveGuardianDeniedActionResponse,
     ThreadClosedNotification,
     ThreadUnsubscribeResponse,
+    ThreadUnsubscribeStatus,
     TurnEnvironmentParams,
 )
 from pydantic import UUID7, AnyUrl, SecretStr, TypeAdapter, ValidationError
@@ -153,6 +154,7 @@ class CodexInk(AgentInk):
     thread_bindings: dict[
         str, tuple[uuid.UUID, uuid.UUID | None, str | None]
     ]  # Conversation/key IDs and the mounted dependency runtime directory.
+    releasing: dict[str, anyio.Event]  # The writer is free only after thread/closed.
 
     @staticmethod
     def prepare_prompt(prompt: Sequence[UserContent]) -> list[InputItem]:
@@ -181,6 +183,7 @@ class CodexInk(AgentInk):
         self.agent_id = agent_id
         self.mcp_url = mcp_url
         self.thread_bindings = {}
+        self.releasing = {}
         env = dict(config.runtime.env or {})
         overrides = (*config.runtime.config_overrides, *DRIVEN_CONFIG_OVERRIDES)
         if config.instrument:
@@ -198,6 +201,15 @@ class CodexInk(AgentInk):
             instrument=config.instrument,
             handle_request=self.handle_request,
         )
+
+    @property
+    def shared_home(self) -> bool:
+        """Whether the core app-server writes the local CLI's rollouts."""
+        runtime_home = (self.pool.core_client.transport.config.env or {}).get(
+            "CODEX_HOME"
+        )
+        cli_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        return not runtime_home or Path(runtime_home).expanduser() == cli_home
 
     @property
     def running(self) -> bool:
@@ -336,6 +348,8 @@ class CodexInk(AgentInk):
                     is client
                 ):
                     self.thread_bindings.pop(notification.payload.thread_id, None)
+                    if closed := self.releasing.get(notification.payload.thread_id):
+                        closed.set()
                     invalidate_commands(self.agent_id)
         except CodexError:
             if self.running and not client.transport.closing:
@@ -478,6 +492,8 @@ class CodexInk(AgentInk):
         thread_config = await self.thread_config(
             cwd, mcp_bearer, conversation_id, client=client
         )
+        if client is self.pool.core_client and not ephemeral and self.shared_home:
+            thread_config["thread_unload_delay_secs"] = 0
         if env and "OCTOMATE_ENVIRONMENTS_DIR" in env:
             thread_config["shell_environment_policy"] = {
                 "set": {
@@ -567,6 +583,32 @@ class CodexInk(AgentInk):
             )
         self.thread_bindings[thread.id] = binding
         return thread, model_name
+
+    async def release_thread(self, thread_id: str, conversation_id: uuid.UUID) -> None:
+        """Return a shared local rollout to the CLI. Private homes stay warm."""
+        client = await self.pool.acquire(thread_id=thread_id)
+        if client is not self.pool.core_client or not self.shared_home:
+            return
+        # The driven workspace profile exists only in this app-server. A native
+        # resume must not inherit that name, an automatic reviewer or full access.
+        await self.set_permission_mode(
+            thread_id,
+            conversation_id=conversation_id,
+            approval_mode=None,
+            sandbox=Sandbox.read_only,
+        )
+        closed = self.releasing[thread_id] = anyio.Event()
+        try:
+            response = await client._client.request(
+                "thread/unsubscribe",
+                {"threadId": thread_id},
+                response_model=ThreadUnsubscribeResponse,
+            )
+            if response.status != ThreadUnsubscribeStatus.not_loaded:
+                with anyio.fail_after(10):
+                    await closed.wait()
+        finally:
+            del self.releasing[thread_id]
 
     async def thread_config(
         self,

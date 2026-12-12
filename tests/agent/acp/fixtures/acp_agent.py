@@ -410,7 +410,9 @@ def main() -> None:
                         }
                     )
                 case None if message["id"] == "permission" and pending is not None:
-                    result: dict[str, JsonValue] = {"stopReason": "end_turn"}
+                    result: dict[str, JsonValue] = {
+                        "stopReason": os.getenv("ACP_TEST_STOP_REASON", "end_turn")
+                    }
                     if os.getenv("ACP_TEST_USAGE"):
                         send(
                             {

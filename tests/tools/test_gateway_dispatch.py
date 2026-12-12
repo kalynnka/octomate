@@ -16,7 +16,7 @@ from octomate import Octomate
 from octomate.config import ChannelConfig, ChannelStreamConfig
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.managers.gateway import GatewayRefusal, OctomateSession
-from octomate.mcp.gateway import native_session
+from octomate.mcp.dependencies import native_session
 from octomate.mcp.server import octomate_mcp
 from octomate.reflex.nodes.summon import Summon
 from octomate.schemas.conversation import ChannelAddress
@@ -24,7 +24,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
-from octomate.signals import SummonSignal, UserMessageSignal
+from octomate.signals import DrivenAwakeSignal, SummonSignal
 from octomate.tentacles.channel import ChannelSurfaces
 from octomate.tentacles.claude.mcp import sdk_tool
 from octomate.tentacles.trunkline import TrunklineTentacle
@@ -153,7 +153,7 @@ async def test_summon_kicks_a_peer_thread_and_keeps_the_source_running(
         segments=[TextSegment(data={"text": "Continue planning here"})],
     )
     async with drawing(channel):
-        await kick_and_wait(host, UserMessageSignal([event]))
+        await kick_and_wait(host, DrivenAwakeSignal([event]))
     original = await host.threads.get(session.thread_id)
     assert original is not None
     assert original.active_agent_tentacle_id == "inkling"
@@ -369,7 +369,9 @@ async def test_native_summon_starts_work_without_a_source_thread(
 ) -> None:
     _session, channel, _caller, receiver = summon_session
     host = channel.octomate
-    session = await native_session(host, "coding", "someone")
+    session = await native_session(
+        host.tentacles, host.threads, host.workspaces, "coding", "someone"
+    )
     server = octomate_mcp(
         fixed_session(session),
         host.threads,
@@ -427,7 +429,9 @@ async def test_native_summon_validates_linked_identity_before_opening(
     host = channel.octomate
     await a_user("unlinked")
     username = "unlinked" if user_id == "alice" else "someone"
-    session = await native_session(host, "coding", username)
+    session = await native_session(
+        host.tentacles, host.threads, host.workspaces, "coding", username
+    )
     with pytest.raises(GatewayRefusal, match=r"Link your profile|does not belong"):
         await session.summon(
             **ARGUMENTS, destination=ChannelAddress("im", "dm", "", user_id)
@@ -444,7 +448,9 @@ async def test_native_summon_attributes_a_console_thread_to_its_owner(
         TrunklineTentacle("web", host, config=TrunklineChannelConfig(agents=["claude"]))
     )
     console.self_profile = await console.ink.inspect()
-    session = await native_session(host, "coding", "someone")
+    session = await native_session(
+        host.tentacles, host.threads, host.workspaces, "coding", "someone"
+    )
     assert session.user_profile is not None
     user_id = session.user_profile.user_id
     assert user_id is not None

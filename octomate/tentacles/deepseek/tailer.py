@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +18,7 @@ from anyio.abc import ObjectSendStream
 from pydantic import UUID7, ValidationError
 from pydantic_ai.messages import ModelMessage
 
+from octomate.events import RunStartedEvent
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.thread import ThreadManager
 from octomate.nerve import Impulse
@@ -34,10 +36,11 @@ from octomate.tentacles.deepseek.adapter import (
 )
 from octomate.tentacles.deepseek.compactions import DeepseekCompactions
 from octomate.tentacles.deepseek.wire import (
-    HistoryEntry,
     SessionEvent,
     SessionEventFrame,
     SessionTitle,
+    TurnEndData,
+    TurnEndReasonData,
     history_entry_adapter,
     permission_preset_of,
     request_route_of,
@@ -46,7 +49,8 @@ from octomate.tentacles.deepseek.wire import (
     user_message_of,
 )
 from octomate.tentacles.locks import SessionLocks
-from octomate.tentacles.tailer import NativeTurn
+from octomate.tentacles.stream import ReactStreamEvent
+from octomate.tentacles.tailer import NativeRun, TranscriptState
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +126,6 @@ class OpenTurn:
     """The turn currently being assembled off the stream — its accumulator fed
     entry by entry, its seq range advancing to cover the last one folded in."""
 
-    turn: int | None
     start_seq: int
     end_seq: int
     # The prompt arrived through the /api gateway (it carries the gateway's
@@ -130,29 +133,19 @@ class OpenTurn:
     prompt_via_gateway: bool
     permission_mode: str | None  # Observed permission preset for this turn.
     accumulator: DeepseekRunAccumulator = field(default_factory=DeepseekRunAccumulator)
-    native: NativeTurn | None = None
+    native: NativeRun | None = None
 
 
 @dataclass
-class TailState:
+class TailState(TranscriptState):
     """One streamed session. Its log lives on the client machine that streams
     it (`octomate deepseek tail`, reading that machine's dsh gateway); the
     stream route feeds `feed_remote`, which drives the per-event assembly.
     `transcript_path` is the client's claim in the client's own namespace, a
     label never opened here."""
 
-    session_id: str
-    transcript_path: Path
-    cwd: str
-    stop_event: asyncio.Event
-    # The verified bearer's own profile — who every ledger row this stream
-    # writes is attributed to.
-    sender: UserProfile
-    address: ChannelAddress  # The native surface resolved by the tentacle.
-    impulses: ObjectSendStream[Impulse]  # The publisher open for this connection.
-    conversation: Conversation | None = None
+    cwd: str = field(kw_only=True)
     compactions: DeepseekCompactions | None = None
-    recorded: set[str] = field(default_factory=set)
     floor: int = -1
     prompts: list[PendingPrompt] = field(default_factory=list)
     open_turn: OpenTurn | None = None
@@ -210,7 +203,13 @@ class DeepseekEventTailer:
         client died without a close) is replaced; the dead route keeps feeding
         the state it attached, and its commits are idempotent."""
         state = TailState(
-            session_id, transcript_path, cwd, asyncio.Event(), sender, address, impulses
+            session_id,
+            transcript_path,
+            asyncio.Event(),
+            sender,
+            address,
+            impulses,
+            cwd=cwd,
         )
         thread = await self.session_thread(session_id)
         state.conversation = await self.conversation_manager.ensure(
@@ -230,15 +229,6 @@ class DeepseekEventTailer:
         self.sessions[session_id] = state
         logger.info("session %s: remote tail attached", session_id)
         return state, {state.conversation.id: state.floor + 1}
-
-    async def feed_remote(self, state: TailState, raw: str) -> None:
-        """Fold one history entry; the route validates the sequence framing."""
-        try:
-            entry = history_entry_adapter.validate_json(raw)
-        except ValidationError:
-            logger.debug("skipping unparseable dsh history entry")
-            return
-        await self.process_entry(state, entry)
 
     def detach_remote(self, state: TailState) -> None:
         """Drop a streamed session's registration. Nothing commits on the way
@@ -276,7 +266,15 @@ class DeepseekEventTailer:
             native=True,
         )
 
-    async def process_entry(self, state: TailState, entry: HistoryEntry) -> None:
+    async def feed_remote(
+        self, state: TailState, raw: str
+    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+        """Fold one history entry; the route validates the sequence framing."""
+        try:
+            entry = history_entry_adapter.validate_json(raw)
+        except ValidationError:
+            logger.debug("skipping unparseable dsh history entry")
+            return
         event = entry.event
         assert state.compactions is not None
         await state.compactions.consume(event)
@@ -284,137 +282,126 @@ class DeepseekEventTailer:
             await state.compactions.record_memberships()
         if event.seq <= state.floor:
             return
-        if event.type == "request/context":
-            context = request_route_of(event)
-            if context is not None:
-                state.context_window = context.context_window
-        if event.type == "session/title":
-            try:
-                name = SessionTitle.model_validate(event.data).title
-            except ValidationError:
-                return
-            if not name or not name.strip():
-                return
-            conversation = state.conversation
-            assert conversation is not None
-            async with self.locks.hold(state.session_id):
-                await self.conversation_manager.set_name(conversation, name)
-                thread = await self.session_thread(state.session_id)
-                await self.thread_manager.rename(thread, name)
-            return
-        if event.type == "permission/preset":
-            preset = permission_preset_of(event)
-            await self.record_permission_mode(state, preset)
-            if state.open_turn is not None and preset is not None:
-                state.open_turn.permission_mode = preset
-            return
-        if state.open_turn is None:
-            if event.type == "user/message":
-                prompt = human_prompt(event)
-                if prompt is not None:
-                    state.prompts.append(prompt)
-            elif event.type == "turn/start":
-                prompts = state.prompts
-                state.prompts = []
-                number = (
-                    event.data.get("turn") if isinstance(event.data, dict) else None
-                )
-                number = number if isinstance(number, int) else None
-                run_id = (
-                    f"{state.session_id}:{number if number is not None else event.seq}"
-                )
-                state.open_turn = OpenTurn(
-                    turn=number,
-                    start_seq=prompts[0].seq if prompts else event.seq,
-                    end_seq=event.seq,
-                    prompt_via_gateway=any(prompt.via_gateway for prompt in prompts),
-                    permission_mode=(
-                        state.conversation.permission_mode
-                        if state.conversation is not None
-                        else None
-                    ),
-                    accumulator=DeepseekRunAccumulator(
-                        context_window=state.context_window
-                    ),
-                )
-                state.open_turn.native = await NativeTurn.open(
-                    run_id=run_id,
-                    recorded=state.recorded,
-                    conversations=self.conversation_manager,
-                    threads=self.thread_manager,
-                    locks=self.locks,
-                    address=state.address,
-                    sender=state.sender,
-                    impulses=state.impulses,
-                    messages=state.open_turn.accumulator.messages,
-                )
-                if state.open_turn.native is None:
+        match event.type:
+            case "request/context":
+                context = request_route_of(event)
+                if context is not None:
+                    state.context_window = context.context_window
+            case "session/title":
+                try:
+                    name = SessionTitle.model_validate(event.data).title
+                except ValidationError:
                     return
-                for prompt in prompts:
-                    await self.record_prompt(state, state.open_turn, prompt)
-                await self.fold(state.open_turn, state, entry)
-            return
+                if not name or not name.strip():
+                    return
+                conversation = state.conversation
+                assert conversation is not None
+                async with self.locks.hold(state.session_id):
+                    await self.conversation_manager.set_name(conversation, name)
+                    thread = await self.session_thread(state.session_id)
+                    await self.thread_manager.rename(thread, name)
+                return
+            case "permission/preset":
+                preset = permission_preset_of(event)
+                await self.record_permission_mode(state, preset)
+                if state.open_turn is not None and preset is not None:
+                    state.open_turn.permission_mode = preset
+                return
         turn = state.open_turn
+        prompts: list[PendingPrompt] = []
+        match turn:
+            case None if event.type == "user/message":
+                if (prompt := human_prompt(event)) is not None:
+                    state.prompts.append(prompt)
+                return
+            case None if event.type == "turn/start":
+                prompts, state.prompts = state.prompts, []
+                turn = await self.begin_turn(state, event, prompts)
+                state.open_turn = turn
+            case None:
+                return
+            case _ if event.type == "user/message":
+                if (prompt := human_prompt(event)) is not None:
+                    prompts.append(prompt)
+                    turn.prompt_via_gateway |= prompt.via_gateway
+
         if turn.native is None:
             if event.type == "turn/end":
                 state.open_turn = None
                 await state.compactions.record_memberships()
             return
-        if event.type == "user/message":
-            prompt = human_prompt(event)
-            if prompt is not None:
-                await self.record_prompt(state, turn, prompt)
-                turn.prompt_via_gateway = turn.prompt_via_gateway or prompt.via_gateway
-        await self.fold(turn, state, entry)
-        if turn.accumulator.turn_ended:
-            state.open_turn = None
-            end = turn_end_of(event)
-            if end is not None and end.turn is not None:
-                turn.turn = end.turn
-            await self.commit_turn(state, turn)
-
-    async def record_prompt(
-        self, state: TailState, turn: OpenTurn, prompt: PendingPrompt
-    ) -> None:
-        """Keep each human input where it occurs, including mid-turn steering.
-
-        The event seq is stable across reconnects, even before dsh reports a turn
-        number. Its ledger row grants access while the turn is still streaming.
-        """
-        assert turn.native is not None
-        await turn.native.prompt(
-            message_id=f"{state.session_id}:message:{prompt.seq}",
-            text=prompt.text,
-            timestamp=prompt.time,
-            metadata=deepseek_metadata([prompt.event.model_dump(mode="json")]),
-        )
-
-    async def fold(self, turn: OpenTurn, state: TailState, entry: HistoryEntry) -> None:
-        """Fold and publish one entry, dating messages by the log's clock.
-
-        Committed seqs never reach the fold. The native thread receives only run
-        brackets, with the end delivered after its ledger binding commits.
-        Re-streaming an open turn starts it again without waking a reflex.
-        """
+        if not turn.accumulator.turn_started:
+            yield RunStartedEvent(
+                address=state.address, sender=state.sender, external=True
+            )
+        for prompt in prompts:
+            queued = await turn.native.prompt(
+                message_id=f"{state.session_id}:message:{prompt.seq}",
+                text=prompt.text,
+                timestamp=prompt.time,
+                metadata=deepseek_metadata([prompt.event.model_dump(mode="json")]),
+            )
+            if queued is not None:
+                yield queued
         accumulator = turn.accumulator
         written = len(accumulator.messages)
         frame = SessionEventFrame(
             type="session/event",
             session_id=state.session_id,
-            event=entry.event,
+            event=event,
             view=entry.view,
         )
-        assert turn.native is not None
-        await turn.native.fold(accumulator.consume(frame))
-        stamp(accumulator.messages[written:], event_time(entry.event))
-        turn.end_seq = entry.event.seq
+        for item in accumulator.consume(frame):
+            yield item
+        stamp(accumulator.messages[written:], event_time(event))
+        turn.end_seq = event.seq
+        if accumulator.turn_ended:
+            state.open_turn = None
+            for item in await self.commit_turn(state, turn, event):
+                yield item
 
-    async def commit_turn(self, state: TailState, turn: OpenTurn) -> None:
+    async def begin_turn(
+        self, state: TailState, event: SessionEvent, prompts: list[PendingPrompt]
+    ) -> OpenTurn:
+        number = event.data.get("turn") if isinstance(event.data, dict) else None
+        number = number if isinstance(number, int) else None
+        turn = OpenTurn(
+            start_seq=prompts[0].seq if prompts else event.seq,
+            end_seq=event.seq,
+            prompt_via_gateway=any(prompt.via_gateway for prompt in prompts),
+            permission_mode=state.conversation.permission_mode
+            if state.conversation is not None
+            else None,
+            accumulator=DeepseekRunAccumulator(context_window=state.context_window),
+        )
+        run_key = number if number is not None else turn.start_seq
+        turn.native = await NativeRun.open(
+            run_id=f"{state.session_id}:{run_key}",
+            state=state,
+            conversations=self.conversation_manager,
+            threads=self.thread_manager,
+            locks=self.locks,
+            messages=turn.accumulator.messages,
+        )
+        return turn
+
+    async def commit_turn(
+        self, state: TailState, turn: OpenTurn, event: SessionEvent
+    ) -> list[ReactStreamEvent[str]]:
         session_id = state.session_id
-        run_key = turn.turn if turn.turn is not None else turn.start_seq
-        run_id = f"{session_id}:{run_key}"
         if turn.native is None:
-            return
+            return []
+        end = turn_end_of(event)
+        match end:
+            case TurnEndData(reason=TurnEndReasonData(kind="interrupted")):
+                outcome = "cancelled"
+            case TurnEndData(reason=TurnEndReasonData(kind="error")):
+                outcome = "failed"
+            case _:
+                outcome = "completed"
+        run_id = turn.native.run_id
+        if end is not None and end.turn is not None:
+            run_id = f"{session_id}:{end.turn}"
         messages = turn.accumulator.messages
         conversation = state.conversation
         assert conversation is not None
@@ -449,8 +436,10 @@ class DeepseekEventTailer:
                 span.set_attribute("committed", run is not None)
                 if state.compactions is not None:
                     await state.compactions.record_memberships()
-                await turn.native.close(
-                    run, run_id=run_id, answer=turn.accumulator.result_text
+                events = await turn.native.close(
+                    run,
+                    result=turn.accumulator.build_result(run_id, str(conversation.id)),
+                    outcome=outcome,
                 )
                 state.floor = max(state.floor, turn.end_seq)
                 state.commit_pulse.set()
@@ -462,6 +451,8 @@ class DeepseekEventTailer:
                     turn.start_seq,
                     turn.end_seq,
                 )
+
+        return events
 
     async def record_permission_mode(
         self, state: TailState, preset: str | None

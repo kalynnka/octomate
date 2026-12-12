@@ -5,7 +5,7 @@ agent/channel/managers. End-to-end behavior lives in test_dispatch.py."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -27,11 +27,12 @@ from octomate import Octomate
 from octomate.config import ChannelConfig, ChannelStreamConfig
 from octomate.events import (
     GatewayEvent,
-    HabitatPreparationEvent,
     MessageSentEvent,
     ResultSegmentEvent,
     RunErrorEvent,
+    RunResultEvent,
 )
+from octomate.fibers import Fiber
 from octomate.habitat import NativeHabitat
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.deferred import DeferredActionManager
@@ -40,7 +41,7 @@ from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
-from octomate.nerve import Nerve
+from octomate.nerve import Impulse, Nerve
 from octomate.reflex import (
     DeferredResult,
     ReflexDeps,
@@ -81,8 +82,8 @@ from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.signals import (
     ContinueSignal,
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     NativeGatewaySignal,
-    UserMessageSignal,
 )
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.acp.ink import AcpInk
@@ -126,8 +127,8 @@ async def _run(
     ensure_thread: bool = True,
 ) -> ReflexGraphResult:
     """Run the reflex nodes from `entry` on a kick's stream, each channel drawing
-    what it publishes. Production always enters at `Awake`; a test wires the same
-    nodes with a different door to exercise a stretch of them on its own."""
+    what it publishes. Driven runs enter at `Awake`, native streams at `React`;
+    tests can enter intermediate nodes to exercise a stretch on its own."""
     if (
         ensure_thread
         and state.thread is None
@@ -153,9 +154,7 @@ async def _run(
         host.nerves.events.publish(origin) as impulses,
     ):
         if isinstance(entry, Awake):
-            state.thread = await deps.admit(
-                entry.signal, owner_id=state.user_profile.user_id
-            )
+            state.thread = await entry.admit(deps, owner_id=state.user_profile.user_id)
         return await build_reflex_graph(type(entry)).run(
             inputs=entry, state=state, deps=replace(deps, impulses=impulses)
         )
@@ -1918,18 +1917,14 @@ async def test_reception_closes_agent_stream_before_releasing_gateway(
     im = _channel()
     closed_with_gateway: list[bool] = []
     stream_exit = ReactEventStream.__aexit__
+    send = Fiber.send
 
-    async def fail_carry(
-        deps: ReflexDeps,
-        address: ChannelAddress,
-        stream: AsyncIterator[ReactStreamEvent[ChannelOutput]],
-    ) -> None:
-        async for event in stream:
-            if not isinstance(event, HabitatPreparationEvent):
-                break
-        if cancel:
-            raise asyncio.CancelledError
-        raise RuntimeError("the nerve gave out")
+    async def fail_send(fiber: Fiber[Impulse], impulse: Impulse) -> None:
+        if isinstance(impulse.event, RunResultEvent):
+            if cancel:
+                raise asyncio.CancelledError
+            raise RuntimeError("the nerve gave out")
+        await send(fiber, impulse)
 
     async def close_stream(
         stream: ReactEventStream[ChannelOutput],
@@ -1940,7 +1935,7 @@ async def test_reception_closes_agent_stream_before_releasing_gateway(
         closed_with_gateway.append(bool(registry.sessions))
         await stream_exit(stream, exc_type, exc, traceback)
 
-    monkeypatch.setattr(ReflexDeps, "carry", fail_carry)
+    monkeypatch.setattr(Fiber, "send", fail_send)
     monkeypatch.setattr(ReactEventStream, "__aexit__", close_stream)
     target = _source_target(address)
     with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
@@ -1997,7 +1992,7 @@ async def test_awake_short_circuits_on_empty_signal() -> None:
     im = _channel()
 
     result = await _run(
-        Awake(signal=UserMessageSignal([])),
+        Awake(signal=DrivenAwakeSignal([])),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
@@ -2027,7 +2022,7 @@ async def test_empty_pending_input_does_not_start_an_agent() -> None:
     )
 
     result = await _run(
-        Awake(signal=UserMessageSignal([event])),
+        Awake(signal=DrivenAwakeSignal([event])),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
@@ -2108,7 +2103,7 @@ async def test_a_group_kick_runs_in_a_sub_thread() -> None:
     [trigger] = await threads.record_inbounds([event])
 
     await _run(
-        Awake(signal=UserMessageSignal([event], trigger_message=trigger)),
+        Awake(signal=DrivenAwakeSignal([event], trigger_message=trigger)),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
@@ -2143,7 +2138,7 @@ async def test_two_kicks_in_a_dm_reuse_the_main_conversation() -> None:
 
     for message_id in ("m1", "m2"):
         await _run(
-            Awake(signal=UserMessageSignal([_chat_message(address, message_id)])),
+            Awake(signal=DrivenAwakeSignal([_chat_message(address, message_id)])),
             state=ReflexState(
                 user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
@@ -2184,7 +2179,7 @@ async def test_a_dm_handoff_routes_the_next_kick_to_its_conversation() -> None:
     deps.tentacles["second"] = owner
 
     result = await _run(
-        Awake(signal=UserMessageSignal([_chat_message(address)])),
+        Awake(signal=DrivenAwakeSignal([_chat_message(address)])),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"
@@ -2253,7 +2248,7 @@ async def test_awake_raises_for_unknown_channel_or_agent() -> None:
 
     with pytest.raises(ValueError, match="unknown response endpoint"):
         await _run(
-            Awake(signal=UserMessageSignal([event])),
+            Awake(signal=DrivenAwakeSignal([event])),
             state=ReflexState(
                 user_profile=an_owned_profile(
                     channel_tentacle_id="im", channel_user_id="alice"
@@ -3032,7 +3027,7 @@ async def test_pending_user_attachments_reach_the_selected_agent(
     assert thread is not None
     state = ReflexState(user_profile=sender, thread=thread)
     ctx = GraphRunContext(state=state, deps=deps)
-    signal = UserMessageSignal(
+    signal = DrivenAwakeSignal(
         [events[-1]] if persisted else events, trigger_message=trigger
     )
     await Awake(signal).run(ctx)

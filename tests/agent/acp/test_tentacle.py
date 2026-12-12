@@ -11,6 +11,7 @@ import acp
 import pytest
 from anyio import Path as AsyncPath
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from pydantic_ai import BinaryContent
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -22,6 +23,7 @@ from octomate.events import (
     ActionBatchEvent,
     ReflexAsleepEvent,
     RunEndedEvent,
+    RunErrorEvent,
     RunReadyEvent,
     RunResultEvent,
     RunStartedEvent,
@@ -40,7 +42,7 @@ from octomate.schemas.user import UserProfile
 from octomate.signals import (
     AsleepSignal,
     DeferredActionBatchResponse,
-    UserMessageSignal,
+    DrivenAwakeSignal,
 )
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.acp.channel import AcpChannelTentacle
@@ -642,14 +644,19 @@ async def agent(
         yield tentacle, sender, thread
 
 
-@pytest.mark.parametrize("allowed", [True, False])
+@pytest.mark.parametrize(
+    ("allowed", "stop_reason"),
+    [(True, "end_turn"), (False, "end_turn"), (True, "cancelled")],
+)
 async def test_reflex_owns_dispatch_and_history(
     agent: tuple[AcpAgentTentacle, UserProfile, Thread],
     adapter_environment: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
     allowed: bool,
+    stop_reason: str,
 ) -> None:
     tentacle, sender, thread = agent
+    tentacle.config.provider.env["ACP_TEST_STOP_REASON"] = SecretStr(stop_reason)
     app = tentacle.octomate
     kick = Mock(wraps=app.nerves.signals.dispatch)
     monkeypatch.setattr(app.nerves.signals, "dispatch", kick)
@@ -667,7 +674,7 @@ async def test_reflex_owns_dispatch_and_history(
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,
-            UserMessageSignal([message], agent_id=tentacle.id, trigger_message=inbound),
+            DrivenAwakeSignal([message], agent_id=tentacle.id, trigger_message=inbound),
         )
         seen = []
         async for impulse in stream:
@@ -682,12 +689,19 @@ async def test_reflex_owns_dispatch_and_history(
                 assert await publish_signal(app, response) is None
             if isinstance(impulse.event, ReflexAsleepEvent):
                 break
-    results = [event for event in seen if isinstance(event, RunResultEvent)]
-    assert results[-1].output == "x" * 100_000
+    outcome = "cancelled" if stop_reason == "cancelled" else "completed"
+    assert [event.output for event in seen if isinstance(event, RunResultEvent)] == (
+        [] if outcome == "cancelled" else ["x" * 100_000]
+    )
+    assert not any(isinstance(event, RunErrorEvent) for event in seen)
     assert kick.call_count == 2  # The prompt and its live approval; no broker kick.
     assert sum(isinstance(event, RunStartedEvent) for event in seen) == 1
     assert sum(isinstance(event, RunReadyEvent) for event in seen) == 1
-    assert sum(isinstance(event, RunEndedEvent) for event in seen) == 1
+    assert [
+        event.outcome
+        for event in seen
+        if isinstance(event, RunEndedEvent | ReflexAsleepEvent)
+    ] == [outcome, outcome]
     assert not app.active_reflexes
     assert not tentacle.pendings
     assert not tentacle.driven_sessions
@@ -701,6 +715,8 @@ async def test_reflex_owns_dispatch_and_history(
         assert conversation.external_id == "native-1"
         assert run.conversation_id == conversation.id
         assert len(run.messages) == 2
+        assert run.messages[0].metadata is not None
+        assert run.messages[0].metadata["stop_reason"] == stop_reason
         assert len(await session.list(ThreadMessage)) == 2
         bindings = await session.list(MessageBinding)
         assert {binding.kind for binding in bindings} == {
@@ -712,6 +728,7 @@ async def test_reflex_owns_dispatch_and_history(
         assert key.revoked_at is None
     log = await AsyncPath(adapter_environment["ACP_TEST_LOG"]).read_text()
     messages = [json.loads(line)["message"] for line in log.splitlines()]
+    assert not any(item.get("method") == "session/cancel" for item in messages)
     initialize = messages[0]["params"]
     assert not initialize.get("clientCapabilities", {}).get("terminal", False)
     new = next(
@@ -807,7 +824,7 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,
-            UserMessageSignal([message], agent_id=tentacle.id, trigger_message=inbound),
+            DrivenAwakeSignal([message], agent_id=tentacle.id, trigger_message=inbound),
         )
         async for impulse in stream:
             if isinstance(impulse.event, ActionBatchEvent):
@@ -849,7 +866,7 @@ async def test_cancel_settles_provider_and_keeps_partial_history(
     async with app.nerves.events.subscribe(ThreadTopic(thread.key)) as stream:
         await publish_signal(
             app,
-            UserMessageSignal(
+            DrivenAwakeSignal(
                 [continued], agent_id=tentacle.id, trigger_message=inbound
             ),
         )

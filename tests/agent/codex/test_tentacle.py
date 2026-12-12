@@ -372,6 +372,7 @@ class FakeCodex:
             ),
             thread_opened=lambda thread_id: None,
         )
+        self.immediate_unload: set[str] = set()
         self.notifications: asyncio.Queue[Notification | CodexError] = asyncio.Queue()
         self._client = SimpleNamespace(
             _sync=None,
@@ -403,6 +404,15 @@ class FakeCodex:
             }
         elif method == "thread/unsubscribe":
             assert params is not None
+            thread_id = params["threadId"]
+            assert isinstance(thread_id, str)
+            if thread_id in self.immediate_unload:
+                FakeCodex.loaded_threads.discard(thread_id)
+                self.notifications.put_nowait(
+                    notification(
+                        "thread/closed", ThreadClosedNotification(thread_id=thread_id)
+                    )
+                )
             payload = {"status": "unsubscribed"}
         elif method == "thread/settings/update":
             payload = {}
@@ -441,6 +451,8 @@ class FakeCodex:
         self.record_thread(params)
         count = sum(call.kind == "start" for call in FakeCodex.thread_calls)
         thread_id = "thread-new" if count == 1 else f"thread-new-{count}"
+        if (params.config or {}).get("thread_unload_delay_secs") == 0:
+            self.immediate_unload.add(thread_id)
         FakeCodex.loaded_threads.add(thread_id)
         FakeCodex.thread_models[thread_id] = params.model or self.model_name
         self.transport.thread_opened(thread_id)
@@ -452,6 +464,8 @@ class FakeCodex:
         self, thread_id: str, params: ThreadResumeParams
     ) -> SimpleNamespace:
         self.record_thread(params)
+        if (params.config or {}).get("thread_unload_delay_secs") == 0:
+            self.immediate_unload.add(thread_id)
         FakeCodex.loaded_threads.add(thread_id)
         FakeCodex.thread_models[thread_id] = params.model or self.model_name
         self.transport.thread_opened(thread_id)
@@ -1960,6 +1974,54 @@ async def test_same_conversation_waits_with_both_workspaces_claimed(
         assert len(conversations.runs) == 2
         assert len(FakeCodex.turns) == 2
         assert all(not turn.interrupted for turn in FakeCodex.turns)
+
+
+@pytest.mark.parametrize("ephemeral", [False, True])
+async def test_cli_home_releases_only_persistent_threads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ephemeral: bool
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    reset_fake_codex(text_script("done", thread_id="thread-new"))
+    tentacle = _tentacle(
+        FakeConversationManager(),
+        config=CodexConfig(
+            permission_mode="auto_review",
+            ephemeral=ephemeral,
+            runtime=CodexSdkConfig(env={"CODEX_HOME": str(tmp_path)}),
+        ),
+    )
+    async with (
+        tentacle,
+        invocation_for(
+            tentacle, conversation_address=KEY, thread_id=_THREAD
+        ) as invocation,
+    ):
+        client = tentacle.ink.pool.core_client
+        assert isinstance(client, FakeCodex)
+        for prompt in ("one", "two"):
+            await tentacle.run(prompt, conversation_address=KEY, invocation=invocation)
+            assert ("thread-new" in FakeCodex.loaded_threads) is ephemeral
+            assert ("thread-new" in tentacle.ink.thread_bindings) is ephemeral
+        assert [call.kind for call in FakeCodex.thread_calls] == (
+            ["start"] if ephemeral else ["start", "resume"]
+        )
+        assert all(
+            call.sandbox == Sandbox.workspace_write for call in FakeCodex.turn_calls
+        )
+        if not ephemeral:
+            update, release = client._client.request.await_args_list[-2:]
+            assert update.args == (
+                "thread/settings/update",
+                {
+                    "threadId": "thread-new",
+                    "permissions": ":read-only",
+                    "approvalPolicy": "on-request",
+                    "approvalsReviewer": "user",
+                },
+            )
+            assert release.args == ("thread/unsubscribe", {"threadId": "thread-new"})
+            assert tentacle.ink.running
 
 
 async def test_one_client_serves_multiple_conversations_and_closes_on_exit(

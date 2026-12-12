@@ -613,9 +613,9 @@ wall-clock timestamps. Parent and child transcripts retain their separate
 conversations and spawning-call relationships. See the
 [Claude ingest contract](../api/tentacles/hooks.md#octomate.tentacles.claude.ingest.ClaudeHookIngest).
 
-All three native tailers publish turns on the nerve so an open console can show
-them as they are assembled. DeepSeek's hooks carry no turn identity; its tail
-creates the complete run from the session log.
+All three tailers decode transcripts into the same events a driven run produces.
+DeepSeek's hooks carry no turn identity, so its tailer builds each run from the
+session log.
 
 After validating the stream's hello and resolving its sender, construct the
 native address in the tentacle and keep its publisher open for the connection:
@@ -629,18 +629,26 @@ address = ChannelAddress(
 )
 async with (
     self.driving(hello.session_id, native=True),
-    self.octomate.nerves.events.publish(address) as impulses,
+    self.nerve.publish(address) as impulses,
 ):
     await self.stream_attached(websocket, hello, sender, address, impulses)
 ```
 
-The connection handler passes the address and publisher to the tailer. Use
-[`NativeTurn`](../api/tentacles/hooks.md#octomate.tentacles.tailer.NativeTurn)
-for the shared turn lifecycle, including prompt delivery, replay exclusion and
-ledger settlement. Keep the runtime's transcript parsing in its own tailer.
-The [`Nerve.publish` contract](../api/tentacles/nerve.md#octomate.nerve.Nerve.publish)
-covers buffering and draining. Native ingest observes the runtime without waking
-a reflex.
+In `stream_attached`, pass the tailer's event stream to
+[`TranscriptState.next_turn`](../api/tentacles/hooks.md#octomate.tentacles.tailer.TranscriptState.next_turn).
+It publishes replay through the connection's publisher and returns one live turn
+at a time. An idle connection and replay alone leave the thread asleep.
+
+```python
+while not self.closing and (turn := await state.next_turn(source)):
+    await self.sense(state.awake_signal, source=turn)
+```
+
+Each live turn wakes a [native reflex](../concepts/reflex.md#driven-and-native-turns).
+Wait for it to finish before reading the next turn from the same stream. Keep
+provider-specific parsing, turn boundaries and offsets in the tailer. Commit the
+run and bind its messages before reporting success. A disconnect alone gives
+no evidence that the external agent finished.
 
 To support native-history teleport, implement `read_fork_transcript`, which
 answers the owner's uploaded history up to its latest whole turn, and

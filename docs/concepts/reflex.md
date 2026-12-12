@@ -5,26 +5,43 @@ agent runs, where, with what context, and what happens when the agent stops to a
 That something is the reflex graph, a [pydantic-graph](https://ai.pydantic.dev/graph/)
 in `octomate/reflex/`. The receiving agent tentacle owns its execution.
 
-Producers publish signals through injected nerves. The agent's sensing loop
-receives them, starts reflexes, and delivers controls and live human answers to
-runs already in progress. Results travel on the separate outbound event nerve.
-The current deployment shares managers and registries in one process; this
-boundary alone does not support independent nodes or replica-safe admission.
+## Driven and native turns
+
+In a **driven** turn, Octomate starts or resumes the agent. For an incoming
+message, the agent tentacle receives a signal through the signal nerve.
+`Awake` identifies the sender and message, `Route` selects the agent and
+`React` starts the run.
+
+A **native** turn starts in an external session. As its transcript arrives, the
+[tailer](../contributing/agent-tentacle.md#native-ingest) decodes the stream.
+The tentacle calls `sense` with a `NativeAwakeSignal` and the live turn's events.
+The reflex checks ownership of the existing thread and enters `React` with that
+stream. It observes the running agent without starting another invocation or
+preparing a workspace. An idle upload or a replay of stored history leaves the
+thread asleep.
+
+Both routes use the same active reflex registry and publish run activity on the
+outbound event nerve. A console can follow either kind of turn as it happens.
+The registry belongs to one process, so separate replicas cannot coordinate
+thread ownership through it.
 
 ## Declared, not dispatched
 
-Every edge comes from a node's own `run` return annotation. A node that can hand
-off is typed as returning `Summon`; one that ends returns `End`. There is no
-dispatcher table, so the graph's shape is read off the nodes, and the builder
-validates that every node is reachable from the entry.
+The wake signal determines the entry node. From there, each node's `run` return
+annotation declares its possible successors. The graph builder follows those
+annotations from each entry.
 
 ```mermaid
 flowchart TD
   START([Signal producer]) --> Signals[Signal nerve]
   Signals --> Sensing[Agent tentacle: sensing]
-  Sensing -->|message, command, gateway or resume batch| Awake
+  Upload([Uploaded transcript]) --> Tailer[Provider tailer]
+  Tailer -->|replay| Replay[Publish history without waking]
+  Tailer -->|live turn| Sensing
+  Sensing -->|driven entry| Awake
+  Sensing -->|native entry with attached stream| React
   Sensing -->|live batch| Live[Deliver to the owning request]
-  Sensing -->|asleep| Interrupt[Request cooperative harness stop]
+  Sensing -->|asleep| Interrupt[Request interruption]
   Awake -->|user message, including ACP| Route
   Awake -->|explicit command| Command
   Awake -->|resolved batch| ResumeDeferred
@@ -77,18 +94,23 @@ thread; otherwise the channel's default agent, in the same conversation, with no
 handoff recorded, because a group's main surface is never pinned. There is no
 separate triage pass: the entry agent self-routes with the gateway if it wants to.
 
-**React** starts ordinary agent runs. If another agent is selected, it publishes
-a continuation and ends this executor's graph; the receiving tentacle runs its own
-graph with the carried context. On the owning tentacle, React resolves the agent and checks
-the channel's routes when there is a channel, records any pending handoff, asks
-the agent to resolve its conversation, and mounts the
-gateway and the user's capabilities, registers the session at the gateway so a
-second concurrent turn is refused, then runs the agent. The run always streams,
-whatever the channel: what it does goes out on the event nerve as it happens, and the
-channel decides whether to draw it live or only its reply. After the run it reads what the
-gateway recorded: a summon becomes `Summon`, a scheme becomes `Scheme`, a teleport
-deferral becomes `Teleport`, any other deferral ends the graph suspended, and a
-plain result ends it. Whatever happened, the turn's workspace is saved.
+**React** consumes one turn's event stream. On the native route it attaches to
+the existing conversation. The tailer commits the run and binds its messages
+before the reflex publishes a successful completion. Losing the upload ends
+observation without committing a partial turn or stopping the external agent.
+
+If the gateway identifies the observed turn as the source of a scheme or
+teleport, the reflex can handle that request while the upload continues.
+The external agent can receive its tool response before the turn ends.
+
+On the driven route, `React` hands work for another agent to its tentacle through
+a continuation signal. The owning tentacle checks the channel's routes, records
+any pending handoff and resolves the conversation. It prepares the user's
+capabilities, registers the gateway session and runs the agent. The channel
+chooses whether to show live events or just the reply.
+
+After a driven run, the gateway decision can lead to `Summon`, `Scheme` or
+`Teleport`. Other deferred requests suspend the graph. A plain result ends it.
 
 ACP prompts follow this same `Awake` → `Route` → `React` path with the caller's
 selected agent and model recorded on the thread. `Route` validates that selection.
@@ -110,13 +132,12 @@ events; it never calls `agent.run` a second time. Direct commands leave the summ
 decision unset. An agent stream or deferral creates its continuation decision
 when needed, preserving the selected agent and model for resume or teleport.
 
-`React` and `Command` use the stateless `ctx.deps.runtime` service for gateway
-capabilities, deferred approvals, publishing the run, reply bindings and post-run
-transitions. State records the selected agent/model and conversation. Each entry
-creates its own session, suspender and capability list; the runtime retains none
-of them across handoffs. Both
-streaming and non-streaming channels receive replies. A command's actual agent
-run can hand off, scheme or teleport, and deferred batches resume through the
+`React` and `Command` use [`ReflexDeps`](../api/reflex/graph.md#octomate.reflex.state.ReflexDeps)
+to publish runs, handle deferred approvals and decide what happens after a run.
+State records the selected agent, model and conversation. Each invocation gets
+its own gateway and approval context. Both streaming and non-streaming channels
+receive replies. An agent run started by a command can hand off, scheme or
+teleport, and deferred batches resume through the
 existing `ResumeDeferred` path. Accepted command attempts save their workspace on
 exit; rejected and replayed deliveries do not prepare user tools or save it.
 The inner React graph and its stream contract remain dedicated to agent runs.
@@ -218,8 +239,11 @@ Sensing delivers the request to its interruption control while the reflex is
 running; interruption is not a graph node. The control is shared with the
 invocation and retains a stop requested before the harness is ready.
 
-Each harness uses its native interruption operation or cooperative cancellation
-token, then settles its stream and persistence before the reflex finishes as
+For a native turn, the interruption applies only to observation. The external
+session keeps control of its own process.
+
+For a driven turn, the harness uses its interruption operation or a cooperative
+cancellation token, then settles its stream and persistence before the reflex finishes as
 cancelled. A later message can continue the saved conversation. This differs from
 a suspended approval batch, which resumes with the human's answers. Checks at
 preparation and transition boundaries prevent a requested stop from starting more
