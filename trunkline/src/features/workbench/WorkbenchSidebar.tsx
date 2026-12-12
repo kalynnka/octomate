@@ -7,6 +7,7 @@ import { sidebarTitles, useWorkbench } from '@/state/workbench'
 import { TimelinePanel } from '@/features/timeline/TimelinePanel'
 import { ReviewWatch } from './changes/ReviewWatch'
 import { WorkspaceChanges } from './changes/WorkspaceChanges'
+import { SidebarToggle } from './SidebarToggle'
 import { WorkspaceExplorer } from './WorkspaceExplorer'
 import './workbench.css'
 
@@ -21,7 +22,7 @@ export function WorkbenchSidebar() {
   const threadId = useConsole(s => s.selThreadId)
   const thread = useThreadSummary(threadId)
   const threadKey = detail?.key ?? (thread?.key || thread?.tag) ?? '—'
-  const { toggleTrace, setRailWidth } = useConsole(s => s.actions)
+  const { setRailWidth } = useConsole(s => s.actions)
   const drag = useRailDrag('trace', 'trk-trace-panel', 240, 480, true)
   const title = sidebarTitles[sidebar]
   const tabs = useWorkbench(s => s.tabs)
@@ -58,12 +59,9 @@ export function WorkbenchSidebar() {
     data-folded={show ? undefined : ''} data-dragging={dragging || undefined} inert={!show}
     style={{ width: width ? `${width}px` : 'clamp(240px,25%,330px)' }}>
     <div className="trk-workbench-sidebar-head">
+      {show && <SidebarToggle expanded />}
       <TextSwap className="trk-workbench-sidebar-title">{title}</TextSwap>
       <TextSwap data-testid="timeline-thread-key" className="trk-workbench-sidebar-key">{threadKey}</TextSwap>
-      <button type="button" aria-label={`Close ${title.toLowerCase()}`} onClick={() => {
-        toggleTrace()
-        document.querySelector<HTMLButtonElement>('#trk-chathead [aria-controls="trk-trace-panel"]')?.focus()
-      }} className="trk-overlay-close trk-nav-button hov-wash"><Icon name="close" /></button>
     </div>
     <div id="trk-sidebar-workspace" role="tabpanel" aria-labelledby="trk-sidebar-workspace-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'workspace'}>

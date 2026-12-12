@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 
 type DiffRequest = {
   repository: string;
@@ -19,9 +19,10 @@ process.once('SIGTERM', () => controller.abort());
 const denied = new Error('Unsupported repository or file');
 const tooLarge = new Error('Review limit exceeded');
 
-function git(cwd: string, args: string[]): Promise<string> {
+function git(cwd: string, args: string[], input?: string): Promise<string> {
+  const checking = args[0] === 'check-ignore';
   return new Promise((accept, reject) => {
-    execFile('git', [
+    const child = execFile('git', [
       '--no-pager', '--git-dir=.git', '--work-tree=.',
       '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.untrackedCache=false',
       ...args,
@@ -29,12 +30,13 @@ function git(cwd: string, args: string[]): Promise<string> {
       cwd, maxBuffer: limit, signal: controller.signal,
       env: {
         PATH: process.env.PATH, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
-        GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '',
+        GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: checking ? '0' : '1', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '',
       },
     }, (error, stdout) => {
-      if (!error || (error.code === 1 && args[1] === '--no-index')) accept(stdout);
+      if (!error || (error.code === 1 && (checking || args[1] === '--no-index'))) accept(stdout);
       else reject(error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? tooLarge : error);
     });
+    if (input !== undefined) child.stdin?.on('error', reject).end(input);
   });
 }
 
@@ -123,6 +125,22 @@ async function statistics(repository: string, files: Change[], side: 'staged' | 
   }
 }
 
+async function ignored(directory: string) {
+  if (realpathSync(directory) !== resolve(directory)) throw denied;
+  let repository = directory;
+  while (!lstatSync(join(repository, '.git'), { throwIfNoEntry: false })) {
+    if (repository === '.') return [];
+    repository = dirname(repository);
+  }
+  await checkRepository(repository);
+  const prefix = './' + (repository === directory ? '' : relative(repository, directory) + '/');
+  const names = readdirSync(directory).filter(name => name !== '.git');
+  if (!names.length) return [];
+  const input = names.map(name => prefix + name + '\0').join('');
+  const output = await git(repository, ['check-ignore', '-z', '--stdin'], input);
+  return output.split('\0').filter(Boolean).map(path => path.slice(prefix.length));
+}
+
 async function changes() {
   const repositories = [];
   let bytes = 0;
@@ -159,8 +177,8 @@ async function diff({ repository, path, original, context, scope }: DiffRequest)
 }
 
 try {
-  const target: DiffRequest | null = JSON.parse(request);
-  const result = target ? await diff(target) : await changes();
+  const target: DiffRequest | { directory: string } | null = JSON.parse(request);
+  const result = !target ? await changes() : 'directory' in target ? await ignored(target.directory) : await diff(target);
   if (typeof result === 'string' && result.split('\n').length > 10001) throw tooLarge;
   const output = JSON.stringify(result);
   if (Buffer.byteLength(output) > limit) throw tooLarge;

@@ -227,15 +227,18 @@ export function Icon({
   name,
   size = 14,
   strokeWidth = 2,
+  className,
   style,
 }: {
   name: IconName
   size?: number
   strokeWidth?: number
+  className?: string
   style?: CSSProperties
 }) {
   return (
     <svg
+      className={className}
       width={size}
       height={size}
       viewBox="0 0 24 24"

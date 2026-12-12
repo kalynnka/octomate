@@ -180,11 +180,11 @@ export function SettingsRail() {
           alignItems: 'center',
           gap: 12,
           padding: '0 16px 0 13px',
-          height: 30,
+          height: 'var(--trk-footer-h)',
           width: '100%',
           boxSizing: 'border-box',
           flexShrink: 0,
-          borderTop: '1px solid var(--line-divider)',
+          borderBottom: 0,
           borderLeft: '3px solid transparent',
           textDecoration: 'none',
         }}

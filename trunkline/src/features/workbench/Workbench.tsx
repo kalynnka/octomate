@@ -64,7 +64,7 @@ export function Workbench({ children }: { children: ReactNode }) {
   const previewFile = useWorkbench(s => s.previewFile)
   const { open, close, move, setSplit, setRatio } = useWorkbench.getState()
   const container = useRef<HTMLDivElement>(null)
-  const dragged = useRef<WorkbenchTab | null>(null)
+  const [dragged, setDragged] = useState<WorkbenchTab | null>(null)
   const [drop, setDrop] = useState<{ pane: Pane; before: string | null } | null>(null)
   const selected = threadTabId(threadId, conversationId)
   const threads = tabs.filter(tab => tab.kind === 'thread')
@@ -84,13 +84,13 @@ export function Workbench({ children }: { children: ReactNode }) {
     requestAnimationFrame(() => {
       const selector = tabPane(tab) === 'left' ? '.trk-workbench-thread' : '.trk-workbench-files'
       const focus = container.current?.querySelector<HTMLButtonElement>(selector + ' .trk-workbench-tablist [aria-selected="true"]')
-        ?? container.current?.querySelector<HTMLButtonElement>('.trk-workbench-pane-action')
+        ?? container.current?.querySelector<HTMLButtonElement>('.trk-workbench-tablist [aria-selected="true"]')
       focus?.focus()
     })
   }
 
   const dragOver = (event: DragEvent, pane: Pane) => {
-    if (!dragged.current) return
+    if (!dragged) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'move'
     const target = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-tab-id]')].find(element => {
@@ -101,9 +101,18 @@ export function Workbench({ children }: { children: ReactNode }) {
     if (drop?.pane !== pane || drop.before !== before) setDrop({ pane, before })
   }
 
-  const togglePane = () => {
-    if (split && current && chatPane === 'right') move(current.id, 'left', null)
-    setSplit(!split)
+  const dropTab = (event: DragEvent) => {
+    if (!dragged || !drop) return
+    event.preventDefault()
+    setDragged(null)
+    setDrop(null)
+    move(dragged.id, drop.pane, drop.before)
+    if (dragged.kind === 'thread') activateThread(dragged)
+  }
+
+  const closePane = () => {
+    if (current && chatPane === 'right') move(current.id, 'left', null)
+    setSplit(false)
   }
 
   const renderPane = (pane: Pane) => {
@@ -120,23 +129,16 @@ export function Workbench({ children }: { children: ReactNode }) {
           onDragStart={event => {
             if (!(event.target instanceof Element)) return
             const id = event.target.closest<HTMLElement>('[data-tab-id]')?.dataset.tabId
-            dragged.current = group.find(tab => tab.id === id) ?? null
-            if (!dragged.current) return
+            const tab = group.find(tab => tab.id === id)
+            if (!tab) return
+            setDragged(tab)
             event.dataTransfer.effectAllowed = 'move'
-            event.dataTransfer.setData('application/x-workbench-tab', dragged.current.id)
+            event.dataTransfer.setData('application/x-workbench-tab', tab.id)
           }}
           onDragOver={event => dragOver(event, pane)}
           onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDrop(null) }}
-          onDragEnd={() => { dragged.current = null; setDrop(null) }}
-          onDrop={event => {
-            const tab = dragged.current
-            if (!tab || drop?.pane !== pane) return
-            event.preventDefault()
-            dragged.current = null
-            setDrop(null)
-            move(tab.id, pane, drop.before)
-            if (tab.kind === 'thread') activateThread(tab)
-          }}
+          onDragEnd={() => { setDragged(null); setDrop(null) }}
+          onDrop={dropTab}
           onKeyDown={event => {
             const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
             const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
@@ -169,10 +171,7 @@ export function Workbench({ children }: { children: ReactNode }) {
             <button type="button" role="tab" tabIndex={file ? -1 : 0} aria-selected={!file} aria-controls="trk-thread-pane" onClick={showNewThread}>New thread</button>
           </div>}
         </div>
-        {left ? <button type="button" className="trk-workbench-pane-action" aria-label={split ? 'Close file pane' : 'Open file pane'}
-          aria-expanded={split} aria-controls="trk-file-pane" onClick={togglePane}>
-          <Icon name="panelRight" size={13} />
-        </button> : <button type="button" className="trk-workbench-pane-action" aria-label="Close file pane" onClick={togglePane}><Icon name="close" size={12} /></button>}
+        {!left && <button type="button" className="trk-workbench-pane-action" aria-label="Close file pane" onClick={closePane}><Icon name="close" size={12} /></button>}
       </div>
       {chat && <div hidden={!!file} id="trk-thread-pane" role="tabpanel" aria-label="Thread" className="trk-workbench-thread-body trk-dot-grid">{children}</div>}
       {(file || !chat) && <div id={panel} role="tabpanel" aria-label={file?.diff ? file.name + ' · ' + file.diff.scope : file?.name ?? 'Files'} className="trk-workbench-file-panel trk-dot-grid">
@@ -185,6 +184,10 @@ export function Workbench({ children }: { children: ReactNode }) {
   return <div ref={container} className="trk-workbench-panes" data-split={split || undefined}
     style={{ '--workbench-ratio': `${ratio}%` } as CSSProperties}>
     {renderPane('left')}
+    {dragged && !split && <div className="trk-workbench-split-target" data-drop={drop?.pane === 'right' || undefined}
+      onDragOver={event => dragOver(event, 'right')} onDragLeave={() => setDrop(null)} onDrop={dropTab}>
+      Split right
+    </div>}
     {split && <>
       <div className="trk-workbench-resizer" role="separator" tabIndex={0} aria-label="Resize workbench panes"
         aria-orientation="vertical" aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(ratio)}

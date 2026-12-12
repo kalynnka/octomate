@@ -233,6 +233,14 @@ test('abort before and during connection setup never leaves an open socket', asy
   assert.equal(Socket.sockets[0].closed, true)
 })
 
+test('an initial connection failure does not imply that the thread has no workspace', async () => {
+  Socket.autoReady = false
+  const connecting = WorkspaceClient.connect('thread')
+  await Promise.resolve()
+  Socket.sockets[0].onerror?.()
+  await assert.rejects(connecting, { code: 'ConnectionFailed', message: 'Couldn’t connect to the workspace.' })
+})
+
 test('synchronous effect cleanup cancels without opening a workspace socket', async () => {
   const lifetime = new AbortController()
   const connecting = WorkspaceClient.connect('thread', lifetime.signal)
@@ -245,7 +253,7 @@ for (const mode of ['error', 'close', 'malformed', 'bad error', 'wrong kind'] as
   test(`${mode} settles every pending call and stream`, async () => {
     const client = await WorkspaceClient.connect('thread')
     const socket = Socket.sockets[0]
-    const code = ['error', 'close'].includes(mode) ? 'Unavailable' : 'ProtocolError'
+    const code = ['error', 'close'].includes(mode) ? 'Closed' : 'ProtocolError'
     const call = assert.rejects(client.roots(), { code })
     const stream = assert.rejects(client.readStream(root, {}, () => {}), { code })
     if (mode === 'error') socket.onerror?.()

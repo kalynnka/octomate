@@ -608,18 +608,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
           </div>
         )}
       </div>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          height: 30,
-          boxSizing: 'border-box',
-          flexShrink: 0,
-          borderTop: '1px solid var(--line-divider)',
-          padding: '0 14px',
-        }}
-      >
+      <div className="trk-workbench-sidebar-footer" style={{ gap: 8, padding: '0 14px' }}>
         <span style={{ ...mono(8, 700), letterSpacing: '.1em', color: 'var(--fg-2)', whiteSpace: 'nowrap' }}>
           {eventTally} messages indexed
         </span>

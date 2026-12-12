@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useConsole } from '@/state/console'
-import { sidebarTitles, useWorkbench } from '@/state/workbench'
+import { SidebarToggle } from '@/features/workbench/SidebarToggle'
 import { useNestedSessions, useThreadOperations, useThreadSummary } from '@/lib/api/hooks'
 import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
@@ -25,11 +25,10 @@ export function ChatHeader() {
   const pending = useConsole((s) => s.gatewayPending)
   const running = useConsole((s) => s.running)
   const traceOn = useConsole((s) => (s.traceOn ?? true) && !s.mgmtSec && !s.pvOpen)
-  const sidebar = useWorkbench(s => s.sidebar)
   const theme = useConsole((s) => s.theme)
   const sysDark = useConsole((s) => s.sysDark)
   const gatewayMode = useConsole((s) => s.gatewayMode)
-  const { toggleTheme, toggleTrace, setGatewayMode, vsOpen } = useConsole((s) => s.actions)
+  const { toggleTheme, setGatewayMode, vsOpen } = useConsole((s) => s.actions)
   const eligibility = useThreadOperations(selThreadId, Boolean(selThreadId && detail && !ntOn && !running && !pending && !conversationId))
   // The op the composer is expanded for, when it was opened on this thread.
   const expanded = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
@@ -77,31 +76,7 @@ export function ChatHeader() {
     ? ntTitle || 'untitled — new thread'
     : (conversationId ? selectedConversation?.name || sessionTitle || 'Subagent' : thread?.title) ?? ''
 
-  const iconBtn = (onClick: () => void, title2: string, active: boolean, children: React.ReactNode, expanded?: boolean) => (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title2}
-      aria-label={title2}
-      aria-controls={expanded === undefined ? undefined : 'trk-trace-panel'}
-      aria-expanded={expanded}
-      className="hov-ink-wash trk-head-icon"
-      style={{
-        width: 'var(--trk-btn, 22px)',
-        height: 'var(--trk-btn, 22px)',
-        boxSizing: 'border-box',
-        flexShrink: 0,
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        cursor: 'pointer',
-        color: active ? 'var(--color-accent)' : 'var(--fg-2)',
-        border: '1px solid var(--line-divider)',
-      }}
-    >
-      {children}
-    </button>
-  )
+  const themeLabel = isDark ? 'Switch to light' : 'Switch to dark'
 
   return (
     <div
@@ -281,10 +256,10 @@ export function ChatHeader() {
           </div>
         )}
       </span>
-      {iconBtn(toggleTheme, isDark ? 'Switch to light' : 'Switch to dark', false, (
+      <button type="button" title={themeLabel} aria-label={themeLabel} onClick={toggleTheme} className="hov-ink-wash trk-head-icon">
         <Icon name={isDark ? 'moon' : 'sun'} size={13} />
-      ))}
-      {iconBtn(toggleTrace, sidebarTitles[sidebar] + ' panel', traceOn, <Icon name="panelRight" size={13} />, traceOn)}
+      </button>
+      {!traceOn && <SidebarToggle expanded={false} />}
     </div>
   )
 }

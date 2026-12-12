@@ -4,6 +4,7 @@ import { Icon } from '@/components/Icon'
 import type { WorkspaceRoot } from '@/lib/api/workspace'
 import { useWorkbench } from '@/state/workbench'
 import { FileIcon } from './FileIcon'
+import { SidebarOutline } from './SymbolOutline'
 import { WorkspaceTree, treeRows, type TreeRow, type TreeSnapshot } from './tree'
 
 const rowHeight = 26
@@ -94,7 +95,7 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
       if (!(row.type & 2) || (folder.path !== row.resource.path && !folder.path.startsWith(`${row.resource.path}/`))) continue
       const expanded = snapshot.folders.get(row.resource.path)
       if (!expanded?.expanded) tree.expand(row.resource)
-      if (folder.path === row.resource.path) {
+      if (folder.path === row.resource.path || (folder.path + '/').startsWith(row.resource.path + '/.git/')) {
         focus(index)
         container.current?.focus()
         useWorkbench.setState({ folder: null })
@@ -144,7 +145,7 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
           const cachedFolder = snapshot.status === 'ready' ? snapshot.folders.get(row.resource.path) : undefined
           const folder = cachedFolder?.expanded ? cachedFolder : undefined
           const status = folder?.error ?? folder?.watchError ?? (folder && !folder.loading && !folder.entries.length ? 'Empty folder' : '')
-          return <div key={row.resource.path} id={`${id}-${index}`} role="treeitem" aria-label={row.name} aria-description={status || undefined}
+          return <div key={row.resource.path} id={`${id}-${index}`} role="treeitem" aria-label={row.name} aria-description={status || (row.ignored ? 'Ignored by Git' : undefined)}
             aria-level={row.level} aria-posinset={row.position} aria-setsize={row.siblings} aria-selected={active === index}
             aria-expanded={row.type & 2 ? Boolean(folder) : undefined} aria-busy={folder?.loading || undefined}
             className="trk-workbench-tree-row" data-root={!picker && row.level === 1 || undefined} data-error={Boolean(folder?.error || folder?.watchError) || undefined}
@@ -156,7 +157,7 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
             }}>
             <span className="lt-disclose" data-open={folder ? '' : undefined} aria-hidden="true">{row.type & 2 ? '›' : ''}</span>
             {row.type & 2 ? <Icon name="folder" size={14} /> : <FileIcon name={row.name} />}
-            <span className="trk-workbench-tree-name">{row.name}</span>
+            <span className="trk-workbench-tree-name" data-ignored={row.ignored || undefined}>{row.name}</span>
             {row.type & 64 ? <span title="Symbolic link" aria-label="Symbolic link">↗</span> : null}
             {(picker || row.level > 1) && folder?.loading && !folder.entries.length && <span className="lt-skeleton trk-workbench-folder-skeleton" aria-hidden="true" />}
             {status && <span className="trk-workbench-tree-status">{status}</span>}
@@ -171,9 +172,10 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
       </div> : picker && !rows.length ? <p className="trk-workbench-explorer-status" role={snapshot.status === 'error' || parent?.error ? 'alert' : 'status'}>
         {snapshot.status === 'error' ? snapshot.message : parent?.error ?? 'Empty folder'}
       </p> : !rows.length && <p className="trk-workbench-explorer-status" role={snapshot.status === 'error' ? 'alert' : 'status'}>
-        {!threadId ? 'Open a thread to browse its workspace.' : snapshot.status === 'error' ? `${snapshot.message} Use Refresh to retry.` : !snapshot.roots.length ? 'No workspace roots are available.' : 'No matching loaded files.'}
+        {!threadId ? 'Open a thread to browse its workspace.' : snapshot.status === 'error' ? snapshot.message : !snapshot.roots.length ? 'This thread has no workspace.' : 'No matching loaded files.'}
       </p>}
     </div>
+    {!picker && <SidebarOutline files={container} />}
     {!picker && <div className="trk-workbench-sidebar-footer">{filter ? 'Filtering loaded folders' : 'Read-only workspace'}</div>}
   </>
 }

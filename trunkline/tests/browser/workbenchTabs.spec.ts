@@ -261,10 +261,27 @@ for (const width of [1440, 390]) {
     await expect(firstTab).toBeFocused()
     await expect(input).toHaveValue('Keep this draft for the registry migration.')
 
+    await expect(page.getByRole('button', { name: 'Open file pane', exact: true })).toHaveCount(0)
+    if (width === 1440) {
+      const panes = page.locator('.trk-workbench-panes')
+      const bounds = (await panes.boundingBox())!
+      await firstTab.dragTo(panes, { targetPosition: { x: bounds.width - 40, y: 120 } })
+      await expect(page.locator('#trk-file-pane #trk-thread-pane')).toBeVisible()
+      await expect(input).toHaveValue('Keep this draft for the registry migration.')
+      await page.getByRole('button', { name: 'Close file pane' }).click()
+      await expect(firstTab).toBeVisible()
+    }
     const log = await page.locator('#trk-chatlog').elementHandle()
-    await page.getByRole('button', { name: 'Open file pane', exact: true }).click()
+    await page.evaluate(async () => {
+      const path = '/src/state/workbench.ts'
+      const { useWorkbench } = await import(path)
+      for (const name of ['README.md', 'config.toml']) {
+        useWorkbench.getState().open({ kind: 'file', id: `file:${name}`, threadId: 'fixture', path: `/fixture/${name}`, name })
+        useWorkbench.getState().pin(`file:${name}`)
+      }
+    })
     await expect(page.getByRole('region', { name: 'File pane' })).toBeVisible()
-    await expect(page.getByText('No file selected', { exact: true })).toBeVisible()
+    await expect(page.locator('.trk-workbench-thread .trk-workbench-pane-action')).toHaveCount(0)
     const divider = page.getByRole('separator', { name: 'Resize workbench panes' })
     if (width === 1440) {
       await expect(divider).toHaveAttribute('aria-valuenow', '50')
@@ -288,18 +305,6 @@ for (const width of [1440, 390]) {
       await expect(input).toBeHidden()
     }
     await page.screenshot({ path: `/private/tmp/inky-workbench-panes-${width}.png` })
-    await page.locator('#trk-file-pane').getByRole('button', { name: 'Close file pane' }).click()
-    await expect(input).toHaveValue('Keep this draft for the registry migration.')
-    expect(await log!.evaluate(node => node.isConnected)).toBe(true)
-
-    await page.evaluate(async () => {
-      const path = '/src/state/workbench.ts'
-      const { useWorkbench } = await import(path)
-      for (const name of ['README.md', 'config.toml']) {
-        useWorkbench.getState().open({ kind: 'file', id: `file:${name}`, threadId: 'fixture', path: `/fixture/${name}`, name })
-        useWorkbench.getState().pin(`file:${name}`)
-      }
-    })
     const fileTabs = page.getByRole('tablist', { name: 'File tabs' })
     await expect(fileTabs.getByRole('tab', { name: 'config.toml' })).toHaveAttribute('aria-selected', 'true')
     await fileTabs.getByRole('tab', { name: 'README.md' }).click()
@@ -308,6 +313,8 @@ for (const width of [1440, 390]) {
     await expect(fileTabs.getByRole('tab', { name: 'config.toml' })).toHaveAttribute('aria-selected', 'true')
     await fileTabs.getByRole('button', { name: 'Close config.toml' }).click()
     await expect(page.locator('#trk-file-pane')).toHaveCount(0)
+    await expect(input).toHaveValue('Keep this draft for the registry migration.')
+    expect(await log!.evaluate(node => node.isConnected)).toBe(true)
 
     await secondTab.click()
     await expect(input).toHaveValue('A separate CI draft.')

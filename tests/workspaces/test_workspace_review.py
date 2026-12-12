@@ -138,6 +138,38 @@ async def test_status_then_selected_diff(workspace_client: WorkspaceClient) -> N
     assert index.stat().st_mtime_ns == stamp
 
 
+async def test_ignored_entries_follow_git_in_each_open_folder(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    c.principal.scopes = ["api:read"]
+    volume = str(c.project.volume_id)
+    repo = c.root / "a clone"
+    src = repo / "src"
+    src.mkdir(parents=True)
+    await git(NativeHabitat(), repo, "init", "--template=")
+    (repo / "tracked.log").touch()
+    await git(NativeHabitat(), repo, "add", "tracked.log")
+    (repo / ".gitignore").write_text("*.log\ncache/\n")
+    (repo / "cache").mkdir()
+    (repo / "-new\nfile.log").touch()
+    (src / ".gitignore").write_text("!keep.log\n*.tmp\n")
+    for name in ("keep.log", "omit.log", "omit.tmp"):
+        (src / name).touch()
+    with c.http.websocket_connect(c.url) as socket:
+        assert receive(socket) == ([200], None)
+        for directory, expected in [
+            (".", []),
+            ("a clone", ["-new\nfile.log", "cache"]),
+            ("a clone/src", ["omit.log", "omit.tmp"]),
+        ]:
+            send(socket, 1, "ignored", [volume, directory], channel="git")
+            assert receive(socket) == ([201, 1], expected)
+        (repo / ".gitignore").unlink()
+        send(socket, 2, "ignored", [volume, "a clone"], channel="git")
+        assert receive(socket) == ([201, 2], [])
+
+
 async def test_review_stays_in_workspace(
     workspace_client: WorkspaceClient, tmp_path: Path
 ) -> None:
@@ -153,6 +185,9 @@ async def test_review_stays_in_workspace(
         await git(habitat, c.root, "init", "--template=")
         send(socket, 2, "changes", [str(uuid7())], channel="git")
         assert receive(socket)[0] == [202, 2]
+        for directory in ("..", ".git", "escape", "/outside"):
+            send(socket, 2, "ignored", [volume, directory], channel="git")
+            assert receive(socket)[0] == [202, 2]
         for repo, path in [
             ("..", "outside"),
             (".", "../outside"),
@@ -205,6 +240,10 @@ async def test_review_uses_thread_checkout(workspace_client: WorkspaceClient) ->
         assert result[0]["files"] == [
             {"status": "??", "path": "thread", "original": None}
         ]
+        (checkout / ".gitignore").write_text("thread\n")
+        assert await git_call(
+            filesystem, "ignored", [str(c.project.volume_id), "."], worktree=True
+        ) == ["thread"]
 
 
 async def test_root_and_nested_repository_statistics(

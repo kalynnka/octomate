@@ -13,6 +13,8 @@ for (const width of [1440, 390]) {
       channel_tentacle_id: 'trunkline', channel_thread_id: 'first-key', title: 'Registry cutover', project_id: 'project',
       status: 'active', created_at: timestamp, updated_at: timestamp, handoffs: [], active_agent_tentacle_id: 'codex' }
     const second = { ...first, id: '01a18bed-47d7-75d0-b346-54d52be38615', channel_thread_id: 'second-key', title: 'CI triage', project_id: null }
+    const temporaryRoots = [{ scheme: 'vscode-remote', authority: 'octomate', path: `/${second.id}`, name: 'Workspace' }]
+    const folders: string[] = []
     await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
     await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
       socket.onMessage(message => {
@@ -20,8 +22,8 @@ for (const width of [1440, 390]) {
         const { header } = decodeWorkspaceFrame(Uint8Array.from(message).buffer)
         if (!Array.isArray(header) || header[0] !== 100) return
         const body = header[3] === 'roots' ? socket.url().includes(first.id)
-          ? [{ scheme: 'vscode-remote', authority: 'octomate', path: '/01a188dd-9bd4-7252-ab06-dfc69e7263a9', name: 'kraken' }] : []
-          : header[3] === 'readdir' ? [] : null
+          ? [{ scheme: 'vscode-remote', authority: 'octomate', path: `/${first.id}`, name: 'kraken' }] : temporaryRoots
+          : header[3] === 'readdir' ? folders.map(name => [name, 2]) : header[3] === 'ignored' ? [] : null
         socket.send(Buffer.from(encodeWorkspaceFrame([201, header[1]], body)))
       })
       socket.send(Buffer.from(encodeWorkspaceFrame([200], null)))
@@ -29,7 +31,9 @@ for (const width of [1440, 390]) {
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     await page.route(url => url.pathname.startsWith('/api/'), route => {
       const path = new URL(route.request().url()).pathname
-      if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
+      const user = { id: 'owner', username: 'owner', name: 'Owner' }
+      if (path.endsWith('/auth/me')) return route.fulfill({ json: user })
+      if (path.endsWith('/trunkline/profile')) return route.fulfill({ json: { user, profiles: [], mcps: [] } })
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
       if (path.endsWith('/threads')) return route.fulfill({ json: [first, second] })
       if (path.endsWith(first.id)) return route.fulfill({ json: first })
@@ -47,9 +51,11 @@ for (const width of [1440, 390]) {
     await page.goto(`/threads/${first.id}`)
     await expect(page).toHaveTitle('Trunkline · Octomate')
     await expect(page.locator('#trk-projstrip')).toContainText('kraken')
-    const open = page.locator('#trk-chathead [aria-controls="trk-trace-panel"]')
+    const open = page.locator('[aria-controls="trk-trace-panel"]')
     if (await open.getAttribute('aria-expanded') === 'false') await open.click()
     const sidebar = page.getByRole('complementary', { name: 'Workbench sidebar' })
+    await expect(sidebar.locator('.trk-workbench-sidebar-head [aria-controls="trk-trace-panel"]')).toBeVisible()
+    await expect(page.locator('#trk-chathead [aria-controls="trk-trace-panel"]')).toHaveCount(0)
     const timeline = sidebar.getByRole('tab', { name: 'Timeline', exact: true })
     const workspace = sidebar.getByRole('tab', { name: 'Workspace', exact: true })
     await expect(timeline).toHaveAttribute('aria-selected', 'true')
@@ -63,11 +69,15 @@ for (const width of [1440, 390]) {
     const panel = sidebar.getByRole('tabpanel', { name: 'Workspace', exact: true })
     await expect(panel).toContainText('kraken')
     await expect(panel).toContainText('Empty folder')
+    await expect(panel.locator('.trk-workbench-sidebar-footer')).toHaveCSS('border-top-style', 'solid')
     await expect(panel.getByRole('textbox', { name: 'Filter loaded files' })).toBeEnabled()
+    const { y, height } = (await panel.locator('.trk-workbench-file-filter > label').boundingBox())!
+    expect(await panel.locator('.trk-workbench-sidebar-actions').boundingBox()).toMatchObject({ y, height })
     await expect(page.locator('#trk-timeline')).toBeHidden()
     await workspace.press('End')
     await expect(timeline).toBeFocused()
     await expect(page.locator('#trk-timeline')).toBeVisible()
+    await expect(sidebar.getByRole('tabpanel', { name: 'Timeline' }).locator('.trk-workbench-sidebar-footer')).toHaveCSS('border-top-style', 'solid')
     expect(await timelineNode!.evaluate(node => node.isConnected)).toBe(true)
     await timeline.press('Home')
     for (const reducedMotion of ['no-preference', 'reduce'] as const) {
@@ -77,7 +87,7 @@ for (const width of [1440, 390]) {
         else await open.evaluate(button => (button as HTMLButtonElement).click())
         const motion = await page.evaluate(async action => {
           const trigger = document.querySelector<HTMLButtonElement>(action === 'switch'
-            ? '#trk-sidebar-workspace-tab' : '#trk-chathead [aria-controls="trk-trace-panel"]')!
+            ? '#trk-sidebar-workspace-tab' : '[aria-controls="trk-trace-panel"]')!
           trigger.click()
           await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
           const panel = document.getElementById('trk-sidebar-workspace')!
@@ -103,7 +113,16 @@ for (const width of [1440, 390]) {
       }
     }
     if (width === 1440) {
+      const threads = page.locator('#trk-sb-panel')
+      const edge = await threads.evaluate(el => getComputedStyle(el).borderRightColor)
+      await threads.locator('.hov-resize').hover()
+      await expect(threads).not.toHaveCSS('border-right-color', edge)
+      const accent = await threads.evaluate(el => getComputedStyle(el).borderRightColor)
       const resize = sidebar.getByRole('separator', { name: 'Resize sidebar' })
+      await resize.hover()
+      await expect(threads).toHaveCSS('border-right-color', edge)
+      await expect(sidebar).toHaveCSS('border-left-color', accent)
+      await expect(resize).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
       await resize.press('Home')
       await expect(resize).toHaveAttribute('aria-valuenow', '240')
       await resize.press('ArrowLeft')
@@ -124,6 +143,8 @@ for (const width of [1440, 390]) {
         const { useConsole } = await import(path)
         useConsole.getState().actions.setTheme(theme)
       }, theme)
+      const background = await page.locator('#trk-projstrip').evaluate(el => getComputedStyle(el).backgroundColor)
+      await expect(panel.locator('[data-root]')).toHaveCSS('background-color', background)
       await page.screenshot({ path: `/private/tmp/inky-workbench-sidebar-${width}-${theme}.png` })
     }
     if (width === 390) {
@@ -133,8 +154,9 @@ for (const width of [1440, 390]) {
       expect(bounds.x).toBeGreaterThanOrEqual(0)
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
       await resize.press('Home')
-      await sidebar.getByRole('button', { name: 'Close workspace', exact: true }).click()
+      await open.click()
       await expect(open).toBeFocused()
+      await expect(page.locator('#trk-chathead [aria-controls="trk-trace-panel"]')).toBeVisible()
       await expect(sidebar).toHaveAttribute('data-folded')
       await open.press('Enter')
       await expect(workspace).toHaveAttribute('aria-selected', 'true')
@@ -145,12 +167,20 @@ for (const width of [1440, 390]) {
       await open.press('Enter')
     }
     await expect(page.getByRole('button', { name: 'Open in VS Code', exact: true })).toBeEnabled()
+    folders.push('.agents', '.aws', '.codex', '.git', '.github')
+    const refresh = panel.getByRole('button', { name: 'Refresh workspace' })
+    await refresh.click()
+    const entries = panel.getByRole('treeitem').locator('.trk-workbench-tree-name')
+    await expect(entries).toHaveText(['kraken', '.agents', '.aws', '.codex', '.github'])
     await page.evaluate(async id => {
       const path = '/src/state/console.ts'
       const { useConsole } = await import(path)
       await useConsole.getState().actions.selectThread('trunkline', id)
     }, second.id)
-    await expect(panel).toContainText('No workspace roots are available.')
+    await expect(entries).toHaveText(['Workspace', '.agents', '.aws', '.codex', '.github'])
+    temporaryRoots.length = 0
+    await refresh.click()
+    await expect(panel).toContainText('This thread has no workspace.')
     await expect(panel).not.toContainText('kraken')
     await expect(page.getByRole('button', { name: 'Open in VS Code', exact: true })).toBeDisabled()
     await page.evaluate(async () => {
@@ -159,6 +189,24 @@ for (const width of [1440, 390]) {
       useConsole.getState().actions.startNewThread()
     })
     await expect(panel).toContainText('Open a thread to browse its workspace.')
+    if (width === 1440) {
+      const gear = page.locator('#trk-sb-panel button[aria-label="Settings"]')
+      const footer = (await panel.locator('.trk-workbench-sidebar-footer').boundingBox())!
+      const row = { y: footer.y, height: footer.height }
+      expect(await gear.boundingBox()).toMatchObject(row)
+      expect(await page.locator('#trk-thread-pane > :has([title="owning route"])').boundingBox()).toMatchObject(row)
+      await gear.click()
+      await expect(page.locator('.trk-settings-page')).toBeVisible()
+      const settingsResize = page.locator('#trk-mgmt-panel > .hov-resize')
+      const shadow = await settingsResize.evaluate(el => getComputedStyle(el).boxShadow)
+      await settingsResize.hover()
+      await expect(settingsResize).not.toHaveCSS('box-shadow', shadow)
+      const docs = page.getByRole('link', { name: 'Documentation (opens in a new tab)' })
+      await expect(docs).toBeVisible()
+      expect(await docs.boundingBox()).toMatchObject(row)
+      await expect(gear).toHaveCSS('border-top-width', '0px')
+      await page.screenshot({ path: '/private/tmp/inky-settings-divider.png' })
+    }
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     expect(errors).toEqual([])

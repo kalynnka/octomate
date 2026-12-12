@@ -425,6 +425,54 @@ async def test_scope_owner_and_origin_required(
     assert error.value.status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("native", "reason"),
+    [
+        (False, "This thread has no workspace agent."),
+        (True, "Files from external sessions are not available in Trunkline."),
+    ],
+)
+async def test_thread_without_workspace_explains_why(
+    workspace_client: WorkspaceClient, native: bool, reason: str
+) -> None:
+    c = workspace_client
+    thread = await c.app.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="thread", chat_id="other"),
+        owner_id=c.user.id,
+        native=native,
+    )
+    original = await c.app.threads.get(c.thread.id, with_messages=True)
+    assert original is not None
+    await c.app.threads.store_messages(
+        [
+            ThreadMessage(
+                thread_id=thread.id,
+                direction="inbound",
+                actor_kind="human",
+                sender_id=original.messages[0].sender_id,
+            )
+        ],
+        thread,
+    )
+    with c.http.websocket_connect(f"/api/threads/{thread.id}/workspace/rpc") as socket:
+        assert socket.receive() == {
+            "type": "websocket.close",
+            "code": 4409,
+            "reason": reason,
+        }
+
+
+async def test_workspace_agent_unavailable(workspace_client: WorkspaceClient) -> None:
+    c = workspace_client
+    c.app.dependency_overrides[agent_habitat_managers] = lambda: {"other": c.manager}
+    with c.http.websocket_connect(c.url) as socket:
+        assert socket.receive() == {
+            "type": "websocket.close",
+            "code": 4410,
+            "reason": "The workspace agent for this thread is unavailable.",
+        }
+
+
 async def test_cold_connection_reuses_habitat_and_balances_uses(
     workspace_client: WorkspaceClient,
 ) -> None:

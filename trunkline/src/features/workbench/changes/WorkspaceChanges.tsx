@@ -1,5 +1,6 @@
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { BracketTabs } from '@/components/BracketTabs'
 import { Icon } from '@/components/Icon'
 import { chatRows } from '@/features/chat/ledger'
 import { toolHeader } from '@/features/chat/trace'
@@ -115,16 +116,22 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
       <label><Icon name="search" size={10} /><input aria-label="Filter changes" placeholder={activity ? 'Filter activity…' : 'Filter changes…'} value={filter}
         onChange={event => setFilter(event.target.value)} /></label>
       <div className="trk-workbench-sidebar-actions">
-        <button type="button" aria-label="Refresh changes" disabled={!threadId || query.isFetching}
+        <button type="button" aria-label="Refresh changes" aria-busy={query.isFetching} disabled={!threadId || query.isFetching}
           onClick={() => void client.invalidateQueries({ queryKey: ['workspace-review', threadId] })}>
-          <Icon name="refresh" size={12} />
+          <Icon name="refresh" size={12} className={query.isFetching ? 'lt-spin' : undefined} />
         </button>
         {actions}
       </div>
     </div>
     <div className="trk-review-modes" role="group" aria-label="Review source">
-      <button type="button" aria-pressed={!activity} onClick={() => setActivity(false)}>Git changes <b>{total}</b></button>
-      <button type="button" aria-pressed={activity} onClick={() => setActivity(true)}>Agent activity <b>{threadId && edits.length}</b></button>
+      <BracketTabs compact
+        tabs={[
+          { id: 'git', label: `Git changes ${total ?? ''}` },
+          { id: 'activity', label: `Agent activity ${threadId && edits.length}` },
+        ]}
+        current={activity ? 'activity' : 'git'}
+        onPick={id => setActivity(id === 'activity')}
+      />
     </div>
     <div className="trk-review-list" aria-busy={!activity && query.isFetching}>
       {!threadId ? <p>Open a thread to review changes.</p>
@@ -133,7 +140,7 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
           {[72, 44, 58, 34, 68].map(width => <div key={width}><span className="lt-skeleton" /><span className="lt-skeleton" style={{ width: width + '%' }} /></div>)}
         </div>
         : query.error ? <p role="alert">Could not inspect Git changes. {query.error.message}</p>
-        : !query.data?.length ? <p>No workspace roots available.</p>
+        : !query.data?.length ? <p>This thread has no workspace.</p>
         : query.data.map(({ root, repos, error }) => {
           if (error) return <p key={root.path} role="alert">Cannot review {root.name}. {error.code === 'NoPermissions'
             ? 'Repository settings or paths prevent read-only access.' : error.code === 'EntryTooLarge'
@@ -143,6 +150,6 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
             repo={repo} filter={search} />)
         })}
     </div>
-    <div className="trk-workbench-sidebar-footer">{activity ? 'Select a call to inspect it in chat' : query.isFetching ? 'Refreshing Git changes…' : 'Current Git changes · read only'}</div>
+    {activity && <div className="trk-workbench-sidebar-footer">Select a call to inspect it in chat</div>}
   </>
 }

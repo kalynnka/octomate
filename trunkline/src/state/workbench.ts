@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { DocumentSymbol } from '../features/workbench/symbols.ts'
 import type { GitDiff } from '../lib/api/workspace.ts'
 
 export const sidebarTitles = { workspace: 'Workspace', changes: 'Changes', timeline: 'Timeline' } as const
@@ -19,6 +20,7 @@ interface WorkbenchState {
   previewThread: string | null
   previewFile: string | null
   activeFile: string | null
+  outline: { fileId: string; symbols: DocumentSymbol[]; current?: DocumentSymbol; through?: number; jump: (symbol: DocumentSymbol) => void } | null
   shownFile: Record<Pane, string | null>
   split: boolean
   ratio: number
@@ -47,6 +49,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   previewThread: null,
   previewFile: null,
   activeFile: null,
+  outline: null,
   shownFile: { left: null, right: null },
   split: false,
   ratio: 50,
@@ -140,5 +143,5 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   setSidebar: sidebar => set({ sidebar }),
   revealFolder: (threadId, path) => set({ folder: { threadId, path }, sidebar: 'workspace' }),
   saveDraft: (id, text) => set(state => ({ drafts: { ...state.drafts, [id]: text } })),
-  reset: () => set({ tabs: [], previewThread: null, previewFile: null, activeFile: null, shownFile: { left: null, right: null }, split: false, ratio: 50, sidebar: 'timeline', folder: null, drafts: {} }),
+  reset: () => set({ tabs: [], previewThread: null, previewFile: null, activeFile: null, outline: null, shownFile: { left: null, right: null }, split: false, ratio: 50, sidebar: 'timeline', folder: null, drafts: {} }),
 }))

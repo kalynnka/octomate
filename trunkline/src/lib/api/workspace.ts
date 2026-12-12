@@ -75,8 +75,15 @@ export class WorkspaceClient {
     const abort = () => this.close(new DOMException('Workspace connection aborted', 'AbortError'))
     this.detach = () => signal?.removeEventListener('abort', abort)
     signal?.addEventListener('abort', abort, { once: true })
-    this.socket.onerror = () => this.close(new WorkspaceError('Unavailable', 'Workspace connection failed'))
-    this.socket.onclose = () => this.close(new WorkspaceError('Unavailable', 'Workspace connection closed'))
+    const disconnected = (event?: CloseEvent) => {
+      if (this.initialized) this.close(new WorkspaceError('Closed', 'Lost connection to the workspace.'))
+      else if (event?.code === 4409) this.close(new WorkspaceError('NoWorkspace', event.reason))
+      else if (event?.code === 4410) this.close(new WorkspaceError('AgentUnavailable', event.reason))
+      else this.close(new WorkspaceError('ConnectionFailed', event?.code === 1011
+        ? 'The server couldn’t open this workspace.' : 'Couldn’t connect to the workspace.'))
+    }
+    this.socket.onerror = () => disconnected()
+    this.socket.onclose = disconnected
     this.socket.onmessage = event => {
       try {
         if (!(event.data instanceof ArrayBuffer)) throw new Error('Workspace RPC requires binary frames')
@@ -182,6 +189,13 @@ export class WorkspaceClient {
         }
       }) }
     })
+  }
+
+  async ignored(directory: WorkspaceResource, signal?: AbortSignal): Promise<Set<string>> {
+    const [, volume, ...parts] = directory.path.split('/')
+    const value = await this.call('git', 'ignored', [volume, parts.join('/') || '.'], signal)
+    if (!Array.isArray(value) || !value.every(name => typeof name === 'string')) throw new Error('Invalid Git ignore list')
+    return new Set(value)
   }
 
   async diff({ volume, ...target }: GitDiff, context: 3 | 20, signal?: AbortSignal): Promise<string> {

@@ -14,6 +14,13 @@ from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
 script = Path(reh.__file__).with_name("git.ts").read_text()
 
 
+def validate_path(path: str) -> None:
+    if "\x00" in path or len(path.encode()) > 4096:
+        raise PermissionError("Invalid repository path")
+    if any(part in {"", ".", "..", ".git"} for part in path.split("/")):
+        raise PermissionError("Invalid repository path")
+
+
 class DiffRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -30,15 +37,12 @@ class DiffRequest(BaseModel):
             raise ValueError("Only staged renames have a source path")
         directory = None if self.repository == "." else self.repository
         for path in (directory, self.path, self.original):
-            if path is None:
-                continue
-            if "\x00" in path or len(path.encode()) > 4096:
-                raise PermissionError("Invalid repository path")
-            if any(part in {"", ".", "..", ".git"} for part in path.split("/")):
-                raise PermissionError("Invalid repository path")
+            if path is not None:
+                validate_path(path)
 
 
 changes_args = TypeAdapter(tuple[UUID7])
+ignored_args = TypeAdapter(tuple[UUID7, str])
 diff_args = TypeAdapter(tuple[UUID7, DiffRequest])
 
 
@@ -49,6 +53,11 @@ async def git_call(
         case "changes":
             (volume,) = changes_args.validate_python(args)
             request = "null"
+        case "ignored":
+            volume, directory = ignored_args.validate_python(args)
+            if directory != ".":
+                validate_path(directory)
+            request = json_adapter.dump_json({"directory": directory}).decode()
         case "diff":
             volume, diff = diff_args.validate_python(args)
             diff.validate_paths()

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Icon } from '@/components/Icon'
 import { CopyButton } from '@/components/CopyButton'
@@ -50,8 +50,10 @@ function Download({ file, resource }: { file: FileTab; resource: WorkspaceResour
   </>
 }
 
-function Source({ rows, name, line, loadMore }: { rows: string[]; name: string; line?: number; loadMore?: () => void }) {
-  const root = useRef<HTMLDivElement>(null)
+function Source({ rows, name, line, loadMore, root, onPosition }: {
+  rows: string[]; name: string; line?: number; loadMore?: () => void
+  root: RefObject<HTMLDivElement | null>; onPosition: (line: number) => void
+}) {
   const initialLine = useRef(line)
   const [viewport, setViewport] = useState({ top: 0, height: 600 })
   const count = rows.length
@@ -65,15 +67,16 @@ function Source({ rows, name, line, loadMore }: { rows: string[]; name: string; 
     const observer = new ResizeObserver(() => setViewport({ top: element.scrollTop, height: element.clientHeight }))
     observer.observe(element)
     return () => observer.disconnect()
-  }, [])
+  }, [root])
   useEffect(() => {
+    const element = root.current!
     const target = initialLine.current
     if (target && (target <= count || line !== target)) {
-      root.current!.scrollTop = (target - 1) * 19
+      element.scrollTop = (target - 1) * 19
       initialLine.current = undefined
     }
     if (nearEnd || (target && target > count)) loadMore?.()
-  }, [count, line, nearEnd, loadMore])
+  }, [count, line, nearEnd, loadMore, root])
   useEffect(() => {
     let active = true
     const element = root.current!
@@ -81,9 +84,19 @@ function Source({ rows, name, line, loadMore }: { rows: string[]; name: string; 
     code.textContent = text
     void import('@/components/highlight').then(({ highlightCode }) => { if (active) highlightCode(element) })
     return () => { active = false }
-  }, [text])
+  }, [text, root])
   return <div ref={root} className="trk-workbench-source" role="region" aria-label={`${name} source`} tabIndex={0} data-language={language}
-    onScroll={event => setViewport({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight })}
+    onScroll={event => {
+      const { scrollTop, clientHeight } = event.currentTarget
+      setViewport({ top: scrollTop, height: clientHeight })
+      const top = Math.floor(scrollTop / 19) + 1
+      onPosition(line && line >= top && line < top + clientHeight / 19 ? line : top)
+    }}
+    onClick={event => {
+      const rect = event.currentTarget.firstElementChild!.getBoundingClientRect()
+      const row = Math.floor((event.clientY - rect.top) * count / rect.height) + 1
+      if (row > 0 && row <= count) onPosition(row)
+    }}
     onKeyDown={event => {
       if (event.key !== 'Home' && event.key !== 'End') return
       event.preventDefault()
@@ -99,6 +112,15 @@ function Source({ rows, name, line, loadMore }: { rows: string[]; name: string; 
 
 export function WorkspaceFile({ file }: { file: FileTab }) {
   const [source, setSource] = useState(Boolean(file.line))
+  const sourceRoot = useRef<HTMLDivElement>(null)
+  const [position, setPosition] = useState<number>()
+  const [target, setTarget] = useState(file.line)
+  const jump = useCallback((row: number) => {
+    setPosition(row)
+    setTarget(row)
+    sourceRoot.current!.scrollTop = (row - 1) * 19
+    sourceRoot.current!.focus({ preventScroll: true })
+  }, [])
   const markdown = /\.(?:md|markdown)$/i.test(file.name)
   const query = useInfiniteQuery({
     queryKey: ['workspace-file', file.threadId, file.path, file.reference ?? false, file.base ?? null],
@@ -117,7 +139,7 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
   const html = /\.x?html?$/i.test(file.name)
   const messages: Record<string, string> = { NoPermissions: 'This file is outside the authorized workspace or access was denied.',
     EntryNotFound: contents ? 'File deleted. Showing the last loaded contents.' : 'This file no longer exists.', EntryTooLarge: 'The file exceeds the preview limit.',
-    Unavailable: 'The workspace is unavailable. Use Refresh to retry.', Closed: 'The workspace connection closed. Use Refresh to retry.' }
+    Unavailable: 'Couldn’t read this file from the workspace. Select Refresh to try again.', Closed: 'Lost connection to the workspace. Select Refresh to reconnect.' }
   const error = query.error
   const message = error instanceof WorkspaceError ? messages[error.code] ?? error.message : error?.message
   const detail = error ? `${error instanceof WorkspaceError ? error.code : 'Error'}: ${error.message}\nFile: ${file.path}\nThread: ${file.threadId}` : ''
@@ -125,12 +147,15 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
   const text = useMemo(() => (markdown || html) && contents?.kind === 'text' && !contents.next && contents.size <= 1024 * 1024
     ? rows.join('\n') : undefined, [markdown, html, contents, rows])
   const lines = rows.length
-  const line = lines && file.line ? (query.hasNextPage ? file.line : Math.min(file.line, lines)) : undefined
+  const line = lines && target ? (query.hasNextPage ? target : Math.min(target, lines)) : undefined
   const path = contents?.resource.path ?? file.resourcePath ?? (!file.reference ? file.path : null)
   return <div className="trk-workbench-viewer" aria-busy={query.isFetching}
+    onFocusCapture={() => { if (useWorkbench.getState().activeFile !== file.id) useWorkbench.setState({ activeFile: file.id }) }}
     onCopyCapture={pin} onClickCapture={event => { if (event.target instanceof Element && !event.target.closest('.trk-workbench-breadcrumb') && event.target.closest('button, a, [role="button"]')) pin() }}>
     <div className="trk-workbench-breadcrumb-bar">
-      {path ? <WorkspaceBreadcrumbs file={file} path={path} /> : <span className="trk-workbench-breadcrumb">{file.name}</span>}
+      {path ? <WorkspaceBreadcrumbs file={file} path={path} source={contents?.kind === 'text' ? {
+        rows, line: Math.min(position ?? line ?? 1, lines), partial: query.hasNextPage, jump,
+      } : undefined} /> : <span className="trk-workbench-breadcrumb">{file.name}</span>}
       {text && <button type="button" aria-pressed={!source} onClick={() => setSource(value => !value)}>{source ? 'Preview' : 'Source'}</button>}
       {contents?.workspacePath && <CopyButton hideTitle text={contents.workspacePath} label="Copy file path" />}
       {contents && !error && <Download file={file} resource={contents.resource} />}
@@ -154,7 +179,7 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
               <Markdown text={text} />
             </FileReferenceLocation>
           </div>
-          : <Source rows={rows} name={file.name} line={line}
+          : <Source rows={rows} name={file.name} line={line} root={sourceRoot} onPosition={setPosition}
             loadMore={query.hasNextPage && !query.isFetching && !error ? () => void query.fetchNextPage() : undefined} />}
       </Suspense>
       <div className="trk-workbench-file-footer"><span>{contents.size.toLocaleString()} bytes{lines > 0 && ` · ${lines.toLocaleString()}${query.hasNextPage ? '+' : ''} ${lines === 1 && !query.hasNextPage ? 'line' : 'lines'}`}</span>
