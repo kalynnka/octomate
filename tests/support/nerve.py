@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from typing import Any, Literal
 
 import anyio
@@ -19,6 +19,7 @@ from octomate.events import (
     ReflexAsleepEvent,
     ReflexAwakeEvent,
     RunErrorEvent,
+    to_wire,
     wire_event_adapter,
 )
 from octomate.fibers import Fiber, MemoryFiber, ReplayFiber
@@ -41,7 +42,21 @@ from octomate.signals import (
 )
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelTentacle
+from octomate.tentacles.stream import ReactStreamEvent
+from octomate.tentacles.tailer import TranscriptState
 from octomate.types.json import JsonObject
+
+
+async def publish_transcript(
+    state: TranscriptState, events: AsyncGenerator[ReactStreamEvent[str], None]
+) -> None:
+    """Read the decoded line on the test nerve without launching a reflex."""
+    async with aclosing(events):
+        async for event in events:
+            if (wire := to_wire(event)) is not None:
+                await state.impulses.send(
+                    Impulse(wire, state.address, replay=state.replay)
+                )
 
 
 async def settled(live: ObjectReceiveStream[Impulse]) -> list[JsonObject]:

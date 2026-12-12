@@ -20,6 +20,8 @@ from anyio.abc import ObjectSendStream
 from fastapi import UploadFile
 from octomate_protocol.visualizations import HtmlSnapshot
 from pydantic import UUID7, ValidationError
+from pydantic_ai import AgentRunResult
+from pydantic_ai._agent_graph import GraphAgentState
 from pydantic_ai.messages import (
     AgentStreamEvent,
     FunctionToolCallEvent,
@@ -45,9 +47,7 @@ from octomate.events import (
     ArtifactAvailableEvent,
     RunActivityChangedEvent,
     RunEndedEvent,
-    RunResultEvent,
     RunStartedEvent,
-    StreamEvents,
 )
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
@@ -85,7 +85,8 @@ from octomate.tentacles.codex.transcript import (
     session_metadata_adapter,
 )
 from octomate.tentacles.locks import SessionLocks
-from octomate.tentacles.tailer import NativeRun
+from octomate.tentacles.stream import ReactStreamEvent
+from octomate.tentacles.tailer import NativeRun, TranscriptState
 from octomate.types.json import JsonObject
 
 logger = logging.getLogger(__name__)
@@ -134,6 +135,22 @@ class OpenTurn:
         default_factory=list
     )  # Source representation and text awaiting their counterpart in a mixed rollout.
     ide_context: str | None = None  # Supplied IDE context awaiting its human prompt.
+
+    def build_result(self, conversation_id: str) -> AgentRunResult[str]:
+        usage = RunUsage()
+        for message in self.messages:
+            if isinstance(message, ModelResponse):
+                usage.incr(message.usage)
+                usage.requests += 1
+        return AgentRunResult(
+            output=self.answer,
+            _state=GraphAgentState(
+                message_history=self.messages,
+                usage=usage,
+                run_id=self.turn_id,
+                conversation_id=conversation_id,
+            ),
+        )
 
     def consume_prompt(self, line: RolloutLine) -> str | TextContent | None:
         """Read human text once per source occurrence, pairing mirrored formats.
@@ -227,27 +244,13 @@ class SubagentTail:
 
 
 @dataclass
-class TailState:
+class TailState(TranscriptState):
     """One streamed session. Its rollout lives on the client machine that streams it
     (`octomate codex tail`); the stream route feeds `feed_remote`, which drives the
     per-line assembly. `transcript_path` is the client's claim in the client's own
     namespace, a label never opened here, and the subagent tails' paths are likewise
     the client's labels for its sibling files."""
 
-    session_id: str
-    transcript_path: Path
-    stop_event: asyncio.Event
-    # The verified bearer's own profile — who every ledger row this stream
-    # writes is attributed to.
-    sender: UserProfile
-    address: ChannelAddress
-    impulses: ObjectSendStream[Impulse]
-    catchup_end: int = (
-        0  # Initial root transcript length advertised by this connection.
-    )
-    offset: int = 0
-    conversation: Conversation | None = None
-    recorded: set[str] = field(default_factory=set)
     thread_id: str | None = None
     cwd: str = ""  # from the rollout's session metadata
     source: str | None = None
@@ -262,10 +265,6 @@ class TailState:
     classified_rollouts: set[Path] = field(default_factory=set)
     # Stop requests a drain after this turn's terminal transcript line commits.
     drain_turn: str | None = None
-
-    @property
-    def replay(self) -> bool:
-        return self.offset <= self.catchup_end and self.catchup_end > 0
 
 
 class CodexTranscriptTailer:
@@ -372,7 +371,7 @@ class CodexTranscriptTailer:
         end: int,
         *,
         visualizations: list[HtmlSnapshot] | None = None,
-    ) -> AsyncGenerator[StreamEvents[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
         """Yield agent events decoded from one uploaded transcript record,
         against offsets the client measured in its own file. Takes the state rather
         than a session id so a superseded connection keeps feeding the state it
@@ -385,8 +384,6 @@ class CodexTranscriptTailer:
             except ValidationError:
                 logger.debug("skipping unmodeled Codex rollout line")
                 line = None
-            if state.open_turn is not None and state.open_turn.native is not None:
-                state.open_turn.native.replay = end <= state.catchup_end
             async with aclosing(
                 self.process_line(
                     state, line, start, end, visualizations=visualizations
@@ -397,7 +394,6 @@ class CodexTranscriptTailer:
             if state.catchup_end and end >= state.catchup_end:
                 state.catchup_end = 0
                 if state.open_turn is not None and state.open_turn.native is not None:
-                    state.open_turn.native.replay = False
                     yield RunActivityChangedEvent(activity="working")
                 else:
                     yield RunEndedEvent()
@@ -478,7 +474,7 @@ class CodexTranscriptTailer:
         end: int,
         *,
         visualizations: list[HtmlSnapshot] | None = None,
-    ) -> AsyncGenerator[StreamEvents[str], None]:
+    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
         if line is None:
             return
         state.message_identities.consume(line, state.session_id)
@@ -516,15 +512,11 @@ class CodexTranscriptTailer:
                 )
                 state.open_turn.native = await NativeRun.open(
                     run_id=turn_id,
-                    recorded=state.recorded,
+                    state=state,
                     conversations=self.conversation_manager,
                     threads=self.thread_manager,
                     locks=self.locks,
-                    address=state.address,
-                    sender=state.sender,
-                    impulses=state.impulses,
                     messages=state.open_turn.messages,
-                    replay=end <= state.catchup_end,
                 )
                 if state.open_turn.native is not None:
                     yield RunStartedEvent(
@@ -930,7 +922,7 @@ class CodexTranscriptTailer:
 
     async def close_turn(
         self, state: TailState, *, interrupted: bool = False
-    ) -> list[StreamEvents[str]]:
+    ) -> list[ReactStreamEvent[str]]:
         turn = state.open_turn
         state.open_turn = None
         if turn is None or turn.native is None:
@@ -965,7 +957,7 @@ class CodexTranscriptTailer:
                     outcome="cancelled" if interrupted else "completed",
                 )
             ]
-        events: list[StreamEvents[str]] = []
+        events: list[ReactStreamEvent[str]] = []
         with codex_logfire.span(
             "codex.tailer.commit_turn {turn_id} [{session_id}]",
             turn_id=turn.turn_id,
@@ -1004,11 +996,13 @@ class CodexTranscriptTailer:
                         conversation, state.session_id
                     )
                     state.compactions_pending = False
-                if run is None:
-                    state.recorded.add(turn.turn_id)
-                    return []
-                reply_id = await turn.native.bind(run, answer=turn.answer)
-                state.recorded.add(turn.turn_id)
+                events.extend(
+                    await turn.native.close(
+                        run,
+                        result=turn.build_result(str(conversation.id)),
+                        outcome="cancelled" if interrupted else "completed",
+                    )
+                )
                 logger.info(
                     "session %s: turn %s synced — %d messages, bytes %d-%d",
                     state.session_id,
@@ -1017,21 +1011,6 @@ class CodexTranscriptTailer:
                     turn.start_offset,
                     turn.end_offset,
                 )
-        usage = RunUsage()
-        for message in turn.messages:
-            if isinstance(message, ModelResponse):
-                usage.incr(message.usage)
-                usage.requests += 1
-        events.extend(
-            [
-                RunResultEvent(output=turn.answer, usage=usage),
-                RunEndedEvent(
-                    external=True,
-                    thread_message_id=reply_id,
-                    outcome="cancelled" if interrupted else "completed",
-                ),
-            ]
-        )
         return events
 
     async def capture_html(

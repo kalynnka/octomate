@@ -91,7 +91,7 @@ from tests.support.managers import (
     a_registry,
 )
 from tests.support.mcp import served_inkling_mcp
-from tests.support.nerve import awake_on, listening, settled
+from tests.support.nerve import awake_on, listening, publish_transcript, settled
 from tests.support.users import a_user, auth_config
 
 # The console drives one configured reception agent through octomate.kick.
@@ -598,7 +598,9 @@ async def test_activity_refresh_restores_a_native_turn_without_another_event() -
                 }
             )
             end = offset + len(line.encode()) + 1
-            await agent.session_tailer.feed_remote(state, None, line, offset, end)
+            await publish_transcript(
+                state, agent.session_tailer.feed_remote(state, None, line, offset, end)
+            )
             offset = end
         thread = await octomate.threads.get(key)
         assert thread is not None

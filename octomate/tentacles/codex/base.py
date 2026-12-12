@@ -116,11 +116,9 @@ from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
     ArtifactAvailableEvent,
-    RunEndedEvent,
     RunReadyEvent,
-    to_wire,
 )
-from octomate.managers.habitat import Interruption, Invocation
+from octomate.managers.habitat import Invocation
 from octomate.mcp.server import OCTOMATE_MCP_PATH
 from octomate.nerve import Impulse
 from octomate.schemas.artifacts import (
@@ -152,7 +150,7 @@ from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import UserProfile
-from octomate.signals import DeferredActionBatchResponse, NativeAwakeSignal
+from octomate.signals import DeferredActionBatchResponse
 from octomate.streaming.files import FileTransferError, FileTransferSlot
 from octomate.telemetry import (
     agent_input_message_attributes,
@@ -418,7 +416,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             for state in self.session_tailer.sessions.values()
             if state.open_turn is not None
             and state.open_turn.native is not None
-            and not state.open_turn.native.replay
+            and not state.replay
         }
 
     @cached_property
@@ -698,51 +696,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 with contextlib.suppress(asyncio.CancelledError):
                     await relay
             await slot.close()
-
-    async def carry_transcript(
-        self, state: TailState, source: AsyncGenerator[ReactStreamEvent[str], None]
-    ) -> None:
-        """Publish replay and admit each live turn as one reflex event source."""
-
-        async def turn_events(
-            first: ReactStreamEvent[str],
-        ) -> AsyncGenerator[ReactStreamEvent[str], None]:
-            yield first
-            async for event in source:
-                yield event
-                if isinstance(event, RunEndedEvent):
-                    return
-
-        async for event in source:
-            turn = state.open_turn
-            if state.replay or turn is None or turn.native is None:
-                wire = to_wire(event)
-                if wire is not None:
-                    await state.impulses.send(
-                        Impulse(wire, state.address, replay=state.replay)
-                    )
-                continue
-            conversation = state.conversation
-            if conversation is None:
-                raise ValueError("an attached run requires its conversation")
-            interruption = Interruption()
-            task = asyncio.create_task(
-                self.reflex(
-                    NativeAwakeSignal(
-                        agent_id=self.id,
-                        conversation_id=conversation.id,
-                        address=state.address,
-                        user_profile=state.sender,
-                    ),
-                    origin=state.address,
-                    interruption=interruption,
-                    source=turn_events(event),
-                )
-            )
-            thread = ThreadKey.model_validate(state.address)
-            self.reflexes.setdefault(thread, {})[task] = interruption
-            task.add_done_callback(self.relax)
-            await task
 
     async def read_fork_transcript(
         self, source: Conversation, *, owner_id: UUID7

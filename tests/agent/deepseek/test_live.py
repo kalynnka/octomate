@@ -50,6 +50,7 @@ from octomate.tentacles.deepseek.wire import (
     QuestionRequestedFrame,
 )
 from tests.support.invocations import invocation_for
+from tests.support.nerve import publish_transcript
 
 
 async def test_real_harness_drives_resumes_and_reads_native_history(
@@ -256,7 +257,9 @@ async def test_real_harness_drives_resumes_and_reads_native_history(
             impulses=tail_impulses,
         )
         for record in records:
-            await tailer.feed_remote(state, json.dumps(record))
+            await publish_transcript(
+                state, tailer.feed_remote(state, json.dumps(record))
+            )
         assert state.conversation is not None
         assert state.conversation.name == conversation.name
         async with async_session() as session:

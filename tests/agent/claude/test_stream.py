@@ -9,7 +9,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from anyio.abc import ObjectSendStream
@@ -36,7 +36,7 @@ from starlette.websockets import WebSocketDisconnect
 from octomate import Octomate
 from octomate.config import ClaudeCodeConfig, OctomateConfig
 from octomate.database import async_session
-from octomate.events import SubagentSettledEvent
+from octomate.events import RunResultEvent, SubagentSettledEvent
 from octomate.nerve import Impulse, ThreadTopic
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.thread import Thread, ThreadKey
@@ -55,11 +55,12 @@ from tests.agent.claude.test_tailer import (
     agent_spawn_records,
     line_bytes,
     runs_of,
+    stop_summary_record,
     sub_user_record,
     subagent_runs_of,
 )
 from tests.support.managers import a_thread
-from tests.support.nerve import held
+from tests.support.nerve import held, publish_transcript
 from tests.support.users import a_api_key, a_user, auth_config
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
@@ -95,7 +96,9 @@ async def feed(
     tailer: ClaudeTranscriptTailer, state: TailState, framed: list[Frame]
 ) -> None:
     for agent_id, start, end, line in framed:
-        await tailer.feed_remote(state, agent_id, line, start, end)
+        await publish_transcript(
+            state, tailer.feed_remote(state, agent_id, line, start, end)
+        )
 
 
 def remote_tailer() -> tuple[Octomate, ClaudeTranscriptTailer]:
@@ -504,12 +507,24 @@ def test_the_stream_authenticates_like_the_hook_routers() -> None:
     assert denial.value.status_code == 401
 
 
-def test_lines_over_the_socket_commit_and_the_next_welcome_resumes() -> None:
+@pytest.mark.parametrize("history", ["live", "partial", "replay"])
+def test_lines_over_the_socket_commit_and_the_next_welcome_resumes(
+    history: str,
+) -> None:
     """End to end through the endpoint: hello/welcome, framed lines, eof — and the
     proof of commit is protocol-visible, because the next connect's welcome resumes
     past everything the first one shipped."""
     client, tentacle = stream_client()
-    total = sum(len(line_bytes(record)) for record in TURN_ONE + TURN_TWO)
+    first = (
+        [*TURN_ONE, stop_summary_record("a2", 5)] if history == "replay" else TURN_ONE
+    )
+    records = first + TURN_TWO
+    total = sum(len(line_bytes(record)) for record in records)
+    hello = StreamHello.model_validate_json(hello_json())
+    if history == "replay":
+        hello.catchup_end = sum(len(line_bytes(record)) for record in first)
+    elif history == "partial":
+        hello.catchup_end = len(line_bytes(first[0]))
 
     # One entered client, so both connects share a portal loop — the in-memory
     # database's connection is loop-bound, and two portals would strand it.
@@ -522,12 +537,12 @@ def test_lines_over_the_socket_commit_and_the_next_welcome_resumes() -> None:
             )
         )
         with client.websocket_connect(CLAUDE_STREAM_PATH, headers=AUTH) as websocket:
-            websocket.send_text(hello_json())
+            websocket.send_text(hello.model_dump_json())
             welcome = server_message_adapter.validate_json(websocket.receive_text())
             assert isinstance(welcome, StreamWelcome)
             assert welcome.offsets == {welcome.conversation_id: 0}
             assert tentacle.native_sessions == {SESSION_ID: 1}
-            for _, start, end, line in frames(TURN_ONE + TURN_TWO):
+            for _, start, end, line in frames(records):
                 websocket.send_text(
                     StreamLine(
                         conversation_id=welcome.conversation_id,
@@ -544,11 +559,23 @@ def test_lines_over_the_socket_commit_and_the_next_welcome_resumes() -> None:
 
         assert tentacle.native_sessions == {}
         impulses = held(live)
+        lifecycle = [
+            "reflex_awake",
+            "run_started",
+            "run_result",
+            "run_ended",
+            "reflex_asleep",
+        ]
         assert [
             impulse.event.event_kind
             for impulse in impulses
-            if impulse.event.event_kind in {"run_started", "run_ended"}
-        ] == ["run_started", "run_ended"] * 2
+            if not impulse.replay and impulse.event.event_kind in lifecycle
+        ] == (["run_ended", *lifecycle] if history == "replay" else lifecycle * 2)
+        assert [
+            (item.event.output, item.replay)
+            for item in impulses
+            if isinstance(item.event, RunResultEvent)
+        ] == [("Done.", history == "replay"), ("Committed.", False)]
         assert all(impulse.address == SESSION_ADDRESS for impulse in impulses)
         assert all(impulse.origin == key for impulse in impulses)
         assert not tentacle.octomate.active_reflexes
@@ -812,7 +839,7 @@ async def test_an_attached_stream_keeps_its_native_ownership(
     eof: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, tentacle = stream_client()
-    fed = AsyncMock()
+    fed = Mock(wraps=tentacle.session_tailer.feed_remote)
     finished = AsyncMock(wraps=tentacle.session_tailer.finish_remote)
     monkeypatch.setattr(tentacle.session_tailer, "feed_remote", fed)
     monkeypatch.setattr(tentacle.session_tailer, "finish_remote", finished)
@@ -841,9 +868,9 @@ async def test_an_attached_stream_keeps_its_native_ownership(
         assert tentacle.native_sessions == {}
 
     if not eof:
-        fed.assert_awaited_once()
+        fed.assert_called_once()
     else:
-        fed.assert_not_awaited()
+        fed.assert_not_called()
     finished.assert_awaited_once()
 
 
@@ -855,7 +882,9 @@ def test_stream_failure_closes_socket_and_releases_session(
     monkeypatch.setattr(
         tentacle.session_tailer,
         failure,
-        AsyncMock(side_effect=RuntimeError("storage failed")),
+        Mock(side_effect=RuntimeError("storage failed"))
+        if failure == "feed_remote"
+        else AsyncMock(side_effect=RuntimeError("storage failed")),
     )
     with (
         client,
@@ -989,7 +1018,9 @@ async def test_resumed_child_uses_the_spawning_call_of_its_own_parent_turn(
                 .replace(f"toolu-agent-{AGENT_ID}", f"call-{prompt_id}")
             )
             end = offset + len(raw.encode())
-            await tailer.feed_remote(state, None, raw.rstrip("\n"), offset, end)
+            await publish_transcript(
+                state, tailer.feed_remote(state, None, raw.rstrip("\n"), offset, end)
+            )
             offset = end
     await feed(tailer, state, frames(SUB_TURN_ONE, agent_id=AGENT_ID))
     await tailer.close_subagent_turn(state, state.subagents[AGENT_ID])

@@ -8,6 +8,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 
 from pydantic import UUID7
+from pydantic_ai import AgentRunResult
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_graph import BaseNode, End, GraphRunContext
 
@@ -48,29 +49,28 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     tool_results=self.tool_results,
                 )
             )
-        async with ctx.deps.runtime.finalizing(ctx):
+        async with ctx.deps.finalizing(ctx.state):
             return await self.react(ctx)
 
     async def react(
         self,
         ctx: GraphRunContext[ReflexState, ReflexDeps],
     ) -> React | Summon | Scheme | Teleport | End[ReflexGraphResult]:
-        state = ctx.state
-        runtime = ctx.deps.runtime
+        deps, state = ctx.deps, ctx.state
         if self.source is not None:
             async with aclosing(self.source):
                 if state.thread is None or state.conversation_id is None:
                     raise ValueError(
                         "an attached run requires its thread and conversation"
                     )
-                session, suspender, _ = await runtime.resources(ctx)
-                async with ctx.deps.gateway.driving(
+                session, suspender, _ = await deps.resources(state)
+                async with deps.gateway.driving(
                     session, conversation_id=state.conversation_id
                 ):
-                    result = await runtime.drive(
-                        ctx, suspender, self.source, external=True
+                    result = await deps.drive(
+                        state, suspender, self.source, external=True
                     )
-                    return await runtime.finish(ctx, session, suspender, result)
+                    return await deps.finish(state, session, suspender, result)
         decision = state.decision
         if not isinstance(decision, SummonDecision):
             raise ValueError("React requires a summon decision")
@@ -79,7 +79,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         # spell that moves the turn to another channel leaves those two different,
         # and which agents serve a channel is that channel's own config — resolving
         # against the origin swaps in whatever the origin happens to list first.
-        resolved = ctx.deps.resolve_agent(
+        resolved = deps.resolve_agent(
             target.channel_id, decision.agent_id, decision.model
         )
         model = resolved.model
@@ -89,25 +89,25 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state.decision = decision
         state.selection = decision.key
         state.conversation_id = None
-        agent = ctx.deps.agent(resolved.agent)
+        agent = deps.agent(resolved.agent)
         thread = state.thread
         if thread is None:
             raise ValueError("agent run requires a thread to own its conversation")
         if state.handoff is not None:
-            await state.handoff.land(ctx.deps, thread, decision)
+            await state.handoff.land(deps, thread, decision)
             state.handoff = None
         conversation = await agent.resolve_conversation(
             thread.id, conversation_address=target_address
         )
         state.conversation_id = conversation.id
-        session, suspender, capabilities = await runtime.resources(ctx)
+        session, suspender, capabilities = await deps.resources(state)
         # A summon names the level it hands over at; every other turn runs at the
         # one the conversation was set to.
         effort = decision.effort
         if effort is None:
             effort = await agent.resolve_effort(conversation, model=model)
-        await runtime.prepare_user(
-            ctx,
+        await deps.prepare_user(
+            state,
             state.user_profile,
             session=session,
             suspender=suspender,
@@ -119,7 +119,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             else None
         )
         if self.resume_batch_id is not None:
-            batch = await ctx.deps.action_manager.get_batch(self.resume_batch_id)
+            batch = await deps.action_manager.get_batch(self.resume_batch_id)
             if batch.conversation_id != conversation.id:
                 raise ValueError("Deferred batch belongs to another conversation")
             deferred_results = batch.build_results()
@@ -139,7 +139,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     owner_id=state.user_profile.user_id,
                 ) as invocation,
                 agent.run_stream_events(
-                    await ctx.deps.thread_manager.prepare_prompt(
+                    await deps.thread_manager.prepare_prompt(
                         user_prompt,
                         state.attachment_ids,
                         invocation=invocation,
@@ -160,7 +160,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 async for event in stream:
                     yield event
 
-        channel = ctx.deps.channels.get(target.channel_id)
+        channel = deps.channels.get(target.channel_id)
         with reflex_logfire.span(
             "react",
             channel_id=target_address.channel_tentacle_id,
@@ -169,21 +169,21 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             streaming=channel.config.stream.enabled if channel is not None else True,
             resume_batch_id=str(self.resume_batch_id) if self.resume_batch_id else None,
         ) as span:
-            async with ctx.deps.gateway.driving(
+            async with deps.gateway.driving(
                 session, conversation_id=state.conversation_id
             ):
-                result = await runtime.drive(ctx, suspender, events())
-                if result is not None:
+                result = await deps.drive(state, suspender, events())
+                if isinstance(result, AgentRunResult):
                     span.set_attribute("react.run_id", result.run_id)
                     span.set_attribute(
                         "react.deferred",
                         isinstance(result.output, DeferredToolRequests),
                     )
                 if self.resume_batch_id is not None:
-                    await ctx.deps.action_manager.mark_batch(
+                    await deps.action_manager.mark_batch(
                         self.resume_batch_id, "completed", completed=True
                     )
-                return await runtime.finish(ctx, session, suspender, result)
+                return await deps.finish(state, session, suspender, result)
 
 
 # React and the three nodes it hands off to name each other in their `run` return

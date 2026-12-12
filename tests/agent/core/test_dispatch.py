@@ -48,7 +48,7 @@ from octomate.events import (
 from octomate.fibers import Fiber
 from octomate.nerve import ChannelTopic, Impulse, ThreadTopic
 from octomate.prompts import untagged
-from octomate.reflex.state import RECAP_HEADER, ReflexResult, ReflexRuntime
+from octomate.reflex.state import RECAP_HEADER, ReflexDeps, ReflexResult
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.model import ModelMeta
@@ -1673,7 +1673,7 @@ async def test_status_outcomes_survive_failed_or_cancelled_lifecycle(
         await send(fiber, impulse)
 
     if phase == "preparation":
-        monkeypatch.setattr(ReflexRuntime, "resources", failure)
+        monkeypatch.setattr(ReflexDeps, "resources", failure)
     elif phase == "execution":
         monkeypatch.setattr(Fiber, "send", fail_send)
     else:
@@ -1683,7 +1683,7 @@ async def test_status_outcomes_survive_failed_or_cancelled_lifecycle(
             yield
             await failure()
 
-        monkeypatch.setattr(ReflexRuntime, "finalizing", finalizing)
+        monkeypatch.setattr(ReflexDeps, "finalizing", finalizing)
 
     async with app.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(_key()))

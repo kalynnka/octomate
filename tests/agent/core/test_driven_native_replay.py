@@ -26,6 +26,7 @@ from octomate.tentacles.deepseek.tailer import DeepseekEventTailer
 from tests.agent.claude.test_tailer import assistant_record, prompt_record
 from tests.agent.deepseek.test_native_ingest import turn_events
 from tests.support.managers import a_thread
+from tests.support.nerve import publish_transcript
 
 SESSION_ID = "sess-tail"
 SENDER = UserProfile(channel_user_id="lu", name="lu")
@@ -139,7 +140,9 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
             for record in records:
                 line = json.dumps(record)
                 end = offset + len(line.encode()) + 1
-                await tailer.feed_remote(state, None, line, offset, end)
+                await publish_transcript(
+                    state, tailer.feed_remote(state, None, line, offset, end)
+                )
                 offset = end
             await tailer.finish_remote(state)
         elif runtime == "codex":
@@ -185,7 +188,10 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
                     }
                 )
                 end = offset + len(line.encode()) + 1
-                await codex_tailer.feed_remote(codex_state, None, line, offset, end)
+                await publish_transcript(
+                    codex_state,
+                    codex_tailer.feed_remote(codex_state, None, line, offset, end),
+                )
                 offset = end
             codex_tailer.detach_remote(codex_state)
         else:
@@ -216,8 +222,11 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
                 )
             ]
             for event in events:
-                await deepseek_tailer.feed_remote(
-                    deepseek_state, json.dumps({"event": event})
+                await publish_transcript(
+                    deepseek_state,
+                    deepseek_tailer.feed_remote(
+                        deepseek_state, json.dumps({"event": event})
+                    ),
                 )
             deepseek_tailer.detach_remote(deepseek_state)
 

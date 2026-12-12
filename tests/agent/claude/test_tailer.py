@@ -29,6 +29,7 @@ from octomate.events import (
     SubagentSettledEvent,
     SubagentStartedEvent,
     SystemMessageEvent,
+    to_wire,
 )
 from octomate.managers.conversation import ConversationManager
 from octomate.nerve import Impulse, Nerve, ThreadTopic
@@ -46,7 +47,7 @@ from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer, TailState
 from octomate.tentacles.locks import SessionLocks
 from octomate.types.json import JsonObject
 from tests.support.managers import a_loaded_thread
-from tests.support.nerve import held
+from tests.support.nerve import held, publish_transcript
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
 
@@ -178,7 +179,9 @@ async def feed_records(
     for record in records:
         raw = line_bytes(record)
         end = offset + len(raw)
-        await tailer.feed_remote(state, agent_id, raw[:-1].decode(), offset, end)
+        await publish_transcript(
+            state, tailer.feed_remote(state, agent_id, raw[:-1].decode(), offset, end)
+        )
         offset = end
     return offset
 
@@ -199,7 +202,9 @@ async def stream_in(
         await feed_records(tailer, state, records)
         if sub is not None:
             await feed_records(tailer, state, sub, agent_id=AGENT_ID)
-        await tailer.finish_remote(state)
+        for event in await tailer.finish_remote(state):
+            if (wire := to_wire(event)) is not None:
+                await impulses.send(Impulse(wire, state.address, replay=state.replay))
         return state
 
 
@@ -345,6 +350,7 @@ async def test_mid_turn_prompt_keeps_its_transcript_position_and_ledger_identity
         "enqueued_messages",
         "part_start",
         "part_end",
+        "run_result",
         "run_ended",
     ]
     [run] = await runs_of(octomate)
@@ -404,6 +410,7 @@ async def test_streams_live_events_to_a_consumer() -> None:
             "function_tool_result",
             "part_start",
             "part_end",
+            "run_result",
             "run_ended",
         ]
         assert all(
@@ -583,7 +590,9 @@ async def test_malformed_line_does_not_stall_ingest(
     offset = await feed_records(tailer, state, TURN_ONE[:1])
     garbage = '{"type": "assistant", "broken'
     end = offset + len(garbage.encode()) + 1
-    await tailer.feed_remote(state, None, garbage, offset, end)
+    await publish_transcript(
+        state, tailer.feed_remote(state, None, garbage, offset, end)
+    )
     await feed_records(tailer, state, TURN_ONE[1:] + TURN_TWO, start=end)
     await tailer.finish_remote(state)
 

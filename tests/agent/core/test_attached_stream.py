@@ -5,15 +5,15 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from pathlib import Path
+from typing import Literal
 from unittest.mock import AsyncMock
 
 import anyio
 import pytest
 from anyio.abc import ObjectReceiveStream
-from pydantic_ai import AgentRunResultEvent
+from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai._utils import now_utc
 from pydantic_ai.messages import EnqueuedMessagesEvent, PartEndEvent
-from pydantic_ai.usage import RunUsage
 from pydantic_graph import End, GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -26,14 +26,19 @@ from octomate.events import (
     RunStartedEvent,
 )
 from octomate.managers.habitat import Interruption, RunInterrupted
-from octomate.nerve import Impulse
+from octomate.nerve import AgentTopic, Impulse, ThreadTopic
 from octomate.reflex.graph import React, ReflexDeps, ReflexResult, ReflexState
 from octomate.reflex.state import ActiveReflex
 from octomate.schemas.commands import CommandError
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import MessageBinding, ThreadKey
 from octomate.schemas.triage import AgentRouteKey, SchemeDecision
-from octomate.signals import NativeAwakeSignal, NativeGatewaySignal, StillAwake
+from octomate.signals import (
+    AsleepSignal,
+    NativeAwakeSignal,
+    NativeGatewaySignal,
+    StillAwake,
+)
 from octomate.tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from octomate.tentacles.stream import ReactStreamEvent
 from tests.agent.codex.test_native_ingest import (
@@ -47,8 +52,8 @@ from tests.agent.codex.test_native_ingest import (
     write_rollout,
 )
 from tests.support.agents import FakeAgent
-from tests.support.nerve import held
-from tests.support.users import an_owned_profile
+from tests.support.nerve import held, listening
+from tests.support.users import a_user, an_owned_profile
 
 
 @pytest.fixture
@@ -111,7 +116,7 @@ async def test_uploaded_transcript_produces_agent_events_after_binding(
     async with aclosing(uploaded(tailer, state, transcript)) as source:
         async for event in source:
             events.append(event)
-            if isinstance(event, RunResultEvent):
+            if isinstance(event, AgentRunResultEvent):
                 async with async_session() as session:
                     [run] = await session.list(ExternalAgentRun, limit=None)
                     assert await session.count(MessageBinding) == 2
@@ -123,15 +128,17 @@ async def test_uploaded_transcript_produces_agent_events_after_binding(
                 history = await tailer.conversation_manager.history(
                     state.conversation.id
                 )
-                assert len(history) == 3
+                assert event.result.run_id == run.id
+                assert event.result.conversation_id == str(run.conversation_id)
+                assert len(event.result.all_messages()) == len(history) == 3
 
     assert isinstance(events[0], RunStartedEvent)
     assert events[0].external
     assert any(isinstance(event, EnqueuedMessagesEvent) for event in events)
     assert any(isinstance(event, PartEndEvent) for event in events)
-    assert not any(isinstance(event, AgentRunResultEvent) for event in events)
-    result = events[-2]
-    assert isinstance(result, RunResultEvent)
+    assert not any(isinstance(event, RunResultEvent) for event in events)
+    assert isinstance(events[-2], AgentRunResultEvent)
+    result = events[-2].result
     assert result.output == "done"
     assert result.usage.requests == 2
     assert result.usage.input_tokens == 42
@@ -205,7 +212,7 @@ async def test_closing_decoder_after_result_releases_commit_lock(
     tailer, state, _ = attached
     async with aclosing(uploaded(tailer, state, transcript)) as source:
         async for event in source:
-            if isinstance(event, RunResultEvent):
+            if isinstance(event, AgentRunResultEvent):
                 break
     with anyio.fail_after(1):
         async with tailer.locks.hold(state.session_id):
@@ -267,13 +274,15 @@ async def test_react_consumes_uploaded_events_without_rebinding_or_extra_boundar
     elif boundary == "disconnect":
         transcript = transcript[:-1]
     record_reply = AsyncMock(side_effect=AssertionError("reply already bound"))
-    monkeypatch.setattr(react_context.deps.runtime, "record_reply", record_reply)
+    monkeypatch.setattr(react_context.deps, "record_reply", record_reply)
     react = React(source=uploaded(tailer, state, transcript))
     if boundary == "completed":
         result = await react.run(react_context)
         assert isinstance(result, End)
         assert isinstance(result.data, ReflexResult)
-        assert result.data.result is None
+        assert result.data.result is not None
+        assert result.data.result.run_id == TURN_ID
+        assert result.data.result.output == "done"
     else:
         with pytest.raises(RunInterrupted):
             await react.run(react_context)
@@ -323,28 +332,27 @@ async def test_react_closes_source_before_finishing(
             closed = True
 
     finish = AsyncMock(side_effect=RuntimeError("finish reached"))
-    monkeypatch.setattr(react_context.deps.runtime, "finish", finish)
+    monkeypatch.setattr(react_context.deps, "finish", finish)
     with pytest.raises(RuntimeError, match="finish reached"):
         await React(source=source()).run(react_context)
     assert closed
     finish.assert_awaited_once()
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("outcome", ["completed", "cancelled", "failed"])
 async def test_react_handles_external_boundary_without_model_result(
     attached: tuple[CodexTranscriptTailer, TailState, ObjectReceiveStream[Impulse]],
     react_context: GraphRunContext[ReflexState, ReflexDeps],
-    interrupted: bool,
+    outcome: Literal["completed", "cancelled", "failed"],
 ) -> None:
     _, state, receiving = attached
+    ended = RunEndedEvent(external=True, outcome=outcome)
 
     async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
         yield RunStartedEvent(address=state.address, external=True)
-        yield RunEndedEvent(
-            external=True, outcome="cancelled" if interrupted else "completed"
-        )
+        yield ended
 
-    if interrupted:
+    if outcome == "cancelled":
         with pytest.raises(RunInterrupted):
             await React(source=source()).run(react_context)
     else:
@@ -352,11 +360,15 @@ async def test_react_handles_external_boundary_without_model_result(
         assert isinstance(result, End)
         assert isinstance(result.data, ReflexResult)
         assert result.data.result is None
-    assert [
-        event.event.event_kind
-        for event in held(receiving)
-        if isinstance(event.event, RunStartedEvent | RunEndedEvent)
-    ] == ["run_started", "run_ended"]
+        assert result.data.outcome == outcome
+    start, end = [
+        item.event
+        for item in held(receiving)
+        if isinstance(item.event, RunStartedEvent | RunEndedEvent)
+    ]
+    assert isinstance(start, RunStartedEvent)
+    assert end is ended
+    assert ended.outcome == outcome
 
 
 @pytest.mark.parametrize("failure", ["resources", "publish", "persistence"])
@@ -380,7 +392,7 @@ async def test_react_closes_failed_source_and_reports_failure(
     match failure:
         case "resources":
             await anext(source)
-            monkeypatch.setattr(react_context.deps.runtime, "resources", error)
+            monkeypatch.setattr(react_context.deps, "resources", error)
         case "publish":
             monkeypatch.setattr(react_context.deps.impulses, "send", fail_send)
         case "persistence":
@@ -412,8 +424,8 @@ async def test_drive_brackets_failure_on_first_source_read(
     failure: str,
 ) -> None:
     _, state, receiving = attached
-    runtime = react_context.deps.runtime
-    _, suspender, _ = await runtime.resources(react_context)
+    deps = react_context.deps
+    _, suspender, _ = await deps.resources(react_context.state)
     closed = False
 
     async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
@@ -437,7 +449,7 @@ async def test_drive_brackets_failure_on_first_source_read(
 
     error = RuntimeError if failure == "failed" else asyncio.CancelledError
     with pytest.raises(error):
-        await runtime.drive(react_context, suspender, source(), external=external)
+        await deps.drive(react_context.state, suspender, source(), external=external)
     assert closed
     events = [item.event for item in held(receiving)]
     assert len(events) == 1
@@ -476,8 +488,8 @@ async def test_drive_reports_source_cleanup_failure_before_ending(
     cancel: bool,
 ) -> None:
     _, _, receiving = attached
-    runtime = react_context.deps.runtime
-    _, suspender, _ = await runtime.resources(react_context)
+    deps = react_context.deps
+    _, suspender, _ = await deps.resources(react_context.state)
     send = react_context.deps.impulses.send
 
     async def fail_send(impulse: Impulse) -> None:
@@ -491,7 +503,7 @@ async def test_drive_reports_source_cleanup_failure_before_ending(
 
     async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
         try:
-            yield RunResultEvent(output="answer", usage=RunUsage())
+            yield AgentRunResultEvent(AgentRunResult(output="answer"))
         finally:
             assert not any(
                 isinstance(item.event, RunEndedEvent) for item in held(receiving)
@@ -499,7 +511,7 @@ async def test_drive_reports_source_cleanup_failure_before_ending(
             raise RuntimeError("source cleanup failed")
 
     with pytest.raises(RuntimeError, match="source cleanup failed"):
-        await runtime.drive(react_context, suspender, source(), external=True)
+        await deps.drive(react_context.state, suspender, source(), external=True)
     events = [item.event for item in held(receiving)]
     assert len(events) == 1
     assert isinstance(events[0], RunEndedEvent)
@@ -516,22 +528,60 @@ async def test_attached_admission_preserves_an_existing_reflex(
     key = ThreadKey.model_validate(state.address)
     active = ActiveReflex(now_utc(), agent.id)
     app.active_reflexes[key] = active
-    interruption = Interruption()
     assert state.conversation is not None
     async with aclosing(uploaded(tailer, state, transcript)) as source:
         with pytest.raises(StillAwake):
-            await agent.reflex(
+            await agent.sense(
                 NativeAwakeSignal(
                     agent_id=agent.id,
                     conversation_id=state.conversation.id,
                     address=state.address,
                     user_profile=state.sender,
                 ),
-                origin=state.address,
-                interruption=interruption,
                 source=source,
             )
     assert app.active_reflexes[key] is active
+    assert not agent.reflexes
+
+
+async def test_signal_receiver_can_interrupt_an_attached_turn(
+    attached: tuple[CodexTranscriptTailer, TailState, ObjectReceiveStream[Impulse]],
+) -> None:
+    _, state, _ = attached
+    app = Octomate()
+    agent = app.connect(FakeAgent(id="codex"))
+    key = ThreadKey.model_validate(state.address)
+    state.sender = an_owned_profile(
+        agent.id, state.address.user_id, user=await a_user()
+    )
+    await app.threads.ensure(key, native=True, owner_id=state.sender.user_id)
+    stopped = asyncio.Event()
+
+    async def stop() -> None:
+        stopped.set()
+
+    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+        yield RunStartedEvent(address=state.address, external=True)
+        [control] = agent.reflexes[key].values()
+        async with control.handling(stop):
+            app.nerves.signals.dispatch(AgentTopic(agent.id), AsleepSignal(thread=key))
+            await stopped.wait()
+        yield RunEndedEvent(external=True, outcome="completed")
+
+    async with (
+        asyncio.timeout(5),
+        listening(app),
+        app.nerves.events.subscribe(ThreadTopic(key)) as live,
+        aclosing(source()) as events,
+    ):
+        await agent.carry_transcript(state, events)
+        assert not agent.reflexes
+        assert key not in app.active_reflexes
+        assert [
+            item.event.outcome
+            for item in held(live)
+            if isinstance(item.event, RunEndedEvent | ReflexAsleepEvent)
+        ] == ["cancelled", "cancelled"]
 
 
 async def test_native_handoff_waits_for_attached_reflex_to_settle() -> None:

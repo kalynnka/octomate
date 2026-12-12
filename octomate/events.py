@@ -36,9 +36,8 @@ octomate/tentacles/inkling/agent.py).
 The reflex graph also reports outside any run (`GatewayEvent`, `RunErrorEvent`),
 handing each to a channel's `Feelers.present`, and brackets what a kick does on
 the nerve: `ReflexAwakeEvent` and `ReflexAsleepEvent` around the kick,
-`RunStartedEvent` and `RunEndedEvent` around each agent run in it. Driven
-results become `RunResultEvent` on the wire. Tailers can emit it directly
-after binding the uploaded history.
+`RunStartedEvent` and `RunEndedEvent` around each agent run in it.
+Driven and native results become `RunResultEvent` on the wire.
 
 The run-stream union itself stays generic (`FinalResult[OutputT]`), so it has
 no single serialized form — but the wire family is concrete, so `WireEvent` and
@@ -640,7 +639,6 @@ type StreamEvents[OutputT] = (
     | RunReadyEvent
     | RunActivityChangedEvent
     | RunStartedEvent
-    | RunResultEvent
     | RunEndedEvent
     | AgentMessageEvent
     | SystemMessageEvent

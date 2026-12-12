@@ -123,7 +123,7 @@ async def test_a_teleport_deferral_requires_an_owned_gateway_session(
 ) -> None:
     assert context.state.target is not None
     assert context.state.target.address is not None
-    session, suspender, _ = await context.deps.runtime.resources(context)
+    session, suspender, _ = await context.deps.resources(context.state)
     assert session is not None
     suspender.teleport = TeleportRequest(
         hint="Move", tool_call_id="move", destination=context.state.target.address
@@ -131,8 +131,8 @@ async def test_a_teleport_deferral_requires_an_owned_gateway_session(
     result = AgentRunResult[ChannelOutput](DeferredToolRequests())
 
     with pytest.raises(ValueError, match="owned Gateway session"):
-        await context.deps.runtime.finish(context, None, suspender, result)
+        await context.deps.finish(context.state, None, suspender, result)
 
-    node = await context.deps.runtime.finish(context, session, suspender, result)
+    node = await context.deps.finish(context.state, session, suspender, result)
     assert isinstance(node, Teleport)
     assert context.state.owner_id == session.owner_id

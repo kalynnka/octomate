@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -20,8 +21,10 @@ from pydantic_ai.messages import ModelMessage as PydanticModelMessage
 from pydantic_ai.messages import TextContent, UserPromptPart
 
 from octomate.events import (
+    RunActivityChangedEvent,
     RunEndedEvent,
     RunStartedEvent,
+    StreamEvents,
     SubagentSettledEvent,
     SubagentStartedEvent,
 )
@@ -50,7 +53,8 @@ from octomate.tentacles.claude.transcript import (
     transcript_line_adapter,
 )
 from octomate.tentacles.locks import SessionLocks
-from octomate.tentacles.tailer import NativeRun
+from octomate.tentacles.stream import ReactStreamEvent
+from octomate.tentacles.tailer import NativeRun, TranscriptState
 from octomate.types.compactions import CompactionTrigger
 from octomate.types.permissions import is_claude_mode
 
@@ -141,26 +145,12 @@ class SubagentTail:
 
 
 @dataclass
-class TailState:
+class TailState(TranscriptState):
     """One streamed session: its transcript lives on the client machine that streams
     it (`octomate claude tail`); the stream route feeds `feed_remote`, which drives
     the per-line assembly. `transcript_path` is the client's claim in the client's
     own namespace, a label never opened here — as are the subagent tails' paths."""
 
-    session_id: str
-    transcript_path: Path
-    stop_event: asyncio.Event
-    # The verified bearer's own profile — who every ledger row this stream
-    # writes is attributed to.
-    sender: UserProfile
-    address: ChannelAddress  # The native surface resolved by the tentacle.
-    impulses: ObjectSendStream[Impulse]  # The publisher open for this connection.
-    catchup_end: int = (
-        0  # Initial root transcript length advertised by this connection.
-    )
-    offset: int = 0
-    conversation: Conversation | None = None
-    recorded: set[str] = field(default_factory=set)  # prompt_ids already committed
     open_turn: OpenTurn | None = None
     last_item_id: str | None = None
     compact_metadata: CompactMetadata | None = None
@@ -200,10 +190,9 @@ class ClaudeTranscriptTailer:
     - **durable** — one `ExternalAgentRun` per completed turn, carrying the byte range it
       was built from, filling any empty run reserved by a hook. Older hook sketches
       are replaced for compatibility. Idempotent by `prompt_id`.
-    - **live** — wire events sent through the connection's nerve publisher at the
-      native thread address, waiting for no reader. Only uncommitted parent turns publish:
-      `run_started`, the fold, then `run_ended` after the reply is bound. A reconnect
-      reopens an unfinished turn with another `run_started`; no reflex is woken.
+    - **live** — uncommitted parent turns yield the same events as a driven run.
+      The result and end follow the committed reply binding. Replay reaches the
+      native thread without waking a reflex until a turn crosses into live work.
 
     A turn commits on a proven boundary: the next prompt line, or the drained `eof`
     a relayed `Stop`/`SessionEnd` asks the client for — the transcript is flushed
@@ -349,7 +338,7 @@ class ClaudeTranscriptTailer:
 
     async def feed_remote(
         self, state: TailState, agent_id: str | None, raw: str, start: int, end: int
-    ) -> None:
+    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
         """Advance a remote session by one framed line — the pumps' per-line body,
         against offsets the client measured in its own file. Takes the state rather
         than a session id so a superseded connection keeps feeding the state it
@@ -357,16 +346,15 @@ class ClaudeTranscriptTailer:
         if agent_id is None:
             state.offset = end
             line = self.parse_line(raw, state.session_id)
-            if state.open_turn is not None and state.open_turn.native is not None:
-                state.open_turn.native.replay = end <= state.catchup_end
             if line is not None:
-                await self.process_line(state, line, start, end)
+                async for event in self.process_line(state, line, start, end):
+                    yield event
             if state.catchup_end and end >= state.catchup_end:
                 state.catchup_end = 0
                 if state.open_turn is not None and state.open_turn.native is not None:
-                    await state.open_turn.native.caught_up()
+                    yield RunActivityChangedEvent(activity="working")
                 else:
-                    await state.impulses.send(Impulse(RunEndedEvent(), state.address))
+                    yield RunEndedEvent()
             return
         tail = self.subagent_tail(state, agent_id)
         if tail.conversation is None:
@@ -376,7 +364,7 @@ class ClaudeTranscriptTailer:
         if line is not None:
             await self.process_subagent_line(state, tail, line, start, end)
 
-    async def finish_remote(self, state: TailState) -> None:
+    async def finish_remote(self, state: TailState) -> list[ReactStreamEvent[str]]:
         """A remote session's clean end — the client drained to EOF and said `eof`.
 
         After the session's own end (`finalize` relayed at `SessionEnd`, or the idle
@@ -388,12 +376,13 @@ class ClaudeTranscriptTailer:
         release any finalize waiter and reclaim the registry slot."""
         try:
             if state.drain_turn is None:
-                await self.close_turn(state)
+                events = await self.close_turn(state)
                 await self.close_subagent_turns(state)
-            else:
-                turn = state.open_turn
-                if turn is not None and turn.prompt_id == state.drain_turn:
-                    await self.close_turn(state)
+                return events
+            turn = state.open_turn
+            if turn is not None and turn.prompt_id == state.drain_turn:
+                return await self.close_turn(state)
+            return []
         finally:
             state.drained.set()
             self.detach_remote(state)
@@ -455,7 +444,7 @@ class ClaudeTranscriptTailer:
 
     async def process_line(
         self, state: TailState, line: TranscriptLine, start: int, end: int
-    ) -> None:
+    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
         """Route one typed line: a `prompt_source` user line opens a turn (closing the
         previous one); other user (tool-result) and assistant lines fold into the open
         turn, and a `stop_hook_summary` closes it. Inline `is_sidechain` lines are
@@ -463,41 +452,43 @@ class ClaudeTranscriptTailer:
         (`pump_subagents`), so this guards only against an older transcript's inline
         relics."""
         match line:
-            case TranscriptUserLine():
-                if line.is_sidechain:
-                    return
-                if line.is_compact_summary:
-                    await self.record_compaction(state, line, start, end)
-                    return
+            case TranscriptUserLine(is_sidechain=False, is_compact_summary=True):
+                await self.record_compaction(state, line, start, end)
+            case TranscriptUserLine(is_sidechain=False):
                 state.last_item_id = line.uuid
                 await self.harvest_subagent_call(state, line)
                 if line.prompt_source is not None:
-                    await self.close_turn(state)
+                    for event in await self.close_turn(state):
+                        yield event
                     await self.record_permission_mode(state, line.permission_mode)
-                    state.open_turn = await self.begin_turn(state, line, start, end)
+                    async for event in self.begin_turn(state, line, start, end):
+                        yield event
                 elif state.open_turn is not None:
-                    await self.fold(state, line, end)
+                    async for event in self.fold(state, line, end):
+                        yield event
                 if state.open_turn is not None and state.open_turn.interrupted:
-                    await self.close_turn(state)
-            case TranscriptAssistantLine():
-                if line.is_sidechain:
-                    return
+                    for event in await self.close_turn(state):
+                        yield event
+            case TranscriptAssistantLine(is_sidechain=False):
                 state.last_item_id = line.uuid
                 if state.open_turn is not None:
-                    await self.fold(state, line, end)
+                    async for event in self.fold(state, line, end):
+                        yield event
             case TranscriptSystemLine():
                 state.omitted_uuids.add(line.uuid)
-                if line.subtype == "compact_boundary" and not line.is_sidechain:
-                    await self.record_compaction(state, line, start, end)
+                if line.is_sidechain:
                     return
-                # Claude writes it once the turn's `Stop` hooks have run, delivered or
-                # not: a server down through the stop never hears the hook.
-                if line.subtype == "stop_hook_summary" and not line.is_sidechain:
-                    await self.close_turn(state)
+                match line.subtype:
+                    case "compact_boundary":
+                        await self.record_compaction(state, line, start, end)
+                    case "stop_hook_summary":
+                        for event in await self.close_turn(state):
+                            yield event
             case TranscriptAiTitleLine():
                 await self.record_title(state, line.ai_title)
             case TranscriptAttachmentLine(is_sidechain=False):
-                await self.fold_attachment(state, line, end)
+                if (event := await self.fold_attachment(state, line, end)) is not None:
+                    yield event
 
     async def record_compaction(
         self,
@@ -647,7 +638,7 @@ class ClaudeTranscriptTailer:
         state: TailState,
         line: TranscriptAssistantLine | TranscriptUserLine,
         end: int,
-    ) -> None:
+    ) -> AsyncGenerator[StreamEvents[str], None]:
         """Fold a line into the open turn: consume it (pushing its live events) and
         extend the turn's byte range and provenance to cover it."""
         turn = state.open_turn
@@ -666,17 +657,19 @@ class ClaudeTranscriptTailer:
                 actor_kind="system" if turn.interrupted else "human",
             )
             if event is not None:
-                await turn.native.fold([event])
-        await turn.native.fold(turn.accumulator.consume(line))
+                yield event
+        for event in turn.accumulator.consume(line):
+            yield event
         stamp(turn.accumulator.messages[written:], line.timestamp)
         turn.end_offset = end
         turn.last_line_uuid = line.uuid
         if isinstance(line, TranscriptAssistantLine):
-            await self.observe_subagent_calls(state, line)
+            async for event in self.observe_subagent_calls(state, line):
+                yield event
 
     async def observe_subagent_calls(
         self, state: TailState, line: TranscriptAssistantLine
-    ) -> None:
+    ) -> AsyncGenerator[StreamEvents[str], None]:
         """Keep the task title until the child is identified, and announce a
         previously recorded child again when its spawning call is re-streamed."""
         working = self.working_subagents.get(state.session_id, [])
@@ -695,31 +688,17 @@ class ClaudeTranscriptTailer:
                 continue
             agent_id = state.known_spawns[block.id]
             kind = block.input.get("subagent_type")
-            await state.impulses.send(
-                Impulse(
-                    SubagentStartedEvent(
-                        invocation_id=agent_id,
-                        kind="subagent",
-                        name=kind if isinstance(kind, str) else "Claude",
-                    ),
-                    state.address,
-                    replay=state.offset <= state.catchup_end,
-                )
+            yield SubagentStartedEvent(
+                invocation_id=agent_id,
+                kind="subagent",
+                name=kind if isinstance(kind, str) else "Claude",
             )
             if agent_id not in working:
-                await state.impulses.send(
-                    Impulse(
-                        SubagentSettledEvent(
-                            invocation_id=agent_id, status="completed"
-                        ),
-                        state.address,
-                        replay=state.offset <= state.catchup_end,
-                    )
-                )
+                yield SubagentSettledEvent(invocation_id=agent_id, status="completed")
 
     async def fold_attachment(
         self, state: TailState, line: TranscriptAttachmentLine, end: int
-    ) -> None:
+    ) -> StreamEvents[str] | None:
         """Record what another agent session said while the turn ran. Claude queues a
         foreground subagent's hand-back into the turn as an attachment, where a
         background one's opens a turn as a prompt line. Any other attachment is the
@@ -727,21 +706,20 @@ class ClaudeTranscriptTailer:
         turn = state.open_turn
         attached = line.attachment
         if turn is None or turn.native is None or not isinstance(attached.prompt, str):
-            return
+            return None
         if attached.origin is None or attached.origin.kind != "peer":
-            return
+            return None
         text = prompt_content(attached.prompt, attached.origin)
         if not isinstance(text, TextContent):
-            return
+            return None
         event = await turn.native.prompt(
             message_id=line.uuid,
             text=text,
             timestamp=line.timestamp,
             metadata={"native_item_ids": [line.uuid]},
         )
-        if event is not None:
-            await turn.native.fold([event])
         turn.end_offset = end
+        return event
 
     async def record_permission_mode(
         self, state: TailState, permission_mode: str | None
@@ -776,35 +754,18 @@ class ClaudeTranscriptTailer:
 
     async def begin_turn(
         self, state: TailState, line: TranscriptUserLine, start: int, end: int
-    ) -> OpenTurn:
+    ) -> AsyncGenerator[StreamEvents[str], None]:
         """Open the native lifecycle at the transcript's prompt boundary."""
         accumulator = ClaudeRunAccumulator()
         native = await NativeRun.open(
             run_id=line.prompt_id,
-            recorded=state.recorded,
+            state=state,
             conversations=self.conversation_manager,
             threads=self.thread_manager,
             locks=self.locks,
-            address=state.address,
-            sender=state.sender,
-            impulses=state.impulses,
             messages=accumulator.messages,
-            replay=end <= state.catchup_end,
         )
-        text = prompt_text(line.message)
-        if native is not None:
-            await native.fold(
-                [RunStartedEvent(address=state.address, sender=state.sender)]
-            )
-            event = await native.prompt(
-                message_id=line.prompt_id,
-                text=prompt_content(text, line.origin),
-                timestamp=line.timestamp,
-                metadata={"native_item_ids": [line.uuid]},
-            )
-            if event is not None:
-                await native.fold([event])
-        return OpenTurn(
+        state.open_turn = OpenTurn(
             prompt_id=line.prompt_id,
             source=line.entrypoint,
             cwd=line.cwd,
@@ -816,7 +777,19 @@ class ClaudeTranscriptTailer:
             native=native,
         )
 
-    async def close_turn(self, state: TailState) -> None:
+        if native is None:
+            return
+        yield RunStartedEvent(address=state.address, sender=state.sender, external=True)
+        event = await native.prompt(
+            message_id=line.prompt_id,
+            text=prompt_content(prompt_text(line.message), line.origin),
+            timestamp=line.timestamp,
+            metadata={"native_item_ids": [line.uuid]},
+        )
+        if event is not None:
+            yield event
+
+    async def close_turn(self, state: TailState) -> list[ReactStreamEvent[str]]:
         """Commit the open turn as an `ExternalAgentRun` with its byte range, then bind
         the turn's human-ledger rows to it. Idempotent by `prompt_id`, so a re-driven
         overlap after a resume is a safe no-op. Held under the session lock so the commit
@@ -838,7 +811,7 @@ class ClaudeTranscriptTailer:
                     state.conversation, state.session_id
                 )
                 state.compactions_pending = False
-            return
+            return []
         conversation = state.conversation
         if conversation is None:
             raise RuntimeError(f"session {state.session_id} has no conversation")
@@ -875,11 +848,12 @@ class ClaudeTranscriptTailer:
                         conversation, state.session_id
                     )
                     state.compactions_pending = False
-                await turn.native.close(
+                events = await turn.native.close(
                     run,
-                    run_id=turn.prompt_id,
-                    answer=turn.accumulator.result_text,
-                    interrupted=turn.interrupted,
+                    result=turn.accumulator.build_result(
+                        turn.prompt_id, str(conversation.id)
+                    ),
+                    outcome="cancelled" if turn.interrupted else "completed",
                 )
                 logger.info(
                     "session %s: turn %s synced — %d messages, bytes %d-%d",
@@ -889,6 +863,7 @@ class ClaudeTranscriptTailer:
                     turn.start_offset,
                     turn.end_offset,
                 )
+        return events
 
     @staticmethod
     def subagent_tail(state: TailState, agent_id: str) -> SubagentTail:

@@ -53,7 +53,7 @@ from starlette.datastructures import Headers
 
 from octomate.config.agents import AgentConfig, AgentRouteModelName
 from octomate.database import async_session
-from octomate.events import RunErrorEvent
+from octomate.events import RunEndedEvent, RunErrorEvent, to_wire
 from octomate.fibers import MemoryFiber
 from octomate.habitat import Habitat, HabitatError
 from octomate.managers.conversation import ConversationNotFound
@@ -111,6 +111,7 @@ if TYPE_CHECKING:
     from octomate.reflex.state import ReflexGraphResult
     from octomate.tentacles.channel import ChannelOutput
     from octomate.tentacles.deferred import DeferredSuspender
+    from octomate.tentacles.tailer import TranscriptState
 
 type AgentSpecInput = JsonObject | AgentSpec
 
@@ -805,74 +806,107 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     async def sensing(self, signals: MemoryFiber[Signal]) -> None:
         """Receive signals, apply controls and live answers, and start reflexes."""
         async for signal in signals:
-            if isinstance(signal, AsleepSignal):
-                if signal.thread is not None:
-                    controls = list(self.reflexes.get(signal.thread, {}).values())
-                elif (
-                    signal.invocation_id is not None
-                    and signal.invocation_id in self.invocations
-                ):
-                    controls = [self.invocations[signal.invocation_id]]
-                else:
-                    controls = []
-                for control in controls:
+            await self.sense(signal)
+
+    async def sense(
+        self,
+        signal: Signal,
+        *,
+        source: AsyncGenerator[ReactStreamEvent[str], None] | None = None,
+    ) -> None:
+        """Dispatch one signal. An uploader waits for its turn before reading on."""
+        match signal:
+            case AsleepSignal(thread=ThreadKey() as thread):
+                for control in list(self.reflexes.get(thread, {}).values()):
                     await control.request()
-                continue
-            batch = (
-                await self.octomate.deferred_actions.get_batch(signal.batch_id)
-                if isinstance(signal, DeferredActionBatchResponse)
-                else None
-            )
-            if (
-                isinstance(signal, DeferredActionBatchResponse)
-                and batch is not None
-                and batch.response_mode != "resume"
-            ):
-                pending = self.pendings.get(batch.id)
-                if pending is not None and not pending.done():
-                    pending.set_result(signal)
-                if pending is not None:
-                    continue
-                origin = ThreadKey.model_validate(batch.source_address)
-                impulse = Impulse(
-                    RunErrorEvent(
-                        message="This live request is no longer awaiting a response",
-                        trace_id=format(
-                            trace.get_current_span().get_span_context().trace_id,
-                            "032x",
-                        ),
-                    ),
-                    batch.source_address,
-                    origin=origin,
-                )
-                self.nerves.events.deliver(
-                    ChannelTopic(batch.source_address.channel_tentacle_id), impulse
-                )
-                self.nerves.events.deliver(ThreadTopic(origin), impulse)
-                continue
-            if batch is not None:
+                return
+            case AsleepSignal(invocation_id=invocation_id):
+                if invocation_id is not None and invocation_id in self.invocations:
+                    await self.invocations[invocation_id].request()
+                return
+            case DeferredActionBatchResponse():
+                batch = await self.octomate.deferred_actions.get_batch(signal.batch_id)
                 origin = batch.source_address
-            elif isinstance(signal, DrivenAwakeSignal | NativeAwakeSignal):
+                if batch.response_mode != "resume":
+                    pending = self.pendings.get(batch.id)
+                    if pending is None:
+                        thread = ThreadKey.model_validate(origin)
+                        span = trace.get_current_span().get_span_context()
+                        impulse = Impulse(
+                            RunErrorEvent(
+                                message="This live request is no longer awaiting a response",
+                                trace_id=format(span.trace_id, "032x"),
+                            ),
+                            origin,
+                            origin=thread,
+                        )
+                        self.nerves.events.deliver(
+                            ChannelTopic(origin.channel_tentacle_id), impulse
+                        )
+                        self.nerves.events.deliver(ThreadTopic(thread), impulse)
+                    elif not pending.done():
+                        pending.set_result(signal)
+                    return
+            case DrivenAwakeSignal() | NativeAwakeSignal():
                 origin = signal.address
-            elif isinstance(signal, CommandSignal):
+            case CommandSignal():
                 origin = signal.context.address
-            elif isinstance(signal, SummonSignal):
+            case SummonSignal():
                 origin = signal.destination
-            elif isinstance(signal, ContinueSignal):
+            case ContinueSignal():
                 origin = signal.origin
-            elif isinstance(signal, NativeGatewaySignal | DrivenGatewaySignal):
+            case NativeGatewaySignal() | DrivenGatewaySignal():
                 origin = signal.source
-            else:
+            case _:
                 raise ValueError("Unsupported awake signal")
-            if origin is None:
-                raise ValueError("A reflex requires its original surface")
-            thread = ThreadKey.model_validate(origin)
-            control = Interruption()
-            task = asyncio.create_task(
-                self.reflex(signal, origin=origin, interruption=control)
+        if origin is None:
+            raise ValueError("A reflex requires its original surface")
+        thread = ThreadKey.model_validate(origin)
+        control = Interruption()
+        task = asyncio.create_task(
+            self.reflex(signal, origin=origin, interruption=control, source=source)
+        )
+        self.reflexes.setdefault(thread, {})[task] = control
+        task.add_done_callback(self.relax)
+        if source is not None:
+            await task
+
+    async def carry_transcript(
+        self,
+        state: TranscriptState,
+        source: AsyncGenerator[ReactStreamEvent[str], None],
+    ) -> None:
+        """Publish replay and admit each live turn as one reflex event source."""
+
+        async def turn_events(
+            first: ReactStreamEvent[str],
+        ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+            yield first
+            async for event in source:
+                yield event
+                if isinstance(event, RunEndedEvent):
+                    return
+
+        async for event in source:
+            if state.replay or isinstance(event, RunEndedEvent):
+                wire = to_wire(event)
+                if wire is not None:
+                    await state.impulses.send(
+                        Impulse(wire, state.address, replay=state.replay)
+                    )
+                continue
+            conversation = state.conversation
+            if conversation is None:
+                raise ValueError("an attached run requires its conversation")
+            await self.sense(
+                NativeAwakeSignal(
+                    agent_id=self.id,
+                    conversation_id=conversation.id,
+                    address=state.address,
+                    user_profile=state.sender,
+                ),
+                source=turn_events(event),
             )
-            self.reflexes.setdefault(thread, {})[task] = control
-            task.add_done_callback(self.relax)
 
     async def reflex(
         self,

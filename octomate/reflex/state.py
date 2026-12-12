@@ -1,8 +1,4 @@
-"""Graph state, dependencies and runtime orchestration.
-
-The state and deps objects a node is handed, the runtime shared by execution
-entries, and the result variants a run ends in.
-"""
+"""Graph state, shared dependencies, orchestration and result variants."""
 
 from __future__ import annotations
 
@@ -20,7 +16,7 @@ from opentelemetry import trace
 from pydantic import UUID7, AwareDatetime
 from pydantic_ai import AgentCapability, AgentRunResult, AgentRunResultEvent
 from pydantic_ai.tools import DeferredToolRequests
-from pydantic_graph import BaseNode, End, GraphRunContext
+from pydantic_graph import BaseNode, End
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.config.channels import AgentModelConfig
@@ -189,7 +185,7 @@ class ReflexResult:
     decision: SummonDecision | None
     target: ResponseTarget
     result: AgentRunResult[ChannelOutput] | None = None
-    outcome: Literal["completed", "handed_off"] = "completed"
+    outcome: Literal["completed", "failed", "handed_off"] = "completed"
 
 
 @dataclass
@@ -293,7 +289,7 @@ class ReflexState:
 
 @dataclass
 class ReflexDeps:
-    """The host's registries and managers a reflex run reaches through."""
+    """Host dependencies and shared operations for a reflex run."""
 
     tentacles: dict[str, Tentacle]
     # No defaults for the managers: a deps object must carry the host's own — the
@@ -376,11 +372,6 @@ class ReflexDeps:
         if thread.owner_id is None or thread.owner_id != owner_id:
             raise PermissionError("Only the thread owner may control this task")
         return thread
-
-    @cached_property
-    def runtime(self) -> ReflexRuntime:
-        """Stateless orchestration shared by this graph's execution entries."""
-        return ReflexRuntime()
 
     @overload
     def channel(self, target: ResponseTarget) -> ChannelTentacle[Any, Any]: ...
@@ -666,20 +657,13 @@ class ReflexDeps:
         )
         return tagged("chat_recap", f"{RECAP_HEADER}\n\n{rendered}" if rendered else "")
 
-
-class ReflexRuntime:
-    """Stateless orchestration in graph deps; invocation resources stay with callers."""
-
     @asynccontextmanager
-    async def finalizing(
-        self, ctx: GraphRunContext[ReflexState, ReflexDeps]
-    ) -> AsyncGenerator[None]:
+    async def finalizing(self, state: ReflexState) -> AsyncGenerator[None]:
         """Publish finalization; project files persist directly in their volumes."""
         try:
             yield
         finally:
-            state = ctx.state
-            await ctx.deps.impulses.send(
+            await self.impulses.send(
                 Impulse(
                     ReflexPhaseChangedEvent(phase="finalizing"),
                     state.target.address if state.target is not None else None,
@@ -688,22 +672,21 @@ class ReflexRuntime:
 
     async def resources(
         self,
-        ctx: GraphRunContext[ReflexState, ReflexDeps],
+        state: ReflexState,
     ) -> tuple[OctomateSession | None, ReflexSuspender, list[AgentCapability[None]]]:
         """Build fresh gateway, approval and tool context for the selected invocation."""
-        state = ctx.state
         selection = state.selection
         if selection is None:
             raise ValueError("The reflex requires a selected agent")
         target, destination, source = state.resolved_targets()
-        agent = ctx.deps.agent(selection.agent_id)
+        agent = self.agent(selection.agent_id)
         thread_id = state.thread.id if state.thread else None
         state.summon_routes = [
             route
-            for route in ctx.deps.available_routes.get(target.channel_id, [])
+            for route in self.available_routes.get(target.channel_id, [])
             if route.agent_id != agent.id
         ]
-        session = await ctx.deps.octomate_session(
+        session = await self.octomate_session(
             agent,
             user_profile=state.user_profile,
             thread_id=thread_id,
@@ -714,8 +697,8 @@ class ReflexRuntime:
             state.owner_id = session.owner_id
         capabilities: list[AgentCapability[None]] = []
         suspender = ReflexSuspender(
-            action_manager=ctx.deps.action_manager,
-            conversation_manager=ctx.deps.conversation_manager,
+            action_manager=self.action_manager,
+            conversation_manager=self.conversation_manager,
             agent_tentacle_id=agent.id,
             run_name=state.run_name,
             source_address=source,
@@ -729,7 +712,7 @@ class ReflexRuntime:
 
     async def prepare_user(
         self,
-        ctx: GraphRunContext[ReflexState, ReflexDeps],
+        state: ReflexState,
         profile: UserProfile,
         *,
         session: OctomateSession | None,
@@ -737,15 +720,15 @@ class ReflexRuntime:
         capabilities: list[AgentCapability[None]],
     ) -> None:
         """Mount capabilities belonging to the user authorized for this invocation."""
-        ctx.state.user_profile = profile
+        state.user_profile = profile
         if session is not None:
             session.user_profile = profile
-        agent = ctx.deps.agent(suspender.agent_tentacle_id)
+        agent = self.agent(suspender.agent_tentacle_id)
         capabilities.extend(await agent.user_capabilities(profile))
 
     async def send(
         self,
-        ctx: GraphRunContext[ReflexState, ReflexDeps],
+        state: ReflexState,
         suspender: ReflexSuspender,
         event: MessageSentEvent,
     ) -> bool:
@@ -754,7 +737,7 @@ class ReflexRuntime:
         destination = event.destination
         if destination is None:
             return False
-        channel = ctx.deps.channel(destination.channel_tentacle_id)
+        channel = self.channel(destination.channel_tentacle_id)
         dm = await channel.open_dm(destination.user_id)
         if dm is None:
             logger.warning(
@@ -764,110 +747,115 @@ class ReflexRuntime:
                 suspender.target_address,
             )
             return False
-        message = await ctx.deps.thread_manager.record_outbound(
+        message = await self.thread_manager.record_outbound(
             dm,
             agent_tentacle_id=suspender.agent_tentacle_id,
             segments=event.segments,
             sender=channel.self_profile,
-            owner_id=ctx.state.owner_id,
+            owner_id=state.owner_id,
         )
         sent = MessageSentEvent(
             segments=event.segments, destination=dm, thread_message_id=message.id
         )
-        await ctx.deps.impulses.send(Impulse(sent, dm, private=True))
+        await self.impulses.send(Impulse(sent, dm, private=True))
         return True
 
     async def drive(
         self,
-        ctx: GraphRunContext[ReflexState, ReflexDeps],
+        state: ReflexState,
         suspender: ReflexSuspender,
         source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None],
         *,
         external: bool = False,
-    ) -> AgentRunResult[ChannelOutput] | None:
+    ) -> AgentRunResult[ChannelOutput] | RunEndedEvent:
         """Publish one run's lifecycle around consuming and reconciling its source.
 
-        Transcript boundaries supply completion status and the persisted reply;
-        a source closing without its terminal boundary interrupts observation.
+        Return the agent result, or the transcript's end event when it reports
+        failure or completes without a model run.
         """
-        results: list[AgentRunResult[ChannelOutput]] = []
-        terminal = False
+        result_event: AgentRunResultEvent[ChannelOutput] | None = None
+        ended: RunEndedEvent | None = None
+        failure: Literal["cancelled", "failed"] | None = None
         address = suspender.target_address
-        ended = RunEndedEvent(external=external, outcome="failed")
         try:
-            await ctx.deps.impulses.send(
+            await self.impulses.send(
                 Impulse(
                     RunStartedEvent(
                         address=address,
-                        sender=ctx.state.user_profile,
+                        sender=state.user_profile,
                         agent_tentacle_id=suspender.agent_tentacle_id,
                         external=external,
                     ),
                     address,
                 )
             )
-            await ctx.deps.impulses.send(
+            await self.impulses.send(
                 Impulse(RunActivityChangedEvent(activity="working"), address)
             )
             async for event in source:
-                if terminal:
+                if ended is not None:
                     raise ValueError("a react source must contain exactly one run")
                 match event:
                     case AgentRunResultEvent():
-                        results.append(event.result)
+                        result_event = event
                     case RunStartedEvent():
                         continue
                     case RunEndedEvent():
-                        ended.outcome = event.outcome
-                        ended.thread_message_id = event.thread_message_id
-                        terminal = True
+                        ended = event
                         continue
-                    case MessageSentEvent() if await self.send(ctx, suspender, event):
+                    case MessageSentEvent() if await self.send(state, suspender, event):
                         continue
                 if (wire := to_wire(event)) is not None:
-                    await ctx.deps.impulses.send(Impulse(wire, address))
-            ctx.state.interruption.check()
-            if (external and not terminal) or ended.outcome == "cancelled":
-                raise RunInterrupted
-            if terminal and ended.outcome == "failed":
-                raise RuntimeError(f"react source for {address} reported failure")
-            if not results:
-                if terminal and ended.outcome == "completed":
-                    return None
+                    await self.impulses.send(Impulse(wire, address))
+            state.interruption.check()
+            match ended:
+                case None if external:
+                    raise RunInterrupted
+                case RunEndedEvent(outcome="cancelled"):
+                    raise RunInterrupted
+                case RunEndedEvent(outcome="failed"):
+                    return ended
+                case RunEndedEvent(outcome="completed") if result_event is None:
+                    return ended
+            if result_event is None:
                 raise RuntimeError(
                     f"react stream for {address} completed without a result"
                 )
-            result = results[-1]
+            result: AgentRunResult[ChannelOutput] = result_event.result
             if not external:
-                reply = await self.record_reply(ctx, suspender, result)
-                ended.thread_message_id = reply.id if reply is not None else None
-            ended.outcome = (
-                "deferred"
-                if isinstance(result.output, DeferredToolRequests)
-                else "completed"
-            )
+                reply = await self.record_reply(state, suspender, result)
+                ended = RunEndedEvent(
+                    thread_message_id=reply.id if reply is not None else None,
+                    outcome="deferred"
+                    if isinstance(result.output, DeferredToolRequests)
+                    else "completed",
+                )
             return result
         except (asyncio.CancelledError, RunInterrupted):
-            ended.outcome = "cancelled"
+            failure = "cancelled"
             raise
         except Exception:
-            ended.outcome = "failed"
+            failure = "failed"
             raise
         finally:
             try:
                 await source.aclose()
             except (asyncio.CancelledError, RunInterrupted):
-                ended.outcome = "cancelled"
+                failure = "cancelled"
                 raise
             except Exception:
-                ended.outcome = "failed"
+                failure = "failed"
                 raise
             finally:
-                await ctx.deps.impulses.send(Impulse(ended, address))
+                if ended is None:
+                    ended = RunEndedEvent(external=external)
+                if failure is not None:
+                    ended.outcome = failure
+                await self.impulses.send(Impulse(ended, address))
 
     async def record_reply(
         self,
-        ctx: GraphRunContext[ReflexState, ReflexDeps],
+        state: ReflexState,
         suspender: ReflexSuspender,
         result: AgentRunResult[ChannelOutput],
     ) -> ThreadMessage | None:
@@ -884,13 +872,9 @@ class ReflexRuntime:
         reply_to, body = split_reply(segments)
         message = None
         if body:
-            channel = ctx.deps.channels.get(
-                suspender.target_address.channel_tentacle_id
-            )
-            sender = (
-                channel.self_profile if channel is not None else ctx.state.user_profile
-            )
-            message = await ctx.deps.thread_manager.record_outbound(
+            channel = self.channels.get(suspender.target_address.channel_tentacle_id)
+            sender = channel.self_profile if channel is not None else state.user_profile
+            message = await self.thread_manager.record_outbound(
                 suspender.target_address,
                 agent_tentacle_id=suspender.agent_tentacle_id,
                 segments=segments,
@@ -901,7 +885,7 @@ class ReflexRuntime:
                 else "\n\n".join(str(segment) for segment in body),
                 message_text=output if isinstance(output, str) else None,
             )
-        await ctx.deps.thread_manager.bind_assistant_replies(
+        await self.thread_manager.bind_assistant_replies(
             [message.id] if message is not None else [],
             run_id=result.run_id,
         )
@@ -909,7 +893,6 @@ class ReflexRuntime:
 
     async def present_command(
         self,
-        ctx: GraphRunContext[ReflexState, ReflexDeps],
         suspender: ReflexSuspender,
         outcome: CommandOutcome,
     ) -> None:
@@ -921,32 +904,34 @@ class ReflexRuntime:
         )
         if not segments:
             return
-        await ctx.deps.impulses.send(
+        await self.impulses.send(
             Impulse(MessageSentEvent(segments=segments), suspender.target_address)
         )
 
     async def finish(
         self,
-        ctx: GraphRunContext[ReflexState, ReflexDeps],
+        state: ReflexState,
         session: OctomateSession | None,
         suspender: ReflexSuspender,
-        run_result: AgentRunResult[ChannelOutput] | None,
+        run_result: AgentRunResult[ChannelOutput] | RunEndedEvent,
     ) -> Summon | Teleport | Scheme | End[ReflexGraphResult]:
-        """Follow the gateway decision or deferral left by an actual agent run."""
-        # These nodes import the graph types consumed by this runtime.
+        """Settle a terminal event or follow the decision left by an agent run."""
+        # These nodes import ReflexDeps from this module.
         from octomate.reflex.nodes.scheme import Scheme
         from octomate.reflex.nodes.summon import Summon
         from octomate.reflex.nodes.teleport import Teleport
 
-        state = ctx.state
         target = state.target
         if target is None:
             raise ValueError("a Reflex run requires a resolved target")
         decision = state.decision
+        if isinstance(run_result, RunEndedEvent):
+            outcome = run_result.outcome
+            if outcome not in ("completed", "failed"):
+                raise ValueError(f"Unexpected terminal outcome: {outcome}")
+            return End(ReflexResult(decision=decision, target=target, outcome=outcome))
         agent_id = suspender.agent_tentacle_id
         thread_id = state.thread.id if state.thread else None
-        if run_result is None:
-            return End(ReflexResult(decision=decision, target=target))
         output = run_result.output
         with reflex_logfire.span("reflex.finish", run_id=run_result.run_id) as span:
             # `teleport` is resolved by the graph (fork + resume), not a human. The
@@ -979,16 +964,14 @@ class ReflexRuntime:
                 # Where this handoff came from, as the row records it: the
                 # conversation this turn ran in, as of its last message.
                 conversation = (
-                    await ctx.deps.conversation_manager.ensure(
+                    await self.conversation_manager.ensure(
                         thread_id, agent_tentacle_id=agent_id, with_runs=False
                     )
                     if thread_id is not None
                     else None
                 )
                 history = (
-                    await ctx.deps.conversation_manager.history(
-                        conversation.id, limit=1
-                    )
+                    await self.conversation_manager.history(conversation.id, limit=1)
                     if conversation is not None
                     else []
                 )

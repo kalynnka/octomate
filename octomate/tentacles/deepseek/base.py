@@ -412,41 +412,51 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     "session %s: finalize relay lost its socket", hello.session_id
                 )
 
-        relay = asyncio.create_task(relay_finalize())
-        expected = dict(offsets)
-        clean = False
-        try:
+        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+            expected = offsets[conversation_id]
             while True:
-                message = client_message_adapter.validate_json(
-                    await websocket.receive_text()
-                )
-                if isinstance(message, StreamEof):
-                    clean = True
-                    return
-                if isinstance(message, StreamHello):
-                    await websocket.close(code=1008, reason="hello already received")
-                    return
-                if not isinstance(message, StreamLine):
-                    await websocket.close(
-                        code=1008, reason="expected a transcript line"
+                try:
+                    message = client_message_adapter.validate_json(
+                        await websocket.receive_text()
                     )
+                except WebSocketDisconnect:
                     return
-                if message.conversation_id != conversation_id:
-                    # A dsh session streams as one event sequence; there are no
-                    # sibling files to label.
-                    await websocket.close(
-                        code=1008, reason="deepseek streams a single sequence"
-                    )
-                    return
-                want = expected[conversation_id]
-                if message.start != want:
-                    await websocket.close(
-                        code=4000,
-                        reason=f"seq gap: expected {want}, got {message.start}",
-                    )
-                    return
-                expected[conversation_id] = message.end
-                await self.session_tailer.feed_remote(state, message.line)
+                match message:
+                    case StreamEof():
+                        return
+                    case StreamHello():
+                        await websocket.close(
+                            code=1008, reason="hello already received"
+                        )
+                        return
+                    case StreamLine() if message.conversation_id != conversation_id:
+                        await websocket.close(
+                            code=1008, reason="deepseek streams a single sequence"
+                        )
+                        return
+                    case StreamLine() if message.start != expected:
+                        await websocket.close(
+                            code=4000,
+                            reason=f"seq gap: expected {expected}, got {message.start}",
+                        )
+                        return
+                    case StreamLine():
+                        expected = message.end
+                    case _:
+                        await websocket.close(
+                            code=1008, reason="expected a transcript line"
+                        )
+                        return
+                async with contextlib.aclosing(
+                    self.session_tailer.feed_remote(state, message.line)
+                ) as decoded:
+                    async for event in decoded:
+                        yield event
+
+        relay = asyncio.create_task(relay_finalize())
+        try:
+            async with contextlib.aclosing(events()) as source:
+                await self.carry_transcript(state, source)
         except WebSocketDisconnect:
             pass
         except ValidationError:
@@ -456,9 +466,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             with contextlib.suppress(asyncio.CancelledError):
                 await relay
             self.session_tailer.detach_remote(state)
-            if clean:
-                with contextlib.suppress(Exception):
-                    await websocket.close()
+        with contextlib.suppress(Exception):
+            await websocket.close()
 
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
         """Read the live session's registry without creating a session or turn."""
