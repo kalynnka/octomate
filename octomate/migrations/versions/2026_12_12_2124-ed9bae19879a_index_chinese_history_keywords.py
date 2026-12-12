@@ -1,8 +1,8 @@
 """Index Chinese keywords without changing stored message text.
 
-Revision ID: f90dc8c7f021
-Revises: f4f214b262bb
-Create Date: 2026-12-09 00:38:54.833658
+Revision ID: ed9bae19879a
+Revises: a5eead0374db
+Create Date: 2026-12-12 21:24:00.918879
 
 """
 
@@ -11,8 +11,8 @@ from collections.abc import Sequence
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "f90dc8c7f021"
-down_revision: str | Sequence[str] | None = "f4f214b262bb"
+revision: str = "ed9bae19879a"
+down_revision: str | Sequence[str] | None = "a5eead0374db"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

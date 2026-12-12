@@ -14,7 +14,8 @@ from websockets.asyncio.client import ClientConnection
 from websockets.protocol import State
 
 from octomate.config.habitat import SbxHabitatConfig, SrtHabitatConfig
-from octomate.habitat.base import HabitatError, ManagedHabitat
+from octomate.habitat.base import Habitat, HabitatError, ManagedHabitat
+from octomate.habitat.native import NativeHabitat
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.reh.filesystem import RemoteFileSystem
 from octomate.habitat.reh.workspace import WorkspaceFileSystem
@@ -23,13 +24,13 @@ from octomate.habitat.srt import SrtHabitat
 from tests.habitat.test_contracts import IMAGE
 
 
-@pytest.fixture(params=["srt", "sbx"])
+@pytest.fixture(params=["native", "srt", "sbx"])
 async def habitat(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> AsyncGenerator[ManagedHabitat]:
+) -> AsyncGenerator[Habitat]:
     stopped = asyncio.Event()
 
-    async def run(owner: ManagedHabitat, ready: asyncio.Future[str | Path]) -> None:
+    async def run(owner: Habitat, ready: asyncio.Future[str | Path]) -> None:
         stopped.clear()
         stream = AsyncMock(spec=ByteStream)
         stream.send_eof.side_effect = stopped.set
@@ -37,12 +38,21 @@ async def habitat(
         ready.set_result("ws://localhost:1234")
         await stopped.wait()
 
-    monkeypatch.setattr(ManagedHabitat, "run_reh", run)
-    owner = (
-        SrtHabitat(SrtHabitatConfig(), uuid7(), tmp_path)
-        if request.param == "srt"
-        else SbxHabitat(SbxHabitatConfig(image=IMAGE), uuid7(), tmp_path)
-    )
+    monkeypatch.setattr(Habitat, "run_reh", run)
+    owner: Habitat
+    match request.param:
+        case "native":
+            owner = NativeHabitat(host_path=tmp_path)
+        case "srt":
+            owner = SrtHabitat(
+                config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path
+            )
+        case _:
+            owner = SbxHabitat(
+                config=SbxHabitatConfig(image=IMAGE),
+                user_id=uuid7(),
+                host_path=tmp_path,
+            )
     monkeypatch.setattr(owner, "start_runtime", AsyncMock())
     try:
         yield owner
@@ -69,7 +79,7 @@ async def clients() -> AsyncGenerator[list[RehClient]]:
 
 
 async def test_concurrent_borrowers_share_one_connection(
-    habitat: ManagedHabitat, clients: list[RehClient], monkeypatch: pytest.MonkeyPatch
+    habitat: Habitat, clients: list[RehClient], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started, release = asyncio.Event(), asyncio.Event()
     opening = AsyncMock()
@@ -99,7 +109,7 @@ async def test_concurrent_borrowers_share_one_connection(
 
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_failed_acquisition_allows_the_next_caller_to_connect(
-    habitat: ManagedHabitat,
+    habitat: Habitat,
     clients: list[RehClient],
     monkeypatch: pytest.MonkeyPatch,
     cancel: bool,
@@ -117,7 +127,7 @@ async def test_failed_acquisition_allows_the_next_caller_to_connect(
 
 
 async def test_disconnect_fails_active_calls_and_subscriptions_without_replay(
-    habitat: ManagedHabitat, clients: list[RehClient], monkeypatch: pytest.MonkeyPatch
+    habitat: Habitat, clients: list[RehClient], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     opening = AsyncMock(side_effect=clients)
     monkeypatch.setattr(RehClient, "open", opening)
@@ -144,7 +154,7 @@ async def test_disconnect_fails_active_calls_and_subscriptions_without_replay(
 
 
 async def test_shutdown_closes_the_connection_and_rejects_acquisition(
-    habitat: ManagedHabitat, clients: list[RehClient], monkeypatch: pytest.MonkeyPatch
+    habitat: Habitat, clients: list[RehClient], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     opening = AsyncMock(return_value=clients[0])
     monkeypatch.setattr(RehClient, "open", opening)
@@ -165,7 +175,7 @@ async def test_shutdown_closes_the_connection_and_rejects_acquisition(
 
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_shutdown_during_acquisition_releases_the_new_connection(
-    habitat: ManagedHabitat,
+    habitat: Habitat,
     clients: list[RehClient],
     monkeypatch: pytest.MonkeyPatch,
     cancel: bool,
@@ -203,11 +213,11 @@ async def test_shutdown_during_acquisition_releases_the_new_connection(
 
 
 async def test_shutdown_cancels_startup_after_its_caller_was_cancelled(
-    habitat: ManagedHabitat, monkeypatch: pytest.MonkeyPatch
+    habitat: Habitat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     starting, stopped = asyncio.Event(), asyncio.Event()
 
-    async def run(_owner: ManagedHabitat, ready: asyncio.Future[str | Path]) -> None:
+    async def run(_owner: Habitat, ready: asyncio.Future[str | Path]) -> None:
         starting.set()
         try:
             await asyncio.Event().wait()
@@ -215,7 +225,7 @@ async def test_shutdown_cancels_startup_after_its_caller_was_cancelled(
             ready.cancel()
             stopped.set()
 
-    monkeypatch.setattr(ManagedHabitat, "run_reh", run)
+    monkeypatch.setattr(Habitat, "run_reh", run)
     acquiring = asyncio.create_task(habitat.rpc())
     await starting.wait()
     acquiring.cancel()
@@ -230,7 +240,7 @@ async def test_shutdown_cancels_startup_after_its_caller_was_cancelled(
 
 
 async def test_exited_server_does_not_reuse_or_reconnect(
-    habitat: ManagedHabitat, clients: list[RehClient], monkeypatch: pytest.MonkeyPatch
+    habitat: Habitat, clients: list[RehClient], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     opening = AsyncMock(return_value=clients[0])
     monkeypatch.setattr(RehClient, "open", opening)

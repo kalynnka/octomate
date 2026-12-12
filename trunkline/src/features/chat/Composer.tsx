@@ -476,7 +476,6 @@ export function Composer() {
   const [sesAgent, sesModel] = (lastSes?.route ?? '').split(' · ')
 
   useEffect(() => {
-    void aui.composer.reset()
     setExpanded(false)
     setComposerHeight(null)
     setInputRows(null)

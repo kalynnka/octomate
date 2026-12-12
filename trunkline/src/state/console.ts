@@ -38,6 +38,7 @@ import { queryClient } from '@/lib/queryClient'
 import { batchFeelers, TurnFold } from '@/lib/api/fold'
 import { holdingBack, liveThreadDetail, withOlderPage } from '@/lib/api/live'
 import { useAuth } from '@/state/auth'
+import { threadTabId, useWorkbench } from '@/state/workbench'
 import { COMMAND_CONTROLS } from '@/features/chat/commands'
 import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/ledger'
 import { withArtifact } from '@/features/artifacts/ledger'
@@ -290,11 +291,12 @@ export const goLedgerTarget = async (tgt?: string) => {
 }
 
 /** Replay entry animations on the chat surfaces after a view switch. */
-export const replayView = () => {
+export const replayView = (direction = 'down') => {
   requestAnimationFrame(() => {
-    for (const id of ['trk-chathead', 'trk-projstrip', 'trk-chatlog', 'trk-page']) {
+    for (const id of ['trk-chatlog', 'trk-page']) {
       const el = document.getElementById(id)
       if (el) {
+        el.style.setProperty('--entry-rise', direction === 'up' ? '-8px' : '8px')
         el.style.animation = 'none'
         void el.offsetWidth
         el.style.animation = ''
@@ -520,7 +522,6 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   const prefs = loadChannelPrefs()
   let threadSelection = 0
   let revealRequest = 0
-  let threadTransition: ViewTransition | undefined
 
   const saveChannelPrefs = () => {
     const { chFold, chPins } = get()
@@ -782,7 +783,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const saved = new Set(detail.ledger.map((item) => item.uid))
       set((s) => ({
         detail,
-        live: s.live.filter((item) => !saved.has(item.uid) && (turnItems.has(item.uid) || item.kind === 'artifact')),
+        live: s.live.filter((item) => !saved.has(item.uid) && (turnItems.has(item.uid) || item.kind === 'artifact' || item.kind === 'notice')),
         running: fold !== undefined,
         readyThreads: fold ? s.readyThreads : s.readyThreads.filter(id => id !== thId),
         interruptingThreads: fold ? s.interruptingThreads : s.interruptingThreads.filter(id => id !== thId),
@@ -822,7 +823,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         reflex = event.event_kind === 'reflex_awake'
         joined = joining
         fold = makeFold(event)
-        set({ running: true })
+        set(s => ({ running: true, notices: [], live: s.live.filter(item => item.kind !== 'notice') }))
         if (!reflex) fold.feed(event)
       } else if (event.event_kind === 'reflex_asleep' || (event.event_kind === 'run_ended' && !reflex)) {
         set(s => ({ interruptingThreads: s.interruptingThreads.filter(id => id !== thId) }))
@@ -902,6 +903,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     const { quietClose = 'the run settled without a result', intercept, joinsAwake = false } = options
     // The thread the run streams into, until a run starts in another.
     let selId = from
+    if (!joinsAwake && get().selThreadId === selId) set(s => ({ notices: [], live: s.live.filter(item => item.kind !== 'notice') }))
     streamStart(selId)
     if (!joinsAwake) setRunReady(selId, false)
     const here = () => get().selThreadId === selId && !get().selConversationId
@@ -992,6 +994,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         if (here()) {
           moveTo(landed.id)
           // The live overlay already owns this panel's prompt and feedback.
+          useWorkbench.getState().open({ kind: 'thread', id: selId, threadId: selId, channelId: landed.channel_tentacle_id })
+          useWorkbench.getState().pin(selId)
           set({ selThreadId: selId, detail: { ...detail, ledger: [] }, ntOn: false, ntStarted: false, ntMenu: null, ntRouteId: null })
           void watchOpen(selId)
         }
@@ -1164,91 +1168,58 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     /* ---------------------------------------------------- selection ------ */
     async selectThread(chId: string, thId: string, direction = 'down', conversationId?: string) {
       const selection = ++threadSelection
-      threadTransition?.skipTransition()
-      const panel = document.getElementById('trk-chathead')?.closest('main')
-      panel?.style.removeProperty('view-transition-name')
-      const animate = panel && (get().selThreadId !== thId || get().selConversationId !== conversationId) && !get().mgmtSec
-        && typeof document.startViewTransition === 'function' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      useWorkbench.getState().open({ kind: 'thread', id: threadTabId(thId, conversationId), threadId: thId, channelId: chId, conversationId })
       // A run still streaming into the thread left its overlay parked; it comes
       // back over the ledger it was built on, which a refetch would duplicate.
       const resuming = !conversationId && parked.has(thId) && queryClient.getQueryData(detailKey(thId, conversationId)) !== undefined
-      let watched: Promise<void> | undefined
-      const update = () => {
-        if (selection !== threadSelection) return
-        clearTurnTimers()
-        const leaving = get().selThreadId
-        if (!get().selConversationId && (leaving !== thId || conversationId) && streamingOn.has(leaving)) parked.set(leaving, get().live)
-        const live = conversationId ? [] : parked.get(thId) ?? []
-        if (!conversationId) parked.delete(thId)
-        set((s) => ({
-          selChannel: chId,
-          selThreadId: thId,
-          selConversationId: conversationId,
-          detail: queryClient.getQueryData<ThreadDetail>(detailKey(thId, conversationId)) ?? null,
-          live,
-          running: !conversationId && streamingOn.has(thId),
-          interruptingThreads: s.interruptingThreads.filter(id => id !== thId || streamingOn.has(thId)),
-          ledgerN: LEDGER_PAGE,
-          notices: [],
-          gatewayMode: null,
-          ntOn: false,
-          ntMenu: null,
-          ntStarted: false,
-          ntRouteId: null,
-          mgmtSec: '',
-          pvOpen: false,
-          sbFold: s.pvOpen ? false : s.sbFold,
-          tabs: null,
-          activeFile: 'REGISTRY_CUTOVER.md',
-          view: 'diff',
-          docs: null,
-          cmts: null,
-          cmtOpen: {},
-          sel: null,
-          draft: null,
-          queue: [],
-          open: { ...defaultOpen },
-          tlFold: {},
-          composer: '',
-          quote: null,
-        }))
+      clearTurnTimers()
+      const leaving = get().selThreadId
+      if (!get().selConversationId && (leaving !== thId || conversationId) && streamingOn.has(leaving)) parked.set(leaving, get().live)
+      const live = conversationId ? [] : parked.get(thId) ?? []
+      if (!conversationId) parked.delete(thId)
+      set((s) => ({
+        selChannel: chId,
+        selThreadId: thId,
+        selConversationId: conversationId,
+        detail: queryClient.getQueryData<ThreadDetail>(detailKey(thId, conversationId)) ?? null,
+        live,
+        running: !conversationId && streamingOn.has(thId),
+        interruptingThreads: s.interruptingThreads.filter(id => id !== thId || streamingOn.has(thId)),
+        ledgerN: LEDGER_PAGE,
+        notices: [],
+        gatewayMode: null,
+        ntOn: false,
+        ntMenu: null,
+        ntStarted: false,
+        ntRouteId: null,
+        mgmtSec: '',
+        pvOpen: false,
+        sbFold: s.pvOpen ? false : s.sbFold,
+        tabs: null,
+        activeFile: 'REGISTRY_CUTOVER.md',
+        view: 'diff',
+        docs: null,
+        cmts: null,
+        cmtOpen: {},
+        sel: null,
+        draft: null,
+        queue: [],
+        open: { ...defaultOpen },
+        tlFold: {},
+        composer: '',
+        quote: null,
+      }))
+      scrollChatBottom()
+      replayView(direction)
+      const watched = watchOpen(thId, true)
+      if (resuming) return
+      // Read history while its live socket opens; a superseded selection cannot replace the current thread.
+      const opened = readThread(thId, conversationId).then(detail => {
+        if (selection !== threadSelection || get().selThreadId !== thId || get().selConversationId !== conversationId) return
+        showDetail(detail)
         scrollChatBottom()
-        if (!animate) replayView()
-        watched = watchOpen(thId, true)
-      }
-      const refresh = async () => {
-        // The thread is read while its socket opens, so neither waits for the
-        // other. A run that ended between that read and the socket is in
-        // neither: the watch reads the thread again once the socket is held.
-        const opened = readThread(thId, conversationId).then((detail) => {
-          if (selection !== threadSelection || get().selThreadId !== thId || get().selConversationId !== conversationId) return
-          showDetail(detail)
-          scrollChatBottom()
-        })
-        await Promise.all([opened, watched])
-      }
-      if (!animate) {
-        update()
-        if (!resuming) await refresh()
-        return
-      }
-      panel.style.viewTransitionName = direction === 'up' ? 'thread-lift' : 'thread-drop'
-      const transition = document.startViewTransition(update)
-      threadTransition = transition
-      try {
-        await Promise.all([
-          transition.ready.catch((error: unknown) => {
-            if (!(error instanceof DOMException && error.name === 'AbortError')) throw error
-          }),
-          transition.finished,
-          transition.updateCallbackDone.then(() => (resuming ? undefined : refresh())),
-        ])
-      } finally {
-        if (threadTransition === transition) {
-          threadTransition = undefined
-          panel.style.removeProperty('view-transition-name')
-        }
-      }
+      })
+      await Promise.all([opened, watched])
     },
 
     async findMessage(id, reveal = false) {
@@ -2198,6 +2169,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     /* ---------------------------------------------------- session -------- */
     signedOut() {
       clearTurnTimers()
+      useWorkbench.getState().reset()
       set({
         selThreadId: '',
         selConversationId: undefined,

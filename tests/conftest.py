@@ -38,7 +38,7 @@ from tests.support.managers import FakeConversationManager
 
 HISTORY_MIGRATIONS = ScriptDirectory.from_config(
     Config(str(Path(__file__).resolve().parents[1] / "octomate/migrations/alembic.ini"))
-).get_revisions(("9c5cd2f0c70d", "f90dc8c7f021"))
+).get_revisions(("9c5cd2f0c70d", "ed9bae19879a"))
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

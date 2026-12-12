@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import ClassVar, Literal, cast
 from unittest.mock import AsyncMock, Mock
@@ -1273,24 +1273,34 @@ async def test_failed_run_persists_before_raising(
     reset_fake_codex(failed_script("boom"))
     conversations = FakeConversationManager()
     tentacle = _tentacle(conversations)
+    replies: list[str] = []
 
-    with pytest.raises(RuntimeError, match="boom"):
+    async def consume() -> None:
         async with (
             tentacle,
             invocation_for(
                 tentacle, conversation_address=KEY, thread_id=_THREAD
             ) as invocation,
-        ):
-            await tentacle.run(
+            tentacle.run_stream_events(
                 "break",
                 conversation_address=KEY,
                 invocation=invocation,
-            )
+            ) as stream,
+        ):
+            async for event in stream:
+                if isinstance(event, PartStartEvent) and isinstance(
+                    event.part, TextPart
+                ):
+                    replies.append(event.part.content)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await consume()
 
     [recorded] = conversations.runs
     fake, _label, messages = recorded
     assert fake.external_id == "thread-new"
     assert messages
+    assert replies == ["boom"]
 
 
 async def test_user_approval_mode_bridges_sdk_requests_to_cards(
@@ -2236,9 +2246,12 @@ async def test_mount_change_reconfigures_a_warm_threads_dependency_access(
             async with invocation_for(
                 tentacle, conversation_address=KEY, thread_id=_THREAD, owner_id=owner.id
             ) as invocation:
-                root = invocation.habitat.mounts["environments"]
-                assert root is not None
-                invocation.habitat.mounts["environments"] = root / mount
+                assert invocation.workspace.environments is not None
+                directory = (
+                    PurePosixPath(invocation.workspace.environments.path) / mount
+                )
+                await anyio.Path(directory).mkdir(exist_ok=True)
+                invocation.habitat.mounts["environments"] = directory
                 await tentacle.run(
                     "go", conversation_address=KEY, invocation=invocation
                 )

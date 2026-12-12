@@ -24,7 +24,6 @@ from octomate.events import MessageSentEvent
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
-from octomate.managers.skills import SkillManager
 from octomate.managers.user import UserManager
 from octomate.mcp.gateway import (
     NATIVE_TELEPORT_STARTED,
@@ -69,6 +68,9 @@ from tests.support.mcp import core_tool_server
 from tests.support.nerve import drawing, held
 from tests.support.users import a_user, an_owned_profile
 
+pytestmark = pytest.mark.usefixtures("in_memory_engine")
+
+
 CLAUDE_ROUTE = AgentRoute(
     agent_id="claude",
     model="opus",
@@ -110,13 +112,15 @@ def a_turn(
         threads=threads,
         workspaces=a_workspace_manager(),
     )
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(session),
         threads,
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
     return server, session, channel, threads
 
@@ -153,13 +157,15 @@ async def a_native_call(
         workspaces=a_workspace_manager(),
     )
 
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(session),
         threads,
         nerves=Nerves(signals=RecordingSignals(kicks)),
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
     return server, session, channel, threads, kicks
 
@@ -307,6 +313,38 @@ async def test_history_contracts_include_mcp_preview_limits() -> None:
     assert "do NOT repeat it in your final reply" in (
         tools["gateway_send"].description or ""
     )
+
+
+async def test_history_keyword_contract_reaches_agents() -> None:
+    server, _, _, _ = a_turn()
+    remote = await server.get_tool("history_search")
+    assert remote is not None
+    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+    client = MCPToolset(Client(server))
+    async with client:
+        tools = await client.get_tools(ctx)
+    local = tools["history_search"].tool_def
+    for schema in (local.parameters_json_schema, remote.parameters):
+        assert set(schema["properties"]) == {"query", "actor_kind", "limit"}
+        assert schema["required"] == ["query"]
+        assert schema["properties"]["query"]["type"] == "string"
+        assert schema["properties"]["query"]["description"] == HISTORY_QUERY_DESCRIPTION
+        assert schema["properties"]["limit"]["default"] == 10
+        assert schema["properties"]["actor_kind"]["default"] is None
+    for description in (local.description, remote.description):
+        assert description is not None
+        assert "Chinese, English, or mixed" in description
+        assert "部署 配置" in description
+        assert "fewer or different keywords" in description
+        assert "every English term" not in description
+    assert local.description == remote.description
+    for instructions in (
+        history_instructions(lambda name: name),
+        octomate_instructions(),
+    ):
+        assert "Chinese, English, or mixed" in instructions
+        assert "部署 配置" in instructions
+        assert "full question" in instructions
 
 
 def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
@@ -517,13 +555,15 @@ async def test_send_here_reaches_the_console_watching_a_trunkline_thread() -> No
         threads=octomate.threads,
         workspaces=octomate.workspaces,
     )
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(session),
         threads,
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
     async with octomate.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(address))
@@ -824,13 +864,15 @@ async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
         threads=threads,
         workspaces=a_workspace_manager(),
     )
+    services = Octomate()
     return octomate_mcp(
         fixed_session(session),
         threads,
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
 
 
@@ -897,13 +939,15 @@ async def test_a_native_session_reads_its_users_history(
         threads=threads,
         workspaces=a_workspace_manager(),
     )
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(session),
         threads,
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
 
     async with Client(server) as client:
@@ -958,35 +1002,3 @@ async def test_chinese_mcp_search_reads_neighboring_messages(
     assert str(hit.id) in result.data
     assert "今天讨论部署配置" in result.data
     assert "后续配置细节" in after.data
-
-
-async def test_history_keyword_contract_reaches_agents() -> None:
-    server, _, _, _ = a_turn()
-    remote = await server.get_tool("history_search")
-    assert remote is not None
-    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
-    client = MCPToolset(Client(server))
-    async with client:
-        tools = await client.get_tools(ctx)
-    local = tools["history_search"].tool_def
-    for schema in (local.parameters_json_schema, remote.parameters):
-        assert set(schema["properties"]) == {"query", "actor_kind", "limit"}
-        assert schema["required"] == ["query"]
-        assert schema["properties"]["query"]["type"] == "string"
-        assert schema["properties"]["query"]["description"] == HISTORY_QUERY_DESCRIPTION
-        assert schema["properties"]["limit"]["default"] == 10
-        assert schema["properties"]["actor_kind"]["default"] is None
-    for description in (local.description, remote.description):
-        assert description is not None
-        assert "Chinese, English, or mixed" in description
-        assert "部署 配置" in description
-        assert "fewer or different keywords" in description
-        assert "every English term" not in description
-    assert local.description == remote.description
-    for instructions in (
-        history_instructions(lambda name: name),
-        octomate_instructions(),
-    ):
-        assert "Chinese, English, or mixed" in instructions
-        assert "部署 配置" in instructions
-        assert "full question" in instructions

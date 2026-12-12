@@ -13,12 +13,12 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from unittest.mock import AsyncMock, call
 
 import httpx2
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
@@ -29,6 +29,7 @@ from uuid_utils.compat import uuid7
 from octomate.base import Octomate
 from octomate.config.base import OctomateConfig
 from octomate.config.channels import ChannelConfig
+from octomate.dependencies import http_client
 from octomate.managers.gateway import OctomateSession
 from octomate.mcp.gateway import (
     CLIENT_HEADER,
@@ -45,6 +46,7 @@ from octomate.mcp.server import (
     LIST_MCP_TOOLS,
     LIST_MCPS,
     OCTOMATE_MCP_PATH,
+    REFRESH_MCP_CATALOG,
     SEARCH_MCP_TOOLS,
     UNINSTALL_MCP,
     history_tool,
@@ -107,6 +109,32 @@ async def served(
     app = octomate
     async with app.router.lifespan_context(app), octomate.run_tentacles():
         yield octomate, app
+
+
+async def test_http_client_dependency_is_shared_and_closed_with_the_service() -> None:
+    octomate = Octomate()
+    assert type(octomate.http_client._transport) is httpx2.AsyncHTTPTransport
+    assert octomate.http_client._transport is not octomate.mcp.http_transport
+
+    @octomate.get("/test/http-client")
+    async def client_identity(
+        client: Annotated[httpx2.AsyncClient, Depends(http_client)],
+    ) -> dict[str, bool]:
+        return {"shared": client is octomate.skills.http_client}
+
+    async with (
+        octomate.lifespan(octomate),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=octomate), base_url="http://octomate"
+        ) as browser,
+    ):
+        for _ in range(2):
+            assert (await browser.get("/test/http-client")).json() == {"shared": True}
+        assert not octomate.http_client.is_closed
+        assert not octomate.http_client.follow_redirects
+        assert not octomate.http_client.trust_env
+        assert octomate.http_client.timeout.read == 15
+    assert octomate.http_client.is_closed
 
 
 async def test_tentacles_start_after_api_lifespan_and_agents_before_channels() -> None:
@@ -259,11 +287,19 @@ async def test_a_provider_adds_the_link_tools_and_lists_nothing_of_its_own() -> 
         ENABLE_MCP,
         DISABLE_MCP,
         UNINSTALL_MCP,
+        REFRESH_MCP_CATALOG,
         LIST_MCP_TOOLS,
         CONNECT_TOOL,
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
         "skill_install",
+        "skill_remove",
+        "artifact_create",
+        "artifact_get",
+        "artifact_list",
+        "artifact_search",
+        "artifact_update",
+        "artifact_delete",
         SEARCH_MCP_TOOLS,
     ]
     # Codex runs a tool that says it only reads without asking first.
@@ -279,6 +315,9 @@ async def test_a_provider_adds_the_link_tools_and_lists_nothing_of_its_own() -> 
         LIST_MCP_TENTACLES,
         LIST_MCPS,
         LIST_MCP_TOOLS,
+        "artifact_get",
+        "artifact_list",
+        "artifact_search",
         SEARCH_MCP_TOOLS,
     ]
 
@@ -333,12 +372,57 @@ async def test_the_server_refuses_an_unauthenticated_call(
 
 
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_mcp_requests_can_alternate_between_replicas_without_sessions(
+    mode: Literal["legacy", "2026-07-28"],
+) -> None:
+    first = await a_driven_deployment()
+    second = Octomate(config=OctomateConfig(auth=auth_config()))
+    for host in (first, second):
+        host.connect(FakeAgent(id="codex", octomate=host))
+    transports = [httpx2.ASGITransport(app=first), httpx2.ASGITransport(app=second)]
+    destinations: list[int] = []
+
+    async def route(request: httpx2.Request) -> httpx2.Response:
+        destination = len(destinations) % len(transports)
+        destinations.append(destination)
+        assert "mcp-session-id" not in request.headers
+        response = await transports[destination].handle_async_request(request)
+        assert "mcp-session-id" not in response.headers
+        return response
+
+    async with served(first), served(second), asyncio.timeout(10):
+        async with Client(
+            StreamableHttpTransport(
+                f"http://octomate{OCTOMATE_MCP_PATH}",
+                headers={**DRIVEN_BEARER, CLIENT_HEADER: "codex"},
+                httpx_client_factory=lambda headers=None, timeout=None, auth=None, follow_redirects=False: (
+                    httpx2.AsyncClient(
+                        transport=httpx2.MockTransport(route),
+                        headers=headers,
+                        timeout=timeout,
+                        auth=auth,
+                        follow_redirects=follow_redirects,
+                    )
+                ),
+            ),
+            mode=mode,
+            cache=False,
+        ) as client:
+            assert LIST_MCPS in {tool.name for tool in await client.list_tools()}
+            for _ in range(2):
+                result = await client.call_tool(LIST_MCPS, {})
+                assert result.data == []
+    assert set(destinations) == {0, 1}
+
+
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
 async def test_an_api_token_opens_the_shared_spells_and_the_history_tools(
     mode: Literal["legacy", "2026-07-28"],
 ) -> None:
     async with served(await a_driven_deployment()) as (octomate, app):
         async with over(octomate, app, DRIVEN_BEARER, mode=mode) as client:
             tools = await client.list_tools()
+            assert await client.list_resources() == []
 
     assert [tool.name for tool in tools] == [
         *OCTOMATE_TOOLS,
@@ -348,11 +432,19 @@ async def test_an_api_token_opens_the_shared_spells_and_the_history_tools(
         ENABLE_MCP,
         DISABLE_MCP,
         UNINSTALL_MCP,
+        REFRESH_MCP_CATALOG,
         LIST_MCP_TOOLS,
         CONNECT_TOOL,
         CONFIRM_TOOL,
         LINK_PROFILE_TOOL,
         "skill_install",
+        "skill_remove",
+        "artifact_create",
+        "artifact_get",
+        "artifact_list",
+        "artifact_search",
+        "artifact_update",
+        "artifact_delete",
         SEARCH_MCP_TOOLS,
     ]
 

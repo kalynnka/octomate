@@ -47,7 +47,9 @@ def test_volume_paths_and_invocation_context_are_guest_local(
     owner = uuid7()
     thread = uuid7()
     root = tmp_path / "Users" / "operator" / "private-repository" / str(owner)
-    habitat = SbxHabitat(SbxHabitatConfig(image=IMAGE), owner, root)
+    habitat = SbxHabitat(
+        config=SbxHabitatConfig(image=IMAGE), user_id=owner, host_path=root
+    )
     trees = [
         Volume(
             owner_id=owner,
@@ -102,7 +104,9 @@ def test_volume_paths_and_invocation_context_are_guest_local(
 
 
 async def test_start_requires_the_owner_home_volume(tmp_path: Path) -> None:
-    habitat = SbxHabitat(SbxHabitatConfig(image=IMAGE), uuid7(), tmp_path)
+    habitat = SbxHabitat(
+        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), host_path=tmp_path
+    )
     with pytest.raises(HabitatError, match="owner home volume"):
         await habitat.start()
 
@@ -123,7 +127,9 @@ def test_volume_mapping_rejects_other_owners_and_storage_escapes(
     volume = Volume(
         owner_id=uuid7() if escape == "owner" else owner, storage=HostDirectory(path)
     )
-    habitat = SbxHabitat(SbxHabitatConfig(image=IMAGE), owner, root)
+    habitat = SbxHabitat(
+        config=SbxHabitatConfig(image=IMAGE), user_id=owner, host_path=root
+    )
     with pytest.raises(HabitatError, match="owner's own volumes"):
         habitat.path(volume)
 

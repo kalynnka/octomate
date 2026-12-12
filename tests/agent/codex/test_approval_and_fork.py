@@ -307,10 +307,8 @@ async def test_failed_approval_retry_is_recorded_as_a_failed_run(
             *text_script("Trying", thread_id="thread-new")[:-1],
             *FakeCodex.script,
         ]
-        with pytest.raises(AgentRunError, match="Retry failed"):
-            await deliver(agent, context, "approve")
-    else:
-        assert (await deliver(agent, context, "approve")).status == "failed"
+    with pytest.raises(AgentRunError, match="Retry failed"):
+        await deliver(agent, context, "approve")
     assert context.conversation is not None
     stored = await agent.conversations.get(context.conversation.id)
     assert len(stored.runs) == 2

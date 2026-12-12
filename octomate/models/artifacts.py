@@ -10,14 +10,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs, UTCDateTime
-from octomate.models.files import Html
+from octomate.models.files import File, Html
 
 
 class Artifact(Base, TransmuterProxiedMixin):
     """An owned deliverable, polymorphic on the content its viewer loads."""
 
     __tablename__ = "artifacts"
-    __mapper_args__: ClassVar[MapperArgs] = {
+    __mapper_args__: ClassVar[MapperArgs] = {  # type: ignore[ty:incompatible-attribute-override]
         "polymorphic_on": "kind",
         "polymorphic_abstract": True,
         "with_polymorphic": "*",
@@ -39,7 +39,7 @@ class Artifact(Base, TransmuterProxiedMixin):
     title: Mapped[str] = mapped_column(
         String,
         nullable=False,
-        comment="Display title captured when the artifact is created.",
+        comment="Display title, editable without changing artifact identity.",
     )
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime,
@@ -70,6 +70,20 @@ class McpAppArtifact(Artifact):
     )
 
 
+class FileArtifact(Artifact):
+    """An explicitly uploaded file or image."""
+
+    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "file"}
+
+    file_id: Mapped[UUID7] = mapped_column(
+        Uuid,
+        ForeignKey("files.id", name="fk_artifacts_file_id_files", ondelete="RESTRICT"),
+        nullable=True,
+        comment="Owned uploaded file; replacement preserves artifact identity.",
+    )
+    file: Mapped[File] = relationship("File", lazy="selectin")
+
+
 class HtmlArtifact(Artifact):
     """A captured HTML visualization independent of its source file."""
 
@@ -80,10 +94,5 @@ class HtmlArtifact(Artifact):
         nullable=True,
         comment="Captured visualization layout hint; wide requests more inline space, null uses the default width.",
     )
-    file_id: Mapped[UUID7] = mapped_column(
-        Uuid,
-        ForeignKey("files.id", name="fk_artifacts_file_id_files", ondelete="RESTRICT"),
-        nullable=True,
-        comment="Owned HTML file captured from the run workspace for isolated rendering.",
-    )
+    file_id: Mapped[UUID7] = mapped_column(nullable=True, use_existing_column=True)
     file: Mapped[Html] = relationship("Html", lazy="selectin")

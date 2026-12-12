@@ -274,6 +274,10 @@ class InactiveTurn(ToolError):
     """A driven client has no active turn authorizing gateway operations."""
 
 
+class MissingIdentity(ToolError):
+    """A client has not named a driven conversation or native agent."""
+
+
 def served_session(octomate: Octomate) -> Callable[[], Awaitable[OctomateSession]]:
     """The session a call served over HTTP runs against.
 
@@ -317,7 +321,7 @@ def served_session(octomate: Octomate) -> Callable[[], Awaitable[OctomateSession
             return session
         client = headers.get(CLIENT_HEADER.lower())
         if client is None:
-            raise ToolError(
+            raise MissingIdentity(
                 "This call names no identity: a driven turn names its conversation "
                 f"with {CONVERSATION_HEADER}, a native session its agent with "
                 f"{CLIENT_HEADER}. Both are written by config, so a call carrying "

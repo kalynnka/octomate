@@ -49,6 +49,8 @@ from tests.support.mcp import install_tentacle
 from tests.support.users import a_user, an_owned_profile
 from tests.tools.test_mcp import ENCRYPTION_KEY, an_upstream, upstream_of
 
+pytestmark = pytest.mark.usefixtures("in_memory_engine")
+
 CLAUDE_ROUTE = AgentRoute(
     agent_id="claude",
     model="opus",
@@ -100,6 +102,7 @@ async def spells(
         manager=Octomate().mcp,
         conversations=FakeConversationManager(),
         skills=Octomate().skills,
+        artifacts=Octomate().artifacts,
     )
     return {tool.name: sdk_tool(tool, server) for tool in await server.list_tools()}
 
@@ -121,6 +124,7 @@ async def test_the_server_config_is_the_sdk_in_process_shape() -> None:
         manager=Octomate().mcp,
         conversations=FakeConversationManager(),
         skills=Octomate().skills,
+        artifacts=Octomate().artifacts,
     )
 
     assert config["type"] == "sdk"
@@ -262,6 +266,7 @@ async def test_sdk_discovers_and_calls_provider_tools_through_fixed_helpers(
             manager=tentacle.octomate.mcp,
             conversations=tentacle.octomate.conversations,
             skills=tentacle.octomate.skills,
+            artifacts=tentacle.octomate.artifacts,
         )
         tools = {
             tool.name: sdk_tool(tool, server) for tool in await server.list_tools()

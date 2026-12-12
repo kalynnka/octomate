@@ -1,7 +1,12 @@
 """The ORM models: SQLAlchemy declarations of every table, one module per
 concern."""
 
-from octomate.models.artifacts import Artifact, HtmlArtifact, McpAppArtifact
+from octomate.models.artifacts import (
+    Artifact,
+    FileArtifact,
+    HtmlArtifact,
+    McpAppArtifact,
+)
 from octomate.models.auth import (
     ApiKey,
     LinkProfileSession,
@@ -52,6 +57,7 @@ from octomate.models.mcp import (
     NoAuthMcp,
     OAuthMcp,
 )
+from octomate.models.mcp_catalog import McpCatalog
 from octomate.models.messages import (
     ModelMessage,
     ModelRequest,
@@ -60,7 +66,7 @@ from octomate.models.messages import (
 from octomate.models.oauth import OAuthConnection, OAuthOperation
 from octomate.models.project import Project
 from octomate.models.runs import AgentRun, ExternalAgentRun
-from octomate.models.skills import Skill, SkillFile
+from octomate.models.skills import Skill, SkillFile, SkillPack
 from octomate.models.spills import ToolOutputSpill
 from octomate.models.steps import (
     Snapshot,
@@ -102,6 +108,7 @@ __all__ = [
     "ExternalAgentRun",
     "ExternalCompaction",
     "File",
+    "FileArtifact",
     "Gif",
     "Handoff",
     "Html",
@@ -114,6 +121,7 @@ __all__ = [
     "Markdown",
     "Mcp",
     "McpAppArtifact",
+    "McpCatalog",
     "MessageBinding",
     "ModelMessage",
     "ModelRequest",
@@ -131,6 +139,7 @@ __all__ = [
     "RuntimeApiKey",
     "Skill",
     "SkillFile",
+    "SkillPack",
     "Snapshot",
     "SnapshotMembership",
     "SnapshotMessage",

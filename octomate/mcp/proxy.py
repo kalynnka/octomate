@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
-from typing import Literal
+from typing import Annotated, Literal, NamedTuple
 from urllib.parse import unquote
 
 import httpx2
+from cachetools import LRUCache
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ResourceError, ToolError
 from fastmcp.resources import Resource
+from fastmcp.server.context import Context
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.providers import Provider
 from fastmcp.server.providers.addressing import (
@@ -22,7 +23,7 @@ from fastmcp.server.providers.addressing import (
 )
 from fastmcp.server.providers.proxy import ProxyClient, ProxyResource, ProxyTool
 from fastmcp.server.transforms import GetToolNext, Namespace
-from fastmcp.server.transforms.search import RegexSearchTransform
+from fastmcp.server.transforms.search import BM25SearchTransform, RegexSearchTransform
 from fastmcp.tools import Tool, ToolResult
 from fastmcp.tools.base import InputRequiredToolResult
 from fastmcp.tools.tool_transform import forward_raw
@@ -31,8 +32,9 @@ from mcp.client.extension import advertise
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ToolAnnotations
 from mcp.types import Resource as McpResource
+from mcp.types import Tool as McpTool
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
-from pydantic import UUID7, JsonValue, ValidationError
+from pydantic import UUID7, JsonValue, TypeAdapter, ValidationError
 
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager, McpUnavailable
@@ -41,16 +43,30 @@ from octomate.mcp.apps import (
     AppProxyResource,
     McpAppRequestMeta,
 )
-from octomate.mcp.gateway import InactiveTurn
+from octomate.mcp.gateway import InactiveTurn, MissingIdentity
 from octomate.schemas.mcp import Mcp, McpAppToolMeta
 
-logger = logging.getLogger(__name__)
 SEARCH_MCP_TOOLS = "mcp_search_tools"
+SEARCH_RESULTS: TypeAdapter[str | list[dict[str, JsonValue]]] = TypeAdapter(
+    str | list[dict[str, JsonValue]]
+)
 
 
 def installation_prefix(namespace: str) -> str:
     """Join namespace components with the same separator FastMCP uses for tools."""
     return namespace.replace("/", "_")
+
+
+class WrappedToolKey(NamedTuple):
+    installation_id: UUID7
+    mode: Literal["auto", "legacy"]
+    supports_mcp_apps: bool
+    tool_key: str
+
+
+class WrappedToolEntry(NamedTuple):
+    source: McpTool
+    wrapped: Tool
 
 
 class InstalledMcpProvider(Provider):
@@ -64,6 +80,9 @@ class InstalledMcpProvider(Provider):
         super().__init__()
         self.manager: McpManager = manager
         self.resolve_session: Callable[[], Awaitable[OctomateSession]] = resolve_session
+        self.wrapped_tools: LRUCache[WrappedToolKey, WrappedToolEntry] = LRUCache(
+            maxsize=4096
+        )
 
     async def installations(self, scope: OctomateSession) -> list[Mcp]:
         instances = await self.manager.list(scope.owner_id, enabled=True)
@@ -119,7 +138,11 @@ class InstalledMcpProvider(Provider):
     ) -> ProxyClient[StreamableHttpTransport]:
         # Resolve authorization before FastMCP wraps connection failures.
         transport = await self.manager.transport(
-            await self.resolve_session(), mcp_id=installation_id
+            await self.resolve_session(),
+            mcp_id=installation_id,
+            mode=self.client_mode,
+            supports_mcp_apps=self.supports_mcp_apps,
+            proxy=True,
         )
         return ProxyClient(
             transport,
@@ -130,8 +153,17 @@ class InstalledMcpProvider(Provider):
             else [],
         )
 
-    def proxy_tool(self, instance: Mcp, proxy: Tool) -> Tool:
-        tool = proxy.to_mcp_tool()
+    def proxy_tool(self, instance: Mcp, tool: McpTool) -> Tool:
+        key = WrappedToolKey(
+            installation_id=instance.id,
+            mode=self.client_mode,
+            supports_mcp_apps=self.supports_mcp_apps,
+            tool_key=tool.name,
+        )
+        cached = self.wrapped_tools.get(key)
+        if cached is not None and cached.source == tool:
+            return cached.wrapped
+        proxy = ProxyTool.from_mcp_tool(partial(self.client, instance.id), tool)
         meta = dict(proxy.meta or {})
         ui = meta.get("ui")
         if isinstance(ui, dict):
@@ -177,9 +209,11 @@ class InstalledMcpProvider(Provider):
             except (httpx2.HTTPError, MCPError, TimeoutError) as error:
                 raise ToolError("MCP upstream request failed") from error
 
-        return Tool.from_tool(
+        wrapped = Tool.from_tool(
             proxy, transform_fn=invoke, output_schema=proxy.output_schema, meta=meta
         )
+        self.wrapped_tools[key] = WrappedToolEntry(source=tool, wrapped=wrapped)
+        return wrapped
 
     def proxy_resource(self, instance: Mcp, resource: McpResource) -> AppProxyResource:
         proxy = ProxyResource.from_mcp_resource(
@@ -229,7 +263,7 @@ class InstalledMcpProvider(Provider):
     async def _list_tools(self) -> list[Tool]:
         try:
             scope = await self.resolve_session()
-        except InactiveTurn:
+        except (InactiveTurn, MissingIdentity):
             return []
 
         instances = await self.installations(scope)
@@ -255,24 +289,15 @@ class InstalledMcpProvider(Provider):
 
         async def discover(instance: Mcp) -> list[Tool]:
             try:
-                provider = await self.manager.provide(
+                catalog = await self.manager.catalog(
                     scope,
-                    instance,
+                    mcp_id=instance.id,
                     mode=self.client_mode,
                     supports_mcp_apps=self.supports_mcp_apps,
                 )
-                tools = await provider.list_tools()
             except McpUnavailable:
                 return []
-            except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
-                logger.warning(
-                    "Could not discover MCP installation %s (%s): %s",
-                    instance.namespace,
-                    instance.id,
-                    error,
-                )
-                return []
-            tools = [self.proxy_tool(instance, tool) for tool in tools]
+            tools = [self.proxy_tool(instance, tool) for tool in catalog.tools]
             return list(
                 await Namespace(installation_prefix(instance.namespace)).list_tools(
                     tools
@@ -301,16 +326,21 @@ class InstalledMcpProvider(Provider):
             if not name.startswith(prefix):
                 continue
             upstream_name = name.removeprefix(prefix)
-            provider = await self.manager.provide(
-                scope,
-                instance,
-                mode=self.client_mode,
-                supports_mcp_apps=self.supports_mcp_apps,
-            )
-            proxy = await provider.get_tool(upstream_name, version=version)
-            if proxy is None:
+            try:
+                catalog = await self.manager.catalog(
+                    scope,
+                    mcp_id=instance.id,
+                    mode=self.client_mode,
+                    supports_mcp_apps=self.supports_mcp_apps,
+                )
+            except McpUnavailable:
                 continue
-            tool = self.proxy_tool(instance, proxy)
+            descriptor = catalog.tools_by_name.get(upstream_name)
+            if descriptor is None:
+                continue
+            tool = self.proxy_tool(instance, descriptor)
+            if version is not None and not version.matches(tool.version):
+                continue
             resolved.append(tool.model_copy(update={"name": name}))
         if len(resolved) > 1:
             raise ToolError(f"Ambiguous MCP tool name: {name}")
@@ -320,15 +350,16 @@ class InstalledMcpProvider(Provider):
         scope = await self.resolve_session()
         matches = []
         for instance in await self.installations(scope):
-            provider = await self.manager.provide(
+            catalog = await self.manager.catalog(
                 scope,
-                instance,
+                mcp_id=instance.id,
                 mode=self.client_mode,
                 supports_mcp_apps=self.supports_mcp_apps,
             )
-            tool = await provider.get_tool_by_hash(tool_hash, tool_name)
-            if tool is not None:
-                matches.append(self.proxy_tool(instance, tool))
+            for descriptor in catalog.tools:
+                tool = self.proxy_tool(instance, descriptor)
+                if is_app_tool_with_identity(tool, tool_hash):
+                    matches.append(tool)
         if len(matches) > 1:
             raise ToolError(f"Ambiguous MCP app tool: {tool_name}")
         return matches[0] if matches else None
@@ -336,32 +367,22 @@ class InstalledMcpProvider(Provider):
     async def _list_resources(self) -> list[Resource]:
         try:
             scope = await self.resolve_session()
-        except InactiveTurn:
+        except (InactiveTurn, MissingIdentity):
             return []
 
         async def discover(instance: Mcp) -> list[Resource]:
             try:
-                async with self.manager.acquire(
+                catalog = await self.manager.catalog(
                     scope,
                     mcp_id=instance.id,
                     mode=self.client_mode,
                     supports_mcp_apps=self.supports_mcp_apps,
-                ) as client:
-                    resources = await client.list_resources()
-            except McpUnavailable:
-                return []
-            except (httpx2.HTTPError, MCPError, TimeoutError, RuntimeError) as error:
-                logger.warning(
-                    "Could not discover MCP resources for %s (%s): %s",
-                    instance.namespace,
-                    instance.id,
-                    error,
                 )
+            except McpUnavailable:
                 return []
             return [
                 self.proxy_resource(instance, resource)
-                for resource in resources
-                if str(resource.uri).startswith("ui://")
+                for resource in catalog.resources
             ]
 
         async with asyncio.TaskGroup() as group:
@@ -410,17 +431,46 @@ class InstalledMcpProvider(Provider):
         return None
 
 
-class ToolSearch(RegexSearchTransform):
-    """Add FastMCP's search without hiding tools or adding an invocation tool."""
+class ToolSearch(BM25SearchTransform):
+    """Add FastMCP regex and ranked search over the caller's visible catalog."""
 
     def __init__(self) -> None:
         super().__init__(search_tool_name=SEARCH_MCP_TOOLS)
 
     def _make_search_tool(self) -> Tool:
-        return (
-            super()
-            ._make_search_tool()
-            .model_copy(update={"annotations": ToolAnnotations(read_only_hint=True)})
+        async def search_tools(
+            ctx: Context,
+            query: Annotated[
+                str | None, "Natural language query to rank tools by relevance"
+            ] = None,
+            pattern: Annotated[
+                str | None,
+                "Case-insensitive regex for tool names, descriptions, and parameters, "
+                "up to 1000 characters; lookarounds and backreferences are not supported",
+            ] = None,
+        ) -> str | list[dict[str, JsonValue]]:
+            """Find up to five complete tool definitions, including input schemas.
+
+            Provide query, pattern, or both. With both, filter by pattern before
+            ranking by query. Invalid, unsupported, or overlong patterns return
+            no matches.
+            """
+            if query is None and pattern is None:
+                raise ToolError("Provide query, pattern, or both.")
+            tools = await self._get_visible_tools(ctx)
+            if pattern is not None:
+                regex = RegexSearchTransform(
+                    max_results=len(tools) if query is not None else self._max_results
+                )
+                tools = await regex._search(tools, pattern)
+            if query is not None:
+                tools = await self._search(tools, query)
+            return SEARCH_RESULTS.validate_python(await self._render_results(tools))
+
+        return Tool.from_function(
+            search_tools,
+            name=SEARCH_MCP_TOOLS,
+            annotations=ToolAnnotations(read_only_hint=True),
         )
 
     async def transform_tools(self, tools: Sequence[Tool]) -> Sequence[Tool]:

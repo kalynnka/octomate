@@ -1,9 +1,9 @@
 import { lazy, Suspense, useState } from 'react'
 import { AssistantRuntimeProvider } from '@assistant-ui/react'
 import { useConsole } from '@/state/console'
+import { threadTabId, useWorkbench } from '@/state/workbench'
 import { useTrunklineRuntime } from './runtime'
 import { ChatHeader } from './ChatHeader'
-import { ProjectStrip } from './ProjectStrip'
 import { NewThreadStrip } from './NewThreadStrip'
 import { ActivityLine } from './ActivityLine'
 import { ChatLog } from './ChatLog'
@@ -11,6 +11,7 @@ import { TurnDial } from './TurnDial'
 import { Composer } from './Composer'
 import { SessionBar } from './SessionBar'
 import { useThreadTimeline } from '@/features/timeline/model'
+import { Workbench } from '@/features/workbench/Workbench'
 
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage').then(module => ({ default: module.SettingsPage })))
 
@@ -20,9 +21,6 @@ export function ChatMain() {
   const ntOn = useConsole((s) => s.ntOn)
   const canAttach = useConsole(s => !s.running && !s.selConversationId && (s.ntOn || (!!s.detail?.sendKey && s.detail.kind !== 'native_thread' && s.gatewayMode?.threadId !== s.selThreadId)))
   const [dragging, setDragging] = useState(false)
-  // A thread with a directory but no project still gets the strip — it is where
-  // the work is, and where the VS Code hand-off goes.
-  const hasWorkspace = useConsole((s) => !!s.detail?.project || !!s.detail?.vscode)
   const theme = useConsole((s) => s.theme)
   const sysDark = useConsole((s) => s.sysDark)
   const { selThreadId, dialRuns } = useThreadTimeline()
@@ -31,10 +29,22 @@ export function ChatMain() {
   const isDark = theme === 'dark' || (theme === 'auto' && sysDark)
   const grainA = isDark ? 1.6 : 3.2
   const grainB = Math.round(grainA * 7.5) / 10
+  const pinThread = () => {
+    const { selThreadId, selConversationId, mgmtSec, ntOn } = useConsole.getState()
+    if (mgmtSec || ntOn) return
+    useWorkbench.getState().pin(threadTabId(selThreadId, selConversationId))
+  }
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <main
+        onInputCapture={pinThread}
+        onPasteCapture={pinThread}
+        onClickCapture={event => {
+          if (!(event.target instanceof Element)) return
+          if (event.target.closest('#trk-thread-pane, #trk-chathead')
+            && event.target.closest('button, a, select, [role="button"]')) pinThread()
+        }}
         onDragOver={event => {
           if (!event.dataTransfer.types.includes('Files')) return
           event.preventDefault()
@@ -46,7 +56,10 @@ export function ChatMain() {
           if (!event.dataTransfer.types.includes('Files')) return
           event.preventDefault()
           setDragging(false)
-          if (canAttach && !mgmtSec) void Promise.all(Array.from(event.dataTransfer.files, file => runtime.thread.composer.addAttachment(file)))
+          if (canAttach && !mgmtSec) {
+            pinThread()
+            void Promise.all(Array.from(event.dataTransfer.files, file => runtime.thread.composer.addAttachment(file)))
+          }
         }}
         style={{
           position: 'relative',
@@ -67,17 +80,18 @@ export function ChatMain() {
         ) : (
           <>
             <ChatHeader />
-            {!ntOn && hasWorkspace && <ProjectStrip />}
             {ntOn && <NewThreadStrip />}
-            <div className="trk-chat-workspace">
-              <div className="trk-chat-history" data-dial={showDial ? 'true' : undefined}>
-                <ChatLog />
-                <ActivityLine />
-                {showDial && <TurnDial threadId={selThreadId} runs={dialRuns} />}
+            <Workbench>
+              <div className="trk-chat-workspace">
+                <div className="trk-chat-history" data-dial={showDial ? 'true' : undefined}>
+                  <ChatLog />
+                  <ActivityLine />
+                  {showDial && <TurnDial threadId={selThreadId} runs={dialRuns} />}
+                </div>
+                <Composer />
               </div>
-              <Composer />
-            </div>
-            <SessionBar />
+              <SessionBar />
+            </Workbench>
           </>
         )}
       </main>

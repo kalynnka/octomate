@@ -23,8 +23,8 @@ from octomate.config.database import database_settings
         ("14cf9e689624", "6be7bdf6bc41", "downgrade"),
         ("3b056ca1c824", "b3cf9e3be222", "upgrade"),
         ("b3cf9e3be222", "3b056ca1c824", "downgrade"),
-        ("f4f214b262bb", "f90dc8c7f021", "upgrade"),
-        ("f90dc8c7f021", "f4f214b262bb", "downgrade"),
+        ("a5eead0374db", "ed9bae19879a", "upgrade"),
+        ("ed9bae19879a", "a5eead0374db", "downgrade"),
     ],
 )
 def test_failed_migration_restores_schema_and_revision(

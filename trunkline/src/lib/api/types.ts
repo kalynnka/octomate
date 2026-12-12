@@ -279,7 +279,7 @@ export type LedgerItem =
       /** The run's terminal outcome, when supplied by the lifecycle event. */
       outcome?: RunEndedEvent['outcome']
     }
-  | { kind: 'notice'; uid: string; text: string; tone?: 'error' | 'warning' | 'info' }
+  | { kind: 'notice'; uid: string; text: string; tone?: 'error' | 'warning' | 'info'; traceId?: string }
 
 /** `Omit<LedgerItem, 'uid'>` distributed over the union, so a draft keeps its
  * per-kind shape (plain Omit would collapse to the common keys only). */
@@ -348,8 +348,6 @@ export interface ArtifactRef {
 export interface ProjectRef {
   name: string
   path: string
-  /** the latest run's directory, when it sits below the root rather than on it */
-  cwd?: string
   /** whether this thread uses persistent Git worktree checkouts */
   worktree?: boolean
   /** git state has no relay endpoint yet; unset means unknown, not "no git" */
@@ -394,6 +392,8 @@ export interface ThreadDetail {
   sessions: SessionInfo[]
   ledger: LedgerItem[]
   project?: ProjectRef
+  /** Working directory reported by the latest run. */
+  cwd?: string
   vscode?: VsCodeTarget
   artifacts?: ArtifactRef[]
   docs?: Record<string, ReviewDoc>

@@ -50,6 +50,7 @@ from octomate.tentacles.claude.adapter import (
     normalize_tool_result_content,
 )
 from octomate.tentacles.feelers.output import render_stream_event_delta
+from octomate.types.json import JsonObject
 from tests.support.managers import a_thread
 
 
@@ -489,7 +490,7 @@ def test_adapter_accumulates_float_typed_usage_from_the_stream() -> None:
     assert run_usage.requests == 1
 
 
-def result_message(usage: dict[str, object] | None) -> ResultMessage:
+def result_message(usage: JsonObject | None) -> ResultMessage:
     return ResultMessage(
         subtype="success",
         duration_ms=1,
@@ -615,7 +616,7 @@ async def test_adapter_usage_survives_persistence(
     conversation = await manager.ensure(thread_id, agent_tentacle_id="claude")
     acc = ClaudeRunAccumulator()
     acc.begin("go")
-    raw = {
+    raw: JsonObject = {
         "input_tokens": 300.0,
         "cache_read_input_tokens": "5000",
         "output_tokens": "50",
@@ -649,7 +650,7 @@ async def test_adapter_usage_survives_persistence(
     ) == (5300, 5000, 50)
 
 
-def stream_event(event: dict[str, object]) -> StreamEvent:
+def stream_event(event: JsonObject) -> StreamEvent:
     return StreamEvent(uuid="u", session_id="s", event=event)
 
 
@@ -831,6 +832,55 @@ def test_adapter_streams_partial_thinking_with_signature() -> None:
     assert isinstance(start, PartStartEvent)
     assert isinstance(start.part, ThinkingPart)
     assert start.part.provider_details == {"reasoning_format": "summary"}
+
+
+@pytest.mark.parametrize("kind", ["text", "thinking"])
+@pytest.mark.parametrize("message_start", [False, True])
+def test_unstreamed_error_after_partials_is_rendered_and_persisted(
+    kind: Literal["text", "thinking"],
+    message_start: bool,
+) -> None:
+    acc = ClaudeRunAccumulator()
+    events = []
+    frames: list[JsonObject] = [
+        {"type": "message_start"},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": kind}},
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": f"{kind}_delta", kind: "Checking auth"},
+        },
+        {"type": "content_block_stop", "index": 0},
+    ]
+    for raw in frames:
+        events.extend(acc.consume(stream_event(raw)))
+    completed = AssistantMessage(
+        content=[TextBlock(text="Checking auth")]
+        if kind == "text"
+        else [ThinkingBlock(thinking="Checking auth", signature="")],
+        model="m",
+    )
+    assert list(acc.consume(completed)) == []
+    assert len(events) == 3
+    if message_start:
+        assert list(acc.consume(stream_event({"type": "message_start"}))) == []
+    error = AssistantMessage(
+        content=[TextBlock(text="Token expired")],
+        model="<synthetic>",
+        error="authentication_failed",
+    )
+    failure_events = list(acc.consume(error))
+    [previous, response] = acc.messages
+    assert isinstance(previous, ModelResponse)
+    assert isinstance(response, ModelResponse)
+    [part] = response.parts
+    assert isinstance(part, TextPart)
+    assert part.content == "Token expired"
+    assert response.provider_details == {"error": "authentication_failed"}
+    assert failure_events == [
+        PartStartEvent(index=1, part=part),
+        PartEndEvent(index=1, part=part),
+    ]
 
 
 def test_adapter_falls_back_to_block_render_without_partial_stream() -> None:

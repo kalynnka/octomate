@@ -14,6 +14,7 @@ from functools import cached_property, lru_cache
 from itertools import count
 from typing import Any, TypeVar
 
+import httpx2
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -128,6 +129,7 @@ class Octomate(FastAPI):
     config: OctomateConfig = field(default_factory=OctomateConfig)
     oauth_encryption_key: SecretStr | None = field(default=None, repr=False)
 
+    http_client: httpx2.AsyncClient = field(init=False)
     auth: AuthManager | None = field(init=False)
     oauth: OAuthManager = field(init=False)
     mcp: McpManager = field(init=False)
@@ -189,6 +191,9 @@ class Octomate(FastAPI):
             redoc_url=None,
             lifespan=self.lifespan,
         )
+        self.http_client = httpx2.AsyncClient(
+            trust_env=False, follow_redirects=False, timeout=15
+        )
         self.users = UserManager(
             authorization_base_uri=(
                 self.config.oauth.callback_base_uri
@@ -221,7 +226,7 @@ class Octomate(FastAPI):
             projects=self.projects,
             nerve=self.nerves.events,
         )
-        self.skills = SkillManager(files=self.files)
+        self.skills = SkillManager(files=self.files, http_client=self.http_client)
         self.habitats = {
             name: HabitatManager(config, self.nerves.events, self.workspaces, name=name)
             for name, config in self.config.habitats.items()
@@ -341,6 +346,7 @@ class Octomate(FastAPI):
             await self.deferred_actions.expire_live()
             async with (
                 self.mcp.http_transport,
+                self.http_client,
                 # Starlette runs no lifespan for a mounted app, and the MCP
                 # transport's task group lives in that lifespan; the endpoint
                 # answers only inside it. Outermost, so the server is up
@@ -411,9 +417,10 @@ class Octomate(FastAPI):
             manager=self.mcp,
             conversations=self.conversations,
             skills=self.skills,
+            artifacts=self.artifacts,
         )
         octoate_mcp.add_middleware(ArtifactMcpMiddleware(self.artifacts))
-        return octoate_mcp.http_app(path=OCTOMATE_MCP_PATH)
+        return octoate_mcp.http_app(path=OCTOMATE_MCP_PATH, stateless_http=True)
 
     def build_middleware_stack(self) -> ASGIApp:
         # The router imports the dependency providers, which import Octomate.
@@ -428,8 +435,9 @@ class Octomate(FastAPI):
         from octomate.oauth.design import design_router
         from octomate.oauth.routes import oauth_router
         from octomate.projects import project_router
-        from octomate.skills import skill_router
+        from octomate.skills.routes import skill_router
         from octomate.tentacles.trunkline.base import ConsoleFiles, TrunklineTentacle
+        from octomate.workspaces import workspace_router
 
         self.include_router(artifact_router)
         self.include_router(auth_router)
@@ -445,6 +453,7 @@ class Octomate(FastAPI):
         self.include_router(mcp_router)
         self.include_router(project_router)
         self.include_router(skill_router)
+        self.include_router(workspace_router)
         # FastAPI builds this on first serving, after tentacles have registered.
         # The OAuth router is the project's own, not a tentacle's, and it is mounted
         # only when a registered connector actually points a browser at it — the two

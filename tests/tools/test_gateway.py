@@ -12,6 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 from pydantic_ai.settings import ThinkingEffort
 from uuid_utils.compat import uuid7
 
+from octomate import Octomate
 from octomate.config import ChannelConfig
 from octomate.config.agents import AgentRouteModelName
 from octomate.managers.conversation import ConversationManager
@@ -23,7 +24,6 @@ from octomate.managers.gateway import (
     PrivateBlocker,
 )
 from octomate.managers.mcp import McpManager
-from octomate.managers.skills import SkillManager
 from octomate.managers.user import UserManager
 from octomate.mcp.gateway import gateway_instructions, handoff_instructions
 from octomate.mcp.server import octomate_mcp
@@ -183,6 +183,7 @@ def test_gate_instruction_explains_each_spell_in_plain_words() -> None:
     assert "target_id" not in instructions
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_inspect_tool_returns_other_routes() -> None:
     # A shared thread: the one shape that offers both built-ins at once.
     capability = _capability("shared_thread")
@@ -456,6 +457,7 @@ async def test_teleport_refused_where_no_sub_thread_can_be_opened(
         await teleport(hint="let's move to a thread")
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_move_spells_use_addresses_and_explicit_creation_intent() -> None:
     capability = _capability()
     schema = (await gateway_schemas(capability))[GatewayTool.TELEPORT]
@@ -794,6 +796,7 @@ async def _destination_kinds(capability: OctomateSession, tool_name: str) -> lis
     return sorted(kinds)
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_tool_schemas_do_not_vary_with_dm_availability() -> None:
     # Tool definitions are a provider prompt-cache breakpoint and sit at the front of
     # the cached prefix, so anything address-derived is refused in the tool body rather
@@ -812,6 +815,7 @@ async def test_tool_schemas_do_not_vary_with_dm_availability() -> None:
     )
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_tool_schemas_do_not_carry_the_live_routes() -> None:
     # The spells take their route as plain `str`, validated in the body against
     # `inspect`'s list. Rendering the live routes as a `Literal` instead would put
@@ -1011,6 +1015,7 @@ async def test_driving_rejects_mismatched_session_identity() -> None:
     assert manager.sessions == {}
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_summon_refuses_a_brief_over_the_cap() -> None:
     """Refused, never trimmed, and before the spell runs: the cap is the tool's own
     argument schema, which the model sees and pydantic-ai validates by, so nothing
@@ -1024,13 +1029,15 @@ async def test_summon_refuses_a_brief_over_the_cap() -> None:
         schema["properties"]
     )
     assert properties["brief"]["maxLength"] == 8_000
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(capability),
         FakeThreadManager(),
         nerves=capability.nerves,
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
     async with Client(server) as client:
         with pytest.raises(ToolError, match="at most 8000 characters"):
@@ -1056,6 +1063,7 @@ async def test_summon_refuses_a_brief_over_the_cap() -> None:
     assert capability.decision is None
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_scheme_refuses_a_brief_over_the_cap() -> None:
     capability = _capability()
     schema = (await gateway_schemas(capability))[GatewayTool.SCHEME]
@@ -1065,13 +1073,15 @@ async def test_scheme_refuses_a_brief_over_the_cap() -> None:
         schema["properties"]
     )
     assert properties["brief"]["maxLength"] == 8_000
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(capability),
         FakeThreadManager(),
         nerves=capability.nerves,
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
     async with Client(server) as client:
         with pytest.raises(ToolError, match="at most 8000 characters"):

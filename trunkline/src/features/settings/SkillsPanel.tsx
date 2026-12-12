@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/Button'
 import { Table } from '@/components/Table'
@@ -6,7 +6,7 @@ import type { TableColumn } from '@/components/Table'
 import { Refusal } from '@/features/auth/parts'
 import { refusalText } from '@/lib/api/auth'
 import { readSkillFile, skillFileUrl } from '@/lib/api/skills'
-import type { ApiSkill } from '@/lib/api/skills'
+import type { ApiSkill, ApiSkillPack } from '@/lib/api/skills'
 import { closeDialog } from '@/lib/dialog'
 import { useDialogDrag } from '@/lib/useDialogDrag'
 import { useAuth } from '@/state/auth'
@@ -60,7 +60,10 @@ function SkillDetails({ skill, onClose }: { skill: ApiSkill; onClose: () => void
             <span className="trk-skill-current-file" title={view === 'manifest' ? 'Manifest' : path}>{view === 'manifest' ? 'Manifest' : path}</span>
             <button type="button" className="trk-dialog-close hov-wash" aria-label="Close skill manager" onClick={close}>×</button>
           </header>
-          {view === 'manifest' ? <SkillManifest skill={skill} /> : <>
+          {view === 'manifest' ? <SkillManifest skill={skill} onSelect={selected => {
+            setPath(selected)
+            setView('file')
+          }} /> : <>
             <div className="trk-skill-file-controls">
               <span>{files[path].size.toLocaleString()} bytes</span>
               <a href={skillFileUrl(skill.id, path)} download={path.split('/').at(-1)}>Download file</a>
@@ -73,18 +76,51 @@ function SkillDetails({ skill, onClose }: { skill: ApiSkill; onClose: () => void
   )
 }
 
-export function SkillsPanel({ skills, error }: { skills: ApiSkill[] | undefined; error: Error | null }) {
+export function SkillsPanel({ packs, loading, error, packId, onPackChange }: {
+  packs: ApiSkillPack[] | undefined
+  loading: boolean
+  error: Error | null
+  packId: string | null
+  onPackChange: (id: string | null) => void
+}) {
   const [installing, setInstalling] = useState(false)
   const [installedName, setInstalledName] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const selected = skills?.find(skill => skill.id === selectedId)
-  const columns: TableColumn<ApiSkill>[] = [
-    { key: 'name', label: 'Name', mono: true, width: '22%', render: skill => <strong style={{ color: 'var(--fg-1)' }}>{skill.manifest.frontmatter.name}</strong> },
-    { key: 'description', label: 'Description', render: skill => <span className="trk-skill-description" title={skill.manifest.frontmatter.description}>{skill.manifest.frontmatter.description}</span> },
-    { key: 'files', label: 'Files', mono: true, width: 54, render: skill => Object.keys(skill.manifest.files).length },
-    { key: 'installed', label: 'Installed', mono: true, width: 184, render: skill => <time dateTime={skill.created_at}>{new Date(skill.created_at).toLocaleString()}</time> },
-    { key: 'manage', label: 'Inspect', ariaLabel: 'Inspect', width: 80, render: skill => <div className="trk-skill-actions"><Button onClick={() => setSelectedId(skill.id)}>Manage</Button></div> },
-    { key: 'delete', label: '', ariaLabel: 'Delete', width: 110, render: skill => <SkillRemoval compact skill={skill} onRemoved={() => setSelectedId(null)} /> },
+  const [direction, setDirection] = useState<'forward' | 'back' | null>(null)
+  const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const wheelSwipe = useRef({ distance: 0, time: 0 })
+  const pack = packs?.find(item => item.id === packId)
+  const selected = packs?.flatMap(item => item.skills).find(skill => skill.id === selectedId)
+  const rows = pack?.skills ?? packs?.flatMap<ApiSkill | ApiSkillPack>(item => item.skills.length === 1 ? item.skills : [item]) ?? []
+  const focusLevel = useCallback((element: HTMLElement | null) => {
+    if (element && direction) element.focus({ preventScroll: true })
+  }, [direction])
+  const inspect = (item: ApiSkill | ApiSkillPack) => {
+    if ('skills' in item) {
+      setDirection('forward')
+      onPackChange(item.id)
+    } else setSelectedId(item.id)
+  }
+  const back = () => {
+    touchStart.current = null
+    wheelSwipe.current = { distance: 0, time: 0 }
+    setDirection('back')
+    onPackChange(null)
+  }
+  const columns: TableColumn<ApiSkill | ApiSkillPack>[] = [
+    { key: 'name', label: 'Name', mono: true, width: '22%', render: item => <>
+      <strong style={{ color: 'var(--fg-1)' }}>{'skills' in item ? item.name : item.manifest.frontmatter.name}</strong>
+      {'skills' in item && <span className="trk-skill-pack-count">{item.skills.length} skills</span>}
+    </> },
+    { key: 'description', label: 'Description', render: item => 'skills' in item
+      ? <span className="trk-skill-description" title={item.description ?? undefined}>{item.description || '—'}</span>
+      : <span className="trk-skill-description" title={item.manifest.frontmatter.description}>{item.manifest.frontmatter.description}</span> },
+    { key: 'files', label: 'Files', mono: true, width: 54, render: item => 'skills' in item
+      ? item.skills.reduce((total, skill) => total + Object.keys(skill.manifest.files).length, 0)
+      : Object.keys(item.manifest.files).length },
+    { key: 'installed', label: 'Installed', mono: true, width: 184, render: item => <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time> },
+    { key: 'manage', label: 'Inspect', ariaLabel: 'Inspect', width: 80, render: item => <div className="trk-skill-actions"><Button onClick={() => inspect(item)}>Manage</Button></div> },
+    { key: 'delete', label: '', ariaLabel: 'Delete', width: 110, render: item => <SkillRemoval compact skill={item} onRemoved={() => setSelectedId(null)} /> },
   ]
 
   return (
@@ -95,11 +131,55 @@ export function SkillsPanel({ skills, error }: { skills: ApiSkill[] | undefined;
         setInstalledName('')
         setInstalling(true)
       }}>+ Install skill</button>
-      {skills ? <Table className="trk-skill-table" columns={columns} rows={skills} rowKey={skill => skill.id} dense empty="No skills installed yet." />
-        : error ? <div role="alert"><Refusal>{refusalText(error) ?? 'Could not load your skills.'}</Refusal></div>
-          : <p className="trk-settings-note" role="status">Loading skills…</p>}
-      {installing && <SkillInstallDialog onClose={() => setInstalling(false)} onInstalled={skill => {
-        setInstalledName(skill.manifest.frontmatter.name)
+      {packs || !error ? <div className="trk-skill-browser">
+        <section key={pack?.id ?? 'root'} className="trk-skill-level" data-direction={direction ?? undefined}
+          tabIndex={-1} aria-label={pack ? `${pack.name} skills` : 'Installed skills'}
+          ref={focusLevel}
+          onTouchStart={event => {
+            touchStart.current = null
+            if (!pack || event.touches.length !== 1 || !(event.target instanceof Element)) return
+            if (event.target.closest('button, a, input') || (event.target.closest('.trk-table-scroll')?.scrollLeft ?? 0) > 0) return
+            touchStart.current = { x: event.touches[0].clientX, y: event.touches[0].clientY }
+          }}
+          onTouchMove={event => { if (event.touches.length !== 1) touchStart.current = null }}
+          onTouchCancel={() => { touchStart.current = null }}
+          onTouchEnd={event => {
+            const start = touchStart.current
+            touchStart.current = null
+            if (!pack || !start || event.changedTouches.length !== 1) return
+            const dx = event.changedTouches[0].clientX - start.x
+            const dy = event.changedTouches[0].clientY - start.y
+            if (dx >= 72 && dx > Math.abs(dy) * 2) back()
+          }}
+          onWheel={event => {
+            if (!pack || event.ctrlKey || !(event.target instanceof Element)) return
+            if (event.deltaX >= 0 || Math.abs(event.deltaX) <= Math.abs(event.deltaY) * 2 || (event.target.closest('.trk-table-scroll')?.scrollLeft ?? 0) > 0) {
+              wheelSwipe.current.distance = 0
+              return
+            }
+            const now = event.timeStamp
+            if (now - wheelSwipe.current.time > 200) wheelSwipe.current.distance = 0
+            wheelSwipe.current.time = now
+            wheelSwipe.current.distance += -event.deltaX
+            if (wheelSwipe.current.distance >= 72) back()
+          }}>
+          {pack && <nav className="trk-skill-breadcrumb" aria-label="Skill pack">
+            <Button variant="ghost" title="Back to all skills" style={{ padding: '4px 9px', fontSize: 20, fontWeight: 400, lineHeight: 1 }} onClick={back}>
+              <span role="img" aria-label="Back to all skills">←</span>
+            </Button>
+            <strong>{pack.name}</strong>
+            <span>{pack.skills.length} skills</span>
+          </nav>}
+          <Table className="trk-skill-table" columns={columns} rows={rows} rowKey={item => item.id}
+            loading={loading} onRowClick={inspect} dense empty="No skills installed yet." />
+        </section>
+      </div>
+        : <div role="alert"><Refusal>{refusalText(error) ?? 'Could not load your skills.'}</Refusal></div>}
+      {installing && <SkillInstallDialog onClose={() => setInstalling(false)} onInstalled={pack => {
+        setInstalledName(pack.name)
+        setSelectedId(pack.skills.length === 1 ? pack.skills[0].id : null)
+        if (packId) setDirection('back')
+        onPackChange(null)
         setInstalling(false)
       }} />}
       {selected && <SkillDetails key={selected.id} skill={selected} onClose={() => setSelectedId(null)} />}

@@ -34,6 +34,8 @@ from tests.support.mcp import core_tool_capabilities, core_tool_server, gateway_
 from tests.support.nerve import held
 from tests.support.users import a_user, an_owned_profile
 
+pytestmark = pytest.mark.usefixtures("in_memory_engine")
+
 
 class _NoDmChannel(FakeChannelTentacle):
     surfaces: ClassVar[ChannelSurfaces] = ChannelSurfaces(sub_thread=True)

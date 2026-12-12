@@ -1530,7 +1530,9 @@ export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }:
       return (
         <div className={item.tone === 'error' ? 'lt-error-notice' : 'lt-fade-in'} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '2px 0', color: item.tone === 'error' ? 'var(--color-red)' : item.tone === 'warning' ? 'var(--color-gold)' : 'var(--color-teal)' }}>
           <span style={{ flex: 1, borderTop: '1px dashed currentColor', opacity: 0.6 }} />
-          <span style={{ ...label(9, '.14em'), whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', minWidth: 0 }}>⇄ {item.text}</span>
+          <span style={{ ...label(9, '.14em'), whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', minWidth: 0 }}>⇄ {item.text}
+            {item.traceId && <span className="trk-notice-trace">trace <code>{item.traceId}</code><CopyButton text={item.traceId} label="Copy trace ID" /></span>}
+          </span>
           <span style={{ flex: 1, borderTop: '1px dashed currentColor', opacity: 0.6 }} />
         </div>
       )

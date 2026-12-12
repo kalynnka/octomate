@@ -5,7 +5,7 @@ import { useConsole } from '@/state/console'
 import { useAgents, useManagedProjects, useMcpServers, useMcpTentacles, useProfile } from '@/lib/api/hooks'
 import { refusalText } from '@/lib/api/auth'
 import { enableMcp, uninstallMcp } from '@/lib/api/client'
-import { fetchSkills } from '@/lib/api/skills'
+import { fetchSkillPacks } from '@/lib/api/skills'
 import { queryClient } from '@/lib/queryClient'
 import type { SettingsSection } from '@/state/console'
 import { Button } from '@/components/Button'
@@ -33,6 +33,8 @@ import { AppearancePanel } from './AppearancePanel'
 import { SkillsPanel } from './SkillsPanel'
 import { McpInstallDialog } from './McpInstallDialog'
 import { McpAuthorizationDialog } from './McpAuthorizationDialog'
+import { McpCatalogCell, McpCatalogRefresh } from './McpCatalogCell'
+import { McpNamespaceCell } from './McpNamespaceCell'
 import { settingsHints, settingsOrder } from './sections'
 import { HabitatsPanel } from './HabitatsPanel'
 import { ProjectsPanel } from './ProjectsPanel'
@@ -207,14 +209,14 @@ const serverColumns: TableColumn<ApiMcp>[] = [
     key: 'namespace',
     label: 'Namespace',
     mono: true,
-    width: '20%',
-    render: (m) => <span style={{ color: 'color-mix(in srgb, var(--color-accent) 60%, var(--fg-1))', fontWeight: 600 }}>{m.namespace}</span>,
+    width: '17%',
+    render: (m) => <McpNamespaceCell mcp={m} />,
   },
   {
     key: 'url',
     label: 'Endpoint',
     mono: true,
-    width: '25%',
+    width: '20%',
     render: (m) => <span title={m.url} style={{ ...ellipsis, display: 'block', maxWidth: 240, fontWeight: 400 }}>{m.url}</span>,
   },
   { key: 'auth', label: 'Auth', mono: true, width: '8%', render: (m) => m.auth_kind },
@@ -222,7 +224,7 @@ const serverColumns: TableColumn<ApiMcp>[] = [
     key: 'source',
     label: 'Tentacle',
     mono: true,
-    width: '14%',
+    width: '10%',
     render: (m) => m.tentacle_id ?? '—',
   },
 ]
@@ -363,7 +365,11 @@ function McpRemoval({ mcp, onRemoved }: { mcp: ApiMcp; onRemoved: () => void }) 
             background: arming ? 'var(--color-red)' : 'color-mix(in srgb, var(--color-red) 10%, transparent)',
           }}
           onClick={() => void remove()}
-        >{busy ? 'Removing…' : arming ? 'Confirm remove' : <span role="img" aria-label={`Remove ${mcp.name} (${mcp.namespace})`}>−</span>}</Button>
+        >{busy ? 'Removing…' : arming ? 'Confirm remove' : (
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" role="img" aria-label={`Remove ${mcp.name} (${mcp.namespace})`}>
+            <path d="M5 12h14" />
+          </svg>
+        )}</Button>
       </div>
       {error && <div role="alert"><Refusal>{error}</Refusal></div>}
     </div>
@@ -404,7 +410,7 @@ function Masthead({
                 {num}
               </span>
               <span style={{ ...display(38), lineHeight: 0.86, color: 'var(--color-accent)' }}>
-                :
+                .
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }}>
@@ -487,11 +493,13 @@ export function SettingsPage() {
   const [installSource, setInstallSource] = useState<ApiMcpTentacle | 'custom' | null>(null)
   const [authorization, setAuthorization] = useState<ApiMcp | null>(null)
   const [installed, setInstalled] = useState<ApiMcp | null>(null)
+  const [skillPackId, setSkillPackId] = useState<string | null>(null)
+
   const agentsQuery = useAgents()
   const serversQuery = useMcpServers()
   const tentaclesQuery = useMcpTentacles()
   const profileQuery = useProfile()
-  const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: fetchSkills, enabled: mgmtSec === 'skills', refetchInterval: 15_000 })
+  const skillsQuery = useQuery({ queryKey: ['skill-packs'], queryFn: fetchSkillPacks, enabled: mgmtSec === 'skills', refetchInterval: 15_000 })
   const activeProjectsQuery = useManagedProjects('active', '', mgmtSec === 'projects')
   const agents = agentsQuery.data
   const servers = serversQuery.data
@@ -514,13 +522,22 @@ export function SettingsPage() {
       render: (mcp) => <McpConnection mcp={mcp} grant={grants.get(mcp.id)} loading={profileQuery.isPending} onConnect={() => setAuthorization(mcp)} />,
     },
     {
+      key: 'catalog',
+      label: 'Catalog',
+      mono: true,
+      width: '10%',
+      render: (mcp) => <McpCatalogCell mcp={mcp} connected={mcp.auth_kind !== 'oauth' || grants.get(mcp.id)?.oauth?.status === 'active'} />,
+    },
+    {
       key: 'actions',
-      label: '',
-      ariaLabel: 'Actions',
-      width: '6%',
-      render: (mcp) => <McpRemoval mcp={mcp} onRemoved={() => {
-        if (installed?.id === mcp.id) setInstalled(null)
-      }} />,
+      label: 'Actions',
+      width: '8%',
+      render: (mcp) => <div className="trk-mcp-actions">
+        <McpCatalogRefresh mcp={mcp} connected={mcp.auth_kind !== 'oauth' || grants.get(mcp.id)?.oauth?.status === 'active'} />
+        <McpRemoval mcp={mcp} onRemoved={() => {
+          if (installed?.id === mcp.id) setInstalled(null)
+        }} />
+      </div>,
     },
   ]
   const presetColumns: TableColumn<ApiMcpTentacle>[] = [
@@ -564,12 +581,12 @@ export function SettingsPage() {
     mgmtSec === 'agents' ? agents?.length
       : mgmtSec === 'projects' ? activeProjectsTotal
         : mgmtSec === 'mcp' ? (mcpView === 'installed' ? servers && servers.length + builtinMcps.length : tentacles?.length)
-          : mgmtSec === 'skills' ? skillsQuery.data?.length : undefined
+          : mgmtSec === 'skills' ? (skillsQuery.data?.find(pack => pack.id === skillPackId)?.skills.length ?? skillsQuery.data?.length) : undefined
   const menu =
     mgmtSec === 'agents' ? `${routeCount ?? '—'} Routes`
       : mgmtSec === 'projects' ? `${activeProjectsTotal ?? '—'} Active`
         : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
-          : mgmtSec === 'skills' ? `${skillsQuery.data?.length ?? '—'} Installed`
+          : mgmtSec === 'skills' ? `${skillsQuery.data?.reduce((total, pack) => total + pack.skills.length, 0) ?? '—'} Installed`
             : mgmtSec === 'profile' && profile ? `@${profile.user.username}`
               : mgmtSec === 'appearance' ? 'This browser' : ''
 
@@ -591,17 +608,18 @@ export function SettingsPage() {
         </header>
 
         <div className="trk-settings-content" key={mgmtSec}>
-          {mgmtSec === 'agents' && (agents ? (
+          {mgmtSec === 'agents' && (agents || !agentsQuery.isError ? (
             <Table
               className="trk-quiet-scroll trk-agent-table"
               columns={agentColumns}
-              rows={agents}
+              rows={agents ?? []}
+              loading={agentsQuery.isFetching}
               rowKey={(a) => a.id}
               dense
               empty="No agents are registered."
             />
           ) : (
-            <Awaiting note={agentsQuery.isError ? 'Could not load agents.' : 'Loading agents…'} />
+            <Awaiting note="Could not load agents." />
           ))}
 
           {mgmtSec === 'mcp' && (
@@ -645,33 +663,35 @@ export function SettingsPage() {
               }}>+ Install MCP</button>
               {mcpView === 'installed' ? (
                 <div className="trk-settings-scroll trk-mcp-tab trk-mcp-tab-installed">
-                  {servers ? (
+                  {servers || !serversQuery.isError ? (
                     <Table
                       key="installed"
                       columns={installedColumns}
-                      rows={servers}
+                      rows={servers ?? []}
+                      loading={serversQuery.isFetching}
                       rowKey={(m) => m.id}
                       dense
                       empty="You have not installed any MCPs."
                     />
                   ) : (
-                    <Awaiting note={serversQuery.isError ? 'Could not load installed MCPs.' : 'Loading installed MCPs…'} />
+                    <Awaiting note="Could not load installed MCPs." />
                   )}
-                  <p className="trk-settings-note">Built-in tools are included with Octomate and cannot be disabled or removed.</p>
+                  <p className="trk-settings-note" style={{ margin: '8px 0' }}>Built-in tools are included with Octomate and cannot be disabled or removed.</p>
                   <Table columns={builtinColumns} rows={builtinMcps} rowKey={mcp => mcp.id} dense />
                 </div>
-              ) : (tentacles ? (
+              ) : (tentacles || !tentaclesQuery.isError ? (
                 <Table
                   key="tentacles"
                   className="trk-mcp-tab"
                   columns={presetColumns}
-                  rows={tentacles}
+                  rows={tentacles ?? []}
+                  loading={tentaclesQuery.isFetching}
                   rowKey={(t) => t.id}
                   dense
                   empty="No configured tentacles supply an MCP."
                 />
               ) : (
-                <Awaiting note={tentaclesQuery.isError ? 'Could not load tentacles.' : 'Loading tentacles…'} />
+                <Awaiting note="Could not load tentacles." />
               ))}
             </>
           )}
@@ -700,7 +720,7 @@ export function SettingsPage() {
           {mgmtSec === 'projects' && <ProjectsPanel />}
           {mgmtSec === 'habitats' && <div className="trk-settings-scroll"><HabitatsPanel /></div>}
           {mgmtSec === 'appearance' && <AppearancePanel />}
-          {mgmtSec === 'skills' && <SkillsPanel skills={skillsQuery.data} error={skillsQuery.error} />}
+          {mgmtSec === 'skills' && <SkillsPanel packs={skillsQuery.data} loading={skillsQuery.isFetching} error={skillsQuery.error} packId={skillPackId} onPackChange={setSkillPackId} />}
         </div>
 
         <footer className="trk-settings-footer">

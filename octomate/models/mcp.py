@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import ClassVar
 
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7
 from sqlalchemy import Boolean, ForeignKey, LargeBinary, String, UniqueConstraint, Uuid
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs, UTCDateTime
@@ -21,11 +20,14 @@ class Mcp(Base, TransmuterProxiedMixin):
     __table_args__ = (
         UniqueConstraint("user_id", "namespace", name="uq_mcp_owner_namespace"),
     )
-    __mapper_args__: ClassVar[MapperArgs] = {
-        "polymorphic_on": "auth_kind",
-        "polymorphic_abstract": True,
-        "with_polymorphic": "*",
-    }
+
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {
+            "polymorphic_on": "auth_kind",
+            "polymorphic_abstract": True,
+            "with_polymorphic": "*",
+        }
 
     id: Mapped[UUID7] = mapped_column(Uuid, primary_key=True, default=uuid7)
     user_id: Mapped[UUID7] = mapped_column(
@@ -35,7 +37,7 @@ class Mcp(Base, TransmuterProxiedMixin):
     namespace: Mapped[str] = mapped_column(
         String,
         nullable=False,
-        comment="Immutable discovery name within the owner's personal MCPs.",
+        comment="Discovery name within the owner's MCPs, optionally qualified by a user-chosen domain.",
     )
     url: Mapped[str] = mapped_column(String, nullable=False)
     instructions: Mapped[str] = mapped_column(
@@ -67,15 +69,17 @@ class Mcp(Base, TransmuterProxiedMixin):
 class NoAuthMcp(Mcp):
     """An installation sending no credentials."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "none"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "none"}
 
 
 class BearerMcp(Mcp):
     """An installation holding an encrypted bearer token."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {
-        "polymorphic_identity": "bearer",
-    }
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "bearer"}
 
     encrypted_token: Mapped[bytes] = mapped_column(
         LargeBinary,
@@ -87,4 +91,6 @@ class BearerMcp(Mcp):
 class OAuthMcp(Mcp):
     """An installation authenticating with the user's OAuth grant."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "oauth"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "oauth"}

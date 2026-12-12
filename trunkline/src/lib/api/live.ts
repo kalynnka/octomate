@@ -596,18 +596,6 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
   // which may have drifted into a subdirectory nobody works from.
   const openDir = project?.root || runs[0]?.cwd || ''
 
-  // Where the last run ran, kept only when it is not the project root itself —
-  // and then as the part below the root, which is the whole of what drifted. A
-  // cwd outside the root has nothing to trim and shows in full.
-  const root = project?.root
-  const lastCwd = runs.at(-1)?.cwd
-  const drift =
-    root === undefined || !lastCwd || lastCwd === root
-      ? undefined
-      : lastCwd.startsWith(`${root}/`)
-        ? lastCwd.slice(root.length + 1)
-        : lastCwd
-
   const { agent } = activeRoute(thread)
   return {
     key: reads.conversationId ? sessionTag(reads.conversationId) : thread.channel_thread_id || threadTag(thread.id),
@@ -617,7 +605,8 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     project:
       project === null
         ? undefined
-        : { name: project.name, path: project.root, cwd: drift, ...(thread.worktree && { worktree: true }) },
+        : { name: project.name, path: project.root, ...(thread.worktree && { worktree: true }) },
+    cwd: runs.at(-1)?.cwd ?? undefined,
     vscode:
       openDir && vscodeCanOpen(thread, agent)
       ? {

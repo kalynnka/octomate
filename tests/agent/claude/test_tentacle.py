@@ -1198,6 +1198,7 @@ async def test_completed_run_releases_its_client(
     assert len(tentacle.ink.live_clients) == 0
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_a_registered_gateway_mounts_the_in_process_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1330,6 +1331,7 @@ class BindingClaudeClient(FakeClaudeClient):
         )
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_a_teleport_mid_run_interrupts_the_turn_and_ends_it_as_a_deferral(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

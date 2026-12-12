@@ -15,6 +15,7 @@ import type { NestedSession, ThreadSummary } from '@/lib/api/types'
 import { channelMeta } from '@/lib/api/live'
 import { useRailDrag } from '@/lib/useRailDrag'
 import { useConsole } from '@/state/console'
+import { threadTabId, useWorkbench } from '@/state/workbench'
 import { useActivity } from '@/state/activity'
 
 // How many of a channel's threads are rendered before the rail asks for more.
@@ -41,6 +42,10 @@ function ThreadCard({ row, brand, enabled, depth }: { row: ThreadRow; brand: str
     <button type="button" aria-current={row.on ? 'page' : undefined} disabled={!row.pick}
       data-thread-id={row.id} data-running={row.running ? '' : undefined}
       onClick={row.pick} title={row.title}
+      onDoubleClick={() => {
+        const { selThreadId, selConversationId } = useConsole.getState()
+        useWorkbench.getState().pin(threadTabId(selThreadId, selConversationId))
+      }}
       className="hov-wash trk-nav-button trk-thread-pick"
       style={{ '--trk-thread-brand': brand, paddingLeft: depth === undefined ? undefined : `${14 + (depth + 1) * 20}px` } as CSSProperties}>
       <div className="trk-thread-heading">

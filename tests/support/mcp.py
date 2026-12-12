@@ -15,11 +15,9 @@ from octomate import Octomate
 from octomate.config.mcp import OAuthMcpConfig
 from octomate.config.mcp.base import DeviceFlowConfig
 from octomate.managers.conversation import ConversationManager
-from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
 from octomate.managers.oauth import OAuthConnector
-from octomate.managers.skills import SkillManager
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.mcp.proxy import InstalledMcpProvider, ToolSearch
@@ -149,7 +147,7 @@ async def install_tentacle(tentacle: McpTentacle, profile: UserProfile) -> Mcp:
         owner.id,
         McpInstallRequest(
             name=tentacle.label,
-            namespace=tentacle.id,
+            namespace=f"personal/{tentacle.id}",
             url=AnyUrl(tentacle.upstream),
             tentacle_id=tentacle.id,
         ),
@@ -184,11 +182,13 @@ def core_tool_server(
     threads: ThreadManager | None = None,
     conversations: ConversationManager | None = None,
 ) -> FastMCP:
+    services = Octomate()
     return octomate_mcp(
         fixed_session(session),
         threads or FakeThreadManager(),
         nerves=session.nerves,
         manager=McpManager(users=UserManager(), cipher=None),
         conversations=conversations or FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )

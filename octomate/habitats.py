@@ -24,8 +24,7 @@ class HabitatStatus(BaseModel):
     type: HabitatType
     provider: Literal["native", "srt", "sbx"]
     event: HabitatEvent | None = Field(
-        description="Latest observation for this user; null before observation or "
-        "for native execution, which has no shared runtime lifecycle."
+        description="Latest observation for this user; null before the first invocation or workspace connection."
     )
 
     @classmethod

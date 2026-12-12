@@ -105,7 +105,9 @@ async def test_connection_uses_habitat_rpc_limit(
     monkeypatch.setattr("octomate.habitat.reh.client.connect", connection)
     monkeypatch.setattr("octomate.habitat.reh.client.unix_connect", connection)
     owner = SrtHabitat(
-        SrtHabitatConfig(rpc_max_message_bytes=4096), uuid7(), Path("/work")
+        config=SrtHabitatConfig(rpc_max_message_bytes=4096),
+        user_id=uuid7(),
+        host_path=Path("/work"),
     )
     try:
         client = await owner.rpc()
@@ -268,7 +270,9 @@ async def test_reh_startup_failure_is_reported_and_close_releases_attachment() -
     attachment.__aenter__.return_value = stream
     attachment.__aexit__.return_value = False
     owner = SrtHabitat(
-        SrtHabitatConfig(reh_dir=Path("/runtime")), uuid7(), Path("/work")
+        config=SrtHabitatConfig(reh_dir=Path("/runtime")),
+        user_id=uuid7(),
+        host_path=Path("/work"),
     )
     owner.prepare_reh = AsyncMock(
         return_value=RehPaths(
@@ -285,7 +289,9 @@ async def test_reh_startup_failure_is_reported_and_close_releases_attachment() -
 
 
 async def test_reh_close_before_start_does_not_launch_a_process() -> None:
-    owner = SrtHabitat(SrtHabitatConfig(), uuid7(), Path("/work"))
+    owner = SrtHabitat(
+        config=SrtHabitatConfig(), user_id=uuid7(), host_path=Path("/work")
+    )
     owner.bootstrap = Mock()
     await owner.stop_reh()
     owner.bootstrap.assert_not_called()
@@ -296,7 +302,7 @@ async def test_reh_close_before_start_does_not_launch_a_process() -> None:
 async def test_srt_rpc_requires_explicit_runtime_before_startup(
     tmp_path: Path,
 ) -> None:
-    habitat = SrtHabitat(SrtHabitatConfig(), uuid7(), tmp_path)
+    habitat = SrtHabitat(config=SrtHabitatConfig(), user_id=uuid7(), host_path=tmp_path)
     with pytest.raises(HabitatError, match="reh_dir"):
         await habitat.rpc()
     assert habitat.settings is None
@@ -336,3 +342,35 @@ def test_srt_rejects_owner_writable_reh(habitat: SrtHabitat) -> None:
     with pytest.raises(HabitatError, match="outside owner-writable"):
         habitat.configure(habitat.config.executable)
     assert habitat.settings is None
+
+
+async def test_slow_subscription_does_not_break_shared_rpc() -> None:
+    socket = AsyncMock(spec=ClientConnection)
+    client = RehClient(socket, max_message_bytes=1024)
+    client.reader = asyncio.current_task()
+    async with client.listen(
+        "remoteFilesystem", "readFileStream", capacity=1
+    ) as events:
+        request_id = client.request_id
+        client.dispatch([204, request_id], b"first")
+        client.dispatch([204, request_id], b"second")
+        with pytest.raises(RehError, match="consumer is too slow"):
+            await anext(events)
+        assert client.failure is None
+        assert request_id not in client.listeners
+    frame = socket.send.await_args_list[-1].args[0]
+    assert decode(frame[13:])[0] == [103, request_id]
+
+
+async def test_resident_failure_preserves_cause_without_guest_diagnostics(
+    habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failure = RehError("secret guest diagnostic")
+    monkeypatch.setattr(habitat, "rpc", AsyncMock(side_effect=failure))
+    with pytest.raises(HabitatError, match="Habitat process RPC failed") as caught:
+        async with ManagedHabitat.resident(
+            habitat, "echo", workdir=str(habitat.host_path)
+        ):
+            pytest.fail("Failed RPC must not create a process")
+    assert caught.value.__cause__ is failure
+    assert "secret" not in str(caught.value)

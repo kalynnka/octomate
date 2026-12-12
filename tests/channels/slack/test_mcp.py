@@ -43,6 +43,7 @@ from octomate.mcp.server import (
     LIST_MCP_TENTACLES,
     LIST_MCP_TOOLS,
     LIST_MCPS,
+    REFRESH_MCP_CATALOG,
     SEARCH_MCP_TOOLS,
     UNINSTALL_MCP,
     octomate_instructions,
@@ -73,12 +74,20 @@ LISTED_TO_ALL = [
     ENABLE_MCP,
     DISABLE_MCP,
     UNINSTALL_MCP,
+    REFRESH_MCP_CATALOG,
     LIST_MCP_TOOLS,
     CONNECT_TOOL,
     CONFIRM_TOOL,
     LINK_PROFILE_TOOL,
     SEARCH_MCP_TOOLS,
     "skill_install",
+    "skill_remove",
+    "artifact_create",
+    "artifact_get",
+    "artifact_list",
+    "artifact_search",
+    "artifact_update",
+    "artifact_delete",
 ]
 
 
@@ -279,6 +288,7 @@ async def in_memory(
         manager=channel.octomate.mcp,
         conversations=channel.octomate.conversations,
         skills=channel.octomate.skills,
+        artifacts=channel.octomate.artifacts,
     )
     async with Client(server) as client:
         yield client

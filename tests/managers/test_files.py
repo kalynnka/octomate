@@ -189,7 +189,7 @@ async def test_repeated_filenames_have_independent_storage(
 
     assert first.id != second.id
     assert first.key != second.key
-    assert first.media_type == "application/octet-stream"
+    assert first.media_type == "text/plain"
     assert await files.read(first.id) == b"first"
     assert await files.read(second.id) == b"second"
 
@@ -400,6 +400,39 @@ async def test_image_parent_query_selects_only_image_subtypes(
         images = await session.list(Image)
     assert {image.id for image in images} == {gif.id, png.id, jpeg.id}
     assert {type(image) for image in images} == {Gif, Png, Jpeg}
+
+
+@pytest.mark.parametrize(
+    ("filename", "content_type", "media_type", "file_type"),
+    [
+        ("report.html", None, "text/html", Html),
+        ("image.PNG", None, "image/png", Png),
+        ("notes.txt", None, "text/plain", Text),
+        ("data.unknown-extension", None, "application/octet-stream", Binary),
+        ("README", None, "application/octet-stream", Binary),
+        ("report.html", "text/plain", "text/plain", Text),
+        ("image.png", "application/octet-stream", "application/octet-stream", Binary),
+    ],
+)
+async def test_upload_infers_extension_when_content_type_is_absent(
+    in_memory_engine: AsyncEngine,
+    storage: opendal.AsyncOperator,
+    filename: str,
+    content_type: str | None,
+    media_type: str,
+    file_type: type[File],
+) -> None:
+    files = FileManager(storage=storage)
+    stored = await files.write(
+        UploadFile(
+            BytesIO(b"content"),
+            filename=filename,
+            headers=Headers({"content-type": content_type}) if content_type else None,
+        )
+    )
+    assert isinstance(stored, file_type)
+    assert stored.media_type == media_type
+    assert isinstance(await files.get(stored.id), file_type)
 
 
 @pytest.mark.parametrize(

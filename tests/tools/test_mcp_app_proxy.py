@@ -321,7 +321,9 @@ async def test_retained_ui_resource_rechecks_installation_access(
                 await turn.host.mcp.uninstall(turn.user.id, turn.installation.id)
                 replacement = await turn.host.mcp.install(
                     turn.user.id,
-                    install_request().model_copy(update={"namespace": "diagrams"}),
+                    install_request().model_copy(
+                        update={"namespace": "personal/diagrams"}
+                    ),
                 )
                 assert replacement.id != turn.installation.id
             case "owner":
@@ -348,7 +350,8 @@ async def test_duplicate_app_identity_is_refused(app_turn: AppTurn) -> None:
         return "submitted"
 
     await turn.host.mcp.install(
-        turn.user.id, install_request().model_copy(update={"namespace": "second"})
+        turn.user.id,
+        install_request().model_copy(update={"namespace": "personal/second"}),
     )
     async with connected(turn.host.mcp, turn.upstream):
         with pytest.raises(ToolError, match="Ambiguous MCP app tool"):
@@ -363,7 +366,8 @@ async def test_app_callbacks_bind_tools_and_resources_to_the_origin(
     turn = app_turn
     turn.scope.native = True
     other = await turn.host.mcp.install(
-        turn.user.id, install_request().model_copy(update={"namespace": "second"})
+        turn.user.id,
+        install_request().model_copy(update={"namespace": "personal/second"}),
     )
     received: list[str] = []
 
@@ -426,8 +430,11 @@ async def test_app_callbacks_bind_tools_and_resources_to_the_origin(
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
+@pytest.mark.parametrize("supports_mcp_apps", [False, True])
 async def test_one_http_gateway_serves_local_tools_and_owned_installations(
-    in_memory_engine: AsyncEngine, mode: Literal["legacy", "auto"]
+    in_memory_engine: AsyncEngine,
+    mode: Literal["legacy", "auto"],
+    supports_mcp_apps: bool,
 ) -> None:
     host = Octomate(
         config=OctomateConfig(auth=auth_config()), oauth_encryption_key=ENCRYPTION_KEY
@@ -438,7 +445,8 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
     await a_api_key(bob, "bob-client")
     first, second = [
         await host.mcp.install(
-            alice.id, install_request(name).model_copy(update={"namespace": name})
+            alice.id,
+            install_request(name).model_copy(update={"namespace": f"personal/{name}"}),
         )
         for name in ("first", "second")
     ]
@@ -469,7 +477,9 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
                 httpx_client_factory=into(httpx2.ASGITransport(app=host)),
             ),
             mode=mode,
-            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})],
+            extensions=[advertise(UI_EXTENSION_ID, {"mimeTypes": [UI_MIME_TYPE]})]
+            if supports_mcp_apps
+            else [],
         )
 
     async with served(host), connected(host.mcp, upstream) as requests:
@@ -509,6 +519,14 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
             assert {"projects_list", "personal_first_create_pull_request"} <= {
                 tool.name for tool in TOOL_LIST.validate_json(content.text)
             }
+            ranked = await gateway.call_tool(
+                SEARCH_MCP_TOOLS,
+                {"query": "create pull request", "pattern": "personal_first_"},
+            )
+            [content] = ranked.content
+            assert isinstance(content, TextContent)
+            definitions = TOOL_LIST.validate_json(content.text)
+            assert definitions[0] == tools["personal_first_create_pull_request"]
             for instance, credential in ((first, "first"), (second, "second")):
                 name = f"personal_{credential}_create_pull_request"
                 tool = tools[name]
@@ -516,7 +534,12 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
                 assert tool.meta is not None
                 assert tool.meta["ui"]["resourceUri"] == uri
                 pending = await gateway.call_tool(name, {}, raise_on_error=False)
-                assert pending.is_error
+                expects_ui = mode == "auto" and supports_mcp_apps
+                assert pending.is_error is expects_ui
+                assert pending.structured_content == {
+                    "pending": expects_ui,
+                    "authorization": f"Bearer {credential}",
+                }
                 [resource] = await gateway.read_resource(uri)
                 assert isinstance(resource, TextResourceContents)
                 assert app_document(resource)["html"] == form_html()
@@ -547,7 +570,7 @@ async def test_one_http_gateway_serves_local_tools_and_owned_installations(
             await host.mcp.install(
                 alice.id,
                 install_request("replacement").model_copy(
-                    update={"namespace": "first"}
+                    update={"namespace": "personal/first"}
                 ),
             )
             with pytest.raises(ToolError):
