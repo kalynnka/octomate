@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from pathlib import Path
@@ -9,9 +10,10 @@ from unittest.mock import AsyncMock
 import anyio
 import pytest
 from anyio.abc import ObjectReceiveStream
-from pydantic_ai import AgentRunResult, AgentRunResultEvent
+from pydantic_ai import AgentRunResultEvent
 from pydantic_ai._utils import now_utc
 from pydantic_ai.messages import EnqueuedMessagesEvent, PartEndEvent
+from pydantic_ai.usage import RunUsage
 from pydantic_graph import End, GraphRunContext
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -40,6 +42,7 @@ from tests.agent.codex.test_native_ingest import (
     SESSION_ADDRESS,
     SESSION_ID,
     TURN_ID,
+    event,
     wired,
     write_rollout,
 )
@@ -71,7 +74,14 @@ async def attached(
 def transcript(tmp_path: Path) -> list[str]:
     path = tmp_path / "transcript.jsonl"
     write_rollout(path)
-    return path.read_text().splitlines()
+    lines = path.read_text().splitlines()
+    usage = event(
+        5,
+        "token_count",
+        info={"last_token_usage": {"input_tokens": 42, "output_tokens": 3}},
+    )
+    lines.insert(-1, json.dumps(usage))
+    return lines
 
 
 async def uploaded(
@@ -101,24 +111,31 @@ async def test_uploaded_transcript_produces_agent_events_after_binding(
     async with aclosing(uploaded(tailer, state, transcript)) as source:
         async for event in source:
             events.append(event)
-            if isinstance(event, AgentRunResultEvent):
+            if isinstance(event, RunResultEvent):
                 async with async_session() as session:
-                    assert await session.count(ExternalAgentRun) == 1
+                    [run] = await session.list(ExternalAgentRun, limit=None)
                     assert await session.count(MessageBinding) == 2
-                assert event.result.run_id == TURN_ID
-                assert event.result.output == "done"
+                assert run.id == run.native_turn_id == TURN_ID
+                assert run.native_session_id == SESSION_ID
+                assert run.end_offset == state.offset
                 assert state.conversation is not None
-                assert event.result.conversation_id == str(state.conversation.id)
+                assert run.conversation_id == state.conversation.id
                 history = await tailer.conversation_manager.history(
                     state.conversation.id
                 )
-                assert len(event.result.all_messages()) == len(history)
+                assert len(history) == 3
 
     assert isinstance(events[0], RunStartedEvent)
     assert events[0].external
     assert any(isinstance(event, EnqueuedMessagesEvent) for event in events)
     assert any(isinstance(event, PartEndEvent) for event in events)
-    assert isinstance(events[-2], AgentRunResultEvent)
+    assert not any(isinstance(event, AgentRunResultEvent) for event in events)
+    result = events[-2]
+    assert isinstance(result, RunResultEvent)
+    assert result.output == "done"
+    assert result.usage.requests == 2
+    assert result.usage.input_tokens == 42
+    assert result.usage.output_tokens == 3
     ended = events[-1]
     assert isinstance(ended, RunEndedEvent)
     assert ended.external
@@ -139,7 +156,8 @@ async def test_disconnect_after_answer_does_not_produce_a_result(
     events = [event async for event in uploaded(tailer, state, transcript[:-1])]
     assert any(isinstance(event, PartEndEvent) for event in events)
     assert not any(
-        isinstance(event, AgentRunResultEvent | RunEndedEvent) for event in events
+        isinstance(event, AgentRunResultEvent | RunResultEvent | RunEndedEvent)
+        for event in events
     )
     tailer.detach_remote(state)
     assert held(receiving) == []
@@ -173,7 +191,8 @@ async def test_failed_commit_or_binding_does_not_produce_success(
         with pytest.raises(RuntimeError, match=failure):
             await anext(source)
     assert not any(
-        isinstance(event, AgentRunResultEvent | RunEndedEvent) for event in events
+        isinstance(event, AgentRunResultEvent | RunResultEvent | RunEndedEvent)
+        for event in events
     )
     assert state.recorded == set()
     assert held(receiving) == []
@@ -186,7 +205,7 @@ async def test_closing_decoder_after_result_releases_commit_lock(
     tailer, state, _ = attached
     async with aclosing(uploaded(tailer, state, transcript)) as source:
         async for event in source:
-            if isinstance(event, AgentRunResultEvent):
+            if isinstance(event, RunResultEvent):
                 break
     with anyio.fail_after(1):
         async with tailer.locks.hold(state.session_id):
@@ -254,19 +273,26 @@ async def test_react_consumes_uploaded_events_without_rebinding_or_extra_boundar
         result = await react.run(react_context)
         assert isinstance(result, End)
         assert isinstance(result.data, ReflexResult)
-        assert result.data.result is not None
-        assert result.data.result.run_id == TURN_ID
+        assert result.data.result is None
     else:
         with pytest.raises(RunInterrupted):
             await react.run(react_context)
     record_reply.assert_not_called()
     events = [impulse.event for impulse in held(receiving)]
     starts = [event for event in events if isinstance(event, RunStartedEvent)]
+    results = [event for event in events if isinstance(event, RunResultEvent)]
     ends = [event for event in events if isinstance(event, RunEndedEvent)]
-    assert len(starts) == 1
+    assert len(starts) == len(ends) == 1
     assert starts[0].external
     assert starts[0].agent_tentacle_id == "codex"
-    assert len(ends) == 1
+    if boundary == "disconnect":
+        assert results == []
+    else:
+        [published] = results
+        assert published.output == "done"
+        assert published.usage.input_tokens == 42
+        assert published.usage.output_tokens == 3
+        assert events.index(published) < events.index(ends[0])
     assert ends[0].external
     assert ends[0].outcome == ("cancelled" if boundary == "disconnect" else boundary)
     assert (ends[0].thread_message_id is None) == (boundary == "disconnect")
@@ -465,7 +491,7 @@ async def test_drive_reports_source_cleanup_failure_before_ending(
 
     async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
         try:
-            yield AgentRunResultEvent(AgentRunResult("answer"))
+            yield RunResultEvent(output="answer", usage=RunUsage())
         finally:
             assert not any(
                 isinstance(item.event, RunEndedEvent) for item in held(receiving)

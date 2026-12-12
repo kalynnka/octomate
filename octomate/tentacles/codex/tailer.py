@@ -20,8 +20,6 @@ from anyio.abc import ObjectSendStream
 from fastapi import UploadFile
 from octomate_protocol.visualizations import HtmlSnapshot
 from pydantic import UUID7, ValidationError
-from pydantic_ai import AgentRunResult, AgentRunResultEvent
-from pydantic_ai._agent_graph import GraphAgentState
 from pydantic_ai.messages import (
     AgentStreamEvent,
     FunctionToolCallEvent,
@@ -47,7 +45,9 @@ from octomate.events import (
     ArtifactAvailableEvent,
     RunActivityChangedEvent,
     RunEndedEvent,
+    RunResultEvent,
     RunStartedEvent,
+    StreamEvents,
 )
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
@@ -85,7 +85,6 @@ from octomate.tentacles.codex.transcript import (
     session_metadata_adapter,
 )
 from octomate.tentacles.locks import SessionLocks
-from octomate.tentacles.stream import ReactStreamEvent
 from octomate.tentacles.tailer import NativeRun
 from octomate.types.json import JsonObject
 
@@ -373,7 +372,7 @@ class CodexTranscriptTailer:
         end: int,
         *,
         visualizations: list[HtmlSnapshot] | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[StreamEvents[str], None]:
         """Yield agent events decoded from one uploaded transcript record,
         against offsets the client measured in its own file. Takes the state rather
         than a session id so a superseded connection keeps feeding the state it
@@ -479,7 +478,7 @@ class CodexTranscriptTailer:
         end: int,
         *,
         visualizations: list[HtmlSnapshot] | None = None,
-    ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+    ) -> AsyncGenerator[StreamEvents[str], None]:
         if line is None:
             return
         state.message_identities.consume(line, state.session_id)
@@ -931,7 +930,7 @@ class CodexTranscriptTailer:
 
     async def close_turn(
         self, state: TailState, *, interrupted: bool = False
-    ) -> list[ReactStreamEvent[str]]:
+    ) -> list[StreamEvents[str]]:
         turn = state.open_turn
         state.open_turn = None
         if turn is None or turn.native is None:
@@ -966,7 +965,7 @@ class CodexTranscriptTailer:
                     outcome="cancelled" if interrupted else "completed",
                 )
             ]
-        events: list[ReactStreamEvent[str]] = []
+        events: list[StreamEvents[str]] = []
         with codex_logfire.span(
             "codex.tailer.commit_turn {turn_id} [{session_id}]",
             turn_id=turn.turn_id,
@@ -1025,17 +1024,7 @@ class CodexTranscriptTailer:
                 usage.requests += 1
         events.extend(
             [
-                AgentRunResultEvent(
-                    AgentRunResult(
-                        output=turn.answer,
-                        _state=GraphAgentState(
-                            message_history=turn.messages,
-                            usage=usage,
-                            run_id=run.id,
-                            conversation_id=str(run.conversation_id),
-                        ),
-                    )
-                ),
+                RunResultEvent(output=turn.answer, usage=usage),
                 RunEndedEvent(
                     external=True,
                     thread_message_id=reply_id,

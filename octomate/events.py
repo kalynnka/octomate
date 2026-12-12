@@ -36,9 +36,9 @@ octomate/tentacles/inkling/agent.py).
 The reflex graph also reports outside any run (`GatewayEvent`, `RunErrorEvent`),
 handing each to a channel's `Feelers.present`, and brackets what a kick does on
 the nerve: `ReflexAwakeEvent` and `ReflexAsleepEvent` around the kick,
-`RunStartedEvent` and `RunEndedEvent` around each agent run in it. Channels
-present every event and build none; the one consumer-made form is
-`RunResultEvent`, the wire shape of a run result.
+`RunStartedEvent` and `RunEndedEvent` around each agent run in it. Driven
+results become `RunResultEvent` on the wire. Tailers can emit it directly
+after binding the uploaded history.
 
 The run-stream union itself stays generic (`FinalResult[OutputT]`), so it has
 no single serialized form — but the wire family is concrete, so `WireEvent` and
@@ -345,11 +345,10 @@ class RunEndedEvent(BaseModel):
 
 
 class RunResultEvent(BaseModel):
-    """The serializable projection of `AgentRunResultEvent`, whose payload
-    drags the run's private graph state and cannot go on a wire. Carries the
-    output value so a reply that never streamed (a plain non-streaming model,
-    a segment-less structured output) still reaches the consumer, and the
-    usage a session display renders."""
+    """Output and usage from a driven run or a committed external transcript.
+
+    The output lets a reply that never streamed reach the consumer.
+    """
 
     event_kind: Literal["run_result"] = "run_result"
     output: str | list[MessageSegment] | None = None
@@ -641,6 +640,7 @@ type StreamEvents[OutputT] = (
     | RunReadyEvent
     | RunActivityChangedEvent
     | RunStartedEvent
+    | RunResultEvent
     | RunEndedEvent
     | AgentMessageEvent
     | SystemMessageEvent

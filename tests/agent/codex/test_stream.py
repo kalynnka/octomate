@@ -57,6 +57,7 @@ from octomate.events import (
     ReflexAsleepEvent,
     ReflexAwakeEvent,
     RunEndedEvent,
+    RunResultEvent,
     RunStartedEvent,
     to_wire,
 )
@@ -1165,6 +1166,14 @@ def test_uploaded_turn_enters_reflex_only_when_live(
             with pytest.raises(WebSocketDisconnect):
                 websocket.receive_text()
         impulses = held(live)
+        results = [
+            (item.event.output, item.replay)
+            for item in impulses
+            if isinstance(item.event, RunResultEvent)
+        ]
+        assert results == (
+            [] if boundary == "disconnect" else [("first answer", history == "replay")]
+        )
         events = [impulse.event for impulse in impulses if not impulse.replay]
         awakes = [item for item in events if isinstance(item, ReflexAwakeEvent)]
         sleeps = [item for item in events if isinstance(item, ReflexAsleepEvent)]
