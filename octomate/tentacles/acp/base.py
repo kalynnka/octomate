@@ -53,7 +53,7 @@ from octomate.events import (
     RunReadyEvent,
 )
 from octomate.habitat.base import Habitat
-from octomate.managers.habitat import Invocation
+from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME
 from octomate.schemas.conversation import ChannelAddress
@@ -882,6 +882,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 )
                 await prompt
             raise
+        else:
+            if response.stop_reason == "cancelled":
+                failed = True
+                raise RunInterrupted
         finally:
             await handling.__aexit__(None, None, None)
             with CancelScope(shield=True):
