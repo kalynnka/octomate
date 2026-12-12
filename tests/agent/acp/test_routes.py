@@ -124,13 +124,20 @@ def rpc(
             return frames
 
 
-def initialize(socket: WebSocketTestSession, *, elicitation: bool = False) -> None:
+def initialize(
+    socket: WebSocketTestSession, *, elicitation: bool = False, plan: bool = False
+) -> None:
+    capabilities: dict[str, JsonValue] = {}
+    if elicitation:
+        capabilities["elicitation"] = {"form": {}}
+    if plan:
+        capabilities["plan"] = {}
     frames = rpc(
         socket,
         "initialize",
         {
             "protocolVersion": 1,
-            "clientCapabilities": {"elicitation": {"form": {}}} if elicitation else {},
+            "clientCapabilities": capabilities,
         },
     )
     result = frames[-1]["result"]
@@ -243,6 +250,69 @@ async def test_unified_model_selection_stream_and_history(
         )
         assert len(await session.list(AgentRun)) == 2
         assert len(await session.list(ThreadMessage)) == 4
+
+
+@pytest.mark.parametrize("plan", [False, True])
+async def test_todos_follow_client_capabilities_live_and_on_load(
+    client: TestClient, plan: bool
+) -> None:
+    app = client.app
+    assert isinstance(app, Octomate)
+    agent = app.agents["first"]
+    assert isinstance(agent, InklingTentacle)
+    agent.models["test"] = FunctionModel(
+        stream_function=ScriptedStream(
+            turns=[
+                ScriptedTurn("load_capability", {"id": "todos"}, "load"),
+                ScriptedTurn(
+                    "add_todo", {"content": "Check", "active_form": "Checking"}, "add"
+                ),
+                ScriptedTurn("write_todos", {"todos": []}, "clear"),
+                "Done",
+            ]
+        )
+    )
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket, plan=plan)
+        session_id = new_session(socket)
+        live = prompt(socket, session_id)
+        assert live[-1]["result"] == {"stopReason": "end_turn"}
+    with client.websocket_connect("/api/acp") as socket:
+        initialize(socket, plan=not plan)
+        loaded = rpc(
+            socket,
+            "session/load",
+            {"sessionId": session_id, "cwd": workspace_cwd(socket), "mcpServers": []},
+        )
+        assert "result" in loaded[-1]
+    async with async_session() as session:
+        [conversation] = await session.list(Conversation)
+    entries = [{"content": "Check", "priority": "medium", "status": "pending"}]
+    for frames, identified in [(live, plan), (loaded, not plan)]:
+        updates = [
+            update
+            for frame in frames
+            if isinstance(params := frame.get("params"), dict)
+            and isinstance(update := params.get("update"), dict)
+            and update.get("sessionUpdate") in ("plan", "plan_update", "plan_removed")
+        ]
+        if identified:
+            assert updates == [
+                {
+                    "sessionUpdate": "plan_update",
+                    "plan": {
+                        "type": "items",
+                        "planId": str(conversation.id),
+                        "entries": entries,
+                    },
+                },
+                {"sessionUpdate": "plan_removed", "planId": str(conversation.id)},
+            ]
+        else:
+            assert updates == [
+                {"sessionUpdate": "plan", "entries": entries},
+                {"sessionUpdate": "plan", "entries": []},
+            ]
 
 
 @pytest.mark.parametrize("partial", [False, True])
