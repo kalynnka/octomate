@@ -29,7 +29,9 @@ export async function readBlob(client: WorkspaceClient, resource: WorkspaceResou
   return new Blob(chunks, { type })
 }
 
-export async function readPreview(file: FileTab, cursor: TextCursor | null, signal: AbortSignal): Promise<FileContents> {
+export async function readPreview(
+  file: Pick<FileTab, 'threadId' | 'path' | 'name' | 'reference' | 'base'>, cursor: TextCursor | null, signal: AbortSignal,
+): Promise<FileContents> {
   const client = await WorkspaceClient.connect(file.threadId, signal)
   try {
     const base = file.base ? { scheme: 'vscode-remote' as const, authority: 'octomate' as const, path: file.base } : null

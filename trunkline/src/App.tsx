@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { AuthGate } from '@/features/auth/AuthGate'
-import { ArtifactRoute } from '@/features/artifacts/ArtifactRoute'
+import { ViewerRoute } from '@/features/artifacts/ViewerRoute'
 import '@/features/artifacts/artifacts.css'
 import { queryClient } from '@/lib/queryClient'
 import { applyThemeAttr, useConsole } from '@/state/console'
@@ -28,7 +28,7 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthGate>
-        <ArtifactRoute />
+        <ViewerRoute />
       </AuthGate>
     </QueryClientProvider>
   )

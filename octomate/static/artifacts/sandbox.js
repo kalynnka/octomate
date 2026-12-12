@@ -137,12 +137,18 @@ window.addEventListener('message', (event) => {
       const meta = document.createElement('meta')
       meta.httpEquiv = 'Content-Security-Policy'
       meta.content = policy
-      const theme = document.createElement('script')
-      theme.textContent = `(${applyHostTheme.toString()})(${JSON.stringify(window.location.origin)})`
-      if (document.documentElement.dataset.contentKind === 'html') {
-        theme.textContent += `;(${initializeHtml.toString()})(${JSON.stringify(window.location.origin)})`
+      const { contentKind } = document.documentElement.dataset
+      const setup = document.createElement('script')
+      if (contentKind !== 'workspace_html') {
+        setup.textContent = `(${applyHostTheme.toString()})(${JSON.stringify(window.location.origin)})`
       }
-      frame.srcdoc = `<!doctype html><html><head>${meta.outerHTML}${theme.outerHTML}</head><body>${message.params.html}</body></html>`
+      if (contentKind !== 'mcp_app') {
+        setup.textContent += `;(${initializeHtml.toString()})(${JSON.stringify(window.location.origin)})`
+      }
+      const head = meta.outerHTML + setup.outerHTML
+      frame.srcdoc = contentKind === 'workspace_html'
+        ? `<!doctype html>${head}${message.params.html}`
+        : `<!doctype html><html><head>${head}</head><body>${message.params.html}</body></html>`
       document.body.append(frame)
     } else if (!sandboxMessage) {
       frame?.contentWindow.postMessage(message, '*')

@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Icon } from '@/components/Icon'
 import { CopyButton } from '@/components/CopyButton'
 import { FileReferenceLocation } from '@/components/fileReferenceContext'
 import { Markdown } from '@/components/Markdown'
+import { fetchArtifactConfig } from '@/features/artifacts/api'
 import { WorkspaceClient, WorkspaceError, type WorkspaceResource } from '@/lib/api/workspace'
 import { useWorkbench } from '@/state/workbench'
 import { WorkspaceBreadcrumbs } from './WorkspaceBreadcrumbs'
@@ -137,6 +138,7 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
     if (contents) useWorkbench.getState().resolveFile(file.id, contents.resource.path)
   }, [file.id, contents])
   const html = /\.x?html?$/i.test(file.name)
+  const config = useQuery({ queryKey: ['artifact-config'], queryFn: fetchArtifactConfig, staleTime: Infinity, retry: false, enabled: html })
   const messages: Record<string, string> = { NoPermissions: 'This file is outside the authorized workspace or access was denied.',
     EntryNotFound: contents ? 'File deleted. Showing the last loaded contents.' : 'This file no longer exists.', EntryTooLarge: 'The file exceeds the preview limit.',
     Unavailable: 'Couldn’t read this file from the workspace. Select Refresh to try again.', Closed: 'Lost connection to the workspace. Select Refresh to reconnect.' }
@@ -157,6 +159,11 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
         rows, line: Math.min(position ?? line ?? 1, lines), partial: query.hasNextPage, jump,
       } : undefined} /> : <span className="trk-workbench-breadcrumb">{file.name}</span>}
       {text && <button type="button" aria-pressed={!source} onClick={() => setSource(value => !value)}>{source ? 'Preview' : 'Source'}</button>}
+      {html && text && contents && !error && config.data?.sandbox_origin && <a
+        href={`/threads/${encodeURIComponent(file.threadId)}/workspace/preview#${new URLSearchParams({ path: contents.resource.path })}`}
+        target="_blank" rel="noopener noreferrer" aria-label="Open HTML preview in new tab">
+        <Icon name="externalLink" size={12} />
+      </a>}
       {contents?.workspacePath && <CopyButton hideTitle text={contents.workspacePath} label="Copy file path" />}
       {contents && !error && <Download file={file} resource={contents.resource} />}
       {error && <CopyButton hideTitle text={detail} label="Copy file error" />}

@@ -24,7 +24,7 @@ type Fixture = {
 }
 
 const test = base.extend<{ workspace: Fixture }>({
-  workspace: async ({ page }, provide) => {
+  workspace: async ({ context }, provide) => {
     const fixture: Fixture = {
       answer: 42, clean: false, includeWorkspacePath: true,
       files: new Map([[`${root.path}/src/main.ts`, new TextEncoder().encode('export const answer = 42\n')],
@@ -41,9 +41,9 @@ const test = base.extend<{ workspace: Fixture }>({
         }
       },
     }
-    await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
-    await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
+    await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
+    await context.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await context.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
       if (fixture.startupFailure) return socket.close(fixture.startupFailure)
       const connection: Connection = { socket, closed: false, watches: new Map() }
       fixture.connections.push(connection)
@@ -144,7 +144,7 @@ const test = base.extend<{ workspace: Fixture }>({
     const thread = { id: first, kind: 'thread', chat_type: 'thread', chat_id: 'owner', channel_tentacle_id: 'trunkline',
       channel_thread_id: 'first-key', title: 'Workspace explorer', project_id: 'project', status: 'active', created_at: timestamp,
       updated_at: timestamp, handoffs: [], active_agent_tentacle_id: 'codex' }
-    await page.route(url => url.pathname.startsWith('/api/'), route => {
+    await context.route(url => url.pathname.startsWith('/api/'), route => {
       const path = new URL(route.request().url()).pathname
       if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts', sandbox_origin: 'http://127.0.0.1:8765' } })
@@ -1018,7 +1018,7 @@ test('workspace downloads preserve binary bytes, including unsupported and overs
   }
 })
 
-test('workspace media opens inline, updates from watches and isolates HTML', async ({ page, workspace }) => {
+test('workspace media opens inline and updates from watches', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const entries = new Map([
@@ -1026,7 +1026,6 @@ test('workspace media opens inline, updates from watches and isolates HTML', asy
     ['paper.pdf', pdfFixture()],
     ['bad.mp4', Buffer.from('invalid video')],
     ['bad.wav', Buffer.from('invalid audio')],
-    ['index.html', Buffer.from('<h1>Live HTML</h1><script>window.parent.document.title = "changed"</script>')],
   ])
   workspace.directories.set(root.path, [...entries.keys()].map(name => [name, 1]))
   for (const [name, bytes] of entries) workspace.files.set(`${root.path}/${name}`, bytes)
@@ -1053,13 +1052,71 @@ test('workspace media opens inline, updates from watches and isolates HTML', asy
     await expect(panel.getByRole('alert')).toContainText('cannot play')
     await expect(panel.getByRole('button', { name: 'Download file' })).toBeEnabled()
   }
-  await open('index.html')
+})
+
+test('workspace HTML fills the tab and keeps its own styles in the sandbox', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  workspace.directories.set(root.path, [['index.html', 1]])
+  workspace.files.set(root.path + '/index.html', Buffer.from(`<!doctype html><html lang="en">
+    <head><style>body { margin: 3rem; background: #eef6ff; color: #17365d }</style></head>
+    <body><h1>Live HTML</h1><button onclick="this.textContent='Clicked'">Try</button>
+    <script>window.parent.document.title = "changed"</script></body></html>`))
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  await page.getByRole('treeitem', { name: 'index.html' }).click()
+  const panel = page.locator('#trk-file-panel')
   const inner = panel.frameLocator('iframe').frameLocator('iframe')
   await expect(inner.getByRole('heading', { name: 'Live HTML' })).toBeVisible()
+  await expect(panel.locator('.trk-artifact-stage')).toHaveAttribute('aria-busy', 'false')
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate(async theme => {
+      const path = '/src/state/console.ts'
+      const { useConsole } = await import(path)
+      useConsole.getState().actions.setTheme(theme)
+    }, theme)
+    expect(await page.locator('html').getAttribute('data-theme')).toBe(theme === 'dark' ? 'dark' : null)
+    await expect(inner.locator('html')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(inner.locator('body')).toHaveCSS('background-color', 'rgb(238, 246, 255)')
+    await expect(inner.getByRole('heading')).toHaveCSS('font-size', '32px')
+  }
+  const viewport = (await panel.locator('.trk-file-preview-body').boundingBox())!
+  expect((await panel.locator('iframe').boundingBox())!.height).toBeCloseTo(viewport.height, 0)
+  await inner.getByRole('button', { name: 'Try' }).click()
+  await expect(inner.getByRole('button', { name: 'Clicked' })).toBeVisible()
   await expect(page).toHaveTitle('Trunkline · Octomate')
   await panel.getByRole('button', { name: 'Source', exact: true }).click()
   await expect(panel.locator('code')).toContainText('<h1>Live HTML</h1>')
   await expect(panel.locator('iframe')).toHaveCount(0)
+})
+
+test('workspace HTML opens in an isolated, reloadable browser tab', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const name = 'Report #1 & 2.html'
+  const path = `${root.path}/${name}`
+  workspace.directories.set(root.path, [[name, 1]])
+  workspace.files.set(path, Buffer.from('<h1>First version</h1>'))
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  await page.getByRole('treeitem', { name, exact: true }).click()
+  const open = page.getByRole('link', { name: 'Open HTML preview in new tab' })
+  const pending = page.waitForEvent('popup')
+  await open.click()
+  const tab = await pending
+  await expect(tab).toHaveURL(`/threads/${first}/workspace/preview#${new URLSearchParams({ path })}`)
+  const preview = tab.frameLocator('iframe').frameLocator('iframe')
+  await expect(preview.getByRole('heading')).toHaveText('First version')
+  await expect(tab).toHaveTitle(name)
+  expect(await tab.evaluate(() => window.opener)).toBeNull()
+  await expect(tab.locator('.trk-artifact-frame')).toHaveCSS('height', `${tab.viewportSize()!.height}px`)
+  workspace.files.set(path, Buffer.from('<h1>Second version</h1>'))
+  await tab.reload()
+  await expect(preview.getByRole('heading')).toHaveText('Second version')
+  workspace.files.delete(path)
+  await tab.reload()
+  await expect(tab.getByRole('alert')).toContainText('Missing file')
+  await expect(tab.locator('iframe')).toHaveCount(0)
+  await tab.close()
+  await expect(open).toBeVisible()
 })
 
 test('Outline remembers folding across reloads independently for each account', async ({ page, workspace }) => {
