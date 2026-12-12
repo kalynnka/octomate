@@ -38,6 +38,7 @@ from octomate.schemas.authorization import OAuthPrincipal
 from octomate.schemas.user import User
 from octomate.schemas.workspaces import Workspace
 from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
+from octomate.schemas.workspaces.git import git_call
 
 workspace_router = APIRouter(
     prefix="/api/threads/{thread_id}/workspace", tags=["workspace"]
@@ -158,26 +159,31 @@ async def connect_workspace(
     ) -> None:
         result: RpcValue = None
         try:
-            if channel == "workspace" and command == "roots" and args is None:
-                projects = workspace.projects
-                result = [
-                    {
-                        "scheme": "vscode-remote",
-                        "authority": "octomate",
-                        "path": f"/{volume.id}",
-                        "name": projects[index].name if projects else "Workspace",
-                    }
-                    for index, volume in enumerate(
-                        [workspace.volume, *workspace.additional_volumes]
+            match channel, command, args:
+                case "workspace", "roots", None:
+                    projects = workspace.projects
+                    result = [
+                        {
+                            "scheme": "vscode-remote",
+                            "authority": "octomate",
+                            "path": f"/{volume.id}",
+                            "name": projects[index].name if projects else "Workspace",
+                        }
+                        for index, volume in enumerate(
+                            [workspace.volume, *workspace.additional_volumes]
+                        )
+                    ]
+                case "workspace", "resolve", _:
+                    resource = await filesystem.reference(args)
+                    result = resource.model_dump(mode="json")
+                case "git", _, _:
+                    result = await git_call(
+                        filesystem, command, args, worktree=workspace.worktree
                     )
-                ]
-            elif channel == "workspace" and command == "resolve":
-                resource = await filesystem.reference(args)
-                result = resource.model_dump(mode="json")
-            elif channel == "remoteFilesystem":
-                result = await filesystem.call(command, args)
-            else:
-                raise ValueError("Unsupported workspace channel or command")
+                case "remoteFilesystem", _, _:
+                    result = await filesystem.call(command, args)
+                case _:
+                    raise ValueError("Unsupported workspace channel or command")
             await send_workspace_frame(websocket, sending, [201, request_id], result)
         except asyncio.CancelledError:
             if (
