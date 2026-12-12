@@ -29,12 +29,16 @@ for (const width of [1440, 390]) {
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
       socket.onMessage(message => {
-        const { header } = decodeWorkspaceFrame(Uint8Array.from(message as Buffer).buffer)
+        const { header, body } = decodeWorkspaceFrame(Uint8Array.from(message as Buffer).buffer)
         if (!Array.isArray(header)) return
         const [kind, id, , command] = header
         if (kind === 100 && command === 'roots') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], [])))
         if (kind === 100 && command === 'watch') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], null)))
-        if (kind === 100 && command === 'stat') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], { type: 1, size: 0, ctime: 0, mtime: 0 })))
+        if (kind === 100 && command === 'stat') {
+          const resource = Array.isArray(body) ? body[0] : null
+          if (!resource || typeof resource !== 'object' || !('path' in resource)) throw new Error('Missing file path')
+          socket.send(Buffer.from(encodeWorkspaceFrame([201, id], { workspacePath: '/volumes' + resource.path, type: 1, size: 0, ctime: 0, mtime: 0 })))
+        }
         if (kind === 102 && command === 'readFileStream') socket.send(Buffer.from(encodeWorkspaceFrame([204, id], 'end')))
       })
       socket.send(Buffer.from(encodeWorkspaceFrame([200], null)))
@@ -77,17 +81,21 @@ for (const width of [1440, 390]) {
     await expect(firstTab).toHaveCSS('font-style', 'italic')
     await expect(page.locator('#trk-projstrip')).toContainText('kraken')
     const header = page.locator('#trk-chathead')
-    await expect(header.locator('#trk-projstrip')).toHaveCount(1)
+    await expect(header.locator('#trk-projstrip')).toHaveCount(0)
     await expect(header.locator('.trk-head-title [data-text-current]').first()).toHaveText(first.title)
     await expect(header.locator('.trk-head-chip')).toHaveCount(0)
     const headerBounds = (await header.boundingBox())!
-    for (const selector of ['.trk-head-title', '#trk-projstrip']) {
-      const bounds = (await header.locator(selector).boundingBox())!
-      expect(bounds.y).toBeGreaterThanOrEqual(headerBounds.y)
-      expect(bounds.y + bounds.height).toBeLessThanOrEqual(headerBounds.y + headerBounds.height)
-    }
-    const tabbarBounds = (await page.locator('.trk-workbench-thread > .trk-workbench-tabbar').boundingBox())!
+    const titleBounds = (await header.locator('.trk-head-title').boundingBox())!
+    expect(titleBounds.y).toBeGreaterThanOrEqual(headerBounds.y)
+    expect(titleBounds.y + titleBounds.height).toBeLessThanOrEqual(headerBounds.y + headerBounds.height)
+    const tabbar = page.locator('.trk-workbench-thread > .trk-workbench-tabbar')
+    const tabbarBounds = (await tabbar.boundingBox())!
     expect(Math.abs(tabbarBounds.y - headerBounds.y - headerBounds.height)).toBeLessThan(1)
+    const project = page.locator('#trk-projstrip')
+    const projectBounds = (await project.boundingBox())!
+    expect(Math.abs(projectBounds.y - tabbarBounds.y - tabbarBounds.height)).toBeLessThan(1)
+    expect(projectBounds.height).toBeLessThan(tabbarBounds.height)
+    await expect(project).not.toHaveCSS('background-color', await tabbar.evaluate(el => getComputedStyle(el).backgroundColor))
     const vscode = header.getByRole('button', { name: 'Open in VS Code', exact: true })
     await expect(vscode).toBeVisible()
     await expect(vscode).toBeEnabled()

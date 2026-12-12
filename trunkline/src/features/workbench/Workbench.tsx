@@ -6,6 +6,7 @@ import { useThreadActivity } from '@/state/activity'
 import { useConsole } from '@/state/console'
 import { tabPane, threadTabId, useWorkbench, type Pane, type WorkbenchTab } from '@/state/workbench'
 import { FileIcon } from './FileIcon'
+import { WorkspaceDiff } from './changes/WorkspaceDiff'
 import { WorkspaceFile } from './WorkspaceFile'
 import { useFileChanges } from './fileChanges'
 import './workbench.css'
@@ -160,9 +161,9 @@ export function Workbench({ children }: { children: ReactNode }) {
               <button type="button" role="tab" draggable tabIndex={tab === file ? 0 : -1} aria-selected={tab === file} aria-controls={panel} title={tab.path}
                 aria-description={tab.id === previewFile ? 'Preview file. Double-click to keep open.' : undefined}
                 onDoubleClick={() => useWorkbench.getState().pin(tab.id)} onClick={() => open(tab)}>
-                <FileIcon name={tab.name} /><span style={ellipsis}>{tab.name}</span>
+                <FileIcon name={tab.name} /><span style={ellipsis}>{tab.name}{tab.diff && ' · ' + tab.diff.scope}</span>
               </button>
-              <button type="button" className="trk-workbench-tab-close" aria-label={`Close ${tab.name}`} onClick={() => void closeTab(tab)}><Icon name="close" size={10} /></button>
+              <button type="button" className="trk-workbench-tab-close" aria-label={`Close ${tab.name}${tab.diff ? ' · ' + tab.diff.scope : ''}`} onClick={() => void closeTab(tab)}><Icon name="close" size={10} /></button>
             </div>)}
           {left && newThread && <div className="trk-workbench-tab" data-active={!file || undefined}>
             <button type="button" role="tab" tabIndex={file ? -1 : 0} aria-selected={!file} aria-controls="trk-thread-pane" onClick={showNewThread}>New thread</button>
@@ -173,10 +174,10 @@ export function Workbench({ children }: { children: ReactNode }) {
           <Icon name="panelRight" size={13} />
         </button> : <button type="button" className="trk-workbench-pane-action" aria-label="Close file pane" onClick={togglePane}><Icon name="close" size={12} /></button>}
       </div>
-      {chat && <div hidden={!!file} id="trk-thread-pane" role="tabpanel" aria-label="Thread" className="trk-workbench-thread-body">{children}</div>}
-      {(file || !chat) && <div id={panel} role="tabpanel" aria-label={file?.name ?? 'Files'} className="trk-workbench-file-panel">
+      {chat && <div hidden={!!file} id="trk-thread-pane" role="tabpanel" aria-label="Thread" className="trk-workbench-thread-body trk-dot-grid">{children}</div>}
+      {(file || !chat) && <div id={panel} role="tabpanel" aria-label={file?.diff ? file.name + ' · ' + file.diff.scope : file?.name ?? 'Files'} className="trk-workbench-file-panel trk-dot-grid">
         {watchErrors.length > 0 && <p role="alert" className="trk-workbench-empty">Live file updates stopped: {watchErrors.join('; ')}. Use Refresh to read the latest contents.</p>}
-        {file ? <WorkspaceFile key={`${file.id}:${file.line ?? ''}`} file={file} /> : <p className="trk-workbench-empty">{group.length ? 'Select a thread' : 'No file selected'}</p>}
+        {file?.diff ? <WorkspaceDiff key={file.id} file={file} target={file.diff} /> : file ? <WorkspaceFile key={`${file.id}:${file.line ?? ''}`} file={file} /> : <p className="trk-workbench-empty">{group.length ? 'Select a thread' : 'No file selected'}</p>}
       </div>}
     </section>
   }

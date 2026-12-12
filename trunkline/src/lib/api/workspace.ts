@@ -3,9 +3,14 @@ import { decodeWorkspaceFrame, encodeWorkspaceFrame, type WorkspaceRpcValue } fr
 export type WorkspaceResource = { scheme: 'vscode-remote'; authority: 'octomate'; path: string }
 export type WorkspaceRoot = WorkspaceResource & { name: string }
 export type WorkspaceEntry = { name: string; type: number }
-export type WorkspaceStat = { type: number; size: number; ctime: number; mtime: number; permissions?: number }
+export type WorkspaceStat = { workspacePath?: string; type: number; size: number; ctime: number; mtime: number; permissions?: number }
 export type WorkspaceChange = { type: 0 | 1 | 2; resource: WorkspaceResource }
 export type WorkspaceReadOptions = { position?: number; length?: number; limits?: { size: number } }
+
+export type GitCounts = { additions: number; deletions: number } | { binary: true }
+export type GitFile = { path: string; status: string; original: string | null; staged?: GitCounts; unstaged?: GitCounts }
+export type GitRepository = { repository: string; branch: string; files: GitFile[] }
+export type GitDiff = { volume: string; repository: string; path: string; original: string | null; scope: 'staged' | 'unstaged' | 'untracked' | 'conflict' }
 
 type Request = {
   kind: 100 | 102
@@ -26,6 +31,14 @@ export class WorkspaceError extends Error {
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || value instanceof Uint8Array) throw new Error('Invalid workspace RPC object')
   return value as Record<string, unknown>
+}
+
+function gitCounts(value: unknown): GitCounts {
+  const { binary, additions, deletions } = record(value)
+  if (binary === true) return { binary }
+  if (typeof additions !== 'number' || !Number.isSafeInteger(additions) || additions < 0
+    || typeof deletions !== 'number' || !Number.isSafeInteger(deletions) || deletions < 0) throw new Error('Invalid Git counts')
+  return { additions, deletions }
 }
 
 function resource(value: unknown): WorkspaceResource {
@@ -153,6 +166,30 @@ export class WorkspaceClient {
     })
   }
 
+  async changes(volume: string, signal?: AbortSignal): Promise<GitRepository[]> {
+    const value = await this.call('git', 'changes', [volume], signal)
+    if (!Array.isArray(value)) throw new Error('Invalid workspace changes')
+    return value.map(item => {
+      const { repository, branch, files } = record(item)
+      if (typeof repository !== 'string' || typeof branch !== 'string' || !Array.isArray(files)) throw new Error('Invalid Git repository')
+      return { repository, branch, files: files.map(file => {
+        const { path, status, original, staged, unstaged } = record(file)
+        if (typeof path !== 'string' || typeof status !== 'string' || status.length !== 2
+          || (original !== null && typeof original !== 'string')) throw new Error('Invalid Git status')
+        return { path, status, original,
+          ...(staged !== undefined && { staged: gitCounts(staged) }),
+          ...(unstaged !== undefined && { unstaged: gitCounts(unstaged) }),
+        }
+      }) }
+    })
+  }
+
+  async diff({ volume, ...target }: GitDiff, context: 3 | 20, signal?: AbortSignal): Promise<string> {
+    const patch = await this.call('git', 'diff', [volume, { ...target, context }], signal)
+    if (typeof patch !== 'string') throw new Error('Invalid Git patch')
+    return patch
+  }
+
   async readdir(directory: WorkspaceResource, signal?: AbortSignal): Promise<WorkspaceEntry[]> {
     const value = await this.call('remoteFilesystem', 'readdir', [directory], signal)
     if (!Array.isArray(value)) throw new Error('Invalid workspace directory')
@@ -168,11 +205,12 @@ export class WorkspaceClient {
 
   async stat(file: WorkspaceResource, signal?: AbortSignal): Promise<WorkspaceStat> {
     const value = record(await this.call('remoteFilesystem', 'stat', [file], signal))
-    const { type, size, ctime, mtime, permissions } = value
-    if (typeof type !== 'number' || !Number.isInteger(type) || typeof size !== 'number' || size < 0 || !Number.isSafeInteger(size)
+    const { workspacePath, type, size, ctime, mtime, permissions } = value
+    if ((workspacePath !== undefined && (typeof workspacePath !== 'string' || !workspacePath.startsWith('/')))
+      || typeof type !== 'number' || !Number.isInteger(type) || typeof size !== 'number' || size < 0 || !Number.isSafeInteger(size)
       || typeof ctime !== 'number' || !Number.isFinite(ctime) || typeof mtime !== 'number' || !Number.isFinite(mtime)
       || (permissions !== undefined && (typeof permissions !== 'number' || !Number.isInteger(permissions)))) throw new Error('Invalid workspace metadata')
-    return { type, size, ctime, mtime, ...(typeof permissions === 'number' ? { permissions } : {}) }
+    return { workspacePath, type, size, ctime, mtime, ...(typeof permissions === 'number' ? { permissions } : {}) }
   }
 
   async readFile(file: WorkspaceResource, signal?: AbortSignal): Promise<Uint8Array> {
@@ -194,7 +232,8 @@ export class WorkspaceClient {
   }
 
   async watch(directory: WorkspaceResource, onChange: (changes: WorkspaceChange[]) => void,
-    onError: (error: Error) => void, signal?: AbortSignal): Promise<() => void> {
+    onError: (error: Error) => void, signal?: AbortSignal,
+    options: { recursive: boolean; excludes: string[] } = { recursive: false, excludes: [] }): Promise<() => void> {
     const session = String(this.nextId + 1)
     const dispose = this.request(102, 'remoteFilesystem', 'fileChange', [session], value => {
       if (typeof value === 'string') { dispose(); onError(new WorkspaceError('Unavailable', value)); return }
@@ -206,7 +245,7 @@ export class WorkspaceClient {
       }))
     }, onError, signal)
     try {
-      await this.call('remoteFilesystem', 'watch', [session, session, directory, { recursive: false, excludes: [] }], signal)
+      await this.call('remoteFilesystem', 'watch', [session, session, directory, options], signal)
       return dispose
     } catch (error) {
       dispose()

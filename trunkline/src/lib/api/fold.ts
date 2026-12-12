@@ -304,7 +304,9 @@ function toolPresentation(name: string, args: ToolCallPart['args']): Pick<Extrac
   } else if (/^(search|web_search|codex_web_search|grep|glob)$/.test(tool)) {
     presentation.action = { kind: 'search', target: query || '' }
   } else if (/^(edit|write|write_file|edit_file|apply_patch|codex_file_change)$/.test(tool)) {
-    presentation.action = { kind: 'edit', target: path?.split(/[\\/]/).at(-1) || 'files' }
+    const paths = Array.isArray(fields.changes) ? fields.changes.flatMap(change =>
+      change && typeof change.path === 'string' ? [change.path] : []) : path ? [path] : []
+    presentation.action = { kind: 'edit', target: paths.map(value => value.split(/[\\/]/).at(-1)).join(', ') || 'files' }
   } else if (/^(toolsearch|tool_search|tool_search_tool_regex|search_tools|list_tools|mcp_list_tools)$/.test(tool)) {
     presentation.action = { kind: 'load', target: query ? `tools: ${query}` : 'tools' }
   }

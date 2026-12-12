@@ -19,7 +19,7 @@ function message(error: unknown): string {
   return error.message
 }
 
-export function treeRows(snapshot: TreeSnapshot, filter: string): TreeRow[] {
+export function treeRows(snapshot: TreeSnapshot, filter: string, directory?: string): TreeRow[] {
   if (snapshot.status !== 'ready') return []
   const query = filter.trim().toLocaleLowerCase()
   const visit = (nodes: TreeNode[], level: number, parent: string | null): TreeRow[] => nodes.flatMap((node, index) => {
@@ -28,6 +28,7 @@ export function treeRows(snapshot: TreeSnapshot, filter: string): TreeRow[] {
     if (query && !node.name.toLocaleLowerCase().includes(query) && !descendants.length) return []
     return [{ ...node, level, parent, position: index + 1, siblings: nodes.length }, ...descendants]
   })
+  if (directory) return visit(snapshot.folders.get(directory)?.entries ?? [], 1, null)
   return visit(snapshot.roots.map(root => ({ resource: root, name: root.name, type: 2 })), 1, null)
 }
 
@@ -39,9 +40,17 @@ export class WorkspaceTree {
   private lifetime = new AbortController()
   private client: WorkspaceClient | null = null
   private refreshing: AbortController | null = null
+  private readonly directory?: WorkspaceRoot
   readonly threadId: string
 
-  constructor(threadId: string, cached?: TreeSnapshot) { this.threadId = threadId; if (cached?.status === 'ready') this.snapshot = cached }
+  constructor(threadId: string, cached?: TreeSnapshot, directory?: WorkspaceRoot) {
+    this.threadId = threadId
+    this.directory = directory
+    if (cached?.status !== 'ready') return
+    if (!directory) { this.snapshot = cached; return }
+    const folder = cached.folders.get(directory.path)
+    if (folder) this.snapshot = { status: 'ready', roots: [directory], folders: new Map([[directory.path, { ...folder, expanded: true }]]) }
+  }
   getSnapshot = (): TreeSnapshot => this.snapshot
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -67,7 +76,7 @@ export class WorkspaceTree {
     try {
       const client = await WorkspaceClient.connect(this.threadId, lifetime.signal)
       if (lifetime.signal.aborted) return
-      const roots = await client.roots(lifetime.signal)
+      const roots = this.directory ? [this.directory] : await client.roots(lifetime.signal)
       if (lifetime.signal.aborted) return
       this.client = client
       const cached = this.snapshot.status === 'ready' ? this.snapshot : null

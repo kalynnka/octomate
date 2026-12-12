@@ -14,13 +14,17 @@ type Fixture = {
   holds: Set<string>
   release: (() => void)[]
   connections: Connection[]
-  requests: { kind: number; command: string; path: string; position?: number; length?: number }[]
+  requests: { recursive?: boolean; kind: number; command: string; path: string; position?: number; length?: number }[]
+  answer: number
+  clean: boolean
+  includeWorkspacePath: boolean
   change(path: string, file?: string, type?: 0 | 1 | 2): void
 }
 
 const test = base.extend<{ workspace: Fixture }>({
   workspace: async ({ page }, provide) => {
     const fixture: Fixture = {
+      answer: 42, clean: false, includeWorkspacePath: true,
       files: new Map([[`${root.path}/src/main.ts`, new TextEncoder().encode('export const answer = 42\n')],
         [`${root.path}/README.md`, new TextEncoder().encode('# Project notes\n\n[Source](src/main.ts:2)\n\n[Folder](src/nested/)\n\n<script>unsafe()</script>')]]),
       directories: new Map([[root.path, [['src', 2], ['docs', 2], ['README.md', 1], ['link', 66]]],
@@ -55,11 +59,38 @@ const test = base.extend<{ workspace: Fixture }>({
         if (kind === 103) { connection.watches.delete(id); return }
         if (kind === 101) return
         if (command === 'fileChange') { subscriptions.set(String(args[0]), id); return }
-        if (command === 'watch') { connection.watches.set(subscriptions.get(String(args[0]))!, path); reply([201, id], null); return }
+        if (command === 'watch') {
+          Object.assign(fixture.requests.at(-1)!, { recursive: (args[3] as { recursive: boolean }).recursive })
+          connection.watches.set(subscriptions.get(String(args[0]))!, path)
+          reply([201, id], null)
+          return
+        }
         if (command === 'roots') {
           const deliver = () => reply([201, id], socket.url().includes(first) ? [root] : [])
           if (fixture.holds.has('roots')) fixture.release.push(deliver)
           else deliver()
+          return
+        }
+        if (command === 'changes') {
+          expect(header[2]).toBe('git')
+          expect(args).toEqual([first])
+          reply([201, id], [{ repository: '.', branch: 'main', files: [
+            { status: 'MM', path: 'src/main.ts', original: null, staged: { additions: 1, deletions: 1 }, unstaged: { additions: 2, deletions: 1 } },
+            { status: 'A ', path: 'src/config.ts', original: null, staged: { additions: 10, deletions: 0 } },
+            { status: ' M', path: 'src/image.png', original: null, unstaged: { binary: true } },
+            { status: ' D', path: 'src/old.js', original: null }, { status: '??', path: 'notes.md', original: null },
+          ] }])
+          return
+        }
+        if (command === 'diff') {
+          expect(header[2]).toBe('git')
+          const { scope, context, path } = args[1] as { scope: string; context: number; path: string }
+          if (fixture.clean) { reply([201, id], ''); return }
+          if (path === 'src/image.png') { reply([201, id], 'Binary files a/src/image.png and b/src/image.png differ\n'); return }
+          if (path === 'src/old.js') { reply([201, id], 'deleted file mode 100644\n@@ -1 +0,0 @@\n-deleted source\n'); return }
+          expect(args).toEqual([first, { repository: '.', path: 'src/main.ts', original: null, context, scope }])
+          const change = scope === 'staged' ? '-  const answer = 40\n+  const answer = 41' : `-  const answer = 41\n+  const answer = ${fixture.answer}\n+  log(answer)`
+          reply([201, id], '@@ -1,4 +1,4 @@\n export function run() {\n' + change + '\n   return answer\n }\n' + (context === 20 ? ' // More context\n' : ''))
           return
         }
         if (command === 'resolve') {
@@ -74,10 +105,11 @@ const test = base.extend<{ workspace: Fixture }>({
           return
         }
         if (command === 'stat' || command === 'readFileStream') {
-          if (command === 'stat' && fixture.directories.has(path)) { reply([201, id], { type: 2, size: 0, mtime: 1, ctime: 1 }); return }
+          const metadata: Record<string, string> = fixture.includeWorkspacePath ? { workspacePath: path.replace(root.path, '/volumes/project') } : {}
+          if (command === 'stat' && fixture.directories.has(path)) { reply([201, id], { ...metadata, type: 2, size: 0, mtime: 1, ctime: 1 }); return }
           const bytes = fixture.files.get(path) ?? (path.includes('/file-') ? new TextEncoder().encode('file content') : undefined)
           if (!bytes) { reply([command === 'stat' ? 202 : 204, id], { code: 'EntryNotFound', message: 'Missing file' }); return }
-          if (command === 'stat') { reply([201, id], { type: 1, size: bytes.length, mtime: 1, ctime: 1 }); return }
+          if (command === 'stat') { reply([201, id], { ...metadata, type: 1, size: bytes.length, mtime: 1, ctime: 1 }); return }
           const { position, length } = args[1] as { position?: number; length?: number }
           Object.assign(fixture.requests.at(-1)!, { position, length })
           const deliver = () => { reply([204, id], bytes.subarray(position, length === undefined ? undefined : (position ?? 0) + length)); reply([204, id], 'end') }
@@ -118,7 +150,108 @@ const test = base.extend<{ workspace: Fixture }>({
   },
 })
 
+test('binary, deleted and resolved comparisons describe the available content', async ({ page, workspace }) => {
+  await page.goto(`/threads/${first}`)
+  const toggle = page.locator('#trk-chathead [aria-controls="trk-trace-panel"]')
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  const changes = page.getByRole('tabpanel', { name: 'Changes' })
+  await changes.getByRole('button', { name: 'unstaged · Modified · src/image.png' }).click()
+  await expect(page.getByRole('region', { name: 'image.png diff' })).toContainText('Binary files differ')
+  await changes.getByRole('button', { name: 'unstaged · Deleted · src/old.js' }).click()
+  await expect(page.getByRole('region', { name: 'old.js diff' })).toContainText('deleted source')
+  await expect(page.getByRole('button', { name: 'Open working file' })).toHaveCount(0)
+  workspace.clean = true
+  await page.getByRole('button', { name: 'Refresh diff' }).click()
+  await expect(page.getByText('No differences remain for this comparison.')).toBeVisible()
+})
+
 for (const width of [1440, 390]) {
+  test(`review loads only the selected comparison at ${width}px`, async ({ page, workspace }) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()) })
+    await page.setViewportSize({ width, height: 900 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto(`/threads/${first}`)
+    await expect(page).toHaveTitle('Trunkline · Octomate')
+    const toggle = page.locator('#trk-chathead [aria-controls="trk-trace-panel"]')
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+    await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+    const changes = page.getByRole('tabpanel', { name: 'Changes' })
+    const versions = changes.getByRole('button', { name: 'Modified · src/main.ts' })
+    await expect(versions).toHaveCount(2)
+    await expect(versions.locator('.trk-review-counts')).toHaveText(['+1−1', '+2−1'])
+    await expect(changes.getByText('Binary')).toBeVisible()
+    await expect.poll(() => workspace.requests.filter(request => request.recursive)).toHaveLength(1)
+    const watcher = workspace.connections.find(connection => connection.watches.size > 0)!
+    expect(workspace.requests.filter(request => ['diff', 'readFile', 'readFileStream'].includes(request.command))).toEqual([])
+    await changes.getByRole('textbox').fill('main.ts')
+    await expect(changes.getByText('config.ts')).toHaveCount(0)
+    await changes.getByRole('textbox').clear()
+    await page.evaluate(async () => {
+      const path = '/src/state/console.ts'
+      const { useConsole } = await import(path)
+      useConsole.setState({ live: [{ kind: 'tool', uid: 'edit', name: 'Edit', icon: 'file-diff', agentId: 'codex',
+        status: 'done', action: { kind: 'edit', target: 'main.ts' }, detail: { type: 'plain', args: 'src/main.ts', res: 'Edit recorded' } }] })
+    })
+    await changes.getByText('Agent activity', { exact: false }).click()
+    await expect(changes).toContainText('Shell edits and other filesystem changes may be missing.')
+    await page.screenshot({ path: `/private/tmp/inky-activity-${width}.png` })
+    await changes.getByRole('button', { name: 'main.ts codex done' }).click()
+    await expect(page.locator('#pm-edit .trk-tool-toggle')).toHaveAttribute('aria-expanded', 'true')
+    if (width === 390) await toggle.click()
+    await changes.getByRole('button', { name: /Git changes/ }).click()
+    await changes.getByRole('button', { name: 'staged · Modified · src/main.ts', exact: true }).click()
+    const patch = page.getByRole('region', { name: 'main.ts diff' })
+    await expect(patch).toContainText('const answer = 40')
+    await expect(patch).toContainText('const answer = 41')
+    await expect(patch).not.toContainText('const answer = 42')
+    await expect(patch.locator('mark')).toHaveText(['0', '1'])
+    await expect(patch.locator('[data-line=delete] span').first()).toHaveText('2')
+    await expect(patch.locator('[data-line=add] span').last()).toHaveText('2')
+    await expect(page.locator('.trk-review-summary b')).toHaveText(['+1', '−1'])
+    await expect(page.locator('.trk-review-summary')).toContainText('HEAD → index')
+    expect(workspace.requests.filter(item => item.command === 'diff')).toHaveLength(1)
+    await page.getByRole('navigation', { name: 'File path' }).getByRole('button', { name: 'main.ts' }).click()
+    const picker = page.getByRole('tree', { name: 'Breadcrumb files' })
+    await expect(picker.getByRole('treeitem', { name: 'main.ts' })).toHaveAttribute('aria-selected', 'true')
+    await picker.press('Escape')
+    await page.getByRole('button', { name: 'Show 20 lines of context' }).click()
+    await expect(patch).toContainText('More context')
+    if (width === 390) await toggle.click()
+    await changes.getByRole('button', { name: 'unstaged · Modified · src/main.ts', exact: true }).click()
+    await expect(patch).toContainText('const answer = 42')
+    await expect(page.locator('.trk-review-summary')).toContainText('Index → working tree')
+    await expect(page.getByRole('tab', { name: 'main.ts · staged' })).toBeVisible()
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    if (width === 1440) {
+      await page.getByRole('button', { name: 'Refresh changes' }).click()
+      await expect.poll(() => workspace.requests.filter(item => item.command === 'changes').length).toBe(2)
+      await expect.poll(() => workspace.requests.filter(item => item.command === 'diff').length).toBe(4)
+      await expect(versions).toHaveCount(2)
+      workspace.answer = 43
+      workspace.change(root.path, root.path + '/src/main.ts')
+      workspace.change(root.path, root.path + '/.git/index')
+      await expect.poll(() => workspace.requests.filter(item => item.command === 'changes').length).toBe(3)
+      await expect.poll(() => workspace.requests.filter(item => item.command === 'diff').length).toBe(5)
+    } else {
+      workspace.answer = 43
+      workspace.change(root.path, root.path + '/src/main.ts')
+    }
+    await expect(patch).toContainText('const answer = 43')
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(async theme => { const path = '/src/state/console.ts'; const { useConsole } = await import(path); useConsole.getState().actions.setTheme(theme) }, theme)
+      await page.screenshot({ path: `/private/tmp/inky-review-${width}-${theme}.png` })
+    }
+    workspace.files.set(root.path + '/src/main.ts', new TextEncoder().encode('export const answer = 43\n'))
+    await page.getByRole('button', { name: 'Open working file' }).click()
+    await expect(page.getByRole('region', { name: 'main.ts source' })).toContainText('answer = 43')
+    await expect.poll(() => watcher.closed).toBe(true)
+    expect(errors).toEqual([])
+  })
+
   test(`lazy folders, filtering, keyboard selection and watch cleanup at ${width}px`, async ({ page, workspace }) => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
@@ -329,6 +462,11 @@ test('large directories render a bounded window and keyboard navigation reaches 
   await expect(tree.getByRole('treeitem', { name: 'file-9999.ts', exact: true })).toHaveAttribute('aria-selected', 'true')
   await tree.press('Enter')
   await expect(page.getByRole('tablist', { name: 'File tabs' }).getByRole('tab', { name: 'file-9999.ts', exact: true })).toBeVisible()
+  await page.getByRole('navigation', { name: 'File path' }).getByRole('button', { name: 'file-9999.ts' }).click()
+  const picker = page.getByRole('tree', { name: 'Breadcrumb files' })
+  await expect(picker.getByRole('treeitem', { name: 'file-9999.ts' })).toBeInViewport()
+  expect(await picker.getByRole('treeitem').count()).toBeLessThan(40)
+  await picker.press('Escape')
   await page.getByRole('textbox', { name: 'Filter loaded files' }).fill('file-9999')
   await expect(tree.getByRole('treeitem')).toHaveCount(2)
 })
@@ -411,6 +549,66 @@ test('errors, refresh races, deleted folders and thread switches release stale r
 })
 
 for (const width of [1440, 390]) {
+  test(`breadcrumb picker follows the clicked segment and opens siblings at ${width}px`, async ({ page, workspace }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+    const directory = root.path + '/src'
+    workspace.directories.set(directory, [['nested', 2], ['client.py', 1], ['main.ts', 1], ['server.mjs', 1], ['workspace.py', 1]])
+    workspace.files.set(directory + '/client.py', new TextEncoder().encode('print(42)'))
+    workspace.files.set(directory + '/nested/deep.ts', new TextEncoder().encode('const deep = true'))
+    await page.goto(`/threads/${first}`)
+    await page.getByRole('link', { name: 'Open file: /volumes/project/src/main.ts:80', exact: true }).click()
+    const panel = page.locator('#trk-file-panel')
+    await expect(panel).toContainText('export const answer')
+    const trail = panel.getByRole('navigation', { name: 'File path' })
+    const file = trail.getByRole('button', { name: 'main.ts' })
+    const picker = trail.getByRole('tree', { name: 'Breadcrumb files' })
+    const tabs = page.getByRole('tablist', { name: 'File tabs' })
+    const reads = () => workspace.requests.filter(request => request.command === 'readdir').map(request => request.path)
+    expect(reads()).not.toContain(directory)
+    await file.click()
+    await expect(picker.getByRole('treeitem', { name: 'main.ts' })).toHaveAttribute('aria-selected', 'true')
+    await expect(picker).toBeFocused()
+    await expect(picker.getByRole('treeitem', { name: 'nested' }).locator('.lt-disclose')).toHaveCSS('transform', 'none')
+    expect(reads()).not.toContain(directory + '/nested')
+    await expect(tabs.getByRole('tab')).toHaveCSS('font-style', 'italic')
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(async theme => {
+        const path = '/src/state/console.ts'
+        const { useConsole } = await import(path)
+        useConsole.getState().actions.setTheme(theme)
+      }, theme)
+      await page.screenshot({ animations: 'disabled', path: `/private/tmp/inky-breadcrumb-${width}-${theme}.png` })
+    }
+    await picker.press('Escape')
+    await expect(picker).toHaveCount(0)
+    await expect(file).toBeFocused()
+    await trail.getByRole('button', { name: 'src' }).click()
+    await expect(picker.getByRole('treeitem', { name: 'src' })).toHaveAttribute('aria-selected', 'true')
+    await expect(picker.getByRole('treeitem', { name: 'README.md' })).toBeVisible()
+    await panel.getByRole('region', { name: 'main.ts source' }).click()
+    await expect(picker).toHaveCount(0)
+    await file.click()
+    await expect(picker.getByRole('treeitem', { name: 'main.ts' })).toBeVisible()
+    await picker.press('ArrowUp')
+    await picker.press('Enter')
+    await expect(panel).toContainText('print(42)')
+    await expect(tabs.getByRole('tab')).toHaveCount(1)
+    await trail.getByRole('button', { name: 'client.py' }).click()
+    await picker.getByRole('treeitem', { name: 'nested' }).click()
+    await picker.getByRole('treeitem', { name: 'deep.ts' }).click()
+    await expect(panel).toContainText('const deep = true')
+    await expect(tabs.getByRole('tab')).toHaveCount(1)
+    await expect(trail.getByRole('button')).toHaveCount(3)
+    await expect(picker).toHaveCount(0)
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+}
+
+for (const width of [1440, 390]) {
   test(`tree files and agent links share text and Markdown previews at ${width}px`, async ({ page, workspace }) => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
@@ -427,11 +625,26 @@ for (const width of [1440, 390]) {
     await expect(source.locator('.hljs-keyword').first()).toHaveText('export')
     await expect(panel).toContainText('Ln 80')
     await expect.poll(() => source.evaluate(element => element.scrollTop)).toBeGreaterThan(1000)
-    await panel.getByRole('button', { name: 'Copy file contents', exact: true }).click()
-    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.copied)).toContain('value119')
+    if (width === 1440) {
+      const project = page.locator('#trk-projstrip')
+      const breadcrumb = panel.locator('.trk-workbench-breadcrumb-bar')
+      const { y, height } = (await project.boundingBox())!
+      expect(await breadcrumb.boundingBox()).toMatchObject({ y, height })
+      await expect(breadcrumb).toHaveCSS('background-color', await project.evaluate(el => getComputedStyle(el).backgroundColor))
+    }
+    const refresh = panel.getByRole('button', { name: 'Refresh file', exact: true })
+    await expect(refresh.locator('svg')).toHaveCSS('width', '12px')
+    for (const name of ['Copy file path', 'Download file', 'Refresh file']) {
+      const button = panel.getByRole('button', { name, exact: true })
+      await button.hover()
+      await expect(button).not.toHaveAttribute('title')
+      expect(await button.evaluate(el => getComputedStyle(el, '::after').content)).toBe('none')
+    }
+    await panel.getByRole('button', { name: 'Copy file path', exact: true }).click()
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.copied)).toBe('/volumes/project/src/main.ts')
     await expect(page.getByRole('tablist', { name: 'File tabs' }).getByRole('tab', { name: 'main.ts', exact: true })).toHaveCSS('font-style', 'normal')
     workspace.files.set(`${root.path}/src/main.ts`, new TextEncoder().encode('export const refreshed = true\nexport default refreshed'))
-    await panel.getByRole('button', { name: 'Refresh file', exact: true }).click()
+    await refresh.click()
     await expect(source).toContainText('refreshed')
     const toggle = page.locator('#trk-chathead [aria-controls="trk-trace-panel"]')
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
@@ -449,6 +662,12 @@ for (const width of [1440, 390]) {
     await expect(page.getByRole('tablist', { name: 'File tabs' }).getByRole('tab', { name: 'main.ts', exact: true })).toHaveCount(1)
     for (const theme of ['light', 'dark']) {
       await page.evaluate(async theme => { const path = '/src/state/console.ts'; const { useConsole } = await import(path); useConsole.getState().actions.setTheme(theme) }, theme)
+      await expect(page.locator('main:has(#trk-chathead)')).toHaveCSS('background-image', 'none')
+      for (const bar of await page.locator('#trk-chathead, .trk-workbench-tabbar, .trk-workbench-breadcrumb-bar').all()) {
+        await expect(bar).toHaveCSS('background-image', 'none')
+      }
+      await expect(panel).toHaveCSS('background-image', /radial-gradient/)
+      await expect(page.locator('#trk-thread-pane')).toHaveCSS('background-image', await panel.evaluate(el => getComputedStyle(el).backgroundImage))
       await page.screenshot({ path: `/private/tmp/inky-file-preview-${width}-${theme}.png` })
     }
     await page.locator('#trk-file-pane').getByRole('button', { name: 'Close file pane', exact: true }).click()
@@ -619,6 +838,55 @@ test('source ranges continue across UTF-8 boundaries, virtualize rows and refres
   await expect(source).toContainText('{"version":2}')
   await expect(panel).toContainText('1 line')
 })
+
+test('Dockerfile previews accept metadata before and after path copying was added', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  workspace.includeWorkspacePath = false
+  workspace.directories.set(root.path, [['octomate', 2]])
+  workspace.directories.set(root.path + '/octomate', [['Dockerfile', 1]])
+  const path = root.path + '/octomate/Dockerfile'
+  const dockerfile = await readFile(new URL('../../../Dockerfile', import.meta.url))
+  workspace.files.set(path, dockerfile)
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  await page.getByRole('treeitem', { name: 'octomate' }).click()
+  await page.getByRole('treeitem', { name: 'Dockerfile' }).click()
+  const panel = page.locator('#trk-file-panel')
+  const source = panel.getByRole('region', { name: 'Dockerfile source' })
+  await expect(source.locator('code')).toHaveText(dockerfile.toString())
+  await expect(panel.getByRole('button', { name: 'Copy file path' })).toHaveCount(0)
+  workspace.includeWorkspacePath = true
+  await panel.getByRole('button', { name: 'Refresh file' }).click()
+  await expect(panel.getByRole('button', { name: 'Copy file path' })).toBeVisible()
+  await expect(source.locator('code')).toHaveText(dockerfile.toString())
+})
+
+for (const width of [1440, 390]) {
+  test(`file errors stay anchored when details open at ${width}px`, async ({ page, workspace }) => {
+    await page.setViewportSize({ width, height: 900 })
+    workspace.directories.set(root.path, [['Dockerfile', 1]])
+    await page.goto(`/threads/${first}`)
+    const toggle = page.locator('#trk-chathead [aria-controls="trk-trace-panel"]')
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+    await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+    await page.getByRole('treeitem', { name: 'Dockerfile' }).click()
+    if (width === 390) await page.getByRole('button', { name: 'Close workspace', exact: true }).click()
+    const panel = page.locator('#trk-file-panel')
+    const message = panel.getByRole('alert')
+    const toggleDetails = panel.locator('summary')
+    await expect(message).toHaveText('This file no longer exists.')
+    const before = [(await message.boundingBox())!, (await toggleDetails.boundingBox())!]
+    expect(before[1].y).toBeGreaterThan(before[0].y + before[0].height)
+    await toggleDetails.click()
+    await expect(panel.locator('pre')).toBeVisible()
+    await page.screenshot({ animations: 'disabled', path: `/private/tmp/inky-file-error-${width}.png` })
+    expect([await message.boundingBox(), await toggleDetails.boundingBox()]).toEqual(before)
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await toggleDetails.press('Enter')
+    await expect(panel.locator('pre')).toBeHidden()
+    expect([await message.boundingBox(), await toggleDetails.boundingBox()]).toEqual(before)
+  })
+}
 
 test('file previews cancel closed reads and reject binary and oversized contents', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 1440, height: 900 })

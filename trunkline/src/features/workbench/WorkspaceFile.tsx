@@ -6,6 +6,7 @@ import { FileReferenceLocation } from '@/components/fileReferenceContext'
 import { Markdown } from '@/components/Markdown'
 import { WorkspaceClient, WorkspaceError, type WorkspaceResource } from '@/lib/api/workspace'
 import { useWorkbench } from '@/state/workbench'
+import { WorkspaceBreadcrumbs } from './WorkspaceBreadcrumbs'
 import { readBlob, readPreview, type FileTab, type TextCursor } from './contents'
 
 const WorkspaceMedia = lazy(() => import('./WorkspaceMedia'))
@@ -43,7 +44,7 @@ function Download({ file, resource }: { file: FileTab; resource: WorkspaceResour
   }
   return <>
     {error && <span role="alert" title={error}>Download failed · {error}</span>}
-    <button type="button" aria-label="Download file" title="Download file" disabled={busy} onClick={() => void download()}>
+    <button type="button" aria-label="Download file" disabled={busy} onClick={() => void download()}>
       {busy ? '…' : <Icon name="download" size={12} />}
     </button>
   </>
@@ -121,22 +122,24 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
   const message = error instanceof WorkspaceError ? messages[error.code] ?? error.message : error?.message
   const detail = error ? `${error instanceof WorkspaceError ? error.code : 'Error'}: ${error.message}\nFile: ${file.path}\nThread: ${file.threadId}` : ''
   const pin = () => useWorkbench.getState().pin(file.id)
-  const text = useMemo(() => contents?.kind === 'text' && !contents.next && contents.size <= 1024 * 1024
-    ? rows.join('\n') : undefined, [contents, rows])
+  const text = useMemo(() => (markdown || html) && contents?.kind === 'text' && !contents.next && contents.size <= 1024 * 1024
+    ? rows.join('\n') : undefined, [markdown, html, contents, rows])
   const lines = rows.length
   const line = lines && file.line ? (query.hasNextPage ? file.line : Math.min(file.line, lines)) : undefined
-  const directory = contents?.resource.path.split('/').slice(2, -1).join(' > ')
+  const path = contents?.resource.path ?? file.resourcePath ?? (!file.reference ? file.path : null)
   return <div className="trk-workbench-viewer" aria-busy={query.isFetching}
-    onCopyCapture={pin} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('button, a, [role="button"]')) pin() }}>
-    <div className="trk-workbench-file-head">
-      <span className="trk-workbench-breadcrumb" title={file.path}>{directory && `${directory} > `}<strong>{file.name}</strong></span>
-      {text && (markdown || html) && <button type="button" aria-pressed={!source} onClick={() => setSource(value => !value)}>{source ? 'Preview' : 'Source'}</button>}
-      {text && <CopyButton text={text} label="Copy file contents" />}
+    onCopyCapture={pin} onClickCapture={event => { if (event.target instanceof Element && !event.target.closest('.trk-workbench-breadcrumb') && event.target.closest('button, a, [role="button"]')) pin() }}>
+    <div className="trk-workbench-breadcrumb-bar">
+      {path ? <WorkspaceBreadcrumbs file={file} path={path} /> : <span className="trk-workbench-breadcrumb">{file.name}</span>}
+      {text && <button type="button" aria-pressed={!source} onClick={() => setSource(value => !value)}>{source ? 'Preview' : 'Source'}</button>}
+      {contents?.workspacePath && <CopyButton hideTitle text={contents.workspacePath} label="Copy file path" />}
       {contents && !error && <Download file={file} resource={contents.resource} />}
-      {error && <CopyButton text={detail} label="Copy file error" />}
-      <button type="button" aria-label="Refresh file" title="Refresh file" disabled={query.isFetching} onClick={() => void query.refetch()}>↻</button>
+      {error && <CopyButton hideTitle text={detail} label="Copy file error" />}
+      <button type="button" aria-label="Refresh file" disabled={query.isFetching} onClick={() => void query.refetch()}>
+        <Icon name="refresh" size={12} />
+      </button>
     </div>
-    {error && <div className="trk-workbench-empty">
+    {error && <div className="trk-workbench-empty trk-workbench-file-failure">
       <p role="alert">{message}</p>
       <details><summary>Error details</summary><pre className="trk-workbench-file-error">{detail}</pre></details>
     </div>}
@@ -161,7 +164,7 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
   </div>
 }
 
-function FileSkeleton() {
+export function FileSkeleton() {
   return <div className="trk-workbench-file-skeleton" role="status" aria-label="Loading file">
     {[58, 36, 0, 72, 48, 64, 0, 42, 56, 32].map((width, index) => <div key={index} aria-hidden="true">
       <span className="lt-skeleton" />

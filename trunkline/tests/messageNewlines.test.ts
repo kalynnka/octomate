@@ -448,6 +448,7 @@ for (const serialized of [false, true]) {
       ['functions.exec_command', { cmd: 'git diff\n--stat' }, 'command', 'git diff --stat'],
       ['Grep', { pattern: 'TODO' }, 'search', 'TODO'],
       ['Edit', { file_path: '/work/app.py' }, 'edit', 'app.py'],
+      ['codex_file_change', { changes: [{ path: '/work/a.py', diff: 'x'.repeat(800) }, { path: '/work/b.py' }] }, 'edit', 'a.py, b.py'],
       ['ToolSearch', { query: 'files' }, 'load', 'tools: files'],
       ['codex_command_execution', { command: 'cat /work/MEMORY.md', padding: '.'.repeat(800), commandActions: [{ type: 'read', path: '/work/MEMORY.md' }] }, 'read', 'MEMORY.md'],
       ['codex_command_execution', { command: 'rg FIXME /work', commandActions: [{ type: 'search', query: 'FIXME', path: '/work' }] }, 'search', 'FIXME'],

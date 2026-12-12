@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 for (const reducedMotion of ['no-preference', 'reduce'] as const) {
-  test(`the merged header stays mounted and rolls its labels with ${reducedMotion} motion`, async ({ page }) => {
+  test(`the header and project bar stay mounted and roll their labels with ${reducedMotion} motion`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.emulateMedia({ reducedMotion })
     const errors: string[] = []
@@ -43,7 +43,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     const project = page.locator('#trk-projstrip')
     await expect(project).toContainText('/workspace/octomate')
     await expect(project).toHaveAttribute('aria-busy', 'false')
-    await expect(header.locator('#trk-projstrip')).toHaveCount(1)
+    await expect(page.locator('#trk-thread-pane > #trk-projstrip')).toBeVisible()
     const vscode = header.getByRole('button', { name: 'Open in VS Code', exact: true })
     await expect(vscode).toBeEnabled()
     const headerNode = await header.elementHandle()

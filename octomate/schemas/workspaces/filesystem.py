@@ -212,6 +212,7 @@ class WorkspaceFileSystem:
         if command == "stat":
             info = await self.backend.stat(target)
             result: dict[str, JsonValue] = {
+                "workspacePath": self.physical_pattern(resource.path),
                 "type": int(info.type),
                 "size": info.size,
                 "ctime": info.ctime,

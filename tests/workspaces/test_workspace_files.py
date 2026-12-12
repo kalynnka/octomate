@@ -288,6 +288,9 @@ async def test_connection_serves_series_of_live_binary_operations(
         assert header == [201, 3]
         assert isinstance(info, dict)
         assert info["size"] == 256
+        assert info["workspacePath"] == (
+            "/volumes/project/report.bin" if c.remote else str(c.root / "report.bin")
+        )
         send(socket, 4, "readFile", [resource])
         assert receive(socket) == ([201, 4], data)
         send(socket, 5, "readdir", [c.resource()])

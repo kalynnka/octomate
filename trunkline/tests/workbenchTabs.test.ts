@@ -144,6 +144,16 @@ test('file previews replace only the first file tab and keep pinned files and th
   assert.equal(useWorkbench.getState().activeFile, second.id)
 })
 
+test('breadcrumb navigation replaces previews in the originating pane and preserves the other pane', () => {
+  const workbench = useWorkbench.getState()
+  const file = { kind: 'file', id: 'a', threadId: 'thread', path: '/volume/a', name: 'a' } as const
+  workbench.open(file)
+  workbench.open({ ...file, pane: 'left', id: 'b', path: '/volume/b', name: 'b' })
+  workbench.open({ ...file, pane: 'left', id: 'c', path: '/volume/c', name: 'c' })
+  assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), ['c', 'a'])
+  assert.deepEqual(useWorkbench.getState().shownFile, { left: 'c', right: 'a' })
+})
+
 test('moving a preview pins it and closing it preserves the other pane', () => {
   const workbench = useWorkbench.getState()
   const thread = { kind: 'thread', id: 'thread', threadId: 'thread', channelId: 'trunkline' } as const
@@ -168,4 +178,22 @@ test('moving a preview pins it and closing it preserves the other pane', () => {
   workbench.setSplit(false)
   workbench.move(thread.id, 'left', 'a')
   assert.equal(useWorkbench.getState().split, false)
+})
+
+test('working files and their pinned Git comparisons stay distinct when resolving chat links', () => {
+  const workbench = useWorkbench.getState()
+  const file = { kind: 'file', id: 'working', threadId: 'thread', path: '/volume/main.ts', name: 'main.ts' } as const
+  const diff = { volume: 'volume', repository: '.', path: file.name, original: null, scope: 'staged' } as const
+  workbench.open({ ...file, id: 'staged', diff })
+  workbench.pin('staged')
+  workbench.open({ ...file, id: 'unstaged', diff: { ...diff, scope: 'unstaged' } })
+  assert.equal(useWorkbench.getState().sidebar, 'changes')
+  workbench.pin('unstaged')
+  workbench.open(file)
+  workbench.pin(file.id)
+  workbench.open({ ...file, id: 'reference', reference: true, path: 'main.ts', line: 10 })
+  workbench.resolveFile('reference', file.path)
+  assert.equal(useWorkbench.getState().activeFile, file.id)
+  assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), ['working', 'unstaged', 'staged'])
+  assert.equal(useWorkbench.getState().sidebar, 'workspace')
 })
