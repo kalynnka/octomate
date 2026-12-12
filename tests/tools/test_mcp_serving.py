@@ -30,7 +30,14 @@ from octomate.base import Octomate
 from octomate.config.base import OctomateConfig
 from octomate.config.channels import ChannelConfig
 from octomate.dependencies import http_client
-from octomate.managers.gateway import OctomateSession
+from octomate.events import (
+    GatewayEvent,
+    ReflexAsleepEvent,
+    ReflexAwakeEvent,
+    RunEndedEvent,
+)
+from octomate.managers.gateway import GatewayRefusal, OctomateSession
+from octomate.managers.habitat import Interruption
 from octomate.mcp.gateway import (
     CLIENT_HEADER,
     CONVERSATION_HEADER,
@@ -52,16 +59,16 @@ from octomate.mcp.server import (
     history_tool,
     octomate_instructions,
 )
-from octomate.nerve import Nerves
+from octomate.nerve import Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.mcp import McpInstallRequest
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import SchemeDecision
-from octomate.signals import NativeGatewaySignal, SummonSignal
+from octomate.signals import NativeAwakeSignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.mcp import OAuthMcpTentacle
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle, FakeOctomate
-from tests.support.nerve import finished
+from tests.support.nerve import finished, held, settled
 from tests.support.users import a_api_key, a_user, auth_config
 
 LIST_TOOLS = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -629,6 +636,33 @@ async def test_native_client_requires_a_configured_owner() -> None:
         await native_session(host, "claude", "owner")
 
 
+async def test_native_session_requires_the_same_runtime_thread_and_bearer() -> None:
+    host = await a_driven_deployment()
+    await a_user("visitor")
+    host.connect(FakeAgent(id="codex"))
+    host.connect(FakeAgent(id="other"))
+    address = ChannelAddress("codex", "thread", "native-1", "lu")
+    session = await native_session(host, "codex", "lu")
+    session.conversation_address = address
+    session.conversation_id = uuid7()
+    caller = await native_session(host, "codex", "lu")
+    visitor = await native_session(host, "codex", "visitor")
+    other = await native_session(host, "other", "lu")
+    async with host.gateway.driving(session):
+        assert caller.native_turn("native-1") is session
+        with pytest.raises(GatewayRefusal, match="Only the thread owner"):
+            visitor.native_turn("native-1")
+        assert other.native_turn("native-1") is other
+        assert caller.native_turn("other") is caller
+        duplicate = await native_session(host, "codex", "lu")
+        duplicate.conversation_id = uuid7()
+        duplicate.conversation_address = address
+        async with host.gateway.driving(duplicate):
+            with pytest.raises(GatewayRefusal, match="More than one turn"):
+                caller.native_turn("native-1")
+    assert caller.native_turn("native-1") is caller
+
+
 @pytest.mark.parametrize("client_id", ["missing", "claude-native"])
 async def test_a_client_header_naming_no_configured_agent_is_refused(
     client_id: str,
@@ -654,6 +688,80 @@ async def test_a_native_call_runs_against_an_ephemeral_session() -> None:
         ChannelAddress("im", "dm", "", "alice")
     ]
     assert octomate.gateway.sessions == {}
+
+
+@pytest.mark.parametrize("driven_gateway", [True, False])
+async def test_identified_native_scheme_runs_before_observation_ends(
+    driven_gateway: bool,
+) -> None:
+    host = await a_driven_deployment()
+    agent = host.connect(FakeAgent(id="codex", gateway=driven_gateway))
+    receiver = host.connect(FakeAgent(id="other"))
+    channel = host.connect(
+        FakeChannelTentacle(
+            octomate=host, config=ChannelConfig(type="fake", agents=[receiver.id])
+        )
+    )
+    profile = await host.users.native_profile(agent.id, "lu")
+    assert profile is not None
+    address = ChannelAddress(agent.id, "thread", "native-1", "lu")
+    key = ThreadKey.model_validate(address)
+    thread = await host.threads.ensure(key, native=True, owner_id=profile.user_id)
+    conversation = await host.conversations.ensure(
+        thread.id, agent_tentacle_id=agent.id, native=True
+    )
+    destination = ThreadKey(
+        channel_tentacle_id=channel.id, chat_type="dm", chat_id="alice"
+    )
+
+    async def source() -> AsyncGenerator[RunEndedEvent]:
+        active = host.active_reflexes[key]
+        session = host.gateway.get(conversation.id)
+        assert session is not None
+        assert session.native
+        async with host.nerves.events.subscribe(ThreadTopic(destination)) as live:
+            await client.call_tool(
+                "gateway_scheme",
+                {
+                    "hint": "Working on it",
+                    "brief": "Please take this up.",
+                    "destination": {"kind": "dm", "channel": channel.id},
+                },
+                meta={"threadId": address.chat_id},
+            )
+            await asyncio.wait_for(settled(live), timeout=5)
+        assert host.active_reflexes[key] is active
+        assert active.agent_id == agent.id
+        assert session.decision is None
+        assert host.gateway.get(conversation.id) is session
+        assert len(receiver.turns) == 1
+        yield RunEndedEvent(external=True, outcome="completed")
+
+    async with (
+        served(host) as (_, app),
+        over(host, app, {**DRIVEN_BEARER, CLIENT_HEADER: agent.id}) as client,
+        host.nerves.events.subscribe(ThreadTopic(key)) as events,
+    ):
+        await agent.reflex(
+            NativeAwakeSignal(agent.id, conversation.id, address, profile),
+            origin=address,
+            interruption=Interruption(),
+            source=source(),
+        )
+        published = [impulse.event for impulse in held(events)]
+    assert sum(isinstance(event, ReflexAwakeEvent) for event in published) == 1
+    assert [event.action for event in published if isinstance(event, GatewayEvent)] == [
+        "scheme"
+    ]
+    assert sum(isinstance(event, ReflexAsleepEvent) for event in published) == 1
+    assert channel.opened_dms == ["alice"]
+    assert not agent.turns
+    assert not host.gateway.sessions
+    assert not host.active_reflexes
+    landed = await host.threads.get(destination)
+    assert landed is not None
+    [handoff] = landed.handoffs
+    assert handoff.source_conversation_id == conversation.id
 
 
 async def test_a_native_scheme_kicks_exactly_one_handoff() -> None:

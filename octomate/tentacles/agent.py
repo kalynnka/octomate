@@ -893,7 +893,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
             async with self.nerves.events.subscribe(ThreadTopic(thread)) as events:
                 while thread in host.active_reflexes:
                     await events.receive()
-        continuation = isinstance(signal, ContinueSignal)
+        continuation = isinstance(signal, ContinueSignal) and signal.woke_at is not None
         if not continuation and thread in host.active_reflexes:
             if isinstance(signal, NativeAwakeSignal):
                 raise StillAwake()

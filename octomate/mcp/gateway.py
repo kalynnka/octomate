@@ -305,7 +305,7 @@ def served_session(octomate: Octomate) -> Callable[[], Awaitable[OctomateSession
                     f"{CONVERSATION_HEADER} is not a conversation id: {named!r}."
                 ) from None
             session = octomate.gateway.get(conversation_id)
-            if session is None:
+            if session is None or session.native:
                 raise InactiveTurn(
                     f"No turn of conversation {named} is at the gateway; a session "
                     "reaches it only while the run that opened it is in flight.",
@@ -377,13 +377,19 @@ async def native_session(
     )
 
 
-def caller_thread() -> str | None:
-    """The native session a call came from, where its runtime says so itself:
-    Codex names its thread in every call's `_meta`."""
+def caller_thread(hook_session_id: str | None = None) -> str | None:
+    """Resolve the native session from Codex metadata or the teleport hook."""
     request = get_context().request_context
     meta = request.meta if request is not None else None
-    thread_id = (meta or {}).get("threadId")
-    return thread_id if isinstance(thread_id, str) and thread_id else None
+    match meta:
+        case {"threadId": str() as thread_id} if thread_id:
+            if hook_session_id and hook_session_id != thread_id:
+                raise GatewayRefusal(
+                    "The teleport session does not match the calling thread."
+                )
+            return thread_id
+        case _:
+            return hook_session_id or None
 
 
 def gateway_mcp(
@@ -398,9 +404,16 @@ def gateway_mcp(
     `resolve_session` supplies each tool's FastMCP dependency: a fixed session for
     a server mounted in-process for one turn, or a per-request lookup over HTTP.
     `thread_manager` is the ledger a delivering spell writes through. `nerves` is how
-    a native session's teleport or scheme becomes its own turn at once.
+    an unobserved native session dispatches a teleport or scheme.
     """
     mcp = FastMCP(GATEWAY_NAMESPACE, transforms=[Namespace(GATEWAY_NAMESPACE)])
+
+    async def native_handoff(session: OctomateSession) -> None:
+        signal = session.native_handoff()
+        if session.reflex is not None:
+            await session.reflex.reconcile(signal)
+        else:
+            nerves.signals.dispatch(AgentTopic(signal.agent_id), signal)
 
     @mcp.tool(
         name=GatewayTool.INSPECT,
@@ -546,9 +559,9 @@ def gateway_mcp(
                 continue when the user next writes there. Ignored when
                 new_thread is false: binding the current thread always resumes.
         """
-        native_session_id = (session_id or caller_thread()) if session.native else None
-        if native_session_id is not None:
-            await session.attach_native_thread(native_session_id)
+        if session.native and (thread_id := caller_thread(session_id)):
+            session = session.native_turn(thread_id)
+            await session.attach_native_thread(thread_id)
         decision = await session.teleport(
             hint=hint,
             destination=destination,
@@ -556,19 +569,15 @@ def gateway_mcp(
             project=project,
             resume=resume,
         )
+        if session.native:
+            await native_handoff(session)
+            return NATIVE_TELEPORT_STARTED
+
         request = get_context().request_context
-        if (
-            not session.native
-            and request is not None
-            and request.meta is not None
-            and request.meta.get("defer_teleport") is True
-        ):
+        meta = request.meta if request is not None else None
+        if meta is not None and meta.get("defer_teleport") is True:
             return decision.metadata()
-        if not session.native:
-            return TELEPORT_RECORDED
-        signal = session.native_handoff()
-        nerves.signals.dispatch(AgentTopic(signal.agent_id), signal)
-        return NATIVE_TELEPORT_STARTED
+        return TELEPORT_RECORDED
 
     @mcp.tool(name=GatewayTool.SCHEME)
     @spoken
@@ -602,10 +611,11 @@ def gateway_mcp(
                 connected channel ID, including from a private source. The user's
                 linked profile determines the recipient.
         """
+        if session.native and (session_id := caller_thread()):
+            session = session.native_turn(session_id)
         sentence = await session.scheme(hint=hint, brief=brief, destination=destination)
         if session.native:
-            signal = session.native_handoff()
-            nerves.signals.dispatch(AgentTopic(signal.agent_id), signal)
+            await native_handoff(session)
         return sentence
 
     @mcp.tool(name=GatewayTool.SEND)

@@ -61,7 +61,7 @@ from octomate.schemas.triage import (
     SummonDecision,
 )
 from octomate.schemas.user import UserProfile
-from octomate.signals import ContinueSignal
+from octomate.signals import ContinueSignal, NativeGatewaySignal
 from octomate.telemetry import reflex_logfire
 from octomate.tentacles.acp.channel import AcpChannelTentacle
 from octomate.tentacles.agent import AgentTentacle
@@ -280,6 +280,16 @@ class ReflexState:
             raise ValueError("This operation requires an admitted execution thread")
         return self.thread
 
+    def resolved_targets(self) -> tuple[ResponseTarget, ChannelAddress, ChannelAddress]:
+        """Return the delivery target, its address and the address the turn came from."""
+        target = self.target
+        if target is None or target.address is None:
+            raise ValueError("The reflex requires a destination address")
+        source = self.source_target
+        if source is None or source.address is None:
+            raise ValueError("The reflex requires a source address")
+        return target, target.address, source.address
+
 
 @dataclass
 class ReflexDeps:
@@ -391,6 +401,24 @@ class ReflexDeps:
             raise ValueError(f"unknown agent {agent_id!r}")
         return agent
 
+    async def reconcile(self, signal: NativeGatewaySignal) -> None:
+        """Apply a native crossing on the live publisher without changing the observed state."""
+        # Graph construction imports these dependencies.
+        from octomate.reflex.graph import Awake, driven_reflex_graph
+
+        entry = Awake(signal)
+        state = ReflexState(
+            user_profile=signal.user_profile,
+            thread=await entry.admit(self, owner_id=signal.owner_id),
+        )
+        await driven_reflex_graph.run(inputs=entry, state=state, deps=self)
+
+    def needs_handoff(self, decision: SummonDecision | None) -> bool:
+        """An observed turn keeps running even when its own agent takes the destination."""
+        if self.executor is None or decision is None:
+            return False
+        return self.source is not None or decision.agent_id != self.executor
+
     async def handoff(
         self,
         state: ReflexState,
@@ -400,62 +428,58 @@ class ReflexDeps:
     ) -> ReflexGraphResult:
         """Continue this reflex on its selected agent through the signal nerve."""
         state.interruption.check()
-        target = state.target
-        source = state.source_target
+        if self.origin is None or self.executor is None:
+            raise ValueError("A handoff requires an owned reflex")
         decision = state.decision
-        if (
-            self.origin is None
-            or self.executor is None
-            or state.thread is None
-            or target is None
-            or target.address is None
-            or source is None
-            or source.address is None
-            or decision is None
-        ):
-            raise ValueError(
-                "A handoff requires an owned reflex with resolved addresses and thread"
-            )
+        if decision is None:
+            raise ValueError("A handoff requires a routing decision")
+        thread = state.execution_thread
+        target, destination, source = state.resolved_targets()
+
         agent = self.agent(decision.agent_id)
-        active = agent.octomate.active_reflexes[ThreadKey.model_validate(self.origin)]
-        if active.interrupt_requested:
-            raise RunInterrupted
-        claim = state.handoff
+        if self.source is not None:
+            origin = destination
+            active = None
+        else:
+            origin = self.origin
+            active = agent.octomate.active_reflexes[ThreadKey.model_validate(origin)]
+            if active.interrupt_requested:
+                raise RunInterrupted
+
+        claim = state.handoff or PendingHandoff()
         signal = ContinueSignal(
             decision=decision,
-            destination=target.address,
-            agent_id=claim.source_agent_tentacle_id or self.executor
-            if claim
-            else self.executor,
+            destination=destination,
+            agent_id=claim.source_agent_tentacle_id or self.executor,
             user_profile=state.user_profile,
-            source_conversation_id=claim.source_conversation_id if claim else None,
-            source_run_id=claim.source_run_id if claim else None,
-            source_model_message_id=claim.source_model_message_id if claim else None,
-            thread_id=state.thread.id,
-            origin=self.origin,
-            woke_at=active.started_at,
-            source_address=source.address,
+            source_conversation_id=claim.source_conversation_id,
+            source_run_id=claim.source_run_id,
+            source_model_message_id=claim.source_model_message_id,
+            thread_id=thread.id,
+            origin=origin,
+            woke_at=active.started_at if active is not None else None,
+            source_address=source,
             target_mode=target.mode,
             run_name=state.run_name,
             user_prompt=decision.brief or str(state.user_prompt or ""),
             source_thread_address=state.source_thread_address,
             source_thread_message_ids=state.source_thread_message_ids,
-            record_handoff=claim is not None,
+            record_handoff=state.handoff is not None,
             resume_batch_id=resume_batch_id,
             tool_results=tool_results,
             command_request_id=state.command_request_id,
         )
 
         agent.nerves.signals.dispatch(AgentTopic(agent.id), signal)
-        active.agent_id = agent.id
+        if active is not None:
+            active.agent_id = agent.id
         state.dispatched = True
         return ReflexResult(decision=decision, target=target, outcome="handed_off")
 
     @cached_property
     def gateway_agents(self) -> frozenset[str]:
         """The agents whose driven turns offer the gateway spells: each agent's own
-        flag, settled at startup and read once. A turn of any other agent builds no
-        session, so external callers find nothing live for it."""
+        flag, settled at startup and read once."""
         return frozenset(id for id, agent in self.agents.items() if agent.gateway)
 
     async def octomate_session(
@@ -467,7 +491,7 @@ class ReflexDeps:
         conversation_address: ChannelAddress,
         conversation_id: uuid.UUID | None = None,
     ) -> OctomateSession | None:
-        """One turn's gateway for `agent`, or None for an agent whose flag is off.
+        """One turn's gateway, or None for a driven turn with its gateway off.
 
         Built from the host's own registries, every channel's and not just this
         one's: a spell that crosses lands where another channel's config decides who
@@ -476,7 +500,8 @@ class ReflexDeps:
         are what the accomplice spells run; without a thread there is nowhere for
         a child conversation to live, and the gateway then does not offer them.
         """
-        if agent.id not in self.gateway_agents:
+        native = self.source is not None
+        if not native and agent.id not in self.gateway_agents:
             return None
         session = OctomateSession(
             channel_routes=self.available_routes,
@@ -489,8 +514,9 @@ class ReflexDeps:
             conversation_address=conversation_address,
             threads=self.thread_manager,
             workspaces=self.workspaces,
-            impulses=self.impulses,
+            reflex=self,
             nerves=agent.nerves,
+            native=native,
         )
         if conversation_id is not None:
             session.conversation_id = conversation_id
@@ -666,19 +692,10 @@ class ReflexRuntime:
     ) -> tuple[OctomateSession | None, ReflexSuspender, list[AgentCapability[None]]]:
         """Build fresh gateway, approval and tool context for the selected invocation."""
         state = ctx.state
-        target = state.target
-        source = state.source_target
         selection = state.selection
-        if (
-            target is None
-            or target.address is None
-            or source is None
-            or source.address is None
-            or selection is None
-        ):
-            raise ValueError(
-                "a Reflex run requires a selected agent and resolved source and target addresses"
-            )
+        if selection is None:
+            raise ValueError("The reflex requires a selected agent")
+        target, destination, source = state.resolved_targets()
         agent = ctx.deps.agent(selection.agent_id)
         thread_id = state.thread.id if state.thread else None
         state.summon_routes = [
@@ -690,7 +707,7 @@ class ReflexRuntime:
             agent,
             user_profile=state.user_profile,
             thread_id=thread_id,
-            conversation_address=target.address,
+            conversation_address=destination,
             conversation_id=state.conversation_id,
         )
         if session is not None:
@@ -701,8 +718,8 @@ class ReflexRuntime:
             conversation_manager=ctx.deps.conversation_manager,
             agent_tentacle_id=agent.id,
             run_name=state.run_name,
-            source_address=source.address,
-            target_address=target.address,
+            source_address=source,
+            target_address=destination,
             target_mode=target.mode,
             decision=state.decision,
             model=selection.model,

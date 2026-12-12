@@ -40,12 +40,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         ctx: GraphRunContext[ReflexState, ReflexDeps],
     ) -> React | Summon | Scheme | Teleport | End[ReflexGraphResult]:
         """Dispatch to the owning tentacle, then finalize only the run executed here."""
-        decision = ctx.state.decision
-        if (
-            ctx.deps.executor is not None
-            and decision is not None
-            and ctx.deps.executor != decision.agent_id
-        ):
+        if ctx.deps.needs_handoff(ctx.state.decision):
             return End(
                 await ctx.deps.handoff(
                     ctx.state,
@@ -77,19 +72,9 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     )
                     return await runtime.finish(ctx, session, suspender, result)
         decision = state.decision
-        target = state.target
-        source_target = state.source_target
-        if (
-            decision is None
-            or target is None
-            or target.address is None
-            or source_target is None
-            or source_target.address is None
-        ):
-            raise ValueError("React requires a decision and resolved target")
         if not isinstance(decision, SummonDecision):
             raise ValueError("React requires a summon decision")
-        target_address = target.address
+        target, target_address, _ = state.resolved_targets()
         # Against the channel the run will happen on, not the one it came from. A
         # spell that moves the turn to another channel leaves those two different,
         # and which agents serve a channel is that channel's own config — resolving
@@ -105,14 +90,14 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state.selection = decision.key
         state.conversation_id = None
         agent = ctx.deps.agent(resolved.agent)
-        claim = state.handoff
-        if state.thread is not None and claim is not None:
-            await claim.land(ctx.deps, state.thread, decision)
-            state.handoff = None
-        if state.thread is None:
+        thread = state.thread
+        if thread is None:
             raise ValueError("agent run requires a thread to own its conversation")
+        if state.handoff is not None:
+            await state.handoff.land(ctx.deps, thread, decision)
+            state.handoff = None
         conversation = await agent.resolve_conversation(
-            state.thread.id, conversation_address=target_address
+            thread.id, conversation_address=target_address
         )
         state.conversation_id = conversation.id
         session, suspender, capabilities = await runtime.resources(ctx)
@@ -145,12 +130,10 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         )
 
         async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
-            if state.thread is None:
-                raise ValueError("React requires a resolved thread")
             yield HabitatPreparationEvent(phase="preparing")
             async with (
                 agent.inhabit(
-                    thread=state.thread,
+                    thread=thread,
                     interruption=state.interruption,
                     conversation=conversation,
                     owner_id=state.user_profile.user_id,

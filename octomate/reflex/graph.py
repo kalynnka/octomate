@@ -112,18 +112,14 @@ async def run_reflex(
 
     Report failures at the origin, record the kick, and publish sleep last.
     """
-    continuation = isinstance(signal, ContinueSignal)
-    woke_at = (
-        signal.woke_at
-        if isinstance(signal, ContinueSignal) and signal.woke_at is not None
-        else now_utc()
-    )
+    started = signal.woke_at if isinstance(signal, ContinueSignal) else None
+    woke_at = started or now_utc()
     if isinstance(signal, CommandSignal):
         state.command_request_id = signal.request_id
     outcome: KickOutcome = "failed"
     command_outcome: CommandOutcome | None = None
     try:
-        if not continuation:
+        if started is None:
             await deps.impulses.send(
                 Impulse(ReflexAwakeEvent(request_id=state.command_request_id), origin)
             )

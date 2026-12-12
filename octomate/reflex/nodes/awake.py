@@ -207,7 +207,8 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             ctx.state.source_target = source_target
             ctx.state.user_profile = self.signal.user_profile
             ctx.state.handoff = PendingHandoff(
-                source_agent_tentacle_id=self.signal.agent_id
+                source_agent_tentacle_id=self.signal.agent_id,
+                source_conversation_id=self.signal.source_conversation_id,
             )
             return Scheme(
                 request=decision,
