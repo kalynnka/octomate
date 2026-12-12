@@ -7,7 +7,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, BinaryIO
 
 import opendal
@@ -28,6 +28,7 @@ from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.habitat import Invocation
+    from octomate.schemas.segments import HabitatFileData
 
 
 class FileOffsetConflict(ValueError):
@@ -392,6 +393,45 @@ class FileManager(Manager, Locks[uuid.UUID]):
             with CancelScope(shield=True):
                 await filesystem.remove(str(directory))
             raise
+
+    async def dematerialize(
+        self, source: HabitatFileData, *, invocation: Invocation
+    ) -> bytes:
+        """Read a live file through its source invocation, leaving the file in place.
+
+        Paths are volume-relative, but only the selected checkout or the source
+        thread's attachment directory is authorized for delivery.
+        """
+        invocation.interruption.check()
+        workspace = invocation.workspace
+        if invocation.owner_id is None or source.thread_id != invocation.thread_id:
+            raise PermissionError("A file requires its owning thread's invocation")
+
+        attachments = workspace.attachments
+        if attachments is not None and source.volume_id == attachments.id:
+            root = invocation.attachments
+            if root is None:
+                raise PermissionError("The attachments volume is not mounted")
+            path = root.parent / source.relative_path
+        else:
+            working = (workspace.volume, *workspace.additional_volumes)
+            volume = next((v for v in working if v.id == source.volume_id), None)
+            if volume is None:
+                raise PermissionError("Volume is not selected by this workspace")
+            base = invocation.habitat.path(volume)
+            root = base / workspace.directory
+            path = base / source.relative_path
+
+        if not path.is_relative_to(root):
+            raise PermissionError("File is outside the authorized directory")
+        filesystem = invocation.habitat.filesystem
+        resolved = PurePosixPath(await filesystem.realpath(str(path)))
+        if not resolved.is_relative_to(root):
+            raise PermissionError("File resolves outside the authorized directory")
+        invocation.interruption.check()
+        data = await filesystem.read_bytes(str(resolved))
+        invocation.interruption.check()
+        return data
 
     async def delete(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None

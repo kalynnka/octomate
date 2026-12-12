@@ -23,7 +23,7 @@ from octomate.habitat.reh.client import RehClient, RpcValue
 from octomate.habitat.reh.filesystem import FileType
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.files import FileManager
-from octomate.managers.habitat import Invocation
+from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
@@ -149,7 +149,10 @@ async def stored(
 
 
 async def test_materialize_is_on_demand_and_retained_for_the_thread(
-    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+    files: FileManager,
+    stored: FileVariant,
+    destination: tuple[Invocation, Path],
+    tmp_path: Path,
 ) -> None:
     invocation, attachments_path = destination
     data = await files.read(stored.id, owner_id=invocation.owner_id)
@@ -164,7 +167,12 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     assert materialized.relative_path.parts[0] == str(invocation.thread_id)
     copy = attachments_path / materialized.relative_path
     assert copy.read_bytes() == data
-    copy.write_bytes(b"agent edits the retained copy")
+    edited = b"agent edits the retained copy"
+    copy.write_bytes(edited)
+    assert await files.dematerialize(materialized, invocation=invocation) == edited
+    assert copy.read_bytes() == edited
+    storage = tmp_path / "stored"
+    assert [p for p in storage.rglob("*") if p.is_file()] == [storage / stored.key]
     assert await files.read(stored.id, owner_id=invocation.owner_id) == data
     assert not invocation.workspace.volume.path.exists()
     assert invocation.workspace.attachments is not None
@@ -197,6 +205,87 @@ async def test_outbound_ledger_keeps_only_the_source_reference_for_a_materialize
             )
         )
     ]
+
+
+@pytest.mark.parametrize("additional", [False, True])
+async def test_dematerialize_reads_only_the_selected_checkout(
+    files: FileManager, destination: tuple[Invocation, Path], additional: bool
+) -> None:
+    invocation, attachments = destination
+    primary = invocation.volume
+    other = Volume(
+        owner_id=invocation.owner_id,
+        storage=HostDirectory(primary.path.parent / "other"),
+    )
+    workspace = replace(invocation.workspace, additional_volumes=[other], worktree=True)
+    invocation = replace(invocation, workspace=workspace)
+    volume = other if additional else primary
+    project = attachments.parent / volume.path.name
+    if isinstance(invocation.habitat, NativeHabitat):
+        invocation.habitat.mounts["working"][volume.id] = PurePosixPath(project)
+    checkout = project / workspace.directory
+    checkout.mkdir(parents=True)
+    (checkout / "result.bin").write_bytes(b"\x00\xff")
+    (project / "result.bin").write_bytes(b"outside checkout")
+    source = HabitatFileData(
+        thread_id=invocation.thread_id,
+        volume_id=volume.id,
+        relative_path=PurePosixPath(workspace.directory) / "result.bin",
+    )
+    assert await files.dematerialize(source, invocation=invocation) == b"\x00\xff"
+    with pytest.raises(PermissionError):
+        await files.dematerialize(
+            replace(source, relative_path=PurePosixPath("result.bin")),
+            invocation=invocation,
+        )
+
+
+async def test_dematerialize_rejects_foreign_references_and_attachment_escapes(
+    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, attachments = destination
+    copy = await files.materialize(stored.id, invocation=invocation)
+    sibling = uuid7()
+    private = PurePosixPath(str(sibling)) / "private"
+    (attachments / private).parent.mkdir()
+    (attachments / private).write_bytes(b"other thread")
+    for source in (
+        replace(copy, thread_id=sibling),
+        replace(copy, volume_id=uuid7()),
+        replace(copy, relative_path=private),
+    ):
+        with pytest.raises(PermissionError):
+            await files.dematerialize(source, invocation=invocation)
+
+    path = attachments / copy.relative_path
+    path.unlink()
+    path.symlink_to(attachments / private)
+    with pytest.raises(PermissionError, match="resolves outside"):
+        await files.dematerialize(copy, invocation=invocation)
+
+
+async def test_dematerialize_does_not_fall_back_to_the_stored_original(
+    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, attachments = destination
+    copy = await files.materialize(stored.id, invocation=invocation)
+    (attachments / copy.relative_path).unlink()
+    with pytest.raises(FileNotFoundError):
+        await files.dematerialize(copy, invocation=invocation)
+
+
+async def test_dematerialize_checks_interruption_before_reading(
+    files: FileManager, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, _ = destination
+    source = HabitatFileData(
+        thread_id=invocation.thread_id,
+        volume_id=invocation.volume.id,
+        relative_path=PurePosixPath("missing"),
+    )
+    await invocation.interruption.request()
+    with pytest.raises(RunInterrupted):
+        await files.dematerialize(source, invocation=invocation)
 
 
 async def test_habitat_mkdir_reuses_only_directories_when_requested(
@@ -290,6 +379,10 @@ async def test_copy_survives_invocation_teardown_and_reentry(
             == path
         )
         assert await anyio.Path(path).read_bytes() == b"retained attachment"
+        assert (
+            await files.dematerialize(materialized, invocation=second)
+            == b"retained attachment"
+        )
     assert await anyio.Path(path).exists()
     assert (
         await files.read(stored.id, owner_id=thread.owner_id) == b"retained attachment"
