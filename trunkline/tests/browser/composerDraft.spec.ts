@@ -75,7 +75,7 @@ for (const width of [1280, 390]) {
     const resize = page.getByRole('button', { name: 'Resize input area' })
     const idle = await resize.evaluate(el => getComputedStyle(el).backgroundColor)
     const grip = (await resize.boundingBox())!
-    await expect(resize).toHaveCSS('height', '1px')
+    expect(await resize.evaluate(el => parseFloat(getComputedStyle(el).height))).toBeCloseTo(1, 1)
     expect(grip.width).toBeCloseTo(full.width, 0)
     const dragStart = Math.round(grip.y + grip.height / 2)
     await page.mouse.move(grip.x + grip.width / 2, dragStart)

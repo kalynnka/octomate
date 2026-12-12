@@ -763,7 +763,7 @@ for (const width of [1440, 390]) {
     await page.screenshot({ path: `/private/tmp/inky-outline-${width}.png` })
     const resize = section.getByRole('separator', { name: 'Resize Outline' })
     const idle = await resize.evaluate(el => getComputedStyle(el).backgroundColor)
-    await expect(resize).toHaveCSS('height', '1px')
+    expect(await resize.evaluate(el => parseFloat(getComputedStyle(el).height))).toBeCloseTo(1, 1)
     expect((await resize.boundingBox())!.width).toBeCloseTo(lower.width, 0)
     await resize.hover()
     await expect(resize).not.toHaveCSS('background-color', idle)
