@@ -24,8 +24,7 @@ export function treeRows(snapshot: TreeSnapshot, filter: string): TreeRow[] {
   const query = filter.trim().toLocaleLowerCase()
   const visit = (nodes: TreeNode[], level: number, parent: string | null): TreeRow[] => nodes.flatMap((node, index) => {
     const folder = snapshot.folders.get(node.resource.path)
-    const children = folder?.expanded ? folder.entries : []
-    const descendants = visit(children, level + 1, node.resource.path)
+    const descendants = folder?.expanded ? visit(folder.entries, level + 1, node.resource.path) : []
     if (query && !node.name.toLocaleLowerCase().includes(query) && !descendants.length) return []
     return [{ ...node, level, parent, position: index + 1, siblings: nodes.length }, ...descendants]
   })
@@ -68,15 +67,13 @@ export class WorkspaceTree {
     try {
       const client = await WorkspaceClient.connect(this.threadId, lifetime.signal)
       if (lifetime.signal.aborted) return
-      this.client = client
       const roots = await client.roots(lifetime.signal)
       if (lifetime.signal.aborted) return
+      this.client = client
       const cached = this.snapshot.status === 'ready' ? this.snapshot : null
       const folders = new Map([...cached?.folders ?? []].filter(([path]) => roots.some(root => path === root.path || path.startsWith(`${root.path}/`))))
       this.publish({ status: 'ready', roots, folders })
-      for (const [path, folder] of folders) {
-        if (folder.expanded) this.expand({ scheme: 'vscode-remote', authority: 'octomate', path })
-      }
+      for (const root of roots) if (folders.get(root.path)?.expanded) this.expand(root)
       if (!cached?.roots.some(old => roots.some(root => root.path === old.path)) && roots[0]) this.expand(roots[0])
     } catch (error) {
       if (!lifetime.signal.aborted) { this.close(); this.publish({ status: 'error', message: message(error) }) }
@@ -127,7 +124,9 @@ export class WorkspaceTree {
   private watch(scope: FolderScope): void {
     if (!this.client) return
     scope.stopWatch?.()
-    this.update(scope.resource.path, { watchError: null })
+    if (this.snapshot.status === 'ready' && this.snapshot.folders.get(scope.resource.path)?.watchError) {
+      this.update(scope.resource.path, { watchError: null })
+    }
     const failed = (error: unknown) => {
       if (scope.lifetime.signal.aborted) return
       if (error instanceof WorkspaceError && ['Unavailable', 'Closed', 'ProtocolError'].includes(error.code)) {
@@ -149,7 +148,9 @@ export class WorkspaceTree {
     scope.reading?.abort()
     const reading = new AbortController()
     scope.reading = reading
-    this.update(scope.resource.path, { loading: true, error: null })
+    if (this.snapshot.status === 'ready' && !this.snapshot.folders.get(scope.resource.path)?.loading) {
+      this.update(scope.resource.path, { loading: true, error: null })
+    }
     try {
       const items = await client.readdir(scope.resource, reading.signal)
       if (reading.signal.aborted || scope.lifetime.signal.aborted) return
@@ -158,9 +159,14 @@ export class WorkspaceTree {
         return { ...item, resource: { ...scope.resource, path: `${scope.resource.path}/${item.name}` } }
       }).sort((a, b) => Number(Boolean(b.type & 2)) - Number(Boolean(a.type & 2)) || names.compare(a.name, b.name))
       const directories = new Set(entries.filter(entry => entry.type & 2).map(entry => entry.resource.path))
-      const children = this.snapshot.status === 'ready' ? [...this.snapshot.folders.keys()].filter(path => path.slice(0, path.lastIndexOf('/')) === scope.resource.path) : []
+      if (this.snapshot.status !== 'ready') return
+      const children = [...this.snapshot.folders.keys()].filter(path => path.slice(0, path.lastIndexOf('/')) === scope.resource.path)
       for (const path of children) if (!directories.has(path)) this.remove(path)
       this.update(scope.resource.path, { entries, loading: false })
+      // Restore cached branches only once their parent confirms they still exist.
+      for (const path of children) {
+        if (this.snapshot.folders.get(path)?.expanded) this.expand({ ...scope.resource, path })
+      }
     } catch (error) {
       if (reading.signal.aborted || scope.lifetime.signal.aborted) return
       const descendants = this.snapshot.status === 'ready' ? [...this.snapshot.folders.keys()].filter(path => path.startsWith(`${scope.resource.path}/`)) : []
@@ -179,10 +185,12 @@ export class WorkspaceTree {
       if (refreshing.signal.aborted || this.snapshot.status !== 'ready') return
       for (const old of this.snapshot.roots) if (!roots.some(root => root.path === old.path)) this.remove(old.path)
       this.publish({ ...this.snapshot, roots })
+      const reads = []
       for (const scope of this.folders.values()) {
         if (this.snapshot.folders.get(scope.resource.path)?.watchError) this.watch(scope)
-        void this.load(scope)
+        reads.push(this.load(scope))
       }
+      await Promise.all(reads)
     } catch (error) {
       if (!refreshing.signal.aborted) { this.close(); this.publish({ status: 'error', message: message(error) }) }
     }

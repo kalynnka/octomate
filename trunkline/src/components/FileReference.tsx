@@ -38,6 +38,8 @@ export function FileReference({ path, label = path, chip = false, target, childr
     opening = controller
     request.current = controller
     setLoading(true)
+    useWorkbench.getState().setSidebar('workspace')
+    if (filename.endsWith('/') && useConsole.getState().traceOn === false) useConsole.getState().actions.toggleTrace()
     try {
       const client = await WorkspaceClient.connect(threadId, controller.signal)
       try {

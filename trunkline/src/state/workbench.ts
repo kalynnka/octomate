@@ -1,20 +1,28 @@
 import { create } from 'zustand'
 
-export type WorkbenchTab =
+export type Pane = 'left' | 'right'
+export type WorkbenchTab = { pane?: Pane } & (
   | { kind: 'thread'; id: string; channelId: string; threadId: string; conversationId?: string }
   | { kind: 'file'; id: string; threadId: string; path: string; name: string; reference?: boolean; base?: string; line?: number; resourcePath?: string }
+)
+
+export function tabPane(tab: WorkbenchTab): Pane {
+  return tab.pane ?? (tab.kind === 'thread' ? 'left' : 'right')
+}
 
 interface WorkbenchState {
   tabs: WorkbenchTab[]
   previewThread: string | null
   previewFile: string | null
   activeFile: string | null
+  shownFile: Record<Pane, string | null>
   split: boolean
   ratio: number
   sidebar: 'workspace' | 'timeline'
   folder: { threadId: string; path: string } | null
   drafts: Record<string, string>
   open(tab: WorkbenchTab): void
+  move(id: string, pane: Pane, before: string | null): void
   resolveFile(id: string, path: string): void
   pin(id: string): void
   close(id: string): void
@@ -35,6 +43,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   previewThread: null,
   previewFile: null,
   activeFile: null,
+  shownFile: { left: null, right: null },
   split: false,
   ratio: 50,
   sidebar: 'timeline',
@@ -44,28 +53,54 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     if (tab.kind === 'file') {
       const existing = state.tabs.find(item => item.id === tab.id || (item.kind === 'file' && item.threadId === tab.threadId
         && !tab.reference && (item.resourcePath ?? item.path) === tab.path))
+      const pane = tabPane(existing ?? tab)
       return { tabs: existing ? state.tabs.map(item => item.id === existing.id ? { ...item, line: tab.line } : item)
-        : [...state.tabs.filter(item => item.kind === 'thread'), tab, ...state.tabs.filter(item => item.kind === 'file' && item.id !== state.previewFile)],
+        : [...state.tabs.filter(item => tabPane(item) === 'left'), tab, ...state.tabs.filter(item => tabPane(item) === 'right' && item.id !== state.previewFile)],
         previewFile: existing ? state.previewFile : tab.id,
-        activeFile: existing?.id ?? tab.id, split: true, sidebar: 'workspace' }
+        shownFile: { ...state.shownFile, [pane]: existing?.id ?? tab.id },
+        activeFile: existing?.id ?? tab.id, split: pane === 'right' || state.split, sidebar: 'workspace' }
     }
-    if (state.tabs.some(item => item.id === tab.id)) return state
+    const existing = state.tabs.find(item => item.id === tab.id)
+    const pane = tabPane(existing ?? tab)
+    const shownFile = { ...state.shownFile, [pane]: null }
+    if (existing) return { shownFile, split: pane === 'right' || state.split }
     const drafts = { ...state.drafts }
     if (state.previewThread) delete drafts[state.previewThread]
     return {
       tabs: [tab, ...state.tabs.filter(item => item.id !== state.previewThread)],
       previewThread: tab.id,
+      shownFile,
       drafts,
+    }
+  }),
+  move: (id, pane, before) => set(state => {
+    const tab = state.tabs.find(item => item.id === id)
+    if (!tab || before === id) return state
+    const tabs = state.tabs.filter(item => item.id !== id)
+    const index = tabs.findIndex(item => item.id === before && tabPane(item) === pane)
+    const right = tabs.findIndex(item => tabPane(item) === 'right')
+    const end = pane === 'left' && right !== -1 ? right : tabs.length
+    tabs.splice(index < 0 ? end : index, 0, { ...tab, pane })
+    const shownFile = { ...state.shownFile }
+    if (shownFile[tabPane(tab)] === id) shownFile[tabPane(tab)] = null
+    shownFile[pane] = tab.kind === 'file' ? id : null
+    return {
+      tabs, shownFile, split: pane === 'right' || (state.split && tabs.some(item => tabPane(item) === 'right')),
+      activeFile: tab.kind === 'file' ? id : state.activeFile,
+      previewFile: state.previewFile === id ? null : state.previewFile,
+      previewThread: state.previewThread === id ? null : state.previewThread,
     }
   }),
   resolveFile: (id, path) => set(state => {
     const current = state.tabs.find(tab => tab.id === id)
     if (current?.kind !== 'file') return state
+    if (current.resourcePath === path) return state
     const existing = state.tabs.find(tab => tab.kind === 'file' && tab.id !== id && tab.threadId === current.threadId
       && (tab.resourcePath ?? (!tab.reference ? tab.path : null)) === path)
     return existing ? {
       tabs: state.tabs.filter(tab => tab.id !== id).map(tab => tab.id === existing.id ? { ...tab, line: current.line } : tab),
       activeFile: state.activeFile === id ? existing.id : state.activeFile,
+      shownFile: { ...state.shownFile, [tabPane(existing)]: existing.id },
       previewFile: state.previewFile === id || state.previewFile === existing.id ? null : state.previewFile,
     } : { tabs: state.tabs.map(tab => tab.id === id ? { ...tab, resourcePath: path } : tab) }
   }),
@@ -77,6 +112,11 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     const index = state.tabs.findIndex(tab => tab.id === id)
     const tabs = state.tabs.filter(tab => tab.id !== id)
     const files = tabs.filter(tab => tab.kind === 'file')
+    const current = state.tabs[index]
+    if (!current) return state
+    const pane = tabPane(current)
+    const siblings = files.filter(tab => tabPane(tab) === pane)
+    const neighbor = siblings.find(tab => state.tabs.indexOf(tab) >= index) ?? siblings.at(-1)
     const drafts = { ...state.drafts }
     delete drafts[id]
     return {
@@ -84,11 +124,10 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
       drafts,
       previewThread: state.previewThread === id ? null : state.previewThread,
       previewFile: state.previewFile === id ? null : state.previewFile,
-      activeFile: state.activeFile === id
-        ? files.find(tab => state.tabs.indexOf(tab) >= index)?.id ?? files.at(-1)?.id ?? null
-        : state.activeFile,
-      split: state.tabs[index]?.kind === 'file' && !files.length ? false : state.split,
-      sidebar: state.tabs[index]?.kind === 'file' && !files.length ? 'timeline' : state.sidebar,
+      activeFile: state.activeFile === id ? neighbor?.id ?? files.at(-1)?.id ?? null : state.activeFile,
+      shownFile: state.shownFile[pane] === id ? { ...state.shownFile, [pane]: neighbor?.id ?? null } : state.shownFile,
+      split: state.split && tabs.some(tab => tabPane(tab) === 'right'),
+      sidebar: current.kind === 'file' && !files.length ? 'timeline' : state.sidebar,
     }
   }),
   setSplit: split => set({ split }),
@@ -96,5 +135,5 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   setSidebar: sidebar => set({ sidebar }),
   revealFolder: (threadId, path) => set({ folder: { threadId, path }, sidebar: 'workspace' }),
   saveDraft: (id, text) => set(state => ({ drafts: { ...state.drafts, [id]: text } })),
-  reset: () => set({ tabs: [], previewThread: null, previewFile: null, activeFile: null, split: false, ratio: 50, sidebar: 'timeline', folder: null, drafts: {} }),
+  reset: () => set({ tabs: [], previewThread: null, previewFile: null, activeFile: null, shownFile: { left: null, right: null }, split: false, ratio: 50, sidebar: 'timeline', folder: null, drafts: {} }),
 }))

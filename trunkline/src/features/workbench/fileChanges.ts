@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
-import { WorkspaceClient, type WorkspaceResource } from '@/lib/api/workspace'
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { WorkspaceClient } from '@/lib/api/workspace'
 import type { WorkbenchTab } from '@/state/workbench'
-
-export type FileContents = { resource: WorkspaceResource; text: string; size: number }
+import type { FileContents } from './contents'
 
 export function useFileChanges(tabs: WorkbenchTab[]) {
   const queryClient = useQueryClient()
@@ -28,14 +27,23 @@ export function useFileChanges(tabs: WorkbenchTab[]) {
       const [threadId, directory]: [string, string] = JSON.parse(key)
       const controller = new AbortController()
       watches.current.set(key, controller)
-      const invalidate = (paths: string[], directoryOnly = false) => {
+      const invalidate = (paths: string[], initial?: WorkspaceClient) => {
         if (controller.signal.aborted) return
-        for (const [queryKey, contents] of queryClient.getQueriesData<FileContents>({ queryKey: ['workspace-file', threadId] })) {
-          if (contents && paths.some(path => directoryOnly
-            ? contents.resource.path.slice(0, contents.resource.path.lastIndexOf('/')) === path
-            : contents.resource.path === path || contents.resource.path.startsWith(`${path}/`))) {
-            void queryClient.invalidateQueries({ queryKey, exact: true })
+        for (const [queryKey, data] of queryClient.getQueriesData<InfiniteData<FileContents>>({ queryKey: ['workspace-file', threadId] })) {
+          const contents = data?.pages[0]
+          if (!contents) continue
+          const { path } = contents.resource
+          const matches = initial ? path.slice(0, path.lastIndexOf('/')) === directory
+            : paths.some(changed => path === changed || path.startsWith(`${changed}/`))
+          if (!matches) continue
+          const refresh = () => {
+            if (!controller.signal.aborted) void queryClient.invalidateQueries({ queryKey, exact: true })
           }
+          if (!initial || contents.kind === 'unsupported') { refresh(); continue }
+          // Close the gap between reading and subscribing without re-reading unchanged files.
+          void initial.stat(contents.resource, controller.signal).then(info => {
+            if (info.size !== contents.size || info.mtime !== contents.mtime || info.ctime !== contents.ctime) refresh()
+          }, refresh)
         }
       }
       const failed = (error: Error) => {
@@ -46,7 +54,7 @@ export function useFileChanges(tabs: WorkbenchTab[]) {
       void WorkspaceClient.connect(threadId, controller.signal).then(async client => {
         await client.watch({ scheme: 'vscode-remote', authority: 'octomate', path: directory },
           changes => invalidate(changes.map(change => change.resource.path)), failed, controller.signal)
-        invalidate([directory], true)
+        invalidate([], client)
       }).catch(failed)
     }
   }, [directories, queryClient])

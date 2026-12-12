@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises'
+import { pdfFixture } from './pdfFixture'
 import { expect, test as base, type WebSocketRoute } from '@playwright/test'
 import { decodeWorkspaceFrame, encodeWorkspaceFrame, type WorkspaceRpcValue } from '../../src/lib/api/workspaceProtocol'
 
@@ -12,7 +14,7 @@ type Fixture = {
   holds: Set<string>
   release: (() => void)[]
   connections: Connection[]
-  requests: { kind: number; command: string; path: string }[]
+  requests: { kind: number; command: string; path: string; position?: number; length?: number }[]
   change(path: string, file?: string, type?: 0 | 1 | 2): void
 }
 
@@ -66,14 +68,19 @@ const test = base.extend<{ workspace: Fixture }>({
           const resolved = (raw.startsWith('/volumes/project/') ? `${root.path}/${raw.slice('/volumes/project/'.length)}`
             : raw.startsWith('/') ? raw : new URL(raw, `https://workspace.test${base}/`).pathname).replace(/\/$/, '')
           if (resolved !== root.path && !resolved.startsWith(`${root.path}/`)) { reply([202, id], { code: 'NoPermissions', message: 'Outside workspace' }); return }
-          reply([201, id], { ...root, path: resolved }); return
+          const deliver = () => reply([201, id], { ...root, path: resolved })
+          if (fixture.holds.has('resolve')) fixture.release.push(deliver)
+          else deliver()
+          return
         }
         if (command === 'stat' || command === 'readFileStream') {
           if (command === 'stat' && fixture.directories.has(path)) { reply([201, id], { type: 2, size: 0, mtime: 1, ctime: 1 }); return }
           const bytes = fixture.files.get(path) ?? (path.includes('/file-') ? new TextEncoder().encode('file content') : undefined)
           if (!bytes) { reply([command === 'stat' ? 202 : 204, id], { code: 'EntryNotFound', message: 'Missing file' }); return }
           if (command === 'stat') { reply([201, id], { type: 1, size: bytes.length, mtime: 1, ctime: 1 }); return }
-          const deliver = () => { reply([204, id], bytes); reply([204, id], 'end') }
+          const { position, length } = args[1] as { position?: number; length?: number }
+          Object.assign(fixture.requests.at(-1)!, { position, length })
+          const deliver = () => { reply([204, id], bytes.subarray(position, length === undefined ? undefined : (position ?? 0) + length)); reply([204, id], 'end') }
           if (fixture.holds.has(path)) fixture.release.push(deliver)
           else deliver()
           return
@@ -94,7 +101,7 @@ const test = base.extend<{ workspace: Fixture }>({
     await page.route(url => url.pathname.startsWith('/api/'), route => {
       const path = new URL(route.request().url()).pathname
       if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
-      if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
+      if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts', sandbox_origin: 'http://127.0.0.1:8765' } })
       if (path.endsWith('/threads')) return route.fulfill({ json: [thread, { ...thread, id: second, channel_thread_id: 'second-key' }] })
       if (path.endsWith(first) || path.endsWith(second)) return route.fulfill({ json: { ...thread, id: path.endsWith(second) ? second : first } })
       if (path.endsWith('/projects')) return route.fulfill({ json: [{ id: 'project', name: 'kraken', root: '/volumes/project', enabled: true, description: null }] })
@@ -165,6 +172,58 @@ for (const width of [1440, 390]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   })
 }
+
+test('workspace switches before path resolution and keeps skeletons until the root listing arrives', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  workspace.holds.add('resolve')
+  workspace.holds.add(root.path)
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('link', { name: 'Open file: /volumes/project/src/main.ts:80', exact: true }).click()
+  await expect(page.getByRole('tab', { name: 'Workspace', exact: true })).toHaveAttribute('aria-selected', 'true')
+  const tree = page.getByRole('tree', { name: 'Workspace files' })
+  await expect.poll(() => workspace.release.length).toBe(2)
+  await expect(tree).toHaveAttribute('aria-busy', 'true')
+  await expect(tree.getByRole('status', { name: 'Loading workspace files' })).toBeVisible()
+  await expect(tree.getByRole('treeitem', { name: 'kraken' })).toBeVisible()
+  await expect(page.locator('#trk-file-pane')).toHaveCount(0)
+  expect(workspace.requests.filter(request => ['watch', 'readdir', 'stat'].includes(request.command)).map(request => request.path)).toEqual([root.path, root.path])
+  workspace.holds.clear()
+  for (const release of workspace.release.splice(0)) release()
+  await expect(tree.getByRole('treeitem', { name: 'src' })).toHaveAttribute('aria-expanded', 'false')
+  await expect(tree).toHaveAttribute('aria-busy', 'false')
+  await expect(tree.locator('.lt-skeleton')).toHaveCount(0)
+  await expect(page.locator('#trk-file-panel')).toContainText('export const answer')
+})
+
+test('reopening validates parents before reading expanded children and skips collapsed branches', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`/threads/${first}`)
+  const workspaceTab = page.getByRole('tab', { name: 'Workspace', exact: true })
+  const tree = page.getByRole('tree', { name: 'Workspace files' })
+  const src = tree.getByRole('treeitem', { name: 'src', exact: true })
+  await workspaceTab.click()
+  await src.click()
+  await tree.getByRole('treeitem', { name: 'nested' }).click()
+  await expect(tree.getByRole('treeitem', { name: 'deep.ts' })).toBeVisible()
+  await page.getByRole('tab', { name: 'Timeline', exact: true }).click()
+  workspace.requests.length = 0
+  workspace.holds.add(root.path)
+  await workspaceTab.click()
+  await expect.poll(() => workspace.release.length).toBe(1)
+  await expect(tree.getByRole('treeitem', { name: 'deep.ts' })).toBeVisible()
+  const paths = () => workspace.requests.filter(request => ['readdir', 'watch'].includes(request.command)).map(request => request.path)
+  expect(paths()).toEqual([root.path, root.path])
+  await src.click()
+  workspace.holds.clear()
+  workspace.release.shift()!()
+  await expect(tree.getByRole('treeitem', { name: 'kraken' })).not.toHaveAttribute('aria-busy', 'true')
+  expect(paths()).toEqual([root.path, root.path])
+  await src.click()
+  await expect(tree.getByRole('treeitem', { name: 'main.ts' })).toBeVisible()
+  expect(paths()).toEqual([root.path, root.path, `${root.path}/src`, `${root.path}/src`])
+})
 
 test('cached trees reopen immediately, preserve expansion, and refresh changes missed while hidden', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -272,6 +331,42 @@ test('large directories render a bounded window and keyboard navigation reaches 
   await expect(page.getByRole('tablist', { name: 'File tabs' }).getByRole('tab', { name: 'file-9999.ts', exact: true })).toBeVisible()
   await page.getByRole('textbox', { name: 'Filter loaded files' }).fill('file-9999')
   await expect(tree.getByRole('treeitem')).toHaveCount(2)
+})
+
+test('manual refresh replays the skeleton until every expanded directory returns', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  const tree = page.getByRole('tree', { name: 'Workspace files' })
+  const refresh = page.getByRole('button', { name: 'Refresh workspace' })
+  const skeleton = tree.getByRole('status', { name: 'Loading workspace files' })
+  const src = tree.getByRole('treeitem', { name: 'src', exact: true })
+  await src.click()
+  await expect(tree.getByRole('treeitem', { name: 'main.ts' })).toBeVisible()
+  workspace.requests.length = 0
+  workspace.holds.add('roots')
+  workspace.holds.add(`${root.path}/src`)
+  workspace.directories.set(`${root.path}/src`, [['refresh.ts', 1]])
+  await refresh.click()
+  await expect(skeleton.locator('.lt-skeleton').first()).toBeVisible()
+  await expect(tree).toHaveAttribute('aria-busy', 'true')
+  await expect(refresh).toBeDisabled()
+  await expect(tree.getByRole('treeitem')).toHaveCount(0)
+  await expect.poll(() => workspace.release.length).toBe(1)
+  workspace.release.shift()!()
+  await expect.poll(() => workspace.release.length).toBe(1)
+  expect(workspace.requests.map(({ command, path }) => [command, path])).toEqual([
+    ['roots', ''], ['readdir', root.path], ['readdir', `${root.path}/src`],
+  ])
+  await expect(skeleton).toBeVisible()
+  workspace.holds.clear()
+  workspace.release.shift()!()
+  await expect(tree.getByRole('treeitem', { name: 'refresh.ts' })).toBeVisible()
+  await expect(src).toHaveAttribute('aria-expanded', 'true')
+  await expect(tree).toHaveAttribute('aria-busy', 'false')
+  await expect(refresh).toBeEnabled()
+  await expect(skeleton).toHaveCount(0)
 })
 
 test('errors, refresh races, deleted folders and thread switches release stale requests', async ({ page, workspace }) => {
@@ -419,6 +514,112 @@ for (const width of [1440, 390]) {
   })
 }
 
+test('workspace downloads preserve binary bytes, including unsupported and oversized files', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const entries = new Map([
+    ['binary.bin', Buffer.from([0, 255, 127, 128])],
+    ['big.txt', Buffer.alloc(1024 * 1024 + 1, 97)],
+    ['empty.txt', Buffer.alloc(0)],
+  ])
+  workspace.directories.set(root.path, [...entries.keys()].map(name => [name, 1]))
+  for (const [name, bytes] of entries) workspace.files.set(`${root.path}/${name}`, bytes)
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  const panel = page.locator('#trk-file-panel')
+  for (const [name, bytes] of entries) {
+    await page.getByRole('treeitem', { name, exact: true }).click()
+    await expect(panel).toContainText(name === 'empty.txt' ? 'file is empty' : 'Download the file')
+    const download = page.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Download file' }).click()
+    const saved = await download
+    expect(saved.suggestedFilename()).toBe(name)
+    expect((await readFile(await saved.path())).equals(bytes)).toBe(true)
+  }
+})
+
+test('workspace media opens inline, updates from watches and isolates HTML', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const entries = new Map([
+    ['pixel.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNwmHAAAAKkAZGL4t77AAAAAElFTkSuQmCC', 'base64')],
+    ['paper.pdf', pdfFixture()],
+    ['bad.mp4', Buffer.from('invalid video')],
+    ['bad.wav', Buffer.from('invalid audio')],
+    ['index.html', Buffer.from('<h1>Live HTML</h1><script>window.parent.document.title = "changed"</script>')],
+  ])
+  workspace.directories.set(root.path, [...entries.keys()].map(name => [name, 1]))
+  for (const [name, bytes] of entries) workspace.files.set(`${root.path}/${name}`, bytes)
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  const panel = page.locator('#trk-file-panel')
+  const open = (name: string) => page.getByRole('treeitem', { name, exact: true }).click()
+  await open('pixel.png')
+  const pixel = panel.getByRole('img', { name: 'pixel.png' })
+  await expect.poll(() => pixel.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBe(1)
+  await pixel.click()
+  await page.getByRole('button', { name: 'Close', exact: true }).click()
+  expect(workspace.requests.filter(request => request.command === 'readFileStream' && request.path.endsWith('/pixel.png'))).toHaveLength(1)
+  workspace.files.set(`${root.path}/pixel.png`, Buffer.from('broken'))
+  workspace.change(root.path, `${root.path}/pixel.png`)
+  await expect(panel.getByRole('alert')).toContainText('Could not display')
+  await open('paper.pdf')
+  await expect(panel.getByText('Page 1 of 2')).toBeVisible()
+  await panel.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(panel.getByText('Page 2 of 2')).toBeVisible()
+  for (const name of ['bad.mp4', 'bad.wav']) {
+    await open(name)
+    await expect(panel.locator(name.endsWith('mp4') ? 'video' : 'audio')).toHaveCount(1)
+    await expect(panel.getByRole('alert')).toContainText('cannot play')
+    await expect(panel.getByRole('button', { name: 'Download file' })).toBeEnabled()
+  }
+  await open('index.html')
+  const inner = panel.frameLocator('iframe').frameLocator('iframe')
+  await expect(inner.getByRole('heading', { name: 'Live HTML' })).toBeVisible()
+  await expect(page).toHaveTitle('Trunkline · Octomate')
+  await panel.getByRole('button', { name: 'Source', exact: true }).click()
+  await expect(panel.locator('code')).toContainText('<h1>Live HTML</h1>')
+  await expect(panel.locator('iframe')).toHaveCount(0)
+})
+
+test('source ranges continue across UTF-8 boundaries, virtualize rows and refresh on changes', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const name = 'package-lock.json'
+  const path = `${root.path}/${name}`
+  const prefix = '  "value": 123,\n'.repeat(4095)
+  const boundary = ' '.repeat(65535 - prefix.length) + '你好'
+  workspace.directories.set(root.path, [[name, 1], ['hello.py', 1], ['demo.tsx', 1], ['README.md', 1]])
+  workspace.files.set(path, Buffer.from(prefix + boundary + '\n' + '12345\n'.repeat(7000) + 'finish'))
+  const reads = () => workspace.requests.filter(request => request.command === 'readFileStream')
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  const tree = page.getByRole('tree')
+  for (const [file, icon] of [[name, 'lock'], ['README.md', 'markdown'], ['demo.tsx', 'react'], ['hello.py', 'python']]) {
+    await expect(tree.getByRole('treeitem', { name: file }).locator('svg')).toHaveAttribute('data-file-icon', icon)
+  }
+  await tree.getByRole('treeitem', { name }).click()
+  await expect(page.getByRole('tab', { name }).locator('svg')).toHaveAttribute('data-file-icon', 'lock')
+  const panel = page.locator('#trk-file-panel')
+  const source = panel.getByRole('region', { name: name + ' source' })
+  await expect(source).toContainText('value')
+  await expect(panel).toContainText('4,095+ lines')
+  expect(reads()).toMatchObject([{ position: 0, length: 65536 }])
+  await source.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await expect(source).toContainText('你好')
+  expect(reads()[1].position).toBe(prefix.length)
+  await expect(panel).toContainText('11,097 lines')
+  await page.screenshot({ path: '/private/tmp/inky-wb-pages.png' })
+  await source.press('Control+End')
+  await expect(source).toContainText('finish')
+  expect((await source.locator('code').innerText()).split('\n').length).toBeLessThan(150)
+  expect(reads()).toHaveLength(2)
+  workspace.files.set(path, Buffer.from('{"version":2}'))
+  workspace.change(root.path, path)
+  await expect(source).toContainText('{"version":2}')
+  await expect(panel).toContainText('1 line')
+})
+
 test('file previews cancel closed reads and reject binary and oversized contents', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`/threads/${first}`)
@@ -429,12 +630,52 @@ test('file previews cancel closed reads and reject binary and oversized contents
   await expect.poll(() => workspace.connections.every(connection => connection.closed)).toBe(true)
   workspace.holds.clear()
   workspace.release.length = 0
-  for (const [bytes, message] of [[new Uint8Array([0, 1]), 'binary file'], [new Uint8Array(1024 * 1024 + 1), '1 MiB'], [new Uint8Array([255]), 'not UTF-8']] as const) {
+  for (const [bytes, message] of [[new Uint8Array([0, 1]), 'binary file'], [new Uint8Array(1024 * 1024 + 1).fill(97), '64 KiB'], [new Uint8Array([255]), 'not UTF-8']] as const) {
     workspace.files.set(`${root.path}/src/main.ts`, bytes)
     await page.getByRole('link', { name: 'Open file: /volumes/project/src/main.ts:80', exact: true }).click()
     await expect(page.locator('#trk-file-panel').getByRole('alert')).toContainText(message)
     await page.getByRole('button', { name: 'Close main.ts', exact: true }).click()
   }
+})
+
+test('drag pins previews, reorders files and moves tabs across panes with keyboard navigation', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  await page.getByRole('treeitem', { name: 'README.md', exact: true }).dblclick()
+  await page.getByRole('treeitem', { name: 'src', exact: true }).click()
+  await page.getByRole('treeitem', { name: 'main.ts', exact: true }).click()
+  const left = page.getByRole('tablist', { name: 'Thread tabs' })
+  const right = page.getByRole('tablist', { name: 'File tabs' })
+  const main = right.getByRole('tab', { name: 'main.ts' })
+  const readme = right.getByRole('tab', { name: 'README.md' })
+  await expect(main).toHaveCSS('font-style', 'italic')
+  await main.dragTo(readme, { targetPosition: { x: 84, y: 12 } })
+  await expect(right.getByRole('tab').last()).toHaveText('main.ts')
+  await expect(main).toHaveCSS('font-style', 'normal')
+  await main.press('ArrowRight')
+  await expect(readme).toBeFocused()
+  await expect(page.getByRole('heading', { name: 'Project notes' })).toBeVisible()
+  await readme.press('End')
+  await expect(main).toBeFocused()
+  await main.dragTo(left, { targetPosition: { x: 5, y: 12 } })
+  const moved = left.getByRole('tab', { name: 'main.ts' })
+  await expect(moved).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('#trk-left-file-panel')).toContainText('export const answer')
+  await expect(page.locator('#trk-file-panel')).toContainText('Project notes')
+  const thread = left.getByRole('tab').last()
+  await thread.dragTo(right, { targetPosition: { x: 5, y: 12 } })
+  await expect(page.locator('#trk-file-pane #trk-thread-pane')).toBeVisible()
+  await right.getByRole('tab').first().dragTo(left, { targetPosition: { x: 5, y: 12 } })
+  await expect(page.locator('.trk-workbench-thread #trk-thread-pane')).toBeVisible()
+  await moved.click()
+  await moved.press('Delete')
+  await expect(left.getByRole('tab')).toBeFocused()
+  await readme.press('Delete')
+  await expect(page.getByRole('button', { name: 'Open file pane' })).toBeFocused()
+  await expect.poll(() => workspace.connections.every(connection => connection.closed)).toBe(true)
+  await expect(page.getByRole('tab', { name: 'Timeline', exact: true })).toHaveAttribute('aria-selected', 'true')
 })
 
 test('file previews replace until pinned and watched tabs switch without another read or skeleton', async ({ page, workspace }) => {

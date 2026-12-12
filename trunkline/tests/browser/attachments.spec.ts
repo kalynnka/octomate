@@ -1,3 +1,4 @@
+import { pdfFixture } from './pdfFixture'
 import { test, expect, type Page, type Route } from '@playwright/test'
 import type { ApiFile, ApiThread, ApiThreadMessage, DirectiveBody } from '../../src/lib/api/events'
 
@@ -245,7 +246,7 @@ test('image thumbnails open a zoomable preview before sending and after reload',
   await expect(saved.locator('.trk-attachment-caption')).toHaveCount(0)
   await page.screenshot({ path: '/private/tmp/trunkline-saved-thumbnail-mobile.png' })
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.screenshot({ path: '/private/tmp/trunkline-saved-thumbnail-desktop.png' })
+  await page.screenshot({ path: '/private/tmp/trunkline-saved-thumbnail-desktop.png', animations: 'disabled' })
   let releasePreview!: () => void
   const previewDownload = new Promise<void>(resolve => { releasePreview = resolve })
   await page.route(/\/ImagePreview\.tsx(?:\?.*)?$/, async route => {
@@ -273,29 +274,6 @@ test('image thumbnails open a zoomable preview before sending and after reload',
   await page.getByRole('button', { name: 'Close', exact: true }).click()
   expect(state.errors).toEqual([])
 })
-
-function pdfFixture() {
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    ...['Attachment preview', 'Second page'].map(text => {
-      const content = `BT /F1 24 Tf 50 700 Td (${text}) Tj ET`
-      return `<< /Length ${content.length} >>\nstream\n${content}\nendstream`
-    }),
-  ]
-  let result = '%PDF-1.4\n'
-  const offsets = [0]
-  for (const [index, content] of objects.entries()) {
-    offsets.push(result.length)
-    result += `${index + 1} 0 obj\n${content}\nendobj\n`
-  }
-  const xref = result.length
-  result += `xref\n0 ${offsets.length}\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`
-  return Buffer.from(result)
-}
 
 test('PDF reader renders selectable pages, navigation and zoom on desktop and mobile', async ({ page }) => {
   const state = await scenario(page)
@@ -358,10 +336,11 @@ test('file drop outline matches the chat panel at different viewport sizes and i
         data.items.add(new File(['test'], 'notes.txt', { type: 'text/plain' }))
         panel.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }))
       })
-      const bounds = await page.locator('main').boundingBox()
-      const overlay = await page.locator('.trk-file-drop').boundingBox()
-      expect(overlay).not.toBeNull()
-      for (const key of ['x', 'y', 'width', 'height'] as const) expect(overlay![key]).toBeCloseTo(bounds![key], 0)
+      const [bounds, overlay] = await page.locator('.trk-file-drop').evaluate(drop => [
+        document.querySelector('main')!.getBoundingClientRect().toJSON(),
+        drop.getBoundingClientRect().toJSON(),
+      ])
+      for (const key of ['x', 'y', 'width', 'height'] as const) expect(overlay[key]).toBeCloseTo(bounds[key], 0)
       await page.screenshot({ path: `/private/tmp/trunkline-drop-${viewport.width}-${scale}.png` })
       await page.locator('main').dispatchEvent('dragleave', { relatedTarget: null })
       await expect(page.locator('.trk-file-drop')).toHaveCount(0)
