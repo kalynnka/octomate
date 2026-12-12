@@ -7,20 +7,15 @@ import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
 import opendal
 from anyio import CancelScope, to_thread
-from anyio import Path as AsyncPath
 from fastapi import UploadFile
-from pydantic_ai.workspaces import LocalWorkspaceBackend
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
-from octomate.habitat.base import ManagedHabitat
-from octomate.habitat.reh.filesystem import RemoteFileSystem
-from octomate.habitat.reh.workspace import WorkspaceFileSystem
 from octomate.managers.base import Locks, Manager
 from octomate.schemas.files import (
     File,
@@ -353,9 +348,10 @@ class FileManager(Manager, Locks[uuid.UUID]):
         Copies use whole-buffer filesystem I/O, as does the existing RPC client.
         """
         attachments = invocation.workspace.attachments
+        thread_directory = invocation.attachments
         if (
             attachments is None
-            or invocation.attachments is None
+            or thread_directory is None
             or invocation.owner_id is None
         ):
             raise ValueError(
@@ -366,44 +362,35 @@ class FileManager(Manager, Locks[uuid.UUID]):
         data = await self.read(file_id, owner_id=invocation.owner_id)
         if len(data) != stored.size:
             raise ValueError("Stored file changed while preparing materialization")
-        root = str(invocation.habitat.path(attachments))
-        filesystem = (
-            WorkspaceFileSystem(invocation.habitat, root)
-            if isinstance(invocation.habitat, ManagedHabitat)
-            else LocalWorkspaceBackend(root)
-        )
-        root = await filesystem.realpath(root)
-        thread_directory = invocation.attachments
+        invocation.interruption.check()
+        filesystem = invocation.habitat.filesystem
+        if not (await filesystem.stat(str(thread_directory.parent))).is_dir:
+            raise NotADirectoryError(str(thread_directory.parent))
         if await filesystem.realpath(str(thread_directory)) != str(thread_directory):
             raise PermissionError(
                 "Attachment directory resolves outside its allocation"
             )
-        await filesystem.make_dir(str(thread_directory))
-        relative = PurePosixPath(str(invocation.thread_id)) / str(uuid7()) / stored.name
-        directory = str(PurePosixPath(root) / relative.parent)
-        if isinstance(invocation.habitat, ManagedHabitat):
-            await RemoteFileSystem(await invocation.habitat.rpc()).mkdir(directory)
-        else:
-            await AsyncPath(directory).mkdir()
+        await invocation.habitat.mkdir(thread_directory, exist_ok=True)
+        directory = thread_directory / str(uuid7())
+        path = directory / stored.name
         materialized = MaterializedFile(
             file=stored,
             thread_id=invocation.thread_id,
             volume_id=attachments.id,
-            relative_path=relative,
+            relative_path=path.relative_to(thread_directory.parent),
         )
+        await invocation.habitat.mkdir(directory)
         try:
-            if await filesystem.realpath(directory) != directory:
+            if await filesystem.realpath(str(directory)) != str(directory):
                 raise PermissionError(
                     "Attachment directory resolves outside its allocation"
                 )
             invocation.interruption.check()
-            await filesystem.write_bytes(
-                str(PurePosixPath(directory) / stored.name), data
-            )
+            await filesystem.write_bytes(str(path), data)
             return materialized
         except BaseException:
             with CancelScope(shield=True):
-                await filesystem.remove(directory)
+                await filesystem.remove(str(directory))
             raise
 
     async def delete(

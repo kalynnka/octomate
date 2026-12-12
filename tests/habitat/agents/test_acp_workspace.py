@@ -34,12 +34,7 @@ async def client(
 
     monkeypatch.setattr(SrtHabitat, "realpath", realpath)
 
-    def filesystem(_habitat: SrtHabitat, cwd: str) -> LocalWorkspaceBackend:
-        return LocalWorkspaceBackend(cwd)
-
-    monkeypatch.setattr(
-        "octomate.tentacles.acp.workspace.WorkspaceFileSystem", filesystem
-    )
+    monkeypatch.setattr(SrtHabitat, "workspace_backend", LocalWorkspaceBackend)
     node = shutil.which("node")
     assert node is not None
     habitat = SrtHabitat(

@@ -20,7 +20,7 @@ from octomate.config.habitat import SbxHabitatConfig
 from octomate.database import async_session
 from octomate.habitat import NativeHabitat
 from octomate.habitat.reh.client import RehClient, RpcValue
-from octomate.habitat.reh.workspace import WorkspaceFileSystem
+from octomate.habitat.reh.filesystem import FileType
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.files import FileManager
 from octomate.managers.habitat import Invocation
@@ -79,7 +79,8 @@ async def destination(
             case "stat":
                 info = target.stat()
                 return {
-                    "type": 2 if target.is_dir() else 1,
+                    "type": (FileType.DIRECTORY if target.is_dir() else FileType.FILE)
+                    | (FileType.SYMBOLIC_LINK if target.is_symlink() else 0),
                     "size": info.st_size,
                     "ctime": 0,
                     "mtime": 0,
@@ -107,6 +108,8 @@ async def destination(
         user_id=owner.id,
         host_path=host,
     )
+    remote.mounts["home"] = PurePosixPath("/volumes/home")
+    (guest / "volumes/home").mkdir()
     remote.mounts["attachments"] = PurePosixPath("/volumes/attachments")
     remote.rpc = AsyncMock(return_value=client)
     return Invocation(
@@ -157,6 +160,46 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     assert not invocation.workspace.volume.path.exists()
     assert invocation.workspace.attachments is not None
     assert not invocation.workspace.attachments.path.exists()
+
+
+async def test_habitat_mkdir_reuses_only_directories_when_requested(
+    destination: tuple[Invocation, Path],
+) -> None:
+    invocation, attachments = destination
+    habitat = invocation.habitat
+    directory = invocation.attachments
+    assert directory is not None
+    await habitat.mkdir(directory)
+    with pytest.raises(FileExistsError):
+        await habitat.mkdir(directory)
+    await habitat.mkdir(directory, exist_ok=True)
+
+    (attachments / "file").write_bytes(b"existing")
+    (attachments / "link").symlink_to(directory.name, target_is_directory=True)
+    for name in ("file", "link"):
+        with pytest.raises(FileExistsError):
+            await habitat.mkdir(directory.parent / name, exist_ok=True)
+    with pytest.raises(FileNotFoundError):
+        await habitat.mkdir(directory / "missing" / "child", exist_ok=True)
+
+
+async def test_shared_filesystem_keeps_workspace_roots_independent(
+    destination: tuple[Invocation, Path],
+) -> None:
+    invocation, attachments = destination
+    habitat = invocation.habitat
+    shared = habitat.filesystem
+    assert invocation.attachments is not None
+    other = replace(invocation.workspace, thread_id=uuid7())
+    sibling = replace(invocation, workspace=other)
+    assert sibling.attachments is not None
+    for thread in (invocation.attachments, sibling.attachments):
+        (attachments / thread.name).mkdir()
+        workspace = habitat.workspace_backend(str(thread))
+        assert await workspace.working_dir() == str(thread)
+        with pytest.raises(ValueError, match="workspace root"):
+            await workspace.remove(str(thread))
+    assert sibling.habitat.filesystem is shared
 
 
 async def test_repeated_materialization_does_not_overwrite_an_earlier_copy(
@@ -255,12 +298,7 @@ async def test_failed_write_cleans_up_and_returns_no_handle(
         )
         raise OSError("transfer failed")
 
-    backend = (
-        WorkspaceFileSystem
-        if isinstance(invocation.habitat, SbxHabitat)
-        else LocalWorkspaceBackend
-    )
-    monkeypatch.setattr(backend, "write_bytes", AsyncMock(side_effect=fail))
+    monkeypatch.setattr(invocation.habitat.filesystem, "write_bytes", fail)
     with pytest.raises(OSError, match="transfer failed"):
         await files.materialize(stored.id, invocation=invocation)
     assert list(thread_directory.iterdir()) == []
@@ -273,17 +311,12 @@ async def test_transfer_cancellation_shields_cleanup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     invocation, attachments_path = destination
-    backend = (
-        WorkspaceFileSystem
-        if isinstance(invocation.habitat, SbxHabitat)
-        else LocalWorkspaceBackend
-    )
 
     async def cancel(path: str, data: bytes) -> None:
         scope.cancel()
         await checkpoint()
 
-    monkeypatch.setattr(backend, "write_bytes", AsyncMock(side_effect=cancel))
+    monkeypatch.setattr(invocation.habitat.filesystem, "write_bytes", cancel)
     with anyio.CancelScope() as scope:
         await files.materialize(stored.id, invocation=invocation)
         pytest.fail("A canceled transfer must not return a handle")
@@ -312,6 +345,24 @@ async def test_preexisting_symlink_is_not_followed_or_removed(
         await files.materialize(stored.id, invocation=invocation)
     assert directory.is_symlink()
     assert sentinel.read_bytes() == b"unrelated file"
+
+
+async def test_allocation_collision_preserves_the_retained_copy(
+    files: FileManager,
+    stored: FileVariant,
+    destination: tuple[Invocation, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invocation, attachments = destination
+    allocation_id = uuid7()
+    monkeypatch.setattr("octomate.managers.files.uuid7", lambda: allocation_id)
+    first = await files.materialize(stored.id, invocation=invocation)
+    retained = attachments / first.relative_path
+    retained.write_bytes(b"retained edits")
+
+    with pytest.raises(FileExistsError):
+        await files.materialize(stored.id, invocation=invocation)
+    assert retained.read_bytes() == b"retained edits"
 
 
 async def test_corrupt_stored_content_never_creates_a_copy(

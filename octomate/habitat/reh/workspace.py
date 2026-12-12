@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class WorkspaceFileSystem:
+class RehWorkspaceBackend:
     habitat: ManagedHabitat
     cwd: str
 
