@@ -1,6 +1,7 @@
 """Authorized workspace access using the REH filesystem channel contract."""
 
 import asyncio
+import posixpath
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -68,6 +69,7 @@ unwatch_adapter = TypeAdapter(tuple[str, str | int])
 watch_session_adapter = TypeAdapter(tuple[str])
 stream_adapter = TypeAdapter(tuple[WorkspaceResource, ReadStreamOptions])
 volume_adapter = TypeAdapter(UUID7)
+reference_adapter = TypeAdapter(tuple[str, WorkspaceResource | None])
 
 
 @dataclass
@@ -135,6 +137,26 @@ class WorkspaceFileSystem:
             if target.is_relative_to(root):
                 return f"/{volume_id}/{target.relative_to(root)}".removesuffix("/.")
         raise PermissionError("File is outside the workspace")
+
+    async def reference(self, args: RpcValue) -> WorkspaceResource:
+        """Map an agent path, or a link relative to a preview directory, to a selected volume."""
+        path, base = reference_adapter.validate_python(args)
+        if not path or "\x00" in path:
+            raise ValueError("A file path is required")
+        if base is not None and not path.startswith("/"):
+            resource = base.model_copy(
+                update={"path": posixpath.normpath(f"{base.path}/{path}")}
+            )
+        else:
+            directory = next(iter(self.roots.values()))
+            physical = posixpath.normpath(posixpath.join(directory, path))
+            resource = WorkspaceResource(
+                scheme="vscode-remote",
+                authority="octomate",
+                path=self.virtual_path(physical),
+            )
+        await self.resolve(resource)
+        return resource
 
     def require_write(self) -> None:
         if not self.writable:

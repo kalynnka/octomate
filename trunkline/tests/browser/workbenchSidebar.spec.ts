@@ -1,0 +1,163 @@
+import { expect, test } from '@playwright/test'
+import { decodeWorkspaceFrame, encodeWorkspaceFrame } from '../../src/lib/api/workspaceProtocol'
+
+for (const width of [1440, 390]) {
+  test(`workspace and timeline share the sidebar at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+    const timestamp = '2026-12-11T02:00:00Z'
+    const first = { id: '01a188dd-9bd4-7252-ab06-dfc69e7263a9', kind: 'thread', chat_type: 'thread', chat_id: 'owner',
+      channel_tentacle_id: 'trunkline', channel_thread_id: 'first-key', title: 'Registry cutover', project_id: 'project',
+      status: 'active', created_at: timestamp, updated_at: timestamp, handoffs: [], active_agent_tentacle_id: 'codex' }
+    const second = { ...first, id: '01a18bed-47d7-75d0-b346-54d52be38615', channel_thread_id: 'second-key', title: 'CI triage', project_id: null }
+    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
+      socket.onMessage(message => {
+        if (typeof message === 'string') throw new Error('Expected binary workspace frame')
+        const { header } = decodeWorkspaceFrame(Uint8Array.from(message).buffer)
+        if (!Array.isArray(header) || header[0] !== 100) return
+        const body = header[3] === 'roots' ? socket.url().includes(first.id)
+          ? [{ scheme: 'vscode-remote', authority: 'octomate', path: '/01a188dd-9bd4-7252-ab06-dfc69e7263a9', name: 'kraken' }] : []
+          : header[3] === 'readdir' ? [] : null
+        socket.send(Buffer.from(encodeWorkspaceFrame([201, header[1]], body)))
+      })
+      socket.send(Buffer.from(encodeWorkspaceFrame([200], null)))
+    })
+    await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
+    await page.route(url => url.pathname.startsWith('/api/'), route => {
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
+      if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
+      if (path.endsWith('/threads')) return route.fulfill({ json: [first, second] })
+      if (path.endsWith(first.id)) return route.fulfill({ json: first })
+      if (path.endsWith(second.id)) return route.fulfill({ json: second })
+      if (path.endsWith('/projects')) return route.fulfill({ json: path.includes(second.id) ? [] : [{ id: 'project', name: 'kraken', root: '/volumes/projects/01a23fe5-e9cb-73d3-bd3e-fcf218bc9db5', enabled: true, description: null }] })
+      if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
+      if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
+      if (path.endsWith('/operations')) return route.fulfill({ json: {
+        source: null, barred: {}, teleport: { destinations: [], routes: {}, here: null, reason: 'No destinations' },
+        summon: { routes: {}, here: null, reason: 'No agents' },
+      } })
+      if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
+      return route.fulfill({ json: [] })
+    })
+    await page.goto(`/threads/${first.id}`)
+    await expect(page).toHaveTitle('Trunkline · Octomate')
+    await expect(page.locator('#trk-projstrip')).toContainText('kraken')
+    const open = page.locator('#trk-chathead [aria-controls="trk-trace-panel"]')
+    if (await open.getAttribute('aria-expanded') === 'false') await open.click()
+    const sidebar = page.getByRole('complementary', { name: 'Workbench sidebar' })
+    const timeline = sidebar.getByRole('tab', { name: 'Timeline', exact: true })
+    const workspace = sidebar.getByRole('tab', { name: 'Workspace', exact: true })
+    await expect(timeline).toHaveAttribute('aria-selected', 'true')
+    const timelineNode = await page.locator('#trk-timeline').elementHandle()
+    await timeline.press('ArrowLeft')
+    await expect(workspace).toBeFocused()
+    await expect(workspace).toHaveAttribute('aria-selected', 'true')
+    const panel = sidebar.getByRole('tabpanel', { name: 'Workspace', exact: true })
+    await expect(panel).toContainText('kraken')
+    await expect(panel).toContainText('Empty folder')
+    await expect(panel.getByRole('textbox', { name: 'Filter loaded files' })).toBeEnabled()
+    await expect(page.locator('#trk-timeline')).toBeHidden()
+    await workspace.press('End')
+    await expect(timeline).toBeFocused()
+    await expect(page.locator('#trk-timeline')).toBeVisible()
+    expect(await timelineNode!.evaluate(node => node.isConnected)).toBe(true)
+    await timeline.press('Home')
+    for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+      await page.emulateMedia({ reducedMotion })
+      for (const action of ['switch', 'reopen']) {
+        if (action === 'switch') await timeline.click()
+        else await open.evaluate(button => (button as HTMLButtonElement).click())
+        const motion = await page.evaluate(async action => {
+          const trigger = document.querySelector<HTMLButtonElement>(action === 'switch'
+            ? '#trk-sidebar-workspace-tab' : '#trk-chathead [aria-controls="trk-trace-panel"]')!
+          trigger.click()
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+          const panel = document.getElementById('trk-sidebar-workspace')!
+          return [...panel.children].map(child => {
+            const animation = child.getAnimations()[0]
+            if (!animation) return null
+            animation.pause()
+            const { delay = 0, duration } = animation.effect!.getTiming()
+            const clips = [0, .5, 1].map(progress => {
+              animation.currentTime = delay + Number(duration) * progress
+              return getComputedStyle(child).clipPath
+            })
+            animation.finish()
+            return { name: (animation as CSSAnimation).animationName, delay, clips }
+          })
+        }, action)
+        if (reducedMotion === 'reduce') expect(motion).toEqual([null, null, null])
+        else {
+          expect(motion.map(item => item?.name)).toEqual(['trkScan', 'trkScan', 'trkScan'])
+          expect(motion.map(item => item?.delay)).toEqual([0, 12, 24])
+          for (const item of motion) expect(new Set(item!.clips).size).toBe(3)
+        }
+      }
+    }
+    if (width === 1440) {
+      const resize = sidebar.getByRole('separator', { name: 'Resize sidebar' })
+      await resize.press('Home')
+      await expect(resize).toHaveAttribute('aria-valuenow', '240')
+      await resize.press('ArrowLeft')
+      await expect(resize).toHaveAttribute('aria-valuenow', '250')
+      const bounds = (await resize.boundingBox())!
+      await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(bounds.x - 70, bounds.y + bounds.height / 2)
+      await page.mouse.up()
+      expect(Number(await resize.getAttribute('aria-valuenow'))).toBeGreaterThan(300)
+    }
+    await expect(sidebar.locator('.trk-workbench-sidebar-title .lt-text-old')).toHaveCount(0)
+    await workspace.focus()
+    await page.mouse.move(0, 0)
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(async theme => {
+        const path = '/src/state/console.ts'
+        const { useConsole } = await import(path)
+        useConsole.getState().actions.setTheme(theme)
+      }, theme)
+      await page.screenshot({ path: `/private/tmp/inky-workbench-sidebar-${width}-${theme}.png` })
+    }
+    if (width === 390) {
+      const resize = sidebar.getByRole('separator', { name: 'Resize sidebar' })
+      await resize.press('End')
+      const bounds = (await sidebar.boundingBox())!
+      expect(bounds.x).toBeGreaterThanOrEqual(0)
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
+      await resize.press('Home')
+      await sidebar.getByRole('button', { name: 'Close workspace', exact: true }).click()
+      await expect(open).toBeFocused()
+      await expect(sidebar).toHaveAttribute('data-folded')
+      await open.press('Enter')
+      await expect(workspace).toHaveAttribute('aria-selected', 'true')
+      await workspace.focus()
+      await page.keyboard.press('Escape')
+      await expect(open).toBeFocused()
+      await expect(sidebar).toHaveAttribute('data-folded')
+      await open.press('Enter')
+    }
+    await expect(page.getByRole('button', { name: 'Open in VS Code', exact: true })).toBeEnabled()
+    await page.evaluate(async id => {
+      const path = '/src/state/console.ts'
+      const { useConsole } = await import(path)
+      await useConsole.getState().actions.selectThread('trunkline', id)
+    }, second.id)
+    await expect(panel).toContainText('No workspace roots are available.')
+    await expect(panel).not.toContainText('kraken')
+    await expect(page.getByRole('button', { name: 'Open in VS Code', exact: true })).toBeDisabled()
+    await page.evaluate(async () => {
+      const path = '/src/state/console.ts'
+      const { useConsole } = await import(path)
+      useConsole.getState().actions.startNewThread()
+    })
+    await expect(panel).toContainText('Open a thread to browse its workspace.')
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(errors).toEqual([])
+  })
+}

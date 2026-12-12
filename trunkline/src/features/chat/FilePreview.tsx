@@ -18,10 +18,18 @@ function TextReader({ url }: { url: string }) {
   return <pre className="trk-file-text" tabIndex={0}>{data}</pre>
 }
 
+export function MediaReader({ url, video }: { url: string; video: boolean }) {
+  const [failed, setFailed] = useState(false)
+  return <div className="trk-media-reader">
+    {video ? <video src={url} controls playsInline onError={() => setFailed(true)} />
+      : <audio src={url} controls onError={() => setFailed(true)} />}
+    {failed && <p role="alert">This browser cannot play this file. Download it to open in your media player.</p>}
+  </div>
+}
+
 export default function FilePreview({ name, mediaType, url, fileId, onClose }: AttachmentSource & { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [source, setSource] = useState(false)
-  const [mediaFailed, setMediaFailed] = useState(false)
   useEffect(() => {
     const element = dialog.current!
     element.showModal()
@@ -48,11 +56,7 @@ export default function FilePreview({ name, mediaType, url, fileId, onClose }: A
     <div className="trk-file-preview-body">
       {html ? <Suspense fallback={<p role="status">Loading HTML viewer…</p>}><HtmlFilePreview name={name} url={url} source={source} /></Suspense>
         : pdf ? <Suspense fallback={<p role="status">Loading PDF reader…</p>}><PdfReader url={url} /></Suspense>
-        : video || audio ? <div className="trk-media-reader">
-          {video ? <video src={url} controls playsInline onError={() => setMediaFailed(true)} />
-            : <audio src={url} controls onError={() => setMediaFailed(true)} />}
-          {mediaFailed && <p role="alert">This browser cannot play this file. Download it to open in your media player.</p>}
-        </div>
+        : video || audio ? <MediaReader video={video} url={url} />
           : text ? <TextReader url={url} /> : <p>Preview is not available for this file type. Download it to open in another app.</p>}
     </div>
   </dialog>

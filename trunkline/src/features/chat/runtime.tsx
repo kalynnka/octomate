@@ -5,13 +5,14 @@
  * real backend swaps `onNew` for the POST /api/chat data-stream without
  * touching the UI.
  */
-import { useMemo } from 'react'
+import { useLayoutEffect, useMemo } from 'react'
 import {
   useExternalStoreRuntime,
   type AppendMessage,
   type ThreadMessageLike,
 } from '@assistant-ui/react'
 import { useConsole } from '@/state/console'
+import { threadTabId, useWorkbench } from '@/state/workbench'
 import type { LedgerItem } from '@/lib/api/types'
 import { attachmentAdapter } from './attachments'
 
@@ -43,6 +44,8 @@ const isTurn = (item: LedgerItem) =>
   item.kind === 'user' || item.kind === 'agent' || item.kind === 'stream'
 
 export function useTrunklineRuntime() {
+  const threadId = useConsole(s => s.selThreadId)
+  const conversationId = useConsole(s => s.selConversationId)
   const detail = useConsole((s) => s.detail)
   const live = useConsole((s) => s.live)
   const running = useConsole((s) => s.running)
@@ -54,7 +57,7 @@ export function useTrunklineRuntime() {
     [detail, live],
   )
 
-  return useExternalStoreRuntime<LedgerItem>({
+  const runtime = useExternalStoreRuntime<LedgerItem>({
     messages,
     isRunning: running,
     adapters: { attachments },
@@ -70,4 +73,17 @@ export function useTrunklineRuntime() {
       sendDirective(text, fileIds)
     },
   })
+  const draftId = threadTabId(threadId, conversationId)
+  useLayoutEffect(() => {
+    const composer = runtime.thread.composer
+    void composer.reset()
+    composer.setText(useWorkbench.getState().drafts[draftId] ?? '')
+    return () => {
+      const workbench = useWorkbench.getState()
+      if (useConsole.getState().selThreadId && (draftId === 'THR-NEW' || workbench.tabs.some(tab => tab.id === draftId))) {
+        workbench.saveDraft(draftId, composer.getState().text)
+      }
+    }
+  }, [draftId, runtime])
+  return runtime
 }
