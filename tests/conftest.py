@@ -38,7 +38,7 @@ from tests.support.managers import FakeConversationManager
 
 HISTORY_MIGRATIONS = ScriptDirectory.from_config(
     Config(str(Path(__file__).resolve().parents[1] / "octomate/migrations/alembic.ini"))
-).get_revisions(("9c5cd2f0c70d",))
+).get_revisions(("9c5cd2f0c70d", "ed9bae19879a"))
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -121,14 +121,12 @@ def fake_conversation_store(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(ConversationStore, "record_conversation", record_conversation)
 
-    for_run = StepPersistence.for_run
-
     async def in_memory_steps[DepsT](
         capability: StepPersistence[DepsT], ctx: RunContext[DepsT]
     ) -> AbstractCapability[DepsT]:
         if isinstance(capability.archive.manager, FakeConversationManager):
             capability = replace(capability, store=InMemoryStepStore())
-        return await for_run(capability, ctx)
+        return await super(StepPersistence, capability).for_run(ctx)
 
     monkeypatch.setattr(StepPersistence, "for_run", in_memory_steps)
 

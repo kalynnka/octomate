@@ -31,7 +31,12 @@ from octomate.mcp.gateway import (
     gateway_instructions,
     handoff_instructions,
 )
-from octomate.mcp.history import HISTORY_LINE_CHARS, HISTORY_PAGE_LIMIT
+from octomate.mcp.history import (
+    HISTORY_LINE_CHARS,
+    HISTORY_PAGE_LIMIT,
+    HISTORY_QUERY_DESCRIPTION,
+    history_instructions,
+)
 from octomate.mcp.server import octomate_instructions, octomate_mcp
 from octomate.nerve import Nerve, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, ChatType
@@ -308,6 +313,38 @@ async def test_history_contracts_include_mcp_preview_limits() -> None:
     assert "do NOT repeat it in your final reply" in (
         tools["gateway_send"].description or ""
     )
+
+
+async def test_history_keyword_contract_reaches_agents() -> None:
+    server, _, _, _ = a_turn()
+    remote = await server.get_tool("history_search")
+    assert remote is not None
+    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+    client = MCPToolset(Client(server))
+    async with client:
+        tools = await client.get_tools(ctx)
+    local = tools["history_search"].tool_def
+    for schema in (local.parameters_json_schema, remote.parameters):
+        assert set(schema["properties"]) == {"query", "actor_kind", "limit"}
+        assert schema["required"] == ["query"]
+        assert schema["properties"]["query"]["type"] == "string"
+        assert schema["properties"]["query"]["description"] == HISTORY_QUERY_DESCRIPTION
+        assert schema["properties"]["limit"]["default"] == 10
+        assert schema["properties"]["actor_kind"]["default"] is None
+    for description in (local.description, remote.description):
+        assert description is not None
+        assert "Chinese, English, or mixed" in description
+        assert "部署 配置" in description
+        assert "fewer or different keywords" in description
+        assert "every English term" not in description
+    assert local.description == remote.description
+    for instructions in (
+        history_instructions(lambda name: name),
+        octomate_instructions(),
+    ):
+        assert "Chinese, English, or mixed" in instructions
+        assert "部署 配置" in instructions
+        assert "full question" in instructions
 
 
 def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
@@ -917,3 +954,51 @@ async def test_a_native_session_reads_its_users_history(
         hits = await client.call_tool("history_search", {"query": "auth"})
 
     assert " human alice: remember the auth bug" in hits.data
+
+
+async def test_chinese_mcp_search_reads_neighboring_messages(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    server = await a_turn_of_alices(in_memory_engine)
+    threads = a_thread_manager(nerve=Nerve(), users=UserManager())
+    event = MessageEvent(
+        tentacle_id="im",
+        message_id="chinese",
+        chat_type="group",
+        shared=True,
+        chat_id="room",
+        user_id="alice",
+        sender=UserProfile(channel_user_id="alice", name="Alice"),
+        segments=[TextSegment(data={"text": "今天讨论部署配置"})],
+    )
+    [hit] = await threads.record_inbounds([event])
+    await threads.record_inbounds(
+        [
+            event.model_copy(
+                update={
+                    "message_id": "neighbor",
+                    "segments": [TextSegment(data={"text": "后续配置细节"})],
+                }
+            )
+        ]
+    )
+    await threads.record_inbounds(
+        [
+            event.model_copy(
+                update={
+                    "chat_id": "bob",
+                    "user_id": "bob",
+                    "sender": UserProfile(channel_user_id="bob", name="Bob"),
+                }
+            )
+        ]
+    )
+    async with Client(server) as client:
+        result = await client.call_tool("history_search", {"query": "部署 配置"})
+        after = await client.call_tool(
+            "history_read_after", {"message_id": str(hit.id), "limit": 1}
+        )
+    assert len(result.data.splitlines()) == 1
+    assert str(hit.id) in result.data
+    assert "今天讨论部署配置" in result.data
+    assert "后续配置细节" in after.data

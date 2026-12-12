@@ -30,6 +30,7 @@ from octomate.events import (
     ThreadProjectBoundEvent,
     ThreadTitleChangedEvent,
 )
+from octomate.history_search import history_search_text
 from octomate.managers.base import Locks, Manager
 from octomate.managers.conversation import own_runs
 from octomate.managers.files import FileManager
@@ -66,7 +67,7 @@ from octomate.schemas.user import UserProfile
 
 
 def history_match_query(query: str) -> str:
-    """An English plain-text query expressed safely in FTS5's query language.
+    """Chinese and English keywords expressed safely in FTS5's query language.
 
     Each whitespace-delimited term is its own quoted phrase, so every term must
     match while operators and punctuation supplied by a caller stay literal.
@@ -74,7 +75,7 @@ def history_match_query(query: str) -> str:
     terms = query.split()
     if not terms:
         raise ValueError("history search query must contain at least one word")
-    escaped = [term.replace('"', '""') for term in terms]
+    escaped = [history_search_text(term).replace('"', '""') for term in terms]
     return " AND ".join(f'"{term}"' for term in escaped)
 
 
@@ -1486,7 +1487,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         actor_kind: ChannelActorKind | None = None,
         limit: int = 10,
     ) -> list[ThreadMessage]:
-        """The messages matching every English term in `query` across this person's
+        """The messages matching every Chinese or English keyword across this person's
         history — the threads they have spoken in, on this account or any the registry
         links to it. Best lexical match first, newest first when scores tie. A
         visitor's history is one account's."""

@@ -12,8 +12,23 @@ from sqlalchemy import event
 from sqlalchemy.engine import AdaptedConnection
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import ConnectionPoolEntry
 
 from octomate.config.database import database_settings
+from octomate.history_search import history_search_text
+
+
+def register_history_search(
+    connection: AdaptedConnection, record: ConnectionPoolEntry
+) -> None:
+    """Install the function used by history-index triggers on an async connection."""
+
+    async def register(driver: aiosqlite.Connection) -> None:
+        await driver.create_function(
+            "history_search_text", 1, history_search_text, deterministic=True
+        )
+
+    connection.run_async(register)
 
 
 def json_serializer(value: JsonValue) -> str:
@@ -38,6 +53,7 @@ def create_engine(url: str) -> AsyncEngine:
         json_deserializer=json_deserializer,
     )
     if created.dialect.name == "sqlite":
+        event.listen(created.sync_engine, "connect", register_history_search)
 
         @event.listens_for(created.sync_engine, "connect")
         def sqlite_pragmas(dbapi_connection: DBAPIConnection, _: object) -> None:
