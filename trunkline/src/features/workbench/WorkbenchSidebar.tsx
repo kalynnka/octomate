@@ -28,7 +28,7 @@ export function WorkbenchSidebar() {
   const tabs = useWorkbench(s => s.tabs)
   const shown = useWorkbench(s => s.shownFile)
   const split = useWorkbench(s => s.split)
-  const reviews = new Set(tabs.flatMap(tab => tab.kind === 'file' && tab.diff
+  const reviews = new Set(tabs.flatMap(tab => tab.kind === 'file' && tab.diff && tab.diff.scope !== 'activity'
     && (tab.id === shown.left || (split && tab.id === shown.right)) ? [tab.threadId] : []))
   if (show && sidebar === 'changes' && threadId && !newThread) reviews.add(threadId)
 

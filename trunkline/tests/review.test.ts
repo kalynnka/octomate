@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { groupChanges, parsePatch } from '../src/features/workbench/changes/review.ts'
+import { groupChanges, parsePatch, recordedPatch } from '../src/features/workbench/changes/review.ts'
+
+test('recorded creations and deletions keep literal prefixes, empty lines and line numbers', () => {
+  for (const kind of ['add', 'delete'] as const) {
+    const change = recordedPatch({ kind, path: 'a', diff: '+first\n\n-last\n' })
+    const { rows, adds, dels } = parsePatch(change.patch)
+    assert.deepEqual([adds, dels], kind === 'add' ? [3, 0] : [0, 3])
+    assert.deepEqual([change.adds, change.dels], [adds, dels])
+    assert.deepEqual(rows.slice(1).map(row => row.text), ['+first', '', '-last'])
+    assert.equal(kind === 'add' ? rows[3].after : rows[3].before, 3)
+  }
+})
 
 test('partially staged files appear twice and unmerged paths only appear as conflicts', () => {
   const files = ['MM', 'R ', ' D', '??', 'AA', 'DD', 'DU', 'UU'].map(status => ({ status, path: 'file', original: null }))

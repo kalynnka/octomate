@@ -6,9 +6,10 @@ export const sidebarTitles = { workspace: 'Workspace', changes: 'Changes', timel
 type Sidebar = keyof typeof sidebarTitles
 
 export type Pane = 'left' | 'right'
+type ActivityDiff = { scope: 'activity'; patch: string; time: string; label: string }
 export type WorkbenchTab = { pane?: Pane } & (
   | { kind: 'thread'; id: string; channelId: string; threadId: string; conversationId?: string }
-  | { kind: 'file'; id: string; threadId: string; path: string; name: string; reference?: boolean; base?: string; line?: number; resourcePath?: string; diff?: GitDiff }
+  | { kind: 'file'; id: string; threadId: string; path: string; name: string; reference?: boolean; base?: string; line?: number; resourcePath?: string; diff?: GitDiff | ActivityDiff }
 )
 
 export function tabPane(tab: WorkbenchTab): Pane {

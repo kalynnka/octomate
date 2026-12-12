@@ -6,10 +6,10 @@ import { chatRows } from '@/features/chat/ledger'
 import { toolHeader } from '@/features/chat/trace'
 import { WorkspaceClient, WorkspaceError, type GitDiff, type GitRepository, type WorkspaceRoot } from '@/lib/api/workspace'
 import { useConsole } from '@/state/console'
-import type { LedgerItem } from '@/lib/api/types'
+import type { LedgerItem, RecordedEdit } from '@/lib/api/types'
 import { tabPane, threadTabId, useWorkbench } from '@/state/workbench'
 import { FileIcon } from '../FileIcon'
-import { comparisons, groupChanges } from './review'
+import { comparisons, groupChanges, recordedPatch } from './review'
 
 const labels: Record<string, string> = {
   M: 'Modified', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', U: 'Conflict', '?': 'Untracked',
@@ -17,27 +17,91 @@ const labels: Record<string, string> = {
 
 type ToolCall = Extract<LedgerItem, { kind: 'tool' }>
 
-function EditActivity({ edits, filter }: { edits: ToolCall[]; filter: string }) {
-  const visible = edits.filter(item => item.action?.target.toLowerCase().includes(filter) || item.agentId?.toLowerCase().includes(filter))
-  return <section className="trk-review-group trk-review-activity">
-    <p>File tools in the loaded chat only. Shell edits and other filesystem changes may be missing.</p>
-    {!visible.length && <p>{edits.length ? 'No matching calls.' : 'No recorded file edits in this chat.'}</p>}
-    {visible.map(item => {
-      const { title, status, color } = toolHeader(item)
-      return <button key={item.uid} type="button" title={title + ' · Show in chat'} onClick={() => {
-        const { selThreadId, selConversationId, actions } = useConsole.getState()
-        const { open, tabs, setSplit } = useWorkbench.getState()
-        const thread = tabs.find(tab => tab.id === threadTabId(selThreadId, selConversationId))
-        if (thread) {
-          open(thread)
-          if (tabPane(thread) === 'left' && document.querySelector('.trk-workbench-thread')?.clientWidth === 0) setSplit(false)
-        }
-        requestAnimationFrame(() => void actions.revealLedgerUid(item.uid))
-      }}>
+const editTime = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+
+function showInChat(uid: string) {
+  const { selThreadId, selConversationId, actions } = useConsole.getState()
+  const { open, tabs, setSplit } = useWorkbench.getState()
+  const thread = tabs.find(tab => tab.id === threadTabId(selThreadId, selConversationId))
+  if (thread) {
+    open(thread)
+    if (tabPane(thread) === 'left' && document.querySelector('.trk-workbench-thread')?.clientWidth === 0) setSplit(false)
+  }
+  requestAnimationFrame(() => void actions.revealLedgerUid(uid))
+}
+
+const ActivityFile = memo(function ActivityFile({ id, threadId, file, agentId, time }: {
+  id: string; threadId: string; file: RecordedEdit['files'][number]; agentId?: string; time: string
+}) {
+  const { path } = file
+  const name = path.split('/').at(-1) || path
+  const { patch, status, adds, dels } = useMemo(() => recordedPatch(file), [file])
+  const selected = useWorkbench(s => s.shownFile.left === id || s.shownFile.right === id)
+  const label = [labels[status], agentId, time].filter(Boolean).join(' · ')
+  return <button type="button" title={path} aria-label={labels[status] + ' · ' + name}
+    aria-current={selected}
+    onClick={() => {
+      useWorkbench.getState().open({ kind: 'file', threadId, path, name, id, diff: { scope: 'activity', patch, time, label } })
+      if (window.matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) useConsole.getState().actions.closeOverlays()
+    }}
+    onDoubleClick={() => useWorkbench.getState().pin(id)}>
+    <FileIcon name={name} /><span>{name}</span>
+    <span className="trk-review-counts"><b>+{adds}</b><b>−{dels}</b></span>
+    <b data-status={status}>{status}</b>
+  </button>
+})
+
+function EditPrompt({ uid, prompt }: { uid: string; prompt: string }) {
+  const [preview, setPreview] = useState<{ above: boolean; height: number } | null>(null)
+  function show(button: HTMLButtonElement) {
+    const text = button.firstElementChild!
+    if (!prompt || text.scrollWidth <= text.clientWidth) return
+    const list = button.closest('.trk-review-list')!.getBoundingClientRect()
+    const row = button.getBoundingClientRect()
+    const above = row.top - list.top
+    const below = list.bottom - row.bottom
+    setPreview({ above: above > below, height: Math.max(above, below) })
+  }
+  return <button type="button" className="trk-review-prompt" aria-label={prompt || 'Show edit in chat'} aria-description="Show edit in chat"
+    onMouseEnter={event => show(event.currentTarget)} onMouseLeave={() => setPreview(null)}
+    onFocus={event => show(event.currentTarget)}
+    onBlur={() => setPreview(null)} onKeyDown={event => { if (event.key === 'Escape') setPreview(null) }}
+    onClick={() => { setPreview(null); showInChat(uid) }}>
+    <span>{prompt || 'Show edit in chat'}</span><Icon name="cornerDownRight" size={11} />
+    {preview && <span role="tooltip" ref={node => {
+      if (node) node.style.pointerEvents = node.scrollHeight > node.clientHeight ? 'auto' : 'none'
+    }} style={{
+      [preview.above ? 'bottom' : 'top']: '100%', maxHeight: `calc(${preview.height}px / var(--trk-zoom, 1))`,
+    }}>{prompt}</span>}
+  </button>
+}
+
+function EditActivity({ threadId, edits, filter }: {
+  threadId: string; edits: { item: ToolCall; prompt: string }[]; filter: string
+}) {
+  const groups = edits.map(({ item, prompt }) => {
+    const { title, status, color } = toolHeader(item)
+    const match = !filter || item.agentId?.toLowerCase().includes(filter) || prompt.toLowerCase().includes(filter)
+    const edit = item.edit
+    if (!edit) {
+      if (!match && !title.toLowerCase().includes(filter)) return null
+      return <button key={item.uid} type="button" title={title + ' · Show in chat'} onClick={() => showInChat(item.uid)}>
         <Icon name="fileDiff" size={13} /><span>{item.action?.target}</span><small>{item.agentId}</small>
         <strong style={{ color }}>{status}</strong>
       </button>
-    })}
+    }
+    const files = edit.files.filter(file => match || file.path.toLowerCase().includes(filter))
+    if (!files.length) return null
+    const time = editTime.format(edit.time)
+    return <details className="trk-review-group" key={item.uid} open>
+      <summary>{time}<small>{files.length} {files.length === 1 ? 'file' : 'files'}</small><span>{item.agentId}</span></summary>
+      <EditPrompt uid={item.uid} prompt={prompt} />
+      {files.map(file => <ActivityFile key={file.path} id={JSON.stringify([threadId, 'activity', edit.id, file.path])}
+        threadId={threadId} file={file} agentId={item.agentId} time={time} />)}
+    </details>
+  })
+  return <section className="trk-review-group trk-review-activity">
+    {groups.some(Boolean) ? groups : <p>{edits.length ? 'No matching edits.' : 'No recorded file edits in this chat.'}</p>}
   </section>
 }
 
@@ -87,8 +151,15 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
   const [activity, setActivity] = useState(false)
   const ledger = useConsole(s => s.detail?.ledger)
   const live = useConsole(s => s.live)
-  const edits = useMemo(() => chatRows(ledger ?? [], live).filter((item): item is ToolCall =>
-    item.kind === 'tool' && item.action?.kind === 'edit').reverse(), [ledger, live])
+  const edits = useMemo(() => {
+    let prompt = ''
+    const calls = []
+    for (const item of chatRows(ledger ?? [], live)) {
+      if (item.kind === 'user') prompt = item.text
+      if (item.kind === 'tool' && item.action?.kind === 'edit') calls.push({ item, prompt })
+    }
+    return calls.reverse()
+  }, [ledger, live])
   const client = useQueryClient()
   const query = useQuery({
     queryKey: ['workspace-review', threadId, 'changes'],
@@ -126,8 +197,8 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
     <div className="trk-review-modes" role="group" aria-label="Review source">
       <BracketTabs compact
         tabs={[
-          { id: 'git', label: `Git changes ${total ?? ''}` },
-          { id: 'activity', label: `Agent activity ${threadId && edits.length}` },
+          { id: 'git', label: `Git ${total ?? ''}` },
+          { id: 'activity', label: `Agent ${threadId && edits.length}` },
         ]}
         current={activity ? 'activity' : 'git'}
         onPick={id => setActivity(id === 'activity')}
@@ -135,7 +206,7 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
     </div>
     <div className="trk-review-list" aria-busy={!activity && query.isFetching}>
       {!threadId ? <p>Open a thread to review changes.</p>
-        : activity ? <EditActivity edits={edits} filter={search} />
+        : activity ? <EditActivity threadId={threadId} edits={edits} filter={search} />
         : query.isPending ? <div className="trk-workbench-tree-skeleton" role="status" aria-label="Scanning changes">
           {[72, 44, 58, 34, 68].map(width => <div key={width}><span className="lt-skeleton" /><span className="lt-skeleton" style={{ width: width + '%' }} /></div>)}
         </div>
@@ -150,6 +221,6 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
             repo={repo} filter={search} />)
         })}
     </div>
-    {activity && <div className="trk-workbench-sidebar-footer">Select a call to inspect it in chat</div>}
+    {activity && <div className="trk-workbench-sidebar-footer">Loaded chat only · Excludes shell commands</div>}
   </>
 }

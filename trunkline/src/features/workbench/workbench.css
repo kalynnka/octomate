@@ -202,9 +202,19 @@
 .trk-review-counts b:last-child { color: var(--color-red); }
 .trk-review-group b:is([data-status=A],[data-status="?"]), .trk-review-summary b:first-child, .trk-review-patch [data-line=add] b { color: var(--color-sage); }
 .trk-review-group b:is([data-status=D],[data-status=U]), .trk-review-summary b:last-child, .trk-review-patch [data-line=delete] b { color: var(--color-red); }
+.trk-review-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .trk-review-activity p { color: var(--fg-2); border-bottom: 1px solid var(--line-divider); }
-.trk-review-activity button { min-height: 31px; border-bottom: 1px solid var(--line-divider); }
-.trk-review-activity small { margin-left: auto; }
+.trk-review-activity > button { min-height: 31px; border-bottom: 1px solid var(--line-divider); }
+.trk-review-activity > button small { margin-left: auto; }
+.trk-review-activity summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.trk-review-activity .trk-review-prompt { position: relative; justify-content: space-between; color: var(--fg-1); text-align: left; }
+.trk-review-prompt [role=tooltip] {
+  position: absolute; inset-inline: 0; z-index: 1; box-sizing: border-box; padding: 7px 10px;
+  background: var(--surface-raised); border: 1px solid var(--line-divider); box-shadow: var(--shadow-soft);
+  overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.trk-review-activity details > button:not(.trk-review-prompt) { padding-left: 19px; }
+.trk-review-activity details > button:last-child { margin-bottom: 5px; }
 .trk-review-activity strong { font-size: 9px; }
 .trk-review-group button:focus-visible, .trk-review-group summary:focus-visible, .trk-review-modes button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 .trk-review-summary { flex-shrink: 0; flex-wrap: wrap; border-top: 0; }

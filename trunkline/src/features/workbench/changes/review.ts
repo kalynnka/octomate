@@ -1,4 +1,5 @@
 import type { GitDiff, GitFile } from '../../../lib/api/workspace.ts'
+import type { RecordedEdit } from '../../../lib/api/types.ts'
 
 export const comparisons = {
   conflict: 'Ours → working tree',
@@ -8,6 +9,19 @@ export const comparisons = {
 } as const
 
 type Scope = GitDiff['scope']
+
+export function recordedPatch({ kind, diff }: RecordedEdit['files'][number]) {
+  if (kind === 'update') {
+    return { patch: diff, status: 'M', adds: diff.match(/^\+/gm)?.length ?? 0, dels: diff.match(/^-/gm)?.length ?? 0 }
+  }
+  // Codex sends the whole file for additions and deletions, and unified hunks for updates.
+  const lines = diff.split('\n')
+  if (!lines.at(-1)) lines.pop()
+  const added = kind === 'add'
+  const range = added ? `-0,0 +1,${lines.length}` : `-1,${lines.length} +0,0`
+  const patch = lines.length ? `@@ ${range} @@\n` + lines.map(line => (added ? '+' : '-') + line).join('\n') : 'Empty file'
+  return { patch, status: added ? 'A' : 'D', adds: added ? lines.length : 0, dels: added ? 0 : lines.length }
+}
 
 export function groupChanges(files: GitFile[]) {
   const groups: Record<Scope, GitFile[]> = { conflict: [], staged: [], unstaged: [], untracked: [] }

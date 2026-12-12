@@ -250,6 +250,73 @@ test('binary, deleted and resolved comparisons describe the available content', 
   await expect(page.getByText('No differences remain for this comparison.')).toBeVisible()
 })
 
+test('agent activity reviews separate patches for the same file without requesting a Git diff', async ({ page, workspace }) => {
+  const prompt = 'Create sample files here for me to inspect the workspace file browser. Python, JavaScript and HTML.'
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  const panel = page.getByRole('tabpanel', { name: 'Changes' })
+  await expect(panel.getByText('config.ts')).toBeVisible()
+  await page.evaluate(async prompt => {
+    const store = '/src/state/console.ts'
+    const api = '/src/lib/api/fold.ts'
+    const { useConsole } = await import(store)
+    const { replayRun } = await import(api)
+    const live = [prompt, 'Change the greeting'].flatMap((text, i) => {
+      const changes = ['hello.py', 'index.html'].map(path => ({
+        path: '/work/' + path, kind: { type: i ? 'update' : 'add' }, diff: i ? '@@ -1 +1 @@\n-hello\n+welcome\n' : 'hello\n',
+      }))
+      const tool = { tool_name: 'codex_file_change', tool_call_id: 'edit' + i }
+      const content = { changes, status: 'completed', completedAtMs: 1797092427437 + i * 60000 }
+      const [card] = replayRun([{ id: 'call' + i, kind: 'response', parts: [
+        { ...tool, part_kind: 'builtin-tool-call', args: { changes } },
+        { ...tool, part_kind: 'builtin-tool-return', content },
+      ] }], 'codex')
+      return [{ kind: 'user', text, who: 'Owner', uid: 'ask' + i }, { ...card.item, uid: card.id }]
+    })
+    useConsole.setState({ live })
+  }, prompt)
+  await panel.getByRole('button', { name: /Agent 2/ }).click()
+  const groups = panel.locator('.trk-review-activity details')
+  await expect(groups.first()).toContainText('Change the greeting')
+  await expect(groups.first().locator('.trk-review-counts')).toHaveText(['+1−1', '+1−1'])
+  const brief = groups.last().getByRole('button', { name: prompt })
+  await expect(brief).toHaveCSS('font-size', '10px')
+  await brief.hover()
+  const tooltip = panel.getByRole('tooltip')
+  await expect(tooltip).toHaveText(prompt)
+  await expect(tooltip).toBeInViewport({ ratio: 0.99 })
+  await expect(tooltip).toHaveCSS('white-space', 'pre-wrap')
+  await groups.last().getByText('hello.py').hover()
+  await expect(tooltip).toHaveCount(0)
+  await groups.first().getByText('Change the greeting').hover()
+  await expect(tooltip).toHaveCount(0)
+  await brief.focus()
+  await expect(tooltip).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(tooltip).toHaveCount(0)
+  await groups.first().locator('summary').click()
+  await expect(groups.first().getByText('hello.py')).toBeHidden()
+  await groups.first().locator('summary').click()
+  const search = panel.getByRole('textbox')
+  await search.fill('create sample')
+  await expect(groups).toHaveCount(1)
+  await search.fill('hello.py')
+  await expect(groups).toHaveCount(2)
+  await expect(panel.getByText('index.html')).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Added · hello.py' }).dblclick()
+  const patch = page.getByRole('region', { name: 'hello.py diff' })
+  await expect(patch.locator('[data-line=add] code')).toHaveText('hello')
+  await panel.getByRole('button', { name: 'Modified · hello.py' }).click()
+  await expect(patch.locator('[data-line=add] code')).toHaveText('welcome')
+  await expect(patch.locator('[data-line=delete] code')).toHaveText('hello')
+  await expect(page.getByRole('tab', { name: /hello.py ·/ })).toHaveCount(2)
+  await expect(page.getByRole('button', { name: 'Refresh diff' })).toHaveCount(0)
+  expect(workspace.requests.filter(item => item.command === 'diff')).toHaveLength(0)
+  await groups.first().getByText('Change the greeting').click()
+  await expect(page.locator('[id^="pm-call1"] .trk-tool-toggle')).toHaveAttribute('aria-expanded', 'true')
+})
+
 for (const width of [1440, 390]) {
   test(`review loads only the selected comparison at ${width}px`, async ({ page, workspace }) => {
     const errors: string[] = []
@@ -280,14 +347,14 @@ for (const width of [1440, 390]) {
         status: 'done', action: { kind: 'edit', target: 'main.ts' }, detail: { type: 'plain', args: 'src/main.ts', res: 'Edit recorded' } }] })
     })
     const source = changes.getByRole('group', { name: 'Review source' })
-    const git = source.getByRole('button', { name: /Git changes 5/ })
-    const activity = source.getByRole('button', { name: /Agent activity 1/ })
+    const git = source.getByRole('button', { name: /Git 5/ })
+    const activity = source.getByRole('button', { name: /Agent 1/ })
     await expect(git).toHaveAttribute('aria-pressed', 'true')
     await activity.click()
     await expect(activity).toHaveAttribute('aria-pressed', 'true')
     await expect(source.locator('.trk-tab-indicator')).toBeVisible()
     await expect(changes.locator('.trk-workbench-sidebar-footer')).toHaveCSS('border-top-style', 'solid')
-    await expect(changes).toContainText('Shell edits and other filesystem changes may be missing.')
+    await expect(changes).toContainText('Loaded chat only · Excludes shell commands')
     await page.screenshot({ path: `/private/tmp/inky-activity-${width}.png` })
     await changes.getByRole('button', { name: 'main.ts codex done' }).click()
     await expect(page.locator('#pm-edit .trk-tool-toggle')).toHaveAttribute('aria-expanded', 'true')
