@@ -54,6 +54,7 @@ from tests.agent.codex.test_tentacle import (
 from tests.support.agents import RecordingClaudeClient
 from tests.support.invocations import invocation_for, volume_for
 from tests.support.managers import a_project, a_registry
+from tests.support.nerve import publish_transcript
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
 
@@ -207,7 +208,9 @@ async def stream_transcript(
         offset = 0
         for raw in (await asyncio.to_thread(transcript.read_bytes)).split(b"\n")[:-1]:
             end = offset + len(raw) + 1
-            await tailer.feed_remote(state, None, raw.decode(), offset, end)
+            await publish_transcript(
+                state, tailer.feed_remote(state, None, raw.decode(), offset, end)
+            )
             offset = end
         await tailer.finish_remote(state)
 

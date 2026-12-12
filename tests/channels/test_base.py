@@ -54,7 +54,7 @@ from octomate.schemas.segments import (
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.todos import Todo
 from octomate.schemas.user import UserProfile
-from octomate.signals import UserMessageSignal
+from octomate.signals import DrivenAwakeSignal
 from octomate.tentacles.channel import (
     ChannelOutput,
     ChannelTentacle,
@@ -129,7 +129,7 @@ async def test_ingest_dispatches_event_to_octomate(
     assert isinstance(octomate, FakeOctomate)
     assert len(octomate.kicks) == 1
     signal = octomate.kicks[0]
-    assert isinstance(signal, UserMessageSignal)
+    assert isinstance(signal, DrivenAwakeSignal)
     address = signal.address
     assert signal.trigger_message is not None
 
@@ -319,7 +319,7 @@ async def test_group_quote_addresses_a_task_entry_without_a_mention(
     assert len(app.kicks) == int(task_entry)
     if task_entry:
         signal = app.kicks[0]
-        assert isinstance(signal, UserMessageSignal)
+        assert isinstance(signal, DrivenAwakeSignal)
         assert signal.messages[0].reply_id == "entry"
         assert signal.messages[0].user_id == caller
     surface = await a_loaded_thread(
@@ -361,7 +361,7 @@ async def test_owned_task_records_observers_without_dispatching_their_input(
     assert isinstance(octomate, FakeOctomate)
     callers = []
     for signal in octomate.kicks:
-        assert isinstance(signal, UserMessageSignal)
+        assert isinstance(signal, DrivenAwakeSignal)
         callers.append(signal.address.user_id)
     assert callers == (
         ["bob", "unlinked", "alice"] if chat_type == "group" else ["alice"]
@@ -473,7 +473,7 @@ async def test_ingest_carries_the_surfaces_privacy_onto_the_address(
     octomate = channel.octomate
     assert isinstance(octomate, FakeOctomate)
     signal = octomate.kicks[0]
-    assert isinstance(signal, UserMessageSignal)
+    assert isinstance(signal, DrivenAwakeSignal)
     assert signal.address.shared is shared
 
 
@@ -556,7 +556,7 @@ async def test_group_trigger_leaves_earlier_messages_for_the_recap(
     assert isinstance(octomate, FakeOctomate)
     assert len(octomate.kicks) == 1
     signal = octomate.kicks[0]
-    assert isinstance(signal, UserMessageSignal)
+    assert isinstance(signal, DrivenAwakeSignal)
     assert signal.trigger_message is not None
 
     thread = await octomate.threads.ensure(_key(chat_type="group", chat_id="lobby"))
@@ -608,7 +608,7 @@ async def test_submerge_stores_images_and_dispatches_durable_references(
     octomate = channel.octomate
     assert isinstance(octomate, FakeOctomate)
     signal = octomate.kicks[0]
-    assert isinstance(signal, UserMessageSignal)
+    assert isinstance(signal, DrivenAwakeSignal)
     segment = signal.messages[0].segments[0]
     assert isinstance(segment, FileSegment)
     assert isinstance(segment.data, StoredFileData)

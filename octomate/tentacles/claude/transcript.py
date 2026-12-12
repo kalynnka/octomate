@@ -21,6 +21,7 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
 )
+from pydantic.alias_generators import to_camel
 from pydantic_ai.messages import UserPromptPart
 
 from octomate.schemas.compactions import NativeContext
@@ -261,6 +262,32 @@ class TranscriptQueueOperationLine(TranscriptSchema):
     content: str | None = None
 
 
+class TranscriptModelUsage(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    input_tokens: int
+    output_tokens: int
+    cache_read_input_tokens: int
+    cache_creation_input_tokens: int
+
+    def since(self, previous: TranscriptModelUsage | None) -> dict[str, int]:
+        """A counter reset leaves no reliable delta for this turn."""
+        baseline = previous.model_dump() if previous else {}
+        delta: dict[str, int] = {
+            key: count - baseline.get(key, 0)
+            for key, count in self.model_dump().items()
+        }
+        return delta if min(delta.values()) >= 0 else {}
+
+
+class TranscriptCostStateLine(TranscriptSchema):
+    """Cumulative session usage by model, including earlier CLI invocations."""
+
+    type: Literal["cost-state"]
+    session_id: str = Field(alias="sessionId")
+    model_usage: dict[str, TranscriptModelUsage] = Field(alias="modelUsage")
+
+
 class TranscriptAiTitleLine(TranscriptSchema):
     """An ai-title line: the title Claude generated for the session."""
 
@@ -308,6 +335,7 @@ TranscriptLine = Annotated[
     | TranscriptAttachmentLine
     | TranscriptFileHistorySnapshotLine
     | TranscriptQueueOperationLine
+    | TranscriptCostStateLine
     | TranscriptAiTitleLine
     | TranscriptLastPromptLine
     | TranscriptModeLine

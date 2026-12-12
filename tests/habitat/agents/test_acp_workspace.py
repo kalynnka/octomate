@@ -17,9 +17,10 @@ from pydantic_ai.workspaces import LocalWorkspaceBackend
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.habitat.reh.client import RehClient
+from octomate.habitat.reh.client import RehClient, RpcValue
 from octomate.habitat.srt import SrtHabitat
 from octomate.tentacles.acp.workspace import AcpWorkspace, Terminal, workspace
+from tests.habitat.test_reh_process import TerminalPeer
 
 
 @pytest.fixture
@@ -403,8 +404,18 @@ async def test_streaming_output_limit_retains_tail_without_stopping_command(
 
 
 async def test_cancelling_noisy_terminal_keeps_rpc_usable(
-    client: AcpWorkspace,
+    client: AcpWorkspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    call = TerminalPeer.call
+
+    async def slow_ack(
+        peer: TerminalPeer, channel: str, command: str, args: RpcValue
+    ) -> RpcValue:
+        if command == "$acknowledgeDataEvent":
+            await asyncio.sleep(0.002)
+        return await call(peer, channel, command, args)
+
+    monkeypatch.setattr(TerminalPeer, "call", slow_ack)
     created = schema.CreateTerminalResponse.model_validate(
         await client.handle(
             "terminal/create",

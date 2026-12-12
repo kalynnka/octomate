@@ -29,6 +29,7 @@ from octomate.schemas.files import (
     MaterializedFile,
 )
 from octomate.types.files import FileProviderName
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.habitat import Invocation
@@ -290,29 +291,34 @@ class FileManager(Manager, Locks[uuid.UUID]):
         """
         if not self.storage.capability().write_can_append:
             raise ValueError("File storage does not support append")
-        async with self.lock(file_id), async_session() as session:
-            stored = await session.one_or_none(
-                File,
-                expressions=[
-                    File["id"] == file_id,
-                    File["provider"] == self.provider,
-                    File["owner_id"] == owner_id,
-                ],
-            )
-            if stored is None:
-                raise FileNotFoundError(str(file_id))
-            if stored.size != offset:
-                raise FileOffsetConflict(stored.size)
-            metadata = await self.storage.stat(stored.key)
-            if metadata.content_length != stored.size:
-                raise ValueError("Stored content size differs from file metadata")
-            await to_thread.run_sync(file.seek, 0)
-            data = await to_thread.run_sync(file.read)
-            if data:
-                await self.storage.write(stored.key, data, append=True)
-                stored.size += len(data)
-                await session.commit()
-            return FileVariantAdapter.validate_python(stored)
+
+        async def append_and_commit() -> FileVariant:
+            async with async_session() as session:
+                stored = await session.one_or_none(
+                    File,
+                    expressions=[
+                        File["id"] == file_id,
+                        File["provider"] == self.provider,
+                        File["owner_id"] == owner_id,
+                    ],
+                )
+                if stored is None:
+                    raise FileNotFoundError(str(file_id))
+                if stored.size != offset:
+                    raise FileOffsetConflict(stored.size)
+                metadata = await self.storage.stat(stored.key)
+                if metadata.content_length != stored.size:
+                    raise ValueError("Stored content size differs from file metadata")
+                await to_thread.run_sync(file.seek, 0)
+                data = await to_thread.run_sync(file.read)
+                if data:
+                    await self.storage.write(stored.key, data, append=True)
+                    stored.size += len(data)
+                    await session.commit()
+                return FileVariantAdapter.validate_python(stored)
+
+        async with self.lock(file_id):
+            return await complete_on_cancel(append_and_commit())
 
     async def read(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None

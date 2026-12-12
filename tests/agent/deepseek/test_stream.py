@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncGenerator
 from contextlib import ExitStack, asynccontextmanager
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -35,9 +35,16 @@ from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.config.agents import DeepseekConfig
 from octomate.database import async_session
+from octomate.events import (
+    ReflexAsleepEvent,
+    RunEndedEvent,
+    RunErrorEvent,
+    RunResultEvent,
+    RunStartedEvent,
+)
 from octomate.nerve import ThreadTopic
 from octomate.schemas.conversation import Conversation
-from octomate.schemas.thread import Thread, ThreadKey
+from octomate.schemas.thread import Kick, Thread, ThreadKey
 from octomate.tentacles.deepseek import DeepseekTentacle
 from octomate.types.json import JsonObject
 from tests.agent.deepseek.test_native_ingest import (
@@ -116,7 +123,9 @@ def test_stream_failure_closes_socket_and_releases_session(
     monkeypatch.setattr(
         tentacle.session_tailer,
         failure,
-        AsyncMock(side_effect=RuntimeError("storage failed")),
+        Mock(side_effect=RuntimeError("storage failed"))
+        if failure == "feed_remote"
+        else AsyncMock(side_effect=RuntimeError("storage failed")),
     )
     with (
         client,
@@ -140,7 +149,18 @@ def test_stream_failure_closes_socket_and_releases_session(
     assert "storage failed" in caplog.text
 
 
-def test_entries_flow_over_the_socket_and_the_next_connect_resumes() -> None:
+@pytest.mark.parametrize(
+    ("reason", "outcome"),
+    [
+        ("completed", "completed"),
+        ("interrupted", "cancelled"),
+        ("error", "failed"),
+        ("unfinished", "cancelled"),
+    ],
+)
+def test_entries_flow_over_the_socket_and_the_next_connect_resumes(
+    reason: str, outcome: str
+) -> None:
     """End to end through the endpoint: hello/welcome, framed entries, eof, and
     the server's close. The next connect is welcomed at the seq after the
     committed turn — the client re-reads its gateway from there."""
@@ -159,18 +179,37 @@ def test_entries_flow_over_the_socket_and_the_next_connect_resumes() -> None:
             welcome = server_message_adapter.validate_json(websocket.receive_text())
             assert isinstance(welcome, StreamWelcome)
             assert welcome.offsets == {welcome.conversation_id: 0}
-            for event in turn_events(1, 0, "streamed ask", "streamed answer"):
+            records = turn_events(
+                1, 0, "streamed ask", "streamed answer", reason=reason
+            )
+            if reason == "unfinished":
+                records.pop()
+            for event in records:
                 websocket.send_text(line_json(welcome.conversation_id, event))
             websocket.send_text(StreamEof().model_dump_json())
-            with pytest.raises(WebSocketDisconnect):
+            with pytest.raises(WebSocketDisconnect) as closed:
                 websocket.receive_text()
+            assert closed.value.code == 1000
 
         impulses = held(live)
-        assert [
-            impulse.event.event_kind
-            for impulse in impulses
-            if impulse.event.event_kind in {"run_started", "run_ended"}
-        ] == ["run_started", "run_ended"]
+        events = [item.event for item in impulses]
+        assert events[0].event_kind == "reflex_awake"
+        [start] = [event for event in events if isinstance(event, RunStartedEvent)]
+        [end] = [event for event in events if isinstance(event, RunEndedEvent)]
+        [sleep] = [event for event in events if isinstance(event, ReflexAsleepEvent)]
+        assert start.external
+        assert end.external
+        assert end.outcome == sleep.outcome == outcome
+        results = [event for event in events if isinstance(event, RunResultEvent)]
+        if reason == "unfinished":
+            assert not results
+            assert end.thread_message_id is None
+        else:
+            [result] = results
+            assert result.output == "streamed answer"
+            assert result.usage.input_tokens == 10
+            assert end.thread_message_id is not None
+            assert events.index(result) < events.index(end) < events.index(sleep)
         assert all(impulse.address == SESSION_ADDRESS for impulse in impulses)
         assert all(impulse.origin == key for impulse in impulses)
         assert not tentacle.octomate.active_reflexes
@@ -178,7 +217,48 @@ def test_entries_flow_over_the_socket_and_the_next_connect_resumes() -> None:
             websocket.send_text(hello_json())
             welcome = server_message_adapter.validate_json(websocket.receive_text())
             assert isinstance(welcome, StreamWelcome)
-            assert welcome.offsets == {welcome.conversation_id: 4}
+            assert welcome.offsets == {
+                welcome.conversation_id: 0 if reason == "unfinished" else 4
+            }
+
+
+def test_failed_turn_does_not_break_the_upload() -> None:
+    client, tentacle = stream_client()
+    key = ThreadKey.model_validate(SESSION_ADDRESS)
+
+    async def kicks() -> list[Kick]:
+        async with async_session() as session:
+            return list(await session.list(Kick, limit=None))
+
+    with client:
+        assert client.portal is not None
+        with (
+            client.portal.wrap_async_context_manager(
+                tentacle.octomate.nerves.events.subscribe(ThreadTopic(key))
+            ) as live,
+            client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as websocket,
+        ):
+            websocket.send_text(hello_json())
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            for event in [
+                *turn_events(1, 0, "first", "partial", reason="error"),
+                *turn_events(2, 4, "next", "done"),
+            ]:
+                websocket.send_text(line_json(welcome.conversation_id, event))
+            websocket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect) as closed:
+                websocket.receive_text()
+            assert closed.value.code == 1000
+            events = [item.event for item in held(live)]
+        assert not any(isinstance(event, RunErrorEvent) for event in events)
+        assert [
+            event.outcome for event in events if isinstance(event, ReflexAsleepEvent)
+        ] == ["failed", "completed"]
+        assert [
+            event.output for event in events if isinstance(event, RunResultEvent)
+        ] == ["partial", "done"]
+        recorded = sorted(client.portal.call(kicks), key=lambda kick: kick.woke_at)
+        assert [kick.outcome for kick in recorded] == ["failed", "completed"]
 
 
 def test_a_stop_over_the_hook_pipe_drains_the_socket() -> None:
@@ -315,7 +395,7 @@ async def test_an_accepted_stream_continues_when_the_session_becomes_driven(
     eof: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, tentacle = stream_client()
-    fed = AsyncMock()
+    fed = Mock(wraps=tentacle.session_tailer.feed_remote)
     monkeypatch.setattr(tentacle.session_tailer, "feed_remote", fed)
 
     with client:
@@ -341,7 +421,7 @@ async def test_an_accepted_stream_continues_when_the_session_becomes_driven(
         assert tentacle.session_tailer.sessions == {}
         assert tentacle.native_sessions == {}
 
-    assert fed.await_count == int(not eof)
+    assert fed.call_count == int(not eof)
 
 
 def test_native_session_counts_overlap_and_release_on_eof_and_disconnect() -> None:

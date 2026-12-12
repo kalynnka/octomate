@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
 
 import httpx2
@@ -26,6 +25,7 @@ from octomate.managers.thread import ThreadManager
 from octomate.mcp.artifacts import artifacts_mcp
 from octomate.mcp.base import OCTOMATE_MCP_PATH as OCTOMATE_MCP_PATH
 from octomate.mcp.base import OCTOMATE_SERVER_NAME, KnownBearers
+from octomate.mcp.dependencies import SessionResolver
 from octomate.mcp.gateway import (
     gateway_instructions,
     gateway_mcp,
@@ -125,7 +125,7 @@ def octomate_instructions() -> str:
 
 
 def proxy_mcp(
-    resolve_session: Callable[[], Awaitable[OctomateSession]],
+    resolve_session: SessionResolver,
     *,
     manager: McpManager,
 ) -> FastMCP:
@@ -330,7 +330,7 @@ def proxy_mcp(
 
 
 def octomate_mcp(
-    resolve_session: Callable[[], Awaitable[OctomateSession]],
+    resolve_session: SessionResolver,
     thread_manager: ThreadManager,
     nerves: Nerves,
     *,

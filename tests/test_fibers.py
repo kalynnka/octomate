@@ -39,8 +39,8 @@ from octomate.schemas.thread import ThreadKey
 from octomate.signals import (
     AsleepSignal,
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     Signal,
-    UserMessageSignal,
     signal_adapter,
 )
 from tests.support.nerve import held
@@ -485,7 +485,7 @@ async def test_a_signal_crosses_a_pipe_to_the_far_side() -> None:
 
 async def test_signals_cross_a_pipe_as_themselves() -> None:
     signals: list[Signal] = [
-        UserMessageSignal(messages=[], agent_id="agent"),
+        DrivenAwakeSignal(messages=[], agent_id="agent"),
         DeferredActionBatchResponse(batch_id=uuid7(), answers={uuid7(): "Continue"}),
         AsleepSignal(invocation_id=uuid7()),
     ]

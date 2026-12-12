@@ -41,13 +41,24 @@ class AwakeSignal(BaseSignal):
 
 
 @dataclass(config=ConfigDict(extra="forbid"), frozen=True)
-class UserMessageSignal(AwakeSignal):
+class NativeAwakeSignal(AwakeSignal):
+    """Observe an externally running conversation through its attached event source."""
+
+    agent_id: str
+    conversation_id: UUID7
+    address: ChannelAddress
+    user_profile: UserProfile
+    event_kind: Literal["native_awake_signal"] = "native_awake_signal"
+
+
+@dataclass(config=ConfigDict(extra="forbid"), frozen=True)
+class DrivenAwakeSignal(AwakeSignal):
     """Messages using channel routing or a caller-selected agent."""
 
     messages: list[MessageEvent]
     trigger_message: ThreadMessage | None = None  # Persisted incoming message.
     agent_id: str | None = None  # Caller-selected executor; otherwise Route selects it.
-    event_kind: Literal["user_message_signal"] = "user_message_signal"
+    event_kind: Literal["driven_awake_signal"] = "driven_awake_signal"
 
     def __bool__(self) -> bool:
         return bool(self.messages)
@@ -83,22 +94,16 @@ class GatewaySignal(AwakeSignal):
 
 @dataclass(config=ConfigDict(extra="forbid"), frozen=True)
 class NativeGatewaySignal(GatewaySignal):
-    """A native session's own spell, kicked as its own turn.
-
-    A driven turn's decision is read off its Octomate session when the run ends; a
-    session running outside Octomate has no run in the graph, so its served
-    spell hands the validated decision straight to the graph instead.
-    """
+    """A validated native spell, handled while its source continues running."""
 
     # A native session cannot be summoned: there is nothing here to hand over.
     decision: SchemeDecision | TeleportDecision
     # The native pseudo-channel the handoff is attributed to — its ledger `from` side.
     agent_id: str
-    # Where the spell came from: the session's own thread for a teleport, else a
-    # pseudo-address on the native id, for the crossing announce to speak to and
-    # any failure to land back against.
+    # The observed or attached thread, or the native agent's unbound address.
     source: ChannelAddress | None = None
     event_kind: Literal["native_gateway_signal"] = "native_gateway_signal"
+    source_conversation_id: UUID7 | None = None  # Observed turn that issued the spell.
 
 
 @dataclass(config=ConfigDict(extra="forbid"), frozen=True)
@@ -143,7 +148,7 @@ class SummonSignal(GatewaySignal):
 
 @dataclass(config=ConfigDict(extra="forbid"), frozen=True)
 class ContinueSignal(AwakeSignal):
-    """Continue an existing reflex on its receiving agent, with or without Gateway."""
+    """Continue work on the receiving agent, retaining or starting a reflex there."""
 
     decision: SummonDecision
     destination: ChannelAddress
@@ -154,7 +159,8 @@ class ContinueSignal(AwakeSignal):
     source_address: ChannelAddress  # Original source of the continuing reflex.
 
     target_mode: ResponseTargetMode = "sub"
-    woke_at: AwareDatetime | None = None  # Start time retained across handoffs.
+    # Absent when the destination wakes independently.
+    woke_at: AwareDatetime | None = None
     run_name: RunName = "summon"  # The run label carried through the handoff.
     user_prompt: str | None = None  # Prepared prompt when continuing existing work.
 
@@ -223,13 +229,14 @@ class AsleepSignal(BaseModel, BaseSignal):
 
 
 type Signal = Annotated[
-    UserMessageSignal
-    | DeferredActionBatchResponse
+    DrivenAwakeSignal
+    | NativeAwakeSignal
     | CommandSignal
-    | NativeGatewaySignal
     | DrivenGatewaySignal
+    | NativeGatewaySignal
     | SummonSignal
     | ContinueSignal
+    | DeferredActionBatchResponse
     | AsleepSignal,
     Field(discriminator="event_kind"),
 ]

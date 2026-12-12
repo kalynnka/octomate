@@ -24,7 +24,7 @@ from octomate.tentacles.deepseek.ingest import DeepseekHookIngest
 from octomate.tentacles.deepseek.tailer import DeepseekEventTailer, TailState
 from octomate.types.json import JsonObject, JsonValue
 from tests.support.managers import a_loaded_thread, a_thread
-from tests.support.nerve import held
+from tests.support.nerve import held, publish_transcript
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
 
@@ -119,7 +119,9 @@ async def feed_events(
     """Feed events as the stream client frames them — one history entry per
     line, seqs standing in for byte offsets."""
     for event in events:
-        await tailer.feed_remote(state, json.dumps({"event": event}))
+        await publish_transcript(
+            state, tailer.feed_remote(state, json.dumps({"event": event}))
+        )
 
 
 async def stream_events(
@@ -615,6 +617,7 @@ async def test_live_turn_restarts_then_settles_and_committed_replay_is_silent() 
             "enqueued_messages",
             "part_start",
             "part_end",
+            "run_result",
             "run_ended",
         ]
         assert all(

@@ -29,6 +29,7 @@ from octomate.events import (
     SubagentSettledEvent,
     SubagentStartedEvent,
     SystemMessageEvent,
+    to_wire,
 )
 from octomate.managers.conversation import ConversationManager
 from octomate.nerve import Impulse, Nerve, ThreadTopic
@@ -46,7 +47,7 @@ from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer, TailState
 from octomate.tentacles.locks import SessionLocks
 from octomate.types.json import JsonObject
 from tests.support.managers import a_loaded_thread
-from tests.support.nerve import held
+from tests.support.nerve import held, publish_transcript
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
 
@@ -178,7 +179,9 @@ async def feed_records(
     for record in records:
         raw = line_bytes(record)
         end = offset + len(raw)
-        await tailer.feed_remote(state, agent_id, raw[:-1].decode(), offset, end)
+        await publish_transcript(
+            state, tailer.feed_remote(state, agent_id, raw[:-1].decode(), offset, end)
+        )
         offset = end
     return offset
 
@@ -199,7 +202,9 @@ async def stream_in(
         await feed_records(tailer, state, records)
         if sub is not None:
             await feed_records(tailer, state, sub, agent_id=AGENT_ID)
-        await tailer.finish_remote(state)
+        for event in await tailer.finish_remote(state):
+            if (wire := to_wire(event)) is not None:
+                await impulses.send(Impulse(wire, state.address, replay=state.replay))
         return state
 
 
@@ -238,6 +243,63 @@ async def test_records_runs_with_byte_ranges() -> None:
 
     kinds = [type(message).__name__ for message in p1.messages]
     assert kinds == ["ModelRequest", "ModelResponse", "ModelRequest", "ModelResponse"]
+
+
+@pytest.mark.parametrize("reconnect", [False, True])
+async def test_cost_state_fills_only_unreported_turn_usage(reconnect: bool) -> None:
+    octomate = Octomate()
+    tailer = ClaudeTranscriptTailer(
+        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+    )
+    baseline: JsonObject = {
+        "type": "cost-state",
+        "sessionId": SESSION_ID,
+        "modelUsage": {
+            "claude-opus-4-8": {
+                "inputTokens": 120,
+                "outputTokens": 70,
+                "cacheReadInputTokens": 40,
+                "cacheCreationInputTokens": 8,
+            }
+        },
+    }
+    current: JsonObject = {
+        **baseline,
+        "modelUsage": {
+            "claude-opus-4-8": {
+                "inputTokens": 140,
+                "outputTokens": 77,
+                "cacheReadInputTokens": 50,
+                "cacheCreationInputTokens": 14,
+            }
+        },
+    }
+    reply = assistant_record("a3", 7, [{"type": "text", "text": "Committed."}])
+    message = reply["message"]
+    assert isinstance(message, dict)
+    message["usage"] = {"input_tokens": 0, "output_tokens": 0}
+    records = [baseline, TURN_TWO[0], reply, current]
+    if reconnect:
+        await stream_in(tailer, octomate.nerves.events, [*TURN_ONE, baseline])
+        async with octomate.nerves.events.publish(SESSION_ADDRESS) as impulses:
+            state, _ = await tailer.attach_remote(
+                SESSION_ID, CLIENT_PATH, SENDER, SESSION_ADDRESS, impulses
+            )
+            assert state.offset == total_bytes(TURN_ONE)
+            await feed_records(tailer, state, records, start=state.offset)
+            await tailer.finish_remote(state)
+    else:
+        await stream_in(tailer, octomate.nerves.events, [*TURN_ONE, *records])
+
+    first, second = await runs_of(octomate)
+    original, restored = first.messages[-1], second.messages[-1]
+    assert isinstance(original, ModelResponse)
+    assert isinstance(restored, ModelResponse)
+    assert original.usage.input_tokens == 12
+    assert restored.usage.input_tokens == 36
+    assert restored.usage.output_tokens == 7
+    assert restored.usage.cache_read_tokens == 10
+    assert restored.usage.cache_write_tokens == 6
 
 
 async def test_a_burst_assembled_turn_reads_back_in_transcript_order() -> None:
@@ -345,6 +407,7 @@ async def test_mid_turn_prompt_keeps_its_transcript_position_and_ledger_identity
         "enqueued_messages",
         "part_start",
         "part_end",
+        "run_result",
         "run_ended",
     ]
     [run] = await runs_of(octomate)
@@ -404,6 +467,7 @@ async def test_streams_live_events_to_a_consumer() -> None:
             "function_tool_result",
             "part_start",
             "part_end",
+            "run_result",
             "run_ended",
         ]
         assert all(
@@ -583,7 +647,9 @@ async def test_malformed_line_does_not_stall_ingest(
     offset = await feed_records(tailer, state, TURN_ONE[:1])
     garbage = '{"type": "assistant", "broken'
     end = offset + len(garbage.encode()) + 1
-    await tailer.feed_remote(state, None, garbage, offset, end)
+    await publish_transcript(
+        state, tailer.feed_remote(state, None, garbage, offset, end)
+    )
     await feed_records(tailer, state, TURN_ONE[1:] + TURN_TWO, start=end)
     await tailer.finish_remote(state)
 

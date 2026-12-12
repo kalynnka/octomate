@@ -102,18 +102,14 @@ async def watch_activity(
         identity: str, key: ThreadKey, ready: asyncio.Event
     ) -> None:
         async with nerve.subscribe(ThreadTopic(key), backlog=4096) as impulses:
-            agent = octomate.agents.get(key.channel_tentacle_id)
             active = octomate.active_reflexes.get(key)
-            running = active is not None or (
-                agent is not None and key in agent.native_running_threads
-            )
             narrator = StatusNarrator()
             previous = ActivityUpdate(
                 key=identity,
                 event=RunActivityChangedEvent(
                     activity="working", display_text=narrator.say("working")
                 )
-                if running
+                if active is not None
                 else RunEndedEvent(),
                 started_at=active.started_at if active is not None else None,
             )

@@ -282,7 +282,7 @@ class Teleport(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         state = ctx.state
         if state.decision is None or state.target is None or state.thread is None:
             raise ValueError("Teleport lands with a decision, a target and a thread")
-        async with ctx.deps.runtime.finalizing(ctx):
+        async with ctx.deps.finalizing(state):
             resolved = ctx.deps.resolve_agent(
                 state.target.channel_id, state.decision.agent_id, state.decision.model
             )

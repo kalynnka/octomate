@@ -39,6 +39,7 @@ from fastapi import (
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
+    WebSocketException,
 )
 from fastapi.responses import JSONResponse
 from httpx2 import URL
@@ -46,6 +47,7 @@ from octomate_protocol.stream import (
     STREAM_PROTOCOL,
     StreamEof,
     StreamHello,
+    StreamLine,
     StreamOpenSubagent,
     StreamSnapshotCursor,
     StreamSubagentOpened,
@@ -167,7 +169,7 @@ from octomate.tentacles.codex.hooks import CodexHookInput
 from octomate.tentacles.codex.ingest import CodexHookIngest
 from octomate.tentacles.codex.ink import CodexInk
 from octomate.tentacles.codex.schemas import CodexCommandDescriptor
-from octomate.tentacles.codex.tailer import CodexTranscriptTailer
+from octomate.tentacles.codex.tailer import CodexTranscriptTailer, TailState
 from octomate.tentacles.codex.transcript import rollout_line_adapter
 from octomate.tentacles.deferred import DeferredSuspender, Interjections
 from octomate.tentacles.hooks import hook_guard, hook_sender
@@ -176,7 +178,7 @@ from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.compactions import CompactionTrigger
 from octomate.types.json import JsonObject
 from octomate.types.permissions import PermissionMode
-from octomate.utils import drain_task
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -407,16 +409,6 @@ class CodexTentacle(AgentTentacle[str, None]):
             handler=self.handle_sdk_request,
         )
 
-    @property
-    def native_running_threads(self) -> set[ThreadKey]:
-        return {
-            ThreadKey.model_validate(state.address)
-            for state in self.session_tailer.sessions.values()
-            if state.open_turn is not None
-            and state.open_turn.native is not None
-            and not state.open_turn.native.replay
-        }
-
     @cached_property
     def hook_router(self) -> APIRouter:
         """The hook pipe native Codex sessions POST their events into, and the stream
@@ -500,6 +492,8 @@ class CodexTentacle(AgentTentacle[str, None]):
                 await self.stream_attached(websocket, hello, sender, address, impulses)
         except WebSocketDisconnect:
             pass
+        except WebSocketException as error:
+            await websocket.close(code=error.code, reason=error.reason)
         except Exception:
             logger.exception("session %s: transcript sync failed", hello.session_id)
             await websocket.close(code=1011, reason="transcript sync failed")
@@ -537,8 +531,48 @@ class CodexTentacle(AgentTentacle[str, None]):
             hello.client_version or "unversioned",
         )
         state.catchup_end = hello.catchup_end
+
+        async def events() -> AsyncGenerator[ReactStreamEvent[str], None]:
+            async for key, message in lines:
+                async with contextlib.aclosing(
+                    self.session_tailer.feed_remote(
+                        state,
+                        key,
+                        message.line,
+                        message.start,
+                        message.end,
+                        visualizations=message.visualizations,
+                    )
+                ) as decoded:
+                    async for event in decoded:
+                        yield event
+
+        try:
+            async with (
+                contextlib.aclosing(
+                    self.upload_lines(websocket, hello, state, offsets)
+                ) as lines,
+                contextlib.aclosing(events()) as source,
+            ):
+                while not self.closing and (turn := await state.next_turn(source)):
+                    await self.sense(state.awake_signal, source=turn)
+        finally:
+            self.session_tailer.detach_remote(state)
+        with contextlib.suppress(Exception):
+            await websocket.close()
+
+    async def upload_lines(
+        self,
+        websocket: WebSocket,
+        hello: StreamHello,
+        state: TailState,
+        offsets: dict[UUID7, int],
+    ) -> AsyncGenerator[tuple[str | None, StreamLine], None]:
+        """Read stored history and validated upload frames in transcript order."""
+        sender = state.sender
         conversation = state.conversation
-        assert conversation is not None
+        if conversation is None:
+            raise ValueError("an upload requires its conversation")
         slot = FileTransferSlot(
             websocket=websocket,
             conversation_id=conversation.id,
@@ -569,7 +603,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 )
 
         relay: asyncio.Task[None] | None = None
-        clean = False
         try:
             if conversation.transcript_file_id is not None:
                 if sender.user_id is None:
@@ -580,8 +613,14 @@ class CodexTentacle(AgentTentacle[str, None]):
             state.catchup_end = max(state.catchup_end, len(slot.prefix))
             for raw in slot.prefix.split(b"\n")[:-1]:
                 end = slot.offset + len(raw) + 1
-                await self.session_tailer.feed_remote(
-                    state, None, raw.decode("utf-8", errors="replace"), slot.offset, end
+                yield (
+                    None,
+                    StreamLine(
+                        conversation_id=conversation.id,
+                        line=raw.decode("utf-8", errors="replace"),
+                        start=slot.offset,
+                        end=end,
+                    ),
                 )
                 slot.offset = end
             slot.stored_offset = len(slot.prefix)
@@ -605,11 +644,9 @@ class CodexTentacle(AgentTentacle[str, None]):
             while True:
                 message = await slot.receive()
                 if isinstance(message, StreamEof):
-                    clean = True
                     return
                 if isinstance(message, StreamHello):
-                    await websocket.close(code=1008, reason="hello already received")
-                    return
+                    raise WebSocketException(code=1008, reason="hello already received")
                 if isinstance(message, StreamOpenSubagent):
                     tail = await self.session_tailer.remote_subagent(
                         state, message.name, message.first_line or ""
@@ -631,35 +668,25 @@ class CodexTentacle(AgentTentacle[str, None]):
                     raise FileTransferError("Invalid transcript conversation")
                 want = expected_offsets[key]
                 if message.start != want:
-                    await websocket.close(
+                    raise WebSocketException(
                         code=4000,
                         reason=f"offset gap for {key}: expected {want}, "
                         f"got {message.start}",
                     )
-                    return
                 expected_offsets[key] = message.end
-                await self.session_tailer.feed_remote(
-                    state,
-                    None if key == conversation.id else subagents[key],
-                    message.line,
-                    message.start,
-                    message.end,
-                    visualizations=message.visualizations,
-                )
+                yield None if key == conversation.id else subagents[key], message
         except WebSocketDisconnect:
             pass
-        except (ValidationError, FileTransferError, FileNotFoundError):
-            await websocket.close(code=1008, reason="invalid stream message")
+        except (ValidationError, FileTransferError, FileNotFoundError) as error:
+            raise WebSocketException(
+                code=1008, reason="invalid stream message"
+            ) from error
         finally:
             if relay is not None:
                 relay.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await relay
             await slot.close()
-            self.session_tailer.detach_remote(state)
-            if clean:
-                with contextlib.suppress(Exception):
-                    await websocket.close()
 
     async def read_fork_transcript(
         self, source: Conversation, *, owner_id: UUID7
@@ -1117,12 +1144,16 @@ class CodexTentacle(AgentTentacle[str, None]):
                 environment=environment,
             )
             thread_id = codex_thread.id
+            await resources.enter_async_context(self.driving(thread_id))
+            if not self.config.ephemeral:
+                resources.push_async_callback(
+                    self.ink.release_thread, thread_id, conversation.id
+                )
             if conversation.external_id != thread_id:
                 await self.conversations.set_external_id(conversation, thread_id)
                 conversation = await self.conversations.get(
                     conversation.id, with_runs=False
                 )
-            await resources.enter_async_context(self.driving(thread_id))
             if intent.command_id == "builtin:compact":
                 turn = await self.ink.start_command(thread_id)
                 completed = await turn.run()
@@ -1356,19 +1387,19 @@ class CodexTentacle(AgentTentacle[str, None]):
         exc_value: BaseException | None = None,
         traceback: TracebackType | None = None,
     ) -> None:
+        async def shutdown() -> None:
+            await asyncio.gather(*self.run_tasks)
+            await self.session_tailer.shutdown()
+            await self.ink.close()
+            self.bridge_contexts.clear()
+            for future in list(self.pendings.values()):
+                future.cancel()
+            self.pendings.clear()
+
         try:
             await super().__aexit__(exc_type, exc_value, traceback)
         finally:
-            with anyio.CancelScope(shield=True):
-                cancelled = await drain_task(asyncio.gather(*self.run_tasks))
-                await self.session_tailer.shutdown()
-                await self.ink.close()
-                self.bridge_contexts.clear()
-                for future in list(self.pendings.values()):
-                    future.cancel()
-                self.pendings.clear()
-                if cancelled:
-                    raise asyncio.CancelledError
+            await complete_on_cancel(shutdown())
 
     async def _await_human(
         self,
@@ -1394,13 +1425,11 @@ class CodexTentacle(AgentTentacle[str, None]):
                     asyncio.shield(future), self.config.approval_timeout
                 )
             except (TimeoutError, asyncio.CancelledError) as error:
-                cancelled = await drain_task(
-                    asyncio.create_task(
-                        self.deferred_actions.mark_batch(batch_id, "expired")
-                    )
+                await complete_on_cancel(
+                    self.deferred_actions.mark_batch(batch_id, "expired")
                 )
-                if cancelled or isinstance(error, asyncio.CancelledError):
-                    raise asyncio.CancelledError from error
+                if isinstance(error, asyncio.CancelledError):
+                    raise
                 return batch, None
         finally:
             self.pendings.pop(batch_id, None)
@@ -1910,12 +1939,16 @@ class CodexTentacle(AgentTentacle[str, None]):
                 environment=environment,
             )
             codex_thread_id = codex_thread.id
+            await resources.enter_async_context(self.driving(codex_thread_id))
+            if not self.config.ephemeral:
+                resources.push_async_callback(
+                    self.ink.release_thread, codex_thread_id, conversation.id
+                )
             if conversation.external_id != codex_thread_id:
                 await self.conversations.set_external_id(conversation, codex_thread_id)
                 conversation = await self.conversations.get(
                     conversation.id, with_runs=False
                 )
-            await resources.enter_async_context(self.driving(codex_thread_id))
             interjections = Interjections[Notification]()
             self.bridge_contexts[codex_thread_id] = CodexBridgeContext(
                 conversation=conversation,
@@ -2069,22 +2102,22 @@ class CodexTentacle(AgentTentacle[str, None]):
                     await turn.interrupt()
             await self.sync_session_name(conversation, codex_thread)
 
-        run_id = str(uuid7())
-        recorded_run = await self.conversations.record_agent_run(
-            conversation,
-            run_id=run_id,
-            messages=accumulator.messages,
-            name=run_name,
-            model_name=model_name,
-            context_window=accumulator.context_window,
-            context_used=accumulator.context_used,
-            permission_mode=permission_mode,
-            cwd=Path(run_cwd),
-            external_id=codex_thread_id,
-            native_turn_id=accumulator.turn_id,
-            parent_run_id=invocation.parent_run_id,
-            parent_tool_call_id=invocation.parent_tool_call_id,
-        )
+            run_id = str(uuid7())
+            recorded_run = await self.conversations.record_agent_run(
+                conversation,
+                run_id=run_id,
+                messages=accumulator.messages,
+                name=run_name,
+                model_name=model_name,
+                context_window=accumulator.context_window,
+                context_used=accumulator.context_used,
+                permission_mode=permission_mode,
+                cwd=Path(run_cwd),
+                external_id=codex_thread_id,
+                native_turn_id=accumulator.turn_id,
+                parent_run_id=invocation.parent_run_id,
+                parent_tool_call_id=invocation.parent_tool_call_id,
+            )
         if any(
             isinstance(item.root, ContextCompactionThreadItem)
             for item in completed_items
