@@ -14,8 +14,8 @@ let batchFeelers: typeof import('../src/lib/api/fold.ts').batchFeelers
 let liveThreadDetail: typeof import('../src/lib/api/live.ts').liveThreadDetail
 let queryClient: typeof import('../src/lib/queryClient.ts').queryClient
 let useConsole: typeof import('../src/state/console.ts').useConsole
+let useWorkbench: typeof import('../src/state/workbench.ts').useWorkbench
 let useAuth: typeof import('../src/state/auth.ts').useAuth
-let callbackResult: void | Promise<void>
 const originalGlobals = ['document', 'window', 'requestAnimationFrame', 'WebSocket', 'location'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
 const detail: ThreadDetail = {
   key: 'thread-a', msgCount: 0, sessions: [], ledger: [], ctxK: 0,
@@ -44,25 +44,20 @@ before(async () => {
   ;({ liveThreadDetail } = await server.ssrLoadModule('/src/lib/api/live.ts'))
   ;({ queryClient } = await server.ssrLoadModule('/src/lib/queryClient.ts'))
   ;({ useConsole } = await server.ssrLoadModule('/src/state/console.ts'))
+  ;({ useWorkbench } = await server.ssrLoadModule('/src/state/workbench.ts'))
   ;({ useAuth } = await server.ssrLoadModule('/src/state/auth.ts'))
 })
 beforeEach(() => {
-  const panel = { style: { removeProperty() {}, viewTransitionName: '' } }
   Object.defineProperty(globalThis, 'document', { configurable: true, value: {
-    getElementById: (id: string) => id === 'trk-chathead' ? { closest: () => panel } : null,
-    startViewTransition(update: () => void | Promise<void>) {
-      callbackResult = update()
-      const updateCallbackDone = Promise.resolve(callbackResult)
-      let skip!: (reason: DOMException) => void
-      const ready = new Promise<void>((resolve, reject) => { skip = reject; queueMicrotask(resolve) })
-      return { ready, updateCallbackDone, finished: updateCallbackDone, skipTransition() { skip(new DOMException('Transition was skipped', 'AbortError')) } }
-    },
+    getElementById: () => null,
+    startViewTransition() { throw new Error('Thread switches must not snapshot the fixed headers') },
   } })
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { matchMedia: () => ({ matches: false }) } })
   Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, value: () => 0 })
   installLiveSocket()
   mock.method(api, 'getThreadMetrics', async () => detail)
   useConsole.setState({ selThreadId: 'other', detail: null, mgmtSec: '' })
+  useWorkbench.getState().reset()
 })
 afterEach(() => {
   mock.restoreAll()
@@ -80,7 +75,6 @@ test('revisiting a thread displays cached detail before its refresh finishes', a
   mock.method(api, 'getThreadDetail', () => response)
   queryClient.setQueryData(['thread-detail', 'thread-a'], detail)
   const switching = useConsole.getState().actions.selectThread('codex', 'thread-a')
-  assert.equal(callbackResult, undefined, 'the animation callback must not await the network')
   assert.deepEqual(useConsole.getState().detail, detail)
   resolve({ ...detail, msgCount: 2 })
   await switching
@@ -88,12 +82,11 @@ test('revisiting a thread displays cached detail before its refresh finishes', a
   assert.equal(queryClient.getQueryData<ThreadDetail>(['thread-detail', 'thread-a'])?.msgCount, 2)
 })
 
-test('a first visit starts its transition without waiting for data', async () => {
+test('a first visit selects the thread without waiting for data', async () => {
   let resolve!: (value: ThreadDetail) => void
   const response = new Promise<ThreadDetail>((done) => { resolve = done })
   mock.method(api, 'getThreadDetail', () => response)
   const switching = useConsole.getState().actions.selectThread('codex', 'thread-a')
-  assert.equal(callbackResult, undefined)
   assert.equal(useConsole.getState().selThreadId, 'thread-a')
   assert.equal(useConsole.getState().detail, null)
   resolve(detail)
@@ -167,7 +160,7 @@ for (const awake of [true, false]) {
   })
 }
 
-test('skipping a pending transition handles its rejection and keeps the newly selected thread', async () => {
+test('superseding a pending read keeps the newly selected thread', async () => {
   let resolve!: (value: ThreadDetail) => void
   const first = new Promise<ThreadDetail>((done) => { resolve = done })
   mock.method(api, 'getThreadDetail', (id: string) => id === 'thread-a' ? first : Promise.resolve({ ...detail, key: id }))
@@ -217,6 +210,8 @@ test('a new thread adopts its saved identity without a transition or replacing i
   assert.equal(transition.mock.callCount(), 0)
   assert.equal(useConsole.getState().ntOn, false)
   assert.equal(useConsole.getState().selThreadId, saved.id)
+  assert.equal(useWorkbench.getState().tabs[0]?.id, saved.id)
+  assert.equal(useWorkbench.getState().previewThread, null)
   assert.equal(useConsole.getState().detail?.sessions[0].conversationId, 'conversation')
   assert.equal(useConsole.getState().detail?.sessions[0].effort, 'high')
   assert.equal(useConsole.getState().detail?.usage.input, 1)

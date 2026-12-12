@@ -34,6 +34,7 @@ export function Harness() {
   const [reasoning, setReasoning] = useState(false)
   const [thinking, setThinking] = useState(true)
   const [tools, setTools] = useState(false)
+  const [codeMotion, setCodeMotion] = useState(false)
   const [toolResult, setToolResult] = useState(toolDiff)
   const reasoningItems: LedgerItem[] = [
     { kind: 'user', uid: 'copy-user', who: 'Owner', t: '10:00', text: '**Keep** the `workspace`.\n\nSecond line.', reply: { who: 'Octomate', text: 'Earlier context, not part of this message.' } },
@@ -59,11 +60,13 @@ export function Harness() {
       <button onClick={() => { setFiles(true); setMessage({ text: fileReferences, cursor: true }) }}>File references</button>
       {files && <button onClick={() => setMessage({ text: `${fileReferences}\n\nMore context.`, cursor: false })}>Continue references</button>}
       <button onClick={() => setMessage({ text: `\`\`\`python\n${longCode}\n\`\`\``, cursor: false })}>Long code</button>
+      <button onClick={() => setCodeMotion(true)}>Code motion</button>
       <button onClick={() => setMessage({ text: tall, cursor: false })}>Tall</button>
       <button onClick={() => setMessage({ text: math, cursor: false })}>Math</button>
       <button onClick={() => setMessage({ text: String.raw`$\href{javascript:alert(1)}{click}$ $\includegraphics{https://example.com/tracker.png}$ $\notarealcommand{x}$ $\frac{1}{$`, cursor: false })}>Unsafe math</button>
       <button onClick={() => setMessage({ text: 'Working $2^', cursor: true })}>Stream math</button>
       <button onClick={() => setMessage({ text: '```python\nimport json\nprint(', cursor: true })}>Stream code</button>
+      <button onClick={() => setMessage({ text: '```python\nimport json\nprint("continued")\n```', cursor: false })}>Finish code</button>
       <button onClick={() => setMessage({ text: '```python\nimport json\ncount = 42\nprint("<script>literal</script>")\n```\n\n```js\n/* first\nsecond */\nconst count = 1\n```', cursor: false })}>Escaped code</button>
       <button onClick={() => setMessage({ text: '```mermaid\nsequenceDiagram\nAlice->>Worker: Run task\nWorker-->>Alice: Done\n```', cursor: false })}>Sequence</button>
       <button onClick={() => setMessage({ text: '```mermaid\nflowchart LR\n    Core -->', cursor: true })}>Stream</button>
@@ -81,7 +84,12 @@ export function Harness() {
       </>}
       {reasoning && <button onClick={() => setThinking(false)}>Finish reasoning</button>}
     </nav>
-    {files ? <section aria-label="File references" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    {codeMotion ? <section aria-label="Code motion" style={{ height: 240, overflow: 'auto', overflowAnchor: 'none' }}>
+      <LedgerRow cardMax="100%" item={{ kind: 'stream', uid: 'folding-code', text: code, streaming: false }} />
+      <div data-testid="following-message" style={{ minHeight: 300 }}>
+        <LedgerRow cardMax="100%" item={{ kind: 'stream', uid: 'following-code', text: 'The next message moves with the code block.', streaming: false }} />
+      </div>
+    </section> : files ? <section aria-label="File references" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <LedgerRow cardMax="100%" item={{ kind: 'user', uid: 'file-user', who: 'Owner', t: '', text: fileReferences }} />
       <LedgerRow cardMax="100%" item={{ kind: 'stream', uid: 'file-assistant', text: message.text, streaming: message.cursor }} />
     </section> : tools ? <section aria-label="Tool cards" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>

@@ -387,7 +387,7 @@ test('the header follows the relay: an in-place summon is open with no suggested
   const header = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ChatHeader)))
   assert.match(header, />Summon(?:<\/span>)+<\/button>/)
   assert.ok(header.includes('aria-pressed="false"'))
-  assert.ok(header.includes('title="Current surface"'))
+  assert.ok(header.includes('aria-label="Open in VS Code"'))
 })
 
 test('the header selects the operation opened through a command', () => {

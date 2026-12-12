@@ -171,6 +171,9 @@ async def connect_workspace(
                         [workspace.volume, *workspace.additional_volumes]
                     )
                 ]
+            elif channel == "workspace" and command == "resolve":
+                resource = await filesystem.reference(args)
+                result = resource.model_dump(mode="json")
             elif channel == "remoteFilesystem":
                 result = await filesystem.call(command, args)
             else:

@@ -318,6 +318,44 @@ async def test_connection_rejects_traversal(
         assert receive(socket)[0] == [202, 2]
 
 
+async def test_file_references_resolve_inside_selected_workspace(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    (c.root / "docs").mkdir()
+    (c.root / "report.txt").write_text("report")
+    (c.root / "escape").symlink_to(c.root.parent)
+    with c.http.websocket_connect(c.url) as socket:
+        receive(socket)
+        for path, base in [
+            ("report.txt", None),
+            (
+                "/volumes/project/report.txt"
+                if c.remote
+                else str(c.root / "report.txt"),
+                None,
+            ),
+            ("../report.txt", c.resource("docs")),
+        ]:
+            send(socket, 1, "resolve", [path, base], channel="workspace")
+            header, resource = receive(socket)
+            assert header == [201, 1]
+            assert isinstance(resource, dict)
+            assert resource["path"] == c.resource("report.txt")["path"]
+            send(socket, 2, "readFile", [resource])
+            assert receive(socket) == ([201, 2], b"report")
+        for path, base in [
+            ("../outside", None),
+            (str(c.root.parent / "outside"), None),
+            ("escape", None),
+            ("report.txt", c.resource("", uuid7())),
+            ("missing.txt", None),
+            ("bad\x00name", None),
+        ]:
+            send(socket, 3, "resolve", [path, base], channel="workspace")
+            assert receive(socket)[0] == [202, 3]
+
+
 async def test_read_write_symlink_and_overwrite_boundaries(
     workspace_client: WorkspaceClient,
 ) -> None:
@@ -591,8 +629,12 @@ async def test_worktree_filesystem_uses_checkout_root(
         (checkout / "escape").symlink_to("../../file")
         filesystem = await replace(workspace, worktree=True).filesystem(habitat)
         assert await filesystem.call("readFile", [c.resource("file")]) == b"checkout"
+        reference = await filesystem.reference(["file", None])
+        assert reference.path == c.resource("file")["path"]
         with pytest.raises(PermissionError):
             await filesystem.call("readFile", [c.resource("escape")])
+        with pytest.raises(PermissionError):
+            await filesystem.reference(["../../../file", None])
 
 
 async def test_additional_projects_are_selected_once_per_connection(
@@ -622,6 +664,10 @@ async def test_additional_projects_are_selected_once_per_connection(
             await filesystem.call("readFile", [c.resource("file", extra.volume_id)])
             == b"extra"
         )
+        reference = await filesystem.reference(
+            ["file", c.resource("", extra.volume_id)]
+        )
+        assert reference.path == c.resource("file", extra.volume_id)["path"]
 
 
 async def test_read_only_connection_denies_writes_and_remains_usable(

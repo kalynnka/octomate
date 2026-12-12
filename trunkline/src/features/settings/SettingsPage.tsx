@@ -410,7 +410,7 @@ function Masthead({
                 {num}
               </span>
               <span style={{ ...display(38), lineHeight: 0.86, color: 'var(--color-accent)' }}>
-                :
+                .
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }}>
@@ -608,17 +608,18 @@ export function SettingsPage() {
         </header>
 
         <div className="trk-settings-content" key={mgmtSec}>
-          {mgmtSec === 'agents' && (agents ? (
+          {mgmtSec === 'agents' && (agents || !agentsQuery.isError ? (
             <Table
               className="trk-quiet-scroll trk-agent-table"
               columns={agentColumns}
-              rows={agents}
+              rows={agents ?? []}
+              loading={agentsQuery.isFetching}
               rowKey={(a) => a.id}
               dense
               empty="No agents are registered."
             />
           ) : (
-            <Awaiting note={agentsQuery.isError ? 'Could not load agents.' : 'Loading agents…'} />
+            <Awaiting note="Could not load agents." />
           ))}
 
           {mgmtSec === 'mcp' && (
@@ -662,33 +663,35 @@ export function SettingsPage() {
               }}>+ Install MCP</button>
               {mcpView === 'installed' ? (
                 <div className="trk-settings-scroll trk-mcp-tab trk-mcp-tab-installed">
-                  {servers ? (
+                  {servers || !serversQuery.isError ? (
                     <Table
                       key="installed"
                       columns={installedColumns}
-                      rows={servers}
+                      rows={servers ?? []}
+                      loading={serversQuery.isFetching}
                       rowKey={(m) => m.id}
                       dense
                       empty="You have not installed any MCPs."
                     />
                   ) : (
-                    <Awaiting note={serversQuery.isError ? 'Could not load installed MCPs.' : 'Loading installed MCPs…'} />
+                    <Awaiting note="Could not load installed MCPs." />
                   )}
                   <p className="trk-settings-note" style={{ margin: '8px 0' }}>Built-in tools are included with Octomate and cannot be disabled or removed.</p>
                   <Table columns={builtinColumns} rows={builtinMcps} rowKey={mcp => mcp.id} dense />
                 </div>
-              ) : (tentacles ? (
+              ) : (tentacles || !tentaclesQuery.isError ? (
                 <Table
                   key="tentacles"
                   className="trk-mcp-tab"
                   columns={presetColumns}
-                  rows={tentacles}
+                  rows={tentacles ?? []}
+                  loading={tentaclesQuery.isFetching}
                   rowKey={(t) => t.id}
                   dense
                   empty="No configured tentacles supply an MCP."
                 />
               ) : (
-                <Awaiting note={tentaclesQuery.isError ? 'Could not load tentacles.' : 'Loading tentacles…'} />
+                <Awaiting note="Could not load tentacles." />
               ))}
             </>
           )}
@@ -717,7 +720,7 @@ export function SettingsPage() {
           {mgmtSec === 'projects' && <ProjectsPanel />}
           {mgmtSec === 'habitats' && <div className="trk-settings-scroll"><HabitatsPanel /></div>}
           {mgmtSec === 'appearance' && <AppearancePanel />}
-          {mgmtSec === 'skills' && <SkillsPanel packs={skillsQuery.data} error={skillsQuery.error} packId={skillPackId} onPackChange={setSkillPackId} />}
+          {mgmtSec === 'skills' && <SkillsPanel packs={skillsQuery.data} loading={skillsQuery.isFetching} error={skillsQuery.error} packId={skillPackId} onPackChange={setSkillPackId} />}
         </div>
 
         <footer className="trk-settings-footer">
