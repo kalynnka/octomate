@@ -502,7 +502,7 @@ async def _crossable(
     profile = await users.ensure_profile("im", UserProfile(channel_user_id="alice"))
     session = replace(_capability(shape), users=users, user_profile=profile)
     session.channel_routes = {
-        **session.channel_routes,
+        **session.routes,
         "far": list(far_routes),
     }
     session.channels = {

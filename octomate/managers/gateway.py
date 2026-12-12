@@ -94,10 +94,8 @@ class OctomateSession:
     translation.
     """
 
-    # What each channel can route to, keyed by channel id — not one list, because a
-    # spell that crosses lands on a channel with its own idea of who runs there.
-    # This run's own channel answers `routes`; the rest answer a crossing.
-    channel_routes: dict[str, list[AgentRoute]]
+    # A turn supplies its route snapshot. An unbound native call discovers it on demand.
+    channel_routes: dict[str, list[AgentRoute]] | None
     current_agent_id: str
     users: UserManager
     threads: ThreadManager
@@ -124,11 +122,6 @@ class OctomateSession:
     # A live turn owns publication and reconciliation. Standalone calls have no reflex.
     reflex: ReflexDeps | None = None
     decision: GatewayDecision | None = field(default=None, init=False)
-    # Every route on this run's own channel but the current agent's own — the info
-    # shared with the agent to decide where to go, and what a spell landing here
-    # validates a chosen route against. A crossing validates against its own.
-    other_routes: list[AgentRoute] = field(init=False, repr=False)
-
     # Discovery is lazy and reused for this gateway session.
     destination_cache: list[ChannelAddress] | None = field(
         default=None, init=False, repr=False
@@ -139,14 +132,27 @@ class OctomateSession:
         if owner_id is None:
             raise ValueError("Gateway requires a profile with a registered owner")
         self.owner_id = owner_id
-        address = self.conversation_address
-        here = (
-            self.channel_routes.get(address.channel_tentacle_id, [])
-            if address is not None
-            else []
+
+    @property
+    def routes(self) -> dict[str, list[AgentRoute]]:
+        if self.channel_routes is not None:
+            return self.channel_routes
+        if self.agents is None:
+            raise RuntimeError("Gateway route discovery requires connected agents")
+        self.channel_routes = GatewayManager.available_routes(
+            self.channels, self.agents
         )
-        self.other_routes = [
-            route for route in here if route.agent_id != self.current_agent_id
+        return self.channel_routes
+
+    @property
+    def other_routes(self) -> list[AgentRoute]:
+        address = self.conversation_address
+        if address is None:
+            return []
+        return [
+            route
+            for route in self.routes.get(address.channel_tentacle_id, [])
+            if route.agent_id != self.current_agent_id
         ]
 
     def commission_deps(
@@ -340,7 +346,7 @@ class OctomateSession:
                 )
             ):
                 addresses.append(ChannelAddress(channel.id, "dm", "", user_id))
-            if self.channel_routes.get(channel.id):
+            if self.routes.get(channel.id):
                 addresses.extend(await channel.suggest_addresses(profile, source))
         suggested: list[ChannelAddress] = []
         for address in dict.fromkeys(addresses):
@@ -367,7 +373,7 @@ class OctomateSession:
             raise GatewayRefusal(f"No connected channel {channel_id!r}.")
         if reason := channel.landing_unavailable:
             raise GatewayRefusal(reason)
-        if not self.channel_routes.get(channel.id):
+        if not self.routes.get(channel.id):
             raise GatewayRefusal("No connected agent serves the destination channel.")
         profile = await self.channel_profile(channel)
         try:
@@ -403,7 +409,7 @@ class OctomateSession:
             channel: [
                 route for route in offered if self.is_compatible_agent(route.agent_id)
             ]
-            for channel, offered in self.channel_routes.items()
+            for channel, offered in self.routes.items()
         }
         teleport = [
             one
@@ -722,7 +728,7 @@ class OctomateSession:
             await self.channel_profile(target)
             return [
                 route
-                for route in self.channel_routes.get(channel, [])
+                for route in self.routes.get(channel, [])
                 if route.agent_id != self.current_agent_id
             ]
         match reveal:
@@ -901,9 +907,7 @@ class OctomateSession:
             route = next(
                 (
                     route
-                    for route in self.channel_routes.get(
-                        destination.channel_tentacle_id, []
-                    )
+                    for route in self.routes.get(destination.channel_tentacle_id, [])
                     if self.is_compatible_agent(route.agent_id)
                 ),
                 None,
@@ -1116,8 +1120,8 @@ class GatewayManager(Manager):
                     matched = session
         return matched
 
+    @staticmethod
     def available_routes(
-        self,
         channels: dict[str, ChannelTentacle[Any, Any]],
         agents: dict[str, AgentTentacle[Any, Any]],
     ) -> dict[str, list[AgentRoute]]:

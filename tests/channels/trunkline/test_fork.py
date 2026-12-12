@@ -20,7 +20,8 @@ from octomate.config.channels import ChannelConfig, TrunklineChannelConfig
 from octomate.database import async_session
 from octomate.events import RunEndedEvent
 from octomate.managers.habitat import Interruption
-from octomate.mcp.gateway import NATIVE_TELEPORT_STARTED, gateway_mcp, native_session
+from octomate.mcp.dependencies import native_session
+from octomate.mcp.gateway import NATIVE_TELEPORT_STARTED, gateway_mcp
 from octomate.nerve import ChannelTopic, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.runs import ExternalAgentRun
@@ -502,7 +503,9 @@ async def test_observed_teleport_resumes_at_destination_while_source_stays_live(
         session = app.gateway.get(case.source.id)
         assert session is not None
         active = app.active_reflexes[key]
-        caller = await native_session(app, agent.id, user.username)
+        caller = await native_session(
+            app.tentacles, app.threads, app.workspaces, agent.id, user.username
+        )
         server = gateway_mcp(
             fixed_session(caller),
             app.threads,

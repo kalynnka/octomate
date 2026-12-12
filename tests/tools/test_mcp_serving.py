@@ -13,8 +13,9 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Annotated, Literal, Self
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import httpx2
 import pytest
@@ -36,13 +37,10 @@ from octomate.events import (
     ReflexAwakeEvent,
     RunEndedEvent,
 )
-from octomate.managers.gateway import GatewayRefusal, OctomateSession
+from octomate.managers.gateway import GatewayManager, GatewayRefusal, OctomateSession
 from octomate.managers.habitat import Interruption
-from octomate.mcp.gateway import (
-    CLIENT_HEADER,
-    CONVERSATION_HEADER,
-    native_session,
-)
+from octomate.mcp.dependencies import native_session
+from octomate.mcp.gateway import CLIENT_HEADER, CONVERSATION_HEADER
 from octomate.mcp.history import HISTORY_TOOLS
 from octomate.mcp.oauth import CONFIRM_TOOL, CONNECT_TOOL, LINK_PROFILE_TOOL
 from octomate.mcp.server import (
@@ -623,17 +621,37 @@ async def test_native_client_resolves_the_named_agent_and_profile(
     host = Octomate()
     for agent_id in ("claude", "codex", "deepseek"):
         host.connect(FakeAgent(id=agent_id))
-    session = await native_session(host, agent_tentacle_id, "owner")
+    session = await native_session(
+        host.tentacles, host.threads, host.workspaces, agent_tentacle_id, "owner"
+    )
     assert session.current_agent_id == agent_tentacle_id
     assert session.user_profile is not None
     assert session.user_profile.channel_tentacle_id == agent_tentacle_id
+
+
+async def test_native_session_discovers_routes_once_on_first_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = await a_native_deployment()
+    routes = Mock(wraps=GatewayManager.available_routes)
+    monkeypatch.setattr(GatewayManager, "available_routes", routes)
+    session = await native_session(
+        host.tentacles, host.threads, host.workspaces, "claude", "luhui"
+    )
+    routes.assert_not_called()
+    offered = await session.inspect("routes", channel="im")
+    assert offered == host.agents["other"].routes
+    assert await session.inspect("routes", channel="im") == offered
+    routes.assert_called_once_with(host.channels, host.agents)
 
 
 async def test_native_client_requires_a_configured_owner() -> None:
     await a_user("owner")
     host = Octomate()
     with pytest.raises(ToolError, match="names no configured agent"):
-        await native_session(host, "claude", "owner")
+        await native_session(
+            host.tentacles, host.threads, host.workspaces, "claude", "owner"
+        )
 
 
 async def test_native_session_requires_the_same_runtime_thread_and_bearer() -> None:
@@ -642,19 +660,20 @@ async def test_native_session_requires_the_same_runtime_thread_and_bearer() -> N
     host.connect(FakeAgent(id="codex"))
     host.connect(FakeAgent(id="other"))
     address = ChannelAddress("codex", "thread", "native-1", "lu")
-    session = await native_session(host, "codex", "lu")
+    native = partial(native_session, host.tentacles, host.threads, host.workspaces)
+    session = await native("codex", "lu")
     session.conversation_address = address
     session.conversation_id = uuid7()
-    caller = await native_session(host, "codex", "lu")
-    visitor = await native_session(host, "codex", "visitor")
-    other = await native_session(host, "other", "lu")
+    caller = await native("codex", "lu")
+    visitor = await native("codex", "visitor")
+    other = await native("other", "lu")
     async with host.gateway.driving(session):
         assert caller.native_turn("native-1") is session
         with pytest.raises(GatewayRefusal, match="Only the thread owner"):
             visitor.native_turn("native-1")
         assert other.native_turn("native-1") is other
         assert caller.native_turn("other") is caller
-        duplicate = await native_session(host, "codex", "lu")
+        duplicate = await native("codex", "lu")
         duplicate.conversation_id = uuid7()
         duplicate.conversation_address = address
         async with host.gateway.driving(duplicate):
@@ -663,7 +682,7 @@ async def test_native_session_requires_the_same_runtime_thread_and_bearer() -> N
     assert caller.native_turn("native-1") is caller
 
 
-@pytest.mark.parametrize("client_id", ["missing", "claude-native"])
+@pytest.mark.parametrize("client_id", ["missing", "claude-native", "im"])
 async def test_a_client_header_naming_no_configured_agent_is_refused(
     client_id: str,
 ) -> None:
@@ -673,6 +692,24 @@ async def test_a_client_header_naming_no_configured_agent_is_refused(
         ) as client:
             with pytest.raises(ToolError, match="names no configured agent"):
                 await client.call_tool("gateway_inspect", {"reveal": "routes"})
+
+
+async def test_native_session_sees_tentacles_connected_after_server_creation() -> None:
+    host = await a_driven_deployment()
+    server = host.fastmcp
+    host.connect(FakeAgent(id="claude"))
+    host.connect(
+        FakeChannelTentacle(config=ChannelConfig(type="fake", agents=["claude"]))
+    )
+    async with (
+        served(host) as (_, app),
+        over(host, app, {**DRIVEN_BEARER, **NATIVE}) as client,
+    ):
+        result = await client.call_tool("gateway_inspect", {"reveal": "destinations"})
+    assert host.fastmcp is server
+    assert TypeAdapter(list[ChannelAddress]).validate_json(result.data) == [
+        ChannelAddress("im", "dm", "", "alice")
+    ]
 
 
 async def test_a_native_call_runs_against_an_ephemeral_session() -> None:
@@ -799,14 +836,17 @@ async def test_native_summon_resolves_separately_for_discovery_and_execution(
     monkeypatch: pytest.MonkeyPatch,
     mode: Literal["legacy", "2026-07-28"],
 ) -> None:
-    resolve = AsyncMock(wraps=native_session)
-    monkeypatch.setattr("octomate.mcp.gateway.native_session", resolve)
     octomate = await a_native_deployment()
+    resolve = AsyncMock(wraps=octomate.users.native_profile)
+    monkeypatch.setattr(octomate.users, "native_profile", resolve)
+    gateway = Mock(wraps=GatewayManager.available_routes)
+    monkeypatch.setattr(GatewayManager, "available_routes", gateway)
     async with served(octomate) as (octomate, app):
         resolve.assert_not_awaited()
         async with over(octomate, app, {**USER_BEARER, **NATIVE}, mode=mode) as client:
             assert "gateway_summon" in {tool.name for tool in await client.list_tools()}
-            resolve.assert_awaited_once_with(octomate, "claude", "luhui")
+            resolve.assert_awaited_once_with("claude", "luhui")
+            gateway.assert_not_called()
             resolve.reset_mock()
             result = await client.call_tool(
                 "gateway_summon",
@@ -824,11 +864,10 @@ async def test_native_summon_resolves_separately_for_discovery_and_execution(
                     },
                 },
             )
-    # Discovery during lookup and execution each resolve the authenticated caller.
+    gateway.assert_called_once()
     assert resolve.await_args_list
     assert all(
-        invocation == call(octomate, "claude", "luhui")
-        for invocation in resolve.await_args_list
+        invocation == call("claude", "luhui") for invocation in resolve.await_args_list
     )
     assert result.structured_content is not None
     opened = TypeAdapter(ChannelAddress).validate_python(
