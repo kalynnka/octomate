@@ -245,6 +245,63 @@ async def test_records_runs_with_byte_ranges() -> None:
     assert kinds == ["ModelRequest", "ModelResponse", "ModelRequest", "ModelResponse"]
 
 
+@pytest.mark.parametrize("reconnect", [False, True])
+async def test_cost_state_fills_only_unreported_turn_usage(reconnect: bool) -> None:
+    octomate = Octomate()
+    tailer = ClaudeTranscriptTailer(
+        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+    )
+    baseline: JsonObject = {
+        "type": "cost-state",
+        "sessionId": SESSION_ID,
+        "modelUsage": {
+            "claude-opus-4-8": {
+                "inputTokens": 120,
+                "outputTokens": 70,
+                "cacheReadInputTokens": 40,
+                "cacheCreationInputTokens": 8,
+            }
+        },
+    }
+    current: JsonObject = {
+        **baseline,
+        "modelUsage": {
+            "claude-opus-4-8": {
+                "inputTokens": 140,
+                "outputTokens": 77,
+                "cacheReadInputTokens": 50,
+                "cacheCreationInputTokens": 14,
+            }
+        },
+    }
+    reply = assistant_record("a3", 7, [{"type": "text", "text": "Committed."}])
+    message = reply["message"]
+    assert isinstance(message, dict)
+    message["usage"] = {"input_tokens": 0, "output_tokens": 0}
+    records = [baseline, TURN_TWO[0], reply, current]
+    if reconnect:
+        await stream_in(tailer, octomate.nerves.events, [*TURN_ONE, baseline])
+        async with octomate.nerves.events.publish(SESSION_ADDRESS) as impulses:
+            state, _ = await tailer.attach_remote(
+                SESSION_ID, CLIENT_PATH, SENDER, SESSION_ADDRESS, impulses
+            )
+            assert state.offset == total_bytes(TURN_ONE)
+            await feed_records(tailer, state, records, start=state.offset)
+            await tailer.finish_remote(state)
+    else:
+        await stream_in(tailer, octomate.nerves.events, [*TURN_ONE, *records])
+
+    first, second = await runs_of(octomate)
+    original, restored = first.messages[-1], second.messages[-1]
+    assert isinstance(original, ModelResponse)
+    assert isinstance(restored, ModelResponse)
+    assert original.usage.input_tokens == 12
+    assert restored.usage.input_tokens == 36
+    assert restored.usage.output_tokens == 7
+    assert restored.usage.cache_read_tokens == 10
+    assert restored.usage.cache_write_tokens == 6
+
+
 async def test_a_burst_assembled_turn_reads_back_in_transcript_order() -> None:
     """The persisted message order is the run relationship's `ModelMessage.id` — ids
     are uuid7, minted in fold order, so id order must equal transcript order even

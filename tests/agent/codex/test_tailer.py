@@ -925,7 +925,7 @@ async def test_catchup_offset_preserves_history_without_replaying_activity(
         events = held(live)
         assert events
         assert all(impulse.replay for impulse in events[:-1])
-        assert not events[-1].replay
+        assert events[-1].replay == finished
         assert events[-1].event.event_kind == (
             "run_ended" if finished else "run_activity_changed"
         )
@@ -935,7 +935,6 @@ async def test_catchup_offset_preserves_history_without_replaying_activity(
                 state.impulses = publisher
                 assert state.open_turn is not None
                 assert state.open_turn.native is not None
-                state.open_turn.native.impulses = publisher
                 raw = records[-1]
                 async with aclosing(
                     tailer.feed_remote(

@@ -35,7 +35,6 @@ from octomate.schemas.thread import MessageBinding, ThreadKey
 from octomate.schemas.triage import AgentRouteKey, SchemeDecision
 from octomate.signals import (
     AsleepSignal,
-    NativeAwakeSignal,
     NativeGatewaySignal,
     StillAwake,
 )
@@ -531,17 +530,59 @@ async def test_attached_admission_preserves_an_existing_reflex(
     assert state.conversation is not None
     async with aclosing(uploaded(tailer, state, transcript)) as source:
         with pytest.raises(StillAwake):
-            await agent.sense(
-                NativeAwakeSignal(
-                    agent_id=agent.id,
-                    conversation_id=state.conversation.id,
-                    address=state.address,
-                    user_profile=state.sender,
-                ),
-                source=source,
-            )
+            await agent.sense(state.awake_signal, source=source)
     assert app.active_reflexes[key] is active
     assert not agent.reflexes
+
+
+@pytest.mark.parametrize("cancel", ["shutdown", "uploader", "reflex"])
+async def test_only_agent_shutdown_ends_an_attached_upload_normally(
+    attached: tuple[CodexTranscriptTailer, TailState, ObjectReceiveStream[Impulse]],
+    cancel: Literal["shutdown", "uploader", "reflex"],
+) -> None:
+    _, state, _ = attached
+    app = Octomate()
+    agent = app.connect(FakeAgent(id="codex"))
+    key = ThreadKey.model_validate(state.address)
+    state.sender = an_owned_profile(
+        agent.id, state.address.user_id, user=await a_user()
+    )
+    await app.threads.ensure(key, native=True, owner_id=state.sender.user_id)
+    waiting = asyncio.Event()
+
+    async def source() -> AsyncGenerator[ReactStreamEvent[str], None]:
+        yield RunStartedEvent(address=state.address, external=True)
+        waiting.set()
+        await asyncio.Future[None]()
+
+    async with (
+        asyncio.timeout(5),
+        app.nerves.events.subscribe(ThreadTopic(key)) as live,
+        aclosing(source()) as events,
+    ):
+        async with agent:
+            turn = await state.next_turn(events)
+            assert turn is not None
+            upload = asyncio.create_task(agent.sense(state.awake_signal, source=turn))
+            await waiting.wait()
+            [reflex] = agent.reflexes[key]
+            match cancel:
+                case "uploader":
+                    upload.cancel()
+                case "reflex":
+                    reflex.cancel()
+            if cancel != "shutdown":
+                with pytest.raises(asyncio.CancelledError):
+                    await upload
+        if cancel == "shutdown":
+            await upload
+        assert reflex.cancelled()
+        assert not agent.reflexes
+        assert key not in app.active_reflexes
+        published = [item.event for item in held(live)]
+        assert isinstance(published[-1], ReflexAsleepEvent)
+        assert published[-1].outcome == "cancelled"
+        assert not any(isinstance(event, RunResultEvent) for event in published)
 
 
 async def test_signal_receiver_can_interrupt_an_attached_turn(
@@ -574,7 +615,8 @@ async def test_signal_receiver_can_interrupt_an_attached_turn(
         app.nerves.events.subscribe(ThreadTopic(key)) as live,
         aclosing(source()) as events,
     ):
-        await agent.carry_transcript(state, events)
+        while turn := await state.next_turn(events):
+            await agent.sense(state.awake_signal, source=turn)
         assert not agent.reflexes
         assert key not in app.active_reflexes
         assert [

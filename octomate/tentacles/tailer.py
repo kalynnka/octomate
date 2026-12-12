@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +24,7 @@ from octomate.events import (
     AgentMessageEvent,
     RunEndedEvent,
     SystemMessageEvent,
+    to_wire,
 )
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.thread import ThreadManager
@@ -31,6 +33,7 @@ from octomate.schemas.annotations import MessageAnnotations
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.user import UserProfile
+from octomate.signals import NativeAwakeSignal
 from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject
@@ -55,6 +58,41 @@ class TranscriptState:
     @property
     def replay(self) -> bool:
         return 0 < self.offset <= self.catchup_end
+
+    @property
+    def awake_signal(self) -> NativeAwakeSignal:
+        if self.conversation is None:
+            raise ValueError("an attached run requires its conversation")
+        return NativeAwakeSignal(
+            agent_id=self.address.channel_tentacle_id,
+            conversation_id=self.conversation.id,
+            address=self.address,
+            user_profile=self.sender,
+        )
+
+    async def next_turn(
+        self, source: AsyncGenerator[ReactStreamEvent[str], None]
+    ) -> AsyncGenerator[ReactStreamEvent[str], None] | None:
+        """Publish replay directly and return one live turn, or None at EOF."""
+
+        async def turn_events(
+            first: ReactStreamEvent[str],
+        ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+            yield first
+            async for event in source:
+                yield event
+                if isinstance(event, RunEndedEvent):
+                    return
+
+        async for event in source:
+            if self.replay or isinstance(event, RunEndedEvent):
+                if (wire := to_wire(event)) is not None:
+                    await self.impulses.send(
+                        Impulse(wire, self.address, replay=self.replay)
+                    )
+                continue
+            return turn_events(event)
+        return None
 
 
 @dataclass

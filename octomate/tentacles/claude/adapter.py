@@ -106,7 +106,7 @@ status_adapter: TypeAdapter[Literal["compacting", "requesting"] | None] = TypeAd
 )
 
 
-def map_usage(raw: dict[str, object] | None) -> RequestUsage:
+def map_usage[T](raw: dict[str, T] | None) -> RequestUsage:
     """Project a Claude usage block onto pydantic-ai's RequestUsage.
 
     Anthropic reports uncached input separately; RequestUsage includes cache
@@ -373,33 +373,19 @@ class ClaudeRunAccumulator:
             model_usage = (message.model_usage or {}).get(self.model_name or "")
             if model_usage is not None and model_usage["contextWindow"] > 0:
                 self.context_window = model_usage["contextWindow"]
-            # Result usage covers the whole turn; use it only when every response
-            # lacked token counts.
-            turn = map_usage(message.usage)
-            spent = self.usage
-            if not any(
-                (
-                    turn.input_tokens,
-                    turn.output_tokens,
-                    turn.cache_read_tokens,
-                    turn.cache_write_tokens,
-                )
-            ):
-                return
-            if any(
-                (
-                    spent.input_tokens,
-                    spent.output_tokens,
-                    spent.cache_read_tokens,
-                    spent.cache_write_tokens,
-                )
-            ):
-                return
-            spent.incr(turn)
-            for response in reversed(self.messages):
-                if isinstance(response, ModelResponse):
-                    response.usage = turn
-                    break
+            self.apply_turn_usage(map_usage(message.usage))
+
+    def apply_turn_usage(self, turn: RequestUsage) -> None:
+        """Use turn totals only when all assistant responses lack token counts."""
+        if not (turn.input_tokens or turn.output_tokens):
+            return
+        if self.usage.input_tokens or self.usage.output_tokens:
+            return
+        self.usage.incr(turn)
+        for response in reversed(self.messages):
+            if isinstance(response, ModelResponse):
+                response.usage = turn
+                break
 
     def build_result(self, run_id: str, conversation_id: str) -> AgentRunResult[str]:
         state = GraphAgentState(

@@ -53,7 +53,7 @@ from starlette.datastructures import Headers
 
 from octomate.config.agents import AgentConfig, AgentRouteModelName
 from octomate.database import async_session
-from octomate.events import RunEndedEvent, RunErrorEvent, to_wire
+from octomate.events import RunErrorEvent
 from octomate.fibers import MemoryFiber
 from octomate.habitat import Habitat, HabitatError
 from octomate.managers.conversation import ConversationNotFound
@@ -96,7 +96,7 @@ from octomate.tentacles.base import Tentacle
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject
 from octomate.types.permissions import PermissionMode
-from octomate.utils import drain_task
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -111,7 +111,6 @@ if TYPE_CHECKING:
     from octomate.reflex.state import ReflexGraphResult
     from octomate.tentacles.channel import ChannelOutput
     from octomate.tentacles.deferred import DeferredSuspender
-    from octomate.tentacles.tailer import TranscriptState
 
 type AgentSpecInput = JsonObject | AgentSpec
 
@@ -157,6 +156,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     nerves: Nerves
     signals: MemoryFiber[Signal] | None = None
     sensing_task: asyncio.Task[None] | None = None
+    closing: bool = False
     reflexes: dict[
         ThreadKey, dict[asyncio.Task[ReflexGraphResult | None], Interruption]
     ]  # Owned execution tasks and their stop controls.
@@ -471,27 +471,24 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
 
         task = asyncio.create_task(collect())
         self.run_tasks.add(task)
-        observed_end = False
         try:
             async with receive:
                 async for event in receive:
                     yield event
-            observed_end = True
-            for error in errors:
-                raise error
+            if errors:
+                raise errors.pop()
         finally:
             receive.close()
-            cancelled = await drain_task(task)
-            self.run_tasks.discard(task)
-            if not observed_end:
+            try:
+                await complete_on_cancel(task)
+            finally:
+                self.run_tasks.discard(task)
                 for error in errors:
                     logging.getLogger(type(self).__module__).error(
                         "Agent %s run failed after observer detached",
                         self.id,
                         exc_info=error,
                     )
-            if cancelled:
-                raise asyncio.CancelledError
 
     @cached_property
     def routes(self) -> list[AgentRoute]:
@@ -530,6 +527,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
 
     async def __aenter__(self) -> Self:
         """Enter after the subclass has prepared its models and metadata."""
+        self.closing = False
         self.routes = self.build_routes()
         signals = MemoryFiber[Signal]()
         self.resources.enter_context(
@@ -537,9 +535,12 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         )
 
         async def cancel_reflexes() -> None:
+            self.closing = True
             tasks = [task for running in self.reflexes.values() for task in running]
             for task in tasks:
-                task.cancel()
+                task.cancel(
+                    f"Stopping active reflexes because agent {self.id} is shutting down"
+                )
             await asyncio.gather(*tasks, return_exceptions=True)
 
         self.resources.push_async_callback(cancel_reflexes)
@@ -864,44 +865,12 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         self.reflexes.setdefault(thread, {})[task] = control
         task.add_done_callback(self.relax)
         if source is not None:
-            await task
-
-    async def carry_transcript(
-        self,
-        state: TranscriptState,
-        source: AsyncGenerator[ReactStreamEvent[str], None],
-    ) -> None:
-        """Publish replay and admit each live turn as one reflex event source."""
-
-        async def turn_events(
-            first: ReactStreamEvent[str],
-        ) -> AsyncGenerator[ReactStreamEvent[str], None]:
-            yield first
-            async for event in source:
-                yield event
-                if isinstance(event, RunEndedEvent):
-                    return
-
-        async for event in source:
-            if state.replay or isinstance(event, RunEndedEvent):
-                wire = to_wire(event)
-                if wire is not None:
-                    await state.impulses.send(
-                        Impulse(wire, state.address, replay=state.replay)
-                    )
-                continue
-            conversation = state.conversation
-            if conversation is None:
-                raise ValueError("an attached run requires its conversation")
-            await self.sense(
-                NativeAwakeSignal(
-                    agent_id=self.id,
-                    conversation_id=conversation.id,
-                    address=state.address,
-                    user_profile=state.sender,
-                ),
-                source=turn_events(event),
-            )
+            try:
+                await task
+            except asyncio.CancelledError:
+                uploader = asyncio.current_task()
+                if not self.closing or (uploader and uploader.cancelling()):
+                    raise
 
     async def reflex(
         self,
@@ -1397,7 +1366,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                         await running
 
             try:
-                await drain_task(asyncio.create_task(stop()))
+                await complete_on_cancel(stop())
             except Exception as error:
                 raise HabitatError(
                     "Child interruption failed; termination is unconfirmed"

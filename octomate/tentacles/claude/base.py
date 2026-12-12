@@ -155,7 +155,7 @@ from octomate.types.permissions import (
     PermissionMode,
     is_claude_mode,
 )
-from octomate.utils import drain_task
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -657,7 +657,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         reader = asyncio.create_task(read_socket())
         try:
             async with contextlib.aclosing(events()) as source:
-                await self.carry_transcript(state, source)
+                while not self.closing and (turn := await state.next_turn(source)):
+                    await self.sense(state.awake_signal, source=turn)
         except WebSocketDisconnect:
             pass
         except ValidationError:
@@ -825,13 +826,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                     asyncio.shield(future), self.config.approval_timeout
                 )
             except (TimeoutError, asyncio.CancelledError) as error:
-                cancelled = await drain_task(
-                    asyncio.create_task(
-                        self.deferred_actions.mark_batch(batch_id, "expired")
-                    )
+                await complete_on_cancel(
+                    self.deferred_actions.mark_batch(batch_id, "expired")
                 )
-                if cancelled or isinstance(error, asyncio.CancelledError):
-                    raise asyncio.CancelledError from error
+                if isinstance(error, asyncio.CancelledError):
+                    raise
                 return batch, None
         finally:
             self.pendings.pop(batch_id, None)

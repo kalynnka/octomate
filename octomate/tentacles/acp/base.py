@@ -71,7 +71,7 @@ from octomate.tentacles.acp.workspace import workspace
 from octomate.tentacles.agent import AgentSpecInput, AgentTentacle
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
-from octomate.utils import drain_task
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -688,13 +688,11 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     )
             return batch
         except (TimeoutError, asyncio.CancelledError) as error:
-            cancelled = await drain_task(
-                asyncio.create_task(
-                    self.octomate.deferred_actions.mark_batch(batch_id, "expired")
-                )
+            await complete_on_cancel(
+                self.octomate.deferred_actions.mark_batch(batch_id, "expired")
             )
-            if cancelled or isinstance(error, asyncio.CancelledError):
-                raise asyncio.CancelledError from error
+            if isinstance(error, asyncio.CancelledError):
+                raise
             return None
         finally:
             self.pendings.pop(batch_id, None)

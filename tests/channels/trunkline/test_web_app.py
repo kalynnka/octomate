@@ -669,8 +669,10 @@ async def test_activity_refresh_restores_a_native_turn_without_another_event(
         assert key not in host.active_reflexes
         send(first)
         if first_turn == "replay":
-            boundary = await anext(item async for item in live if not item.replay)
-            assert isinstance(boundary.event, RunEndedEvent)
+            boundary = await anext(
+                item async for item in live if isinstance(item.event, RunEndedEvent)
+            )
+            assert boundary.replay
         else:
             await settled(live)
         assert key not in host.active_reflexes

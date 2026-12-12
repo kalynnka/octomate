@@ -18,7 +18,6 @@ from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar, overload
 from uuid import uuid4
 
-import anyio
 from anyio.abc import ObjectSendStream
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
@@ -121,7 +120,7 @@ from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactEventStream, ReactStreamEvent
 from octomate.types.json import JsonObject, JsonValue
-from octomate.utils import drain_task
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -447,7 +446,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         relay = asyncio.create_task(relay_finalize())
         try:
             async with contextlib.aclosing(events()) as source:
-                await self.carry_transcript(state, source)
+                while not self.closing and (turn := await state.next_turn(source)):
+                    await self.sense(state.awake_signal, source=turn)
         except WebSocketDisconnect:
             pass
         except ValidationError:
@@ -783,21 +783,21 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         exc_value: BaseException | None = None,
         traceback: TracebackType | None = None,
     ) -> None:
+        async def shutdown() -> None:
+            await asyncio.gather(*self.run_tasks)
+            self.session_ingest.shutdown()
+            await self.session_tailer.shutdown()
+            await self.ink.__aexit__(exc_type, exc_value, traceback)
+            for future in list(self.pendings.values()):
+                future.cancel()
+            self.pendings.clear()
+            self.bridge_contexts.clear()
+
         try:
             await super().__aexit__(exc_type, exc_value, traceback)
         finally:
             self.commands.invalidate(agent_id=self.id)
-            with anyio.CancelScope(shield=True):
-                cancelled = await drain_task(asyncio.gather(*self.run_tasks))
-                self.session_ingest.shutdown()
-                await self.session_tailer.shutdown()
-                await self.ink.__aexit__(exc_type, exc_value, traceback)
-                for future in list(self.pendings.values()):
-                    future.cancel()
-                self.pendings.clear()
-                self.bridge_contexts.clear()
-                if cancelled:
-                    raise asyncio.CancelledError
+            await complete_on_cancel(shutdown())
 
     async def answer_interaction(
         self, frame: ApprovalRequestedFrame | QuestionRequestedFrame
@@ -943,13 +943,11 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     asyncio.shield(future), self.config.approval_timeout
                 )
             except (TimeoutError, asyncio.CancelledError) as error:
-                cancelled = await drain_task(
-                    asyncio.create_task(
-                        self.deferred_actions.mark_batch(batch_id, "expired")
-                    )
+                await complete_on_cancel(
+                    self.deferred_actions.mark_batch(batch_id, "expired")
                 )
-                if cancelled or isinstance(error, asyncio.CancelledError):
-                    raise asyncio.CancelledError from error
+                if isinstance(error, asyncio.CancelledError):
+                    raise
                 return batch, None
         finally:
             self.pendings.pop(batch_id, None)

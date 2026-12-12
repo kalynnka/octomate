@@ -570,7 +570,7 @@ def test_lines_over_the_socket_commit_and_the_next_welcome_resumes(
             impulse.event.event_kind
             for impulse in impulses
             if not impulse.replay and impulse.event.event_kind in lifecycle
-        ] == (["run_ended", *lifecycle] if history == "replay" else lifecycle * 2)
+        ] == (lifecycle if history == "replay" else lifecycle * 2)
         assert [
             (item.event.output, item.replay)
             for item in impulses

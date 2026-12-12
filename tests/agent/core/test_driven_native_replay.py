@@ -6,7 +6,7 @@ from typing import Literal
 
 import pytest
 from anyio.abc import ObjectSendStream
-from octomate_protocol.stream import StreamEof, StreamLine, StreamWelcome
+from octomate_protocol.stream import StreamEof, StreamHello, StreamLine, StreamWelcome
 from pydantic_ai.messages import (
     EnqueuedMessagesEvent,
     ModelRequest,
@@ -74,6 +74,7 @@ async def test_only_the_new_turn_in_a_driven_session_wakes_a_native_reflex(
     terminal: str,
     outcome: str,
 ) -> None:
+    catchup_end = 0
     match runtime:
         case "codex":
             provider, path = codex, codex.CODEX_STREAM_PATH
@@ -84,6 +85,7 @@ async def test_only_the_new_turn_in_a_driven_session_wakes_a_native_reflex(
                 "token_count",
                 info={"last_token_usage": {"input_tokens": 12, "output_tokens": 7}},
             )
+            catchup_end = sum(len(codex.line_bytes(item)) for item in codex.TURN_A)
             frames = codex.frames(
                 [
                     *codex.TURN_A,
@@ -100,9 +102,16 @@ async def test_only_the_new_turn_in_a_driven_session_wakes_a_native_reflex(
                 prompt_record(old_turn, "first ask", 1),
                 assistant_record("a1", 2, [{"type": "text", "text": "first answer"}]),
                 claude.stop_summary_record("a1", 3),
-                prompt_record(new_turn, "second ask", 4),
-                assistant_record("a2", 5, [{"type": "text", "text": "second answer"}]),
             ]
+            catchup_end = sum(len(claude.line_bytes(item)) for item in records)
+            records.extend(
+                [
+                    prompt_record(new_turn, "second ask", 4),
+                    assistant_record(
+                        "a2", 5, [{"type": "text", "text": "second answer"}]
+                    ),
+                ]
+            )
             if terminal == "interrupt":
                 marker = tool_result_record(new_turn, "interrupt", 6)
                 marker["message"] = {
@@ -156,7 +165,9 @@ async def test_only_the_new_turn_in_a_driven_session_wakes_a_native_reflex(
             ) as live,
             client.websocket_connect(path, headers=provider.AUTH) as socket,
         ):
-            socket.send_text(provider.hello_json())
+            hello = StreamHello.model_validate_json(provider.hello_json())
+            hello.catchup_end = catchup_end
+            socket.send_text(hello.model_dump_json())
             welcome = StreamWelcome.model_validate_json(socket.receive_text())
             for _, start, end_offset, line in frames:
                 socket.send_text(

@@ -395,8 +395,6 @@ class CodexTranscriptTailer:
                 state.catchup_end = 0
                 if state.open_turn is not None and state.open_turn.native is not None:
                     yield RunActivityChangedEvent(activity="working")
-                else:
-                    yield RunEndedEvent()
             return
         tail = await self.remote_subagent(state, key, raw)
         if tail is None:

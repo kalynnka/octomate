@@ -22,7 +22,6 @@ from pydantic_ai.messages import TextContent, UserPromptPart
 
 from octomate.events import (
     RunActivityChangedEvent,
-    RunEndedEvent,
     RunStartedEvent,
     StreamEvents,
     SubagentSettledEvent,
@@ -39,14 +38,20 @@ from octomate.schemas.thread import (
 )
 from octomate.schemas.user import UserProfile
 from octomate.telemetry import claude_logfire
-from octomate.tentacles.claude.adapter import ClaudeRunAccumulator, subagent_name
+from octomate.tentacles.claude.adapter import (
+    ClaudeRunAccumulator,
+    map_usage,
+    subagent_name,
+)
 from octomate.tentacles.claude.content import prompt_content
 from octomate.tentacles.claude.transcript import (
     CompactMetadata,
     TranscriptAiTitleLine,
     TranscriptAssistantLine,
     TranscriptAttachmentLine,
+    TranscriptCostStateLine,
     TranscriptLine,
+    TranscriptModelUsage,
     TranscriptSystemLine,
     TranscriptUserLine,
     prompt_text,
@@ -114,6 +119,7 @@ class OpenTurn:
     accumulator: ClaudeRunAccumulator
     last_line_uuid: str | None
     permission_mode: str | None  # Permission mode on the turn's opening prompt.
+    prior_usage: dict[str, TranscriptModelUsage] | None = None
     native: NativeRun | None = None
     interrupted: bool = False  # The person stopped it; Claude fires no `Stop` then.
     # A child's assistant lines, by uuid: a result line names the one it answers.
@@ -152,6 +158,7 @@ class TailState(TranscriptState):
     own namespace, a label never opened here — as are the subagent tails' paths."""
 
     open_turn: OpenTurn | None = None
+    model_usage: dict[str, TranscriptModelUsage] | None = field(default_factory=dict)
     last_item_id: str | None = None
     compact_metadata: CompactMetadata | None = None
     compactions_pending: bool = False
@@ -308,6 +315,9 @@ class ClaudeTranscriptTailer:
             ),
             default=0,
         )
+        # Resume before the trailing cost-state record to recover the baseline.
+        if state.offset:
+            state.model_usage = None
         offsets: dict[UUID7, int] = {conversation.id: state.offset}
         for child in await self.conversation_manager.subagents(conversation.id):
             if not child.subagent_id:
@@ -353,8 +363,6 @@ class ClaudeTranscriptTailer:
                 state.catchup_end = 0
                 if state.open_turn is not None and state.open_turn.native is not None:
                     yield RunActivityChangedEvent(activity="working")
-                else:
-                    yield RunEndedEvent()
             return
         tail = self.subagent_tail(state, agent_id)
         if tail.conversation is None:
@@ -484,6 +492,10 @@ class ClaudeTranscriptTailer:
                     case "stop_hook_summary":
                         for event in await self.close_turn(state):
                             yield event
+            case TranscriptCostStateLine(session_id=state_id) if (
+                state_id == state.session_id
+            ):
+                state.model_usage = line.model_usage
             case TranscriptAiTitleLine():
                 await self.record_title(state, line.ai_title)
             case TranscriptAttachmentLine(is_sidechain=False):
@@ -774,8 +786,10 @@ class ClaudeTranscriptTailer:
             accumulator=accumulator,
             last_line_uuid=line.uuid,
             permission_mode=line.permission_mode,
+            prior_usage=state.model_usage,
             native=native,
         )
+        state.model_usage = None
 
         if native is None:
             return
@@ -815,6 +829,12 @@ class ClaudeTranscriptTailer:
         conversation = state.conversation
         if conversation is None:
             raise RuntimeError(f"session {state.session_id} has no conversation")
+        if state.model_usage and turn.prior_usage is not None:
+            model = turn.accumulator.model_name or ""
+            if current := state.model_usage.get(model):
+                turn.accumulator.apply_turn_usage(
+                    map_usage(current.since(turn.prior_usage.get(model)))
+                )
         with claude_logfire.span(
             "claude.tailer.commit_turn {prompt_id} [{session_id}]",
             prompt_id=turn.prompt_id,
