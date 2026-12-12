@@ -1,11 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useConsole } from '@/state/console'
-import { useWorkbench } from '@/state/workbench'
+import { SidebarToggle } from '@/features/workbench/SidebarToggle'
 import { useNestedSessions, useThreadOperations, useThreadSummary } from '@/lib/api/hooks'
 import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
 import { ellipsis, label, mono } from '@/components/text'
-import { ProjectStrip } from './ProjectStrip'
 
 const operations = {
   teleport: { label: 'Teleport', description: 'Carry this chat to another destination with the same agent and history.' },
@@ -19,21 +18,17 @@ export function ChatHeader() {
   const selThreadId = useConsole((s) => s.selThreadId)
   const selChannel = useConsole((s) => s.selChannel)
   const detail = useConsole((s) => s.detail)
-  const [shown, setShown] = useState(detail)
-  if (detail !== null && detail !== shown) setShown(detail)
-  const workspace = detail ?? shown
-  const vscode = workspace?.vscode
+  const vscode = detail?.vscode
   const vsLaunch = useConsole(s => s.vsLaunch)
   const ntOn = useConsole((s) => s.ntOn)
   const ntTitle = useConsole((s) => s.ntTitle)
   const pending = useConsole((s) => s.gatewayPending)
   const running = useConsole((s) => s.running)
   const traceOn = useConsole((s) => (s.traceOn ?? true) && !s.mgmtSec && !s.pvOpen)
-  const sidebar = useWorkbench(s => s.sidebar)
   const theme = useConsole((s) => s.theme)
   const sysDark = useConsole((s) => s.sysDark)
   const gatewayMode = useConsole((s) => s.gatewayMode)
-  const { toggleTheme, toggleTrace, setGatewayMode, vsOpen } = useConsole((s) => s.actions)
+  const { toggleTheme, setGatewayMode, vsOpen } = useConsole((s) => s.actions)
   const eligibility = useThreadOperations(selThreadId, Boolean(selThreadId && detail && !ntOn && !running && !pending && !conversationId))
   // The op the composer is expanded for, when it was opened on this thread.
   const expanded = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
@@ -81,31 +76,7 @@ export function ChatHeader() {
     ? ntTitle || 'untitled — new thread'
     : (conversationId ? selectedConversation?.name || sessionTitle || 'Subagent' : thread?.title) ?? ''
 
-  const iconBtn = (onClick: () => void, title2: string, active: boolean, children: React.ReactNode, expanded?: boolean) => (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title2}
-      aria-label={title2}
-      aria-controls={expanded === undefined ? undefined : 'trk-trace-panel'}
-      aria-expanded={expanded}
-      className="hov-ink-wash trk-head-icon"
-      style={{
-        width: 'var(--trk-btn, 22px)',
-        height: 'var(--trk-btn, 22px)',
-        boxSizing: 'border-box',
-        flexShrink: 0,
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        cursor: 'pointer',
-        color: active ? 'var(--color-accent)' : 'var(--fg-2)',
-        border: '1px solid var(--line-divider)',
-      }}
-    >
-      {children}
-    </button>
-  )
+  const themeLabel = isDark ? 'Switch to light' : 'Switch to dark'
 
   return (
     <div
@@ -130,27 +101,24 @@ export function ChatHeader() {
           <path d="M19 12H5m7-7-7 7 7 7" />
         </svg>
       </button>}
-      <div className="trk-head-context">
-        <span className="trk-head-title">
-          <TextSwap style={{ ...label(10, '.14em'), color: 'var(--fg-1)', minWidth: 0, maxWidth: '100%', ...ellipsis }}>{title}</TextSwap>
-          <button
-            type="button"
-            disabled={ntOn || !detail}
-            className="trk-head-key"
-            aria-label={copyLabel}
-            title={showingCopied ? 'Copied' : `${copyLabel}: ${selectedId}`}
-            onClick={async () => {
-              await navigator.clipboard.writeText(selectedId)
-              setCopied((previous) => ({ id: selectedId, version: (previous?.version ?? 0) + 1 }))
-            }}
-            style={{ ...mono(8.5, 700), color: 'var(--color-accent)', flexShrink: 0, border: 0, padding: 0, background: 'transparent', position: 'relative', minWidth: 0, maxWidth: '45%', overflow: 'hidden', cursor: ntOn || !detail ? 'default' : 'pointer' }}
-          >
-            <TextSwap style={{ visibility: showingCopied ? 'hidden' : undefined }}>{threadKey}</TextSwap>
-            {showingCopied && <span key={copied.version} role="status" className="trk-copy-confirm">✓ Copied</span>}
-          </button>
-        </span>
-        {!ntOn && <ProjectStrip detail={workspace} loading={detail === null} />}
-      </div>
+      <span className="trk-head-title">
+        <TextSwap style={{ ...label(10, '.14em'), color: 'var(--fg-1)', minWidth: 0, maxWidth: '100%', ...ellipsis }}>{title}</TextSwap>
+        <button
+          type="button"
+          disabled={ntOn || !detail}
+          className="trk-head-key"
+          aria-label={copyLabel}
+          title={showingCopied ? 'Copied' : `${copyLabel}: ${selectedId}`}
+          onClick={async () => {
+            await navigator.clipboard.writeText(selectedId)
+            setCopied((previous) => ({ id: selectedId, version: (previous?.version ?? 0) + 1 }))
+          }}
+          style={{ ...mono(8.5, 700), color: 'var(--color-accent)', flexShrink: 0, border: 0, padding: 0, background: 'transparent', position: 'relative', minWidth: 0, maxWidth: '45%', overflow: 'hidden', cursor: ntOn || !detail ? 'default' : 'pointer' }}
+        >
+          <TextSwap style={{ visibility: showingCopied ? 'hidden' : undefined }}>{threadKey}</TextSwap>
+          {showingCopied && <span key={copied.version} role="status" className="trk-copy-confirm">✓ Copied</span>}
+        </button>
+      </span>
       {!ntOn && <button
         type="button"
         className="trk-head-vscode hov-info-fill"
@@ -288,10 +256,10 @@ export function ChatHeader() {
           </div>
         )}
       </span>
-      {iconBtn(toggleTheme, isDark ? 'Switch to light' : 'Switch to dark', false, (
+      <button type="button" title={themeLabel} aria-label={themeLabel} onClick={toggleTheme} className="hov-ink-wash trk-head-icon">
         <Icon name={isDark ? 'moon' : 'sun'} size={13} />
-      ))}
-      {iconBtn(toggleTrace, sidebar === 'workspace' ? 'Workspace panel' : 'Timeline panel', traceOn, <Icon name="panelRight" size={13} />, traceOn)}
+      </button>
+      {!traceOn && <SidebarToggle expanded={false} />}
     </div>
   )
 }

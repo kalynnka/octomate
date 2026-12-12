@@ -773,8 +773,7 @@ export function ReviewPanel() {
         <div
           style={{
             flexShrink: 0,
-            borderTop: '1px solid var(--line-divider)',
-            height: 30,
+            height: 'var(--trk-footer-h)',
             boxSizing: 'border-box',
             padding: '0 14px 3px',
             display: 'flex',

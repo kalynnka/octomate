@@ -38,6 +38,7 @@ from octomate.schemas.authorization import OAuthPrincipal
 from octomate.schemas.user import User
 from octomate.schemas.workspaces import Workspace
 from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
+from octomate.schemas.workspaces.git import git_call
 
 workspace_router = APIRouter(
     prefix="/api/threads/{thread_id}/workspace", tags=["workspace"]
@@ -138,12 +139,24 @@ async def connect_workspace(
         raise HTTPException(404, "Thread not found")
     if thread.owner_id != user.id:
         raise HTTPException(403, "Only the thread owner may connect to its workspace")
-    agent_id = thread.active_agent_tentacle_id
-    habitat_manager = habitats.get(agent_id) if agent_id is not None else None
-    if habitat_manager is None:
-        raise HTTPException(409, "The thread has no available workspace agent")
-    writable = isinstance(credential, UserSession) or "api:write" in credential.scopes
+    # Browsers hide HTTP denial details, so send workspace reasons after authorization.
     await websocket.accept()
+    if thread.kind == "native_thread":
+        await websocket.close(
+            4409, "Files from external sessions are not available in Trunkline."
+        )
+        return
+    agent_id = thread.active_agent_tentacle_id
+    if agent_id is None:
+        await websocket.close(4409, "This thread has no workspace agent.")
+        return
+    habitat_manager = habitats.get(agent_id)
+    if habitat_manager is None:
+        await websocket.close(
+            4410, "The workspace agent for this thread is unavailable."
+        )
+        return
+    writable = isinstance(credential, UserSession) or "api:write" in credential.scopes
     pending: dict[int, anyio.CancelScope] = {}
     sending = asyncio.Lock()
     initialized = False
@@ -158,26 +171,31 @@ async def connect_workspace(
     ) -> None:
         result: RpcValue = None
         try:
-            if channel == "workspace" and command == "roots" and args is None:
-                projects = workspace.projects
-                result = [
-                    {
-                        "scheme": "vscode-remote",
-                        "authority": "octomate",
-                        "path": f"/{volume.id}",
-                        "name": projects[index].name if projects else "Workspace",
-                    }
-                    for index, volume in enumerate(
-                        [workspace.volume, *workspace.additional_volumes]
+            match channel, command, args:
+                case "workspace", "roots", None:
+                    projects = workspace.projects
+                    result = [
+                        {
+                            "scheme": "vscode-remote",
+                            "authority": "octomate",
+                            "path": f"/{volume.id}",
+                            "name": projects[index].name if projects else "Workspace",
+                        }
+                        for index, volume in enumerate(
+                            [workspace.volume, *workspace.additional_volumes]
+                        )
+                    ]
+                case "workspace", "resolve", _:
+                    resource = await filesystem.reference(args)
+                    result = resource.model_dump(mode="json")
+                case "git", _, _:
+                    result = await git_call(
+                        filesystem, command, args, worktree=workspace.worktree
                     )
-                ]
-            elif channel == "workspace" and command == "resolve":
-                resource = await filesystem.reference(args)
-                result = resource.model_dump(mode="json")
-            elif channel == "remoteFilesystem":
-                result = await filesystem.call(command, args)
-            else:
-                raise ValueError("Unsupported workspace channel or command")
+                case "remoteFilesystem", _, _:
+                    result = await filesystem.call(command, args)
+                case _:
+                    raise ValueError("Unsupported workspace channel or command")
             await send_workspace_frame(websocket, sending, [201, request_id], result)
         except asyncio.CancelledError:
             if (

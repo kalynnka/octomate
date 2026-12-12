@@ -13,6 +13,7 @@ const pdfjsDir = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/pack
 export default defineConfig({
   plugins: [react(), viteStaticCopy({ targets: ['cmaps', 'standard_fonts', 'wasm'].map(name => ({ src: join(pdfjsDir, name), dest: 'pdfjs' })) })],
   define: { 'import.meta.env.VITE_API_URL': JSON.stringify(apiUrl) },
+  optimizeDeps: { include: ['@lezer/javascript', '@lezer/python'] },
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },

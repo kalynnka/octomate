@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useClock } from '@/lib/useClock'
 import { useConsole } from '@/state/console'
 import { useThreadActivity } from '@/state/activity'
 import { channelMeta } from '@/lib/api/live'
@@ -15,14 +15,12 @@ function count(n: number): string {
   return String(n)
 }
 
-/** Live ledger clock — a functional status readout, ticking once a second. */
-function useClock() {
-  const [now, setNow] = useState(() => new Date())
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 1000)
-    return () => clearInterval(t)
-  }, [])
-  return now
+function KickTime({ startedAt }: { startedAt: number }) {
+  const kick = Math.max(0, Math.floor((useClock().getTime() - startedAt) / 1000))
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+    kick {kick < 3600 ? `${Math.floor(kick / 60)}:${pad(kick % 60)}` : `${Math.floor(kick / 3600)}:${pad(Math.floor(kick / 60) % 60)}:${pad(kick % 60)}`}
+  </span>
 }
 
 export function SessionBar() {
@@ -33,20 +31,6 @@ export function SessionBar() {
   const ntOn = useConsole((s) => s.ntOn)
   const ntStarted = useConsole((s) => s.ntStarted)
   const activity = useThreadActivity(selThreadId, ntOn ? selThreadId : selChannel === 'trunkline' ? thread?.key ?? detail?.sendKey : undefined, Boolean(selThreadId) || ntOn)
-  // The kick timer reads the ledger clock, so the bar's two readouts turn on the same tick.
-  const now = useClock()
-  const clock = now.toLocaleTimeString('en-GB', { hour12: false })
-  const kick = activity?.startedAt === undefined ? undefined : Math.max(0, Math.floor((now.getTime() - activity.startedAt) / 1000))
-  const pad = (value: number) => String(value).padStart(2, '0')
-
-  const lastSes = detail?.sessions[detail.sessions.length - 1]
-  const sesChip = ntOn
-    ? ntStarted
-      ? 'session live'
-      : 'no session yet'
-    : lastSes
-      ? `${lastSes.name ?? lastSes.id}${lastSes.status ? ` · ${lastSes.status}` : ''}`
-      : '—'
   // The channel list is the connected tentacles only, so a native channel is
   // not in it; its display name is the same table the sidebar reads.
   const routeChip = `${channelMeta(selChannel).label.toLowerCase()}/${detail?.key ?? (thread?.key || thread?.tag) ?? '—'}`
@@ -90,11 +74,11 @@ export function SessionBar() {
       style={{
         display: 'flex',
         alignItems: 'center',
-        height: 30,
+        height: 'var(--trk-footer-h)',
+        flexShrink: 0,
         boxSizing: 'border-box',
         margin: 0,
         padding: '0 17px',
-        borderTop: '2px solid var(--trk-bracket)',
         background: 'color-mix(in srgb, var(--color-ink) 5%, transparent)',
         ...mono(7.5, 700),
         letterSpacing: '.1em',
@@ -103,23 +87,14 @@ export function SessionBar() {
       }}
     >
       <span style={{ flex: '1 1 auto', minWidth: 0, height: 18, display: 'flex', flexWrap: 'wrap', alignContent: 'flex-start', alignItems: 'center', overflow: 'hidden' }}>
-        {chip('current session of this thread', (
-          <>
-            <i style={{ width: 5, height: 5, borderRadius: 9999, background: 'var(--color-sage)' }} />
-            <TextSwap>{sesChip}</TextSwap>
-          </>
-        ))}
-        {vline}
         {chip('owning route', routeChip, { color: 'var(--fg-3)' })}
-        {kick !== undefined && <>
+        {activity?.startedAt !== undefined && <>
           {vline}
           <span className="trk-kick-timer lt-fade-in" style={{ display: 'inline-flex' }}>
             {chip('how long the agent has been on this kick', (
               <>
                 <i style={{ width: 5, height: 5, borderRadius: 9999, background: 'var(--color-teal)' }} />
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  kick {kick < 3600 ? `${Math.floor(kick / 60)}:${pad(kick % 60)}` : `${Math.floor(kick / 3600)}:${pad(Math.floor(kick / 60) % 60)}:${pad(kick % 60)}`}
-                </span>
+                <KickTime startedAt={activity.startedAt} />
               </>
             ))}
           </span>
@@ -127,8 +102,6 @@ export function SessionBar() {
       </span>
       <span style={{ flex: '0 0 10px' }} />
       <span style={{ flex: '0 1 auto', height: 18, display: 'flex', flexFlow: 'row-reverse wrap', alignContent: 'flex-start', alignItems: 'center', overflow: 'hidden' }}>
-        {chip('ledger clock', clock, { color: 'var(--fg-3)' })}
-        {vline}
         {chip('total session usage — input · cache hits (rate) · output', usageChip)}
         {vline}
         {chip('context window', (

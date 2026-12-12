@@ -19,6 +19,7 @@ from pydantic import (
 )
 from uuid_utils.compat import uuid7
 
+from octomate.habitat.base import Habitat
 from octomate.habitat.reh.client import RehError, RpcValue
 from octomate.habitat.reh.filesystem import (
     FileType,
@@ -81,6 +82,7 @@ class FileHandle:
 
 @dataclass
 class WorkspaceFileSystem:
+    habitat: Habitat
     backend: RemoteFileSystem
     roots: dict[UUID7, str]  # Authorized working directories inside the habitat.
     writable: bool = True
@@ -210,6 +212,7 @@ class WorkspaceFileSystem:
         if command == "stat":
             info = await self.backend.stat(target)
             result: dict[str, JsonValue] = {
+                "workspacePath": self.physical_pattern(resource.path),
                 "type": int(info.type),
                 "size": info.size,
                 "ctime": info.ctime,

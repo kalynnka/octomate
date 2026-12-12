@@ -3,8 +3,11 @@ import { TextSwap } from '@/components/TextSwap'
 import { useThreadSummary } from '@/lib/api/hooks'
 import { useRailDrag } from '@/lib/useRailDrag'
 import { useConsole } from '@/state/console'
-import { useWorkbench } from '@/state/workbench'
+import { sidebarTitles, useWorkbench } from '@/state/workbench'
 import { TimelinePanel } from '@/features/timeline/TimelinePanel'
+import { ReviewWatch } from './changes/ReviewWatch'
+import { WorkspaceChanges } from './changes/WorkspaceChanges'
+import { SidebarToggle } from './SidebarToggle'
 import { WorkspaceExplorer } from './WorkspaceExplorer'
 import './workbench.css'
 
@@ -19,21 +22,32 @@ export function WorkbenchSidebar() {
   const threadId = useConsole(s => s.selThreadId)
   const thread = useThreadSummary(threadId)
   const threadKey = detail?.key ?? (thread?.key || thread?.tag) ?? '—'
-  const { toggleTrace, setRailWidth } = useConsole(s => s.actions)
+  const { setRailWidth } = useConsole(s => s.actions)
   const drag = useRailDrag('trace', 'trk-trace-panel', 240, 480, true)
-  const title = sidebar === 'workspace' ? 'Workspace' : 'Timeline'
+  const title = sidebarTitles[sidebar]
+  const tabs = useWorkbench(s => s.tabs)
+  const shown = useWorkbench(s => s.shownFile)
+  const split = useWorkbench(s => s.split)
+  const reviews = new Set(tabs.flatMap(tab => tab.kind === 'file' && tab.diff && tab.diff.scope !== 'activity'
+    && (tab.id === shown.left || (split && tab.id === shown.right)) ? [tab.threadId] : []))
+  if (show && sidebar === 'changes' && threadId && !newThread) reviews.add(threadId)
 
   const viewSwitch = <div role="tablist" aria-label="Sidebar view" className="trk-workbench-sidebar-tabs"
     onKeyDown={event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
       event.preventDefault()
-      const next = event.key === 'Home' ? 'workspace' : event.key === 'End' ? 'timeline' : sidebar === 'workspace' ? 'timeline' : 'workspace'
+      const views = Object.keys(sidebarTitles) as (keyof typeof sidebarTitles)[]
+      const next = event.key === 'Home' ? 'workspace' : event.key === 'End' ? 'timeline'
+        : views[(views.indexOf(sidebar) + (event.key === 'ArrowLeft' ? -1 : 1) + views.length) % views.length]
       setSidebar(next)
       requestAnimationFrame(() => document.getElementById(`trk-sidebar-${next}-tab`)?.focus())
     }}>
     <button type="button" role="tab" id="trk-sidebar-workspace-tab" aria-label="Workspace" title="Workspace"
       aria-selected={sidebar === 'workspace'} aria-controls="trk-sidebar-workspace" tabIndex={sidebar === 'workspace' ? 0 : -1}
       onClick={() => setSidebar('workspace')}><Icon name="folder" size={11} /></button>
+    <button type="button" role="tab" id="trk-sidebar-changes-tab" aria-label="Changes" title="Changes"
+      aria-selected={sidebar === 'changes'} aria-controls="trk-sidebar-changes" tabIndex={sidebar === 'changes' ? 0 : -1}
+      onClick={() => setSidebar('changes')}><Icon name="gitBranch" size={12} /></button>
     <button type="button" role="tab" id="trk-sidebar-timeline-tab" aria-label="Timeline" title="Timeline"
       aria-selected={sidebar === 'timeline'} aria-controls="trk-sidebar-timeline" tabIndex={sidebar === 'timeline' ? 0 : -1}
       onClick={() => setSidebar('timeline')}>
@@ -45,16 +59,18 @@ export function WorkbenchSidebar() {
     data-folded={show ? undefined : ''} data-dragging={dragging || undefined} inert={!show}
     style={{ width: width ? `${width}px` : 'clamp(240px,25%,330px)' }}>
     <div className="trk-workbench-sidebar-head">
+      {show && <SidebarToggle expanded />}
       <TextSwap className="trk-workbench-sidebar-title">{title}</TextSwap>
       <TextSwap data-testid="timeline-thread-key" className="trk-workbench-sidebar-key">{threadKey}</TextSwap>
-      <button type="button" aria-label={`Close ${title.toLowerCase()}`} onClick={() => {
-        toggleTrace()
-        document.querySelector<HTMLButtonElement>('#trk-chathead [aria-controls="trk-trace-panel"]')?.focus()
-      }} className="trk-overlay-close trk-nav-button hov-wash"><Icon name="close" /></button>
     </div>
     <div id="trk-sidebar-workspace" role="tabpanel" aria-labelledby="trk-sidebar-workspace-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'workspace'}>
       {show && sidebar === 'workspace' && <WorkspaceExplorer key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
+    </div>
+    <div id="trk-sidebar-changes" role="tabpanel" aria-labelledby="trk-sidebar-changes-tab"
+      className="trk-workbench-sidebar-content" hidden={sidebar !== 'changes'}>
+      {[...reviews].map(id => <ReviewWatch key={id} threadId={id} />)}
+      {show && sidebar === 'changes' && <WorkspaceChanges key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
     </div>
     <div id="trk-sidebar-timeline" role="tabpanel" aria-labelledby="trk-sidebar-timeline-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'timeline'}><TimelinePanel actions={sidebar === 'timeline' ? viewSwitch : undefined} /></div>

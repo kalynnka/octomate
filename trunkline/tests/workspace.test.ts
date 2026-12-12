@@ -68,12 +68,29 @@ test('roots, directory and metadata replies resolve by ID, including symlink fla
     { header: [100, 2, 'remoteFilesystem', 'readdir'], body: [root] },
     { header: [100, 3, 'remoteFilesystem', 'stat'], body: [root] },
   ])
-  socket.deliver([201, 3], { type: 65, size: 12, ctime: 1, mtime: 2, permissions: 6 })
+  socket.deliver([201, 3], { workspacePath: '/volumes/project/link', type: 65, size: 12, ctime: 1, mtime: 2, permissions: 6 })
   socket.deliver([201, 2], [['目录', 2], ['file.txt', 65]])
   socket.deliver([201, 1], [{ ...root, name: 'kraken' }])
   assert.deepEqual(await roots, [{ ...root, name: 'kraken' }])
   assert.deepEqual(await directory, [{ name: '目录', type: 2 }, { name: 'file.txt', type: 65 }])
-  assert.deepEqual(await stat, { type: 65, size: 12, ctime: 1, mtime: 2, permissions: 6 })
+  assert.deepEqual(await stat, { workspacePath: '/volumes/project/link', type: 65, size: 12, ctime: 1, mtime: 2, permissions: 6 })
+})
+
+test('Git changes keep both comparisons and request only the selected patch', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const socket = Socket.sockets[0]
+  const volume = root.path.slice(1)
+  const changes = client.changes(volume)
+  assert.deepEqual(socket.sent, [{ header: [100, 1, 'git', 'changes'], body: [volume] }])
+  const file = { path: 'a', original: null, status: 'MM', staged: { binary: true }, unstaged: { additions: 2, deletions: 1 } }
+  const repos = [{ repository: '.', branch: 'main', files: [file] }]
+  socket.deliver([201, 1], repos)
+  assert.deepEqual(await changes, repos)
+  const target = { repository: '.', scope: 'unstaged', path: file.path, original: null } as const
+  const diff = client.diff({ volume, ...target }, 20)
+  assert.deepEqual(socket.sent[1], { header: [100, 2, 'git', 'diff'], body: [volume, { ...target, context: 20 }] })
+  socket.deliver([201, 2], 'patch')
+  assert.equal(await diff, 'patch')
 })
 
 test('file reads preserve binary bytes and streamed reads deliver ordered chunks with limits', async () => {
@@ -216,6 +233,14 @@ test('abort before and during connection setup never leaves an open socket', asy
   assert.equal(Socket.sockets[0].closed, true)
 })
 
+test('an initial connection failure does not imply that the thread has no workspace', async () => {
+  Socket.autoReady = false
+  const connecting = WorkspaceClient.connect('thread')
+  await Promise.resolve()
+  Socket.sockets[0].onerror?.()
+  await assert.rejects(connecting, { code: 'ConnectionFailed', message: 'Couldn’t connect to the workspace.' })
+})
+
 test('synchronous effect cleanup cancels without opening a workspace socket', async () => {
   const lifetime = new AbortController()
   const connecting = WorkspaceClient.connect('thread', lifetime.signal)
@@ -228,7 +253,7 @@ for (const mode of ['error', 'close', 'malformed', 'bad error', 'wrong kind'] as
   test(`${mode} settles every pending call and stream`, async () => {
     const client = await WorkspaceClient.connect('thread')
     const socket = Socket.sockets[0]
-    const code = ['error', 'close'].includes(mode) ? 'Unavailable' : 'ProtocolError'
+    const code = ['error', 'close'].includes(mode) ? 'Closed' : 'ProtocolError'
     const call = assert.rejects(client.roots(), { code })
     const stream = assert.rejects(client.readStream(root, {}, () => {}), { code })
     if (mode === 'error') socket.onerror?.()
@@ -253,11 +278,14 @@ test('invalid typed replies are rejected without stranding requests', async () =
   const stat = assert.rejects(client.stat(root), /Invalid workspace metadata/)
   socket.deliver([201, 3], { type: 1, size: -1, ctime: 0, mtime: 0 })
   await stat
+  const path = assert.rejects(client.stat(root), /Invalid workspace metadata/)
+  socket.deliver([201, 4], { workspacePath: 'relative', type: 1, size: 10, ctime: 0, mtime: 0 })
+  await path
   const read = assert.rejects(client.readFile(root), /Invalid workspace file contents/)
-  socket.deliver([201, 4], 'not binary')
+  socket.deliver([201, 5], 'not binary')
   await read
   const stream = assert.rejects(client.readStream(root, {}, () => {}), { code: 'ProtocolError' })
-  socket.deliver([204, 5], 'not an end marker')
+  socket.deliver([204, 6], 'not an end marker')
   await stream
 })
 

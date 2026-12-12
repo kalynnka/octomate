@@ -3,7 +3,7 @@ import type { WorkbenchTab } from '../../state/workbench.ts'
 
 export type FileTab = Extract<WorkbenchTab, { kind: 'file' }>
 export type TextCursor = { position: number; size: number; mtime: number; ctime: number }
-export type FileContents = { resource: WorkspaceResource; size: number } & (
+export type FileContents = { resource: WorkspaceResource; workspacePath?: string; size: number } & (
   | { kind: 'text'; rows: string[]; next?: TextCursor; mtime: number; ctime: number }
   | { kind: 'media'; blob: Blob; mtime: number; ctime: number }
   | { kind: 'unsupported'; message: string }
@@ -29,7 +29,9 @@ export async function readBlob(client: WorkspaceClient, resource: WorkspaceResou
   return new Blob(chunks, { type })
 }
 
-export async function readPreview(file: FileTab, cursor: TextCursor | null, signal: AbortSignal): Promise<FileContents> {
+export async function readPreview(
+  file: Pick<FileTab, 'threadId' | 'path' | 'name' | 'reference' | 'base'>, cursor: TextCursor | null, signal: AbortSignal,
+): Promise<FileContents> {
   const client = await WorkspaceClient.connect(file.threadId, signal)
   try {
     const base = file.base ? { scheme: 'vscode-remote' as const, authority: 'octomate' as const, path: file.base } : null
@@ -43,7 +45,7 @@ export async function readPreview(file: FileTab, cursor: TextCursor | null, sign
     if (cursor && (cursor.size !== size || cursor.mtime !== mtime || cursor.ctime !== ctime)) {
       throw new Error('The file changed while reading. Refresh to load the new version.')
     }
-    const metadata = { resource, size, mtime, ctime }
+    const metadata = { resource, workspacePath: info.workspacePath, size, mtime, ctime }
     const unavailable = (message: string): FileContents => ({ ...metadata, kind: 'unsupported', message })
     if (!size) return { ...metadata, kind: 'text', rows: [] }
     if (type) {

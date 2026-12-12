@@ -439,6 +439,33 @@ test('tool icons distinguish execution, files and unknown tools in live calls an
   }
 })
 
+test('live and replayed file changes retain completed patches beyond the chat text limit', () => {
+  const diff = 'x'.repeat(900)
+  const tool = { tool_name: 'codex_file_change', tool_call_id: 'edit' }
+  const changes = [{ kind: { type: 'add' }, path: 'hello.py', diff }]
+  const content = { changes, status: 'completed', completedAtMs: 1797092427437 }
+  const items: LedgerItem[] = []
+  const fold = new TurnFold({
+    push(draft) { items.push({ ...draft, uid: 'row' }); return 'row' },
+    patch(_, patch) { Object.assign(items[0], patch) },
+    done() {},
+  }, 'codex')
+  fold.feed({ event_kind: 'function_tool_call', part: { ...tool, part_kind: 'tool-call', args: { changes: [] } } })
+  fold.feed({ event_kind: 'function_tool_result', part: { ...tool, part_kind: 'tool-return', content } })
+  const replay = (outcome: 'success' | 'failed') => replayRun([{
+    id: 'call', run_id: 'run', kind: 'response', timestamp: '2026-12-12T16:20:27Z', thread_messages: [],
+    parts: [{ ...tool, part_kind: 'builtin-tool-call', args: { changes } },
+      { ...tool, part_kind: 'builtin-tool-return', content, outcome }],
+  }], 'codex')[0].item
+  for (const item of [items[0], replay('success')]) {
+    assert.ok(item.kind === 'tool' && item.detail.type === 'plain')
+    assert.ok(item.detail.res.length < diff.length)
+    assert.deepEqual(item.edit, { id: 'edit', time: content.completedAtMs, files: [{ kind: 'add', path: 'hello.py', diff }] })
+  }
+  const failed = replay('failed')
+  assert.ok(failed.kind === 'tool' && !failed.edit)
+})
+
 for (const serialized of [false, true]) {
   test(`tool briefs use ${serialized ? 'serialized' : 'structured'} recorded targets before clipping in live calls and replay`, () => {
     for (const [name, args, kind, target] of [
@@ -448,6 +475,7 @@ for (const serialized of [false, true]) {
       ['functions.exec_command', { cmd: 'git diff\n--stat' }, 'command', 'git diff --stat'],
       ['Grep', { pattern: 'TODO' }, 'search', 'TODO'],
       ['Edit', { file_path: '/work/app.py' }, 'edit', 'app.py'],
+      ['codex_file_change', { changes: [{ path: '/work/a.py', diff: 'x'.repeat(800) }, { path: '/work/b.py' }] }, 'edit', 'a.py, b.py'],
       ['ToolSearch', { query: 'files' }, 'load', 'tools: files'],
       ['codex_command_execution', { command: 'cat /work/MEMORY.md', padding: '.'.repeat(800), commandActions: [{ type: 'read', path: '/work/MEMORY.md' }] }, 'read', 'MEMORY.md'],
       ['codex_command_execution', { command: 'rg FIXME /work', commandActions: [{ type: 'search', query: 'FIXME', path: '/work' }] }, 'search', 'FIXME'],

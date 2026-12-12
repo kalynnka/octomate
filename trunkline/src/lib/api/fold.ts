@@ -11,14 +11,17 @@ import type {
   CommandStreamEvent,
   ModelResponsePart,
   ModelRequestPart,
+  NativeToolReturnPart,
+  RetryPromptPart,
   ThinkingPart,
   ToolCallPart,
+  ToolReturnPart,
   WireDeferredApproval,
   WireDeferredQuestion,
   WireSegment,
   WireTodo,
 } from '@/lib/api/events'
-import type { AskAnswer, AskQuestion, CommandActivity, LedgerItem, LedgerItemDraft } from '@/lib/api/types'
+import type { AskAnswer, AskQuestion, CommandActivity, LedgerItem, LedgerItemDraft, RecordedEdit } from '@/lib/api/types'
 
 /**
  * A batch's unanswered actions as feeler cards. Both sources reach this: the
@@ -267,6 +270,25 @@ function contentText(content: unknown): string {
   }
 }
 
+function toolOutcome(part: NativeToolReturnPart | ToolReturnPart | RetryPromptPart) {
+  const failed = part.part_kind === 'retry-prompt' || (part.outcome !== undefined && part.outcome !== 'success')
+  const outcome: { result: string; failed: boolean; edit?: RecordedEdit } = { result: contentText(part.content), failed }
+  if (failed || part.tool_name !== 'codex_file_change') return outcome
+  const data = part.content
+  if (!data || typeof data !== 'object' || !('status' in data) || data.status !== 'completed'
+    || !('completedAtMs' in data) || typeof data.completedAtMs !== 'number' || !Number.isFinite(new Date(data.completedAtMs).getTime())
+    || !('changes' in data) || !Array.isArray(data.changes)) return outcome
+  const files: RecordedEdit['files'] = []
+  for (const change of data.changes) {
+    const kind = change?.kind?.type
+    if ((kind !== 'add' && kind !== 'update' && kind !== 'delete')
+      || typeof change.path !== 'string' || typeof change.diff !== 'string') return outcome
+    files.push({ path: change.path, kind, diff: change.diff })
+  }
+  if (files.length) outcome.edit = { id: part.tool_call_id, time: data.completedAtMs, files }
+  return outcome
+}
+
 const TRUNC = 700
 
 function clip(text: string): string {
@@ -304,7 +326,9 @@ function toolPresentation(name: string, args: ToolCallPart['args']): Pick<Extrac
   } else if (/^(search|web_search|codex_web_search|grep|glob)$/.test(tool)) {
     presentation.action = { kind: 'search', target: query || '' }
   } else if (/^(edit|write|write_file|edit_file|apply_patch|codex_file_change)$/.test(tool)) {
-    presentation.action = { kind: 'edit', target: path?.split(/[\\/]/).at(-1) || 'files' }
+    const paths = Array.isArray(fields.changes) ? fields.changes.flatMap(change =>
+      change && typeof change.path === 'string' ? [change.path] : []) : path ? [path] : []
+    presentation.action = { kind: 'edit', target: paths.map(value => value.split(/[\\/]/).at(-1)).join(', ') || 'files' }
   } else if (/^(toolsearch|tool_search|tool_search_tool_regex|search_tools|list_tools|mcp_list_tools)$/.test(tool)) {
     presentation.action = { kind: 'load', target: query ? `tools: ${query}` : 'tools' }
   }
@@ -394,21 +418,13 @@ export function replayRun(
   children?: Map<string, ReplayChild>,
   native = false,
 ): ReplayCard[] {
-  const returns = new Map<string, { result: string; failed: boolean }>()
+  const returns = new Map<string, ReturnType<typeof toolOutcome>>()
   for (const message of messages) {
     for (const part of message.parts) {
       // A function tool answers in the next request; a native one answers in the
       // same response it was called from.
-      if (part.part_kind === 'tool-return' || part.part_kind === 'builtin-tool-return') {
-        returns.set(part.tool_call_id, {
-          result: contentText(part.content),
-          failed: part.outcome !== undefined && part.outcome !== 'success',
-        })
-      } else if (part.part_kind === 'retry-prompt') {
-        returns.set(part.tool_call_id, {
-          result: contentText(part.content),
-          failed: true,
-        })
+      if (part.part_kind === 'tool-return' || part.part_kind === 'builtin-tool-return' || part.part_kind === 'retry-prompt') {
+        returns.set(part.tool_call_id, toolOutcome(part))
       }
     }
   }
@@ -436,6 +452,7 @@ export function replayRun(
       name,
       ...toolPresentation(name, args),
       status: 'done',
+      edit: settled.edit,
       badge: settled.failed ? { label: 'failed', tone: 'terra' } : undefined,
       detail: {
         type: 'plain',
@@ -629,7 +646,7 @@ export class TurnFold {
         this.openTool(part.tool_call_id, part.tool_name, part.args)
         break
       case 'builtin-tool-return':
-        this.settleTool(part.tool_call_id, contentText(part.content), part.outcome !== undefined && part.outcome !== 'success')
+        this.settleTool(part)
         break
       case 'compaction':
         this.sink.push({ kind: 'divider', label: 'context compacted' })
@@ -661,7 +678,9 @@ export class TurnFold {
     this.toolUids.set(callId, { uid, args: clipped })
   }
 
-  private settleTool(callId: string, result: string, failed = false) {
+  private settleTool(part: NativeToolReturnPart | ToolReturnPart | RetryPromptPart) {
+    const callId = part.tool_call_id
+    const { result, failed, edit } = toolOutcome(part)
     const question = this.questions.get(callId)
     if (question) {
       const answered = { ...nativeQuestionResult(question, result, failed), uid: question.uid }
@@ -674,6 +693,7 @@ export class TurnFold {
     this.toolUids.delete(callId)
     this.sink.patch(open.uid, {
       status: 'done',
+      edit,
       badge: failed ? { label: 'failed', tone: 'terra' } : undefined,
       detail: {
         type: 'plain',
@@ -792,15 +812,7 @@ export class TurnFold {
         break
       }
       case 'function_tool_result':
-        if (event.part.part_kind === 'retry-prompt') {
-          this.settleTool(event.part.tool_call_id, contentText(event.part.content), true)
-        } else {
-          this.settleTool(
-            event.part.tool_call_id,
-            contentText(event.part.content),
-            event.part.outcome !== undefined && event.part.outcome !== 'success',
-          )
-        }
+        this.settleTool(event.part)
         break
       case 'result_segment':
         this.appendReply(

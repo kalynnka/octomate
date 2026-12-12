@@ -54,6 +54,9 @@
 .trk-html-page { zoom: calc(1 / var(--trk-zoom)); }
 .trk-html-page .trk-artifact-frame:not([data-display-mode="fullscreen"]) { height: 100dvh; border-radius: 0; transition: none; }
 .trk-html-page .trk-artifact-frame > iframe { height: 100% !important; }
+.trk-workbench-viewer .trk-html-preview { zoom: calc(1 / var(--trk-zoom)); }
+.trk-workbench-viewer :is(.trk-html-preview, .trk-artifact-stage, .trk-artifact-frame:not([data-display-mode="fullscreen"])) { height: 100%; transition: none; }
+.trk-html-preview[data-workspace] .trk-artifact-frame > iframe { height: 100% !important; color-scheme: light; background: white; }
 @media (max-width: 600px) {
   .trk-artifact-header:has(.trk-artifact-controls > a[download]) { flex-wrap: wrap; }
   .trk-artifact-header:has(.trk-artifact-controls > a[download]) .trk-artifact-controls { width: 100%; grid-auto-columns: auto; }
