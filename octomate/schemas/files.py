@@ -14,6 +14,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.models import files as file_models
 from octomate.schemas.base import sqlalchemy_materia
+from octomate.schemas.segments import HabitatFileData
 from octomate.types.files import FileProviderName
 
 
@@ -150,19 +151,7 @@ FileVariantAdapter: TypeAdapter[FileVariant] = TypeAdapter(FileVariant)
 
 
 @dataclass(frozen=True, kw_only=True)
-class MaterializedFile:
+class MaterializedFile(HabitatFileData):
     """An attachment copy retained for a thread, independently of its invocations."""
 
     file: FileVariant  # Stored metadata; the copy never replaces the stored content.
-    thread_id: uuid.UUID  # Thread authorized to resolve this handle across runs.
-    volume_id: uuid.UUID  # Attachments volume containing the retained copy.
-    relative_path: PurePosixPath  # Location beneath the volume's habitat-visible root.
-
-    def __post_init__(self) -> None:
-        if (
-            self.relative_path.is_absolute()
-            or ".." in self.relative_path.parts
-            or not self.relative_path.parts
-            or "\x00" in str(self.relative_path)
-        ):
-            raise ValueError("Materialized file paths must stay within their volume")

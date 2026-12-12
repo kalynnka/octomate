@@ -24,13 +24,22 @@ from octomate.habitat.reh.filesystem import FileType
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.files import FileManager
 from octomate.managers.habitat import Invocation
+from octomate.managers.user import UserManager
+from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import FileVariant
-from octomate.schemas.thread import Thread
+from octomate.schemas.segments import FileSegment, HabitatFileData
+from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
+from octomate.schemas.user import UserProfile
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
-from tests.support.managers import a_habitat_manager, a_thread, a_workspace_manager
+from tests.support.managers import (
+    a_habitat_manager,
+    a_thread,
+    a_thread_manager,
+    a_workspace_manager,
+)
 from tests.support.users import a_user
 
 
@@ -160,6 +169,34 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     assert not invocation.workspace.volume.path.exists()
     assert invocation.workspace.attachments is not None
     assert not invocation.workspace.attachments.path.exists()
+
+
+async def test_outbound_ledger_keeps_only_the_source_reference_for_a_materialized_file(
+    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, _ = destination
+    copy = await files.materialize(stored.id, invocation=invocation)
+    manager = a_thread_manager(users=UserManager(), nerve=Nerve(), files=files)
+    message = await manager.record_outbound(
+        ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id="other"),
+        agent_tentacle_id="inkling",
+        segments=[FileSegment(data=copy)],
+        sender=UserProfile(channel_user_id="bot", name="Bot"),
+        owner_id=invocation.owner_id,
+    )
+    async with async_session() as session:
+        restored = await session.get(ThreadMessage, message.id)
+    assert restored is not None
+    assert restored.thread_id != invocation.thread_id
+    assert restored.segments == [
+        FileSegment(
+            data=HabitatFileData(
+                thread_id=invocation.thread_id,
+                volume_id=copy.volume_id,
+                relative_path=copy.relative_path,
+            )
+        )
+    ]
 
 
 async def test_habitat_mkdir_reuses_only_directories_when_requested(
