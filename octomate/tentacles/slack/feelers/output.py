@@ -23,11 +23,11 @@ from slack_sdk.web.async_chat_stream import AsyncChatStream
 
 from octomate.config.channels import ChannelStreamConfig
 from octomate.events import (
+    ChecklistKey,
     MessageSentEvent,
     SubagentActivityStatus,
     SubagentStartedEvent,
-    TodoDeletedEvent,
-    TodoEvent,
+    TodoSnapshotEvent,
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
@@ -156,7 +156,7 @@ class SlackTimelineState(TimelineState):
     active_thinking: SlackStep | None = None
     thinking_flusher: StreamFlusher = field(init=False)
     tool_steps: dict[str, SlackStep] = field(default_factory=dict)
-    todo_steps: dict[str, SlackStep] = field(default_factory=dict)
+    todo_steps: dict[ChecklistKey, dict[str, SlackStep]] = field(default_factory=dict)
     skipped_tool_call_ids: set[str] = field(default_factory=set)
     stop_tasks: set[asyncio.Task[IMMessageID | None]] = field(default_factory=set)
     step_streams: dict[str, AsyncChatStream] = field(default_factory=dict)
@@ -525,31 +525,32 @@ class SlackTimelineState(TimelineState):
             case _:
                 await self.answer_delta(str(segment))
 
-    async def todo(self, event: TodoEvent) -> None:
-        todo = event.todo
-        # Todos are live plan state: they always render in the current plan,
-        # opening a fresh one if the previous plan was already folded.
-        plan = await self.ensure_plan_stream(title=todo.content)
-        if isinstance(event, TodoDeletedEvent):
-            step = self.todo_steps.pop(todo.ref, None)
-            if step is not None:
-                self.step_streams[step.id] = plan
-                step.status = "complete"
+    async def todo(self, event: TodoSnapshotEvent) -> None:
+        previous = self.todo_steps.get(event.key, {})
+        current: dict[str, SlackStep] = {}
+        chunks: list[Chunk] = []
+        for index, todo in enumerate(event.items):
+            ref = f"ref:{todo.ref}" if todo.ref is not None else f"index:{index}"
+            step = SlackStep(
+                id=f"todo-{event.conversation_id}:{event.checklist_id or ''}:{ref}",
+                title=todo.active_form
+                if todo.status == "in_progress" and todo.active_form
+                else todo.content,
+                status=SLACK_TODO_STATUS[todo.status],
+            )
+            current[ref] = step
+            if previous.get(ref) != step:
+                chunks.append(step.chunk())
+        for ref, step in previous.items():
+            if ref not in current:
                 step.output = "Removed from the plan"
-                await self.emit(step)
-            return
-        step = self.todo_steps.get(todo.ref)
-        if step is None:
-            step = SlackStep(id=f"todo-{todo.ref}", title=todo.content)
-            self.todo_steps[todo.ref] = step
-        self.step_streams[step.id] = plan
-        step.title = (
-            todo.active_form
-            if todo.status == "in_progress" and todo.active_form
-            else todo.content
-        )
-        step.status = SLACK_TODO_STATUS[todo.status]
-        await self.emit(step)
+                chunks.append(step.chunk(status="complete"))
+        if chunks:
+            plan = await self.ensure_plan_stream(
+                title=event.items[0].content if event.items else DEFAULT_PLAN_TITLE
+            )
+            await self.ink.append_stream_chunks(plan, chunks)
+        self.todo_steps[event.key] = current
 
     def should_skip_tool_call(self, tool_name: str, tool_call_id: str | None) -> bool:
         if not should_skip_plan_tool(tool_name):

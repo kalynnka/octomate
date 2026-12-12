@@ -1492,7 +1492,7 @@ export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }:
     case 'think':
       return <ThinkRow item={item} cardMax={cardMax} />
     case 'plan':
-      return <PlanRow item={item} cardMax={cardMax} i={i} />
+      return item.steps.length ? <PlanRow item={item} cardMax={cardMax} i={i} /> : null
     case 'tool':
       return <ToolRow item={item} cardMax={cardMax} />
     case 'file':

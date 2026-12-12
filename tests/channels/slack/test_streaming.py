@@ -36,9 +36,6 @@ from octomate.events import (
     RunStartedEvent,
     StreamEvents,
     SubagentStartedEvent,
-    TodoCompletedEvent,
-    TodoCreatedEvent,
-    TodoStatusChangedEvent,
 )
 from octomate.schemas.segments import (
     CardData,
@@ -47,7 +44,7 @@ from octomate.schemas.segments import (
     FileSegment,
     MarkdownSegment,
 )
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.slack.feelers import output as slack_output
 from octomate.tentacles.slack.feelers.actions import SlackBlockAction
@@ -65,7 +62,13 @@ from tests.support.channels import (
     RecordingDeferredActions,
     drive,
 )
-from tests.support.scenarios import action_batch, batch_actions, mid_run_notice, play
+from tests.support.scenarios import (
+    action_batch,
+    batch_actions,
+    checklist,
+    mid_run_notice,
+    play,
+)
 
 
 def _json_object(value: JsonValue) -> JsonObject:
@@ -365,19 +368,20 @@ async def test_slack_consume_renders_image_and_card_segments(
 async def test_slack_consume_renders_todos_as_timeline_tasks() -> None:
     ink = FakeSlackInk()
     channel = slack_channel(ink)
-    todo = Todo(conversation_id=uuid7(), ref="T1", content="Find the docs")
+    todo = TodoEntry(ref="T1", status="pending", content="Find the docs")
 
     async def events() -> AsyncIterator[
         StreamEvents[ChannelOutput] | AgentRunResultEvent[ChannelOutput]
     ]:
-        yield TodoCreatedEvent(todo=todo)
-        yield TodoStatusChangedEvent(
-            todo=todo.model_copy(
+        other = TodoEntry(content="Review", status="pending")
+        yield checklist(todo, other)
+        yield checklist(todo, other)
+        yield checklist(
+            todo.model_copy(
                 update={"status": "in_progress", "active_form": "Finding the docs"}
             ),
-            previous=todo,
         )
-        yield TodoCompletedEvent(todo=todo.model_copy(update={"status": "completed"}))
+        yield checklist(todo.model_copy(update={"status": "completed"}))
 
     await drive(channel, slack_key(), events())
 
@@ -385,7 +389,7 @@ async def test_slack_consume_renders_todos_as_timeline_tasks() -> None:
     todo_chunks = [
         chunk
         for chunk in chunks
-        if isinstance(chunk, TaskUpdateChunk) and chunk.id == "todo-T1"
+        if isinstance(chunk, TaskUpdateChunk) and chunk.id.endswith(":ref:T1")
     ]
     assert [chunk.status for chunk in todo_chunks] == [
         "pending",
@@ -395,6 +399,14 @@ async def test_slack_consume_renders_todos_as_timeline_tasks() -> None:
     # The spinner shows the active form; done shows the content again.
     assert todo_chunks[1].title == "Finding the docs"
     assert todo_chunks[2].title == "Find the docs"
+    review = [
+        chunk
+        for chunk in chunks
+        if isinstance(chunk, TaskUpdateChunk) and chunk.title == "Review"
+    ]
+    assert [chunk.status for chunk in review] == ["pending", "complete"]
+    assert review[0].id == review[1].id
+    assert review[1].output == "Removed from the plan"
 
 
 async def test_slack_consume_renders_action_batch_blocks() -> None:

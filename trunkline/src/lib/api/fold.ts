@@ -16,7 +16,7 @@ import type {
   WireDeferredApproval,
   WireDeferredQuestion,
   WireSegment,
-  WireTodo,
+  TodoSnapshotEvent,
 } from '@/lib/api/events'
 import type { AskAnswer, AskQuestion, CommandActivity, LedgerItem, LedgerItemDraft } from '@/lib/api/types'
 
@@ -545,8 +545,7 @@ export class TurnFold {
   private thinkIndex: number | null = null
   private thinkParts = new Map<number, { uid: string; text: string; started: number | null }>()
   private toolUids = new Map<string, { uid: string; args: string }>()
-  private planUid: string | null = null
-  private todos = new Map<string, WireTodo>()
+  private planUids = new Map<string, string>()
   private subUids = new Map<string, string>()
   private sawReply = false
   resultEnd: { uid: string; usage: string } | undefined
@@ -683,23 +682,23 @@ export class TurnFold {
     })
   }
 
-  private refreshPlan() {
-    const steps = [...this.todos.values()]
-      .sort((a, b) => a.position - b.position)
-      .map((todo, index) => ({
-        n: String(index + 1).padStart(2, '0'),
-        text: todo.content,
-        status:
-          todo.status === 'completed'
-            ? ('done' as const)
-            : todo.status === 'in_progress'
-              ? ('active' as const)
-              : ('idle' as const),
-      }))
-    if (this.planUid === null) {
-      this.planUid = this.sink.push({ kind: 'plan', steps })
-    } else {
-      this.sink.patch(this.planUid, { steps })
+  private refreshPlan(event: TodoSnapshotEvent) {
+    const key = JSON.stringify([event.conversation_id, event.checklist_id])
+    const uid = this.planUids.get(key)
+    const steps = event.items.map((todo, index) => ({
+      n: String(index + 1).padStart(2, '0'),
+      text: todo.content,
+      status:
+        todo.status === 'completed'
+          ? ('done' as const)
+          : todo.status === 'in_progress'
+            ? ('active' as const)
+            : ('idle' as const),
+    }))
+    if (uid !== undefined) {
+      this.sink.patch(uid, { steps })
+    } else if (steps.length) {
+      this.planUids.set(key, this.sink.push({ kind: 'plan', steps }))
     }
   }
 
@@ -810,16 +809,8 @@ export class TurnFold {
       case 'result_text_delta':
         this.appendReply(event.delta)
         break
-      case 'todo_created':
-      case 'todo_updated':
-      case 'todo_status_changed':
-      case 'todo_completed':
-        this.todos.set(event.todo.ref, event.todo)
-        this.refreshPlan()
-        break
-      case 'todo_deleted':
-        this.todos.delete(event.todo.ref)
-        this.refreshPlan()
+      case 'todo_snapshot':
+        this.refreshPlan(event)
         break
       case 'message_sent':
         this.closeStream()

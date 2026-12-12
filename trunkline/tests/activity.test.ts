@@ -416,6 +416,30 @@ test('a denied subscription does not retry the same forbidden request', async ()
   assert.equal(LiveSocket.opened.length, 1)
 })
 
+test('a checklist snapshot replaces only its own conversation and list in provider order', () => {
+  const rows: LedgerItem[] = []
+  const fold = new TurnFold({
+    push(draft) {
+      const uid = String(rows.length)
+      rows.push({ ...draft, uid } as LedgerItem)
+      return uid
+    },
+    patch(uid, patch) { Object.assign(rows[Number(uid)], patch) },
+    done() {},
+  })
+  const item = { ref: null, content: 'Read', active_form: '', status: 'pending', parent_ref: null } as const
+  const event = { event_kind: 'todo_snapshot', conversation_id: 'first', checklist_id: null, items: [item] } satisfies WireEvent
+  fold.feed({ ...event, items: [] })
+  fold.feed(event)
+  fold.feed({ ...event, checklist_id: 'other' })
+  fold.feed({ ...event, conversation_id: 'second' })
+  fold.feed({ ...event, items: [{ ...item, content: 'Build', status: 'completed' }, item] })
+  fold.feed({ ...event, checklist_id: 'other', items: [] })
+  assert.deepEqual(rows.map(row => row.kind === 'plan' && row.steps.map(step => step.text)), [
+    ['Build', 'Read'], [], ['Read'],
+  ])
+})
+
 for (const outcome of ['completed', 'failed', 'cancelled', 'deferred'] as const) {
   test(`the timeline uses the ${outcome} outcome without losing usage or question cards`, () => {
     let items: LedgerItem[] = []

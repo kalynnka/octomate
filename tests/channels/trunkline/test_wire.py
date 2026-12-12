@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import json
 import uuid
 
+from pydantic import TypeAdapter
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -23,7 +23,7 @@ from octomate.events import (
     RunErrorEvent,
     SubagentSettledEvent,
     SubagentStartedEvent,
-    TodoCreatedEvent,
+    TodoSnapshotEvent,
     WireEvent,
     wire_event_adapter,
 )
@@ -33,14 +33,17 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.schemas.segments import TextSegment
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
+from octomate.types.json import JsonObject
+
+json_object_adapter = TypeAdapter[JsonObject](JsonObject)
 
 
-def decode(event: WireEvent) -> dict[str, object]:
+def decode(event: WireEvent) -> JsonObject:
     """Round the event through the harness wire adapter back to its JSON payload."""
-    payload = json.loads(wire_event_adapter.dump_json(event, warnings=False))
-    assert isinstance(payload, dict)
-    return payload
+    return json_object_adapter.validate_json(
+        wire_event_adapter.dump_json(event, warnings=False)
+    )
 
 
 def test_native_events_serialize_with_their_own_discriminators() -> None:
@@ -86,16 +89,12 @@ def test_extension_events_share_the_event_kind_style() -> None:
     assert segment["event_kind"] == "result_segment"
 
     todo = decode(
-        TodoCreatedEvent(
-            todo=Todo(
-                conversation_id=uuid.UUID("00000000-0000-7000-8000-000000000001"),
-                ref="T1",
-                content="write tests",
-                position=1,
-            )
+        TodoSnapshotEvent(
+            conversation_id=uuid.UUID("00000000-0000-7000-8000-000000000001"),
+            items=(TodoEntry(ref="T1", content="write tests", status="pending"),),
         )
     )
-    assert todo["event_kind"] == "todo_created"
+    assert todo["event_kind"] == "todo_snapshot"
 
     sent = decode(MessageSentEvent(segments=[TextSegment(data={"text": "fyi"})]))
     assert sent["event_kind"] == "message_sent"
@@ -137,9 +136,13 @@ def test_action_batch_event_carries_persisted_actions() -> None:
     assert batch["event_kind"] == "action_batch"
     questions = batch["questions"]
     assert isinstance(questions, list)
+    assert isinstance(questions[0], dict)
+    assert isinstance(questions[0]["args"], dict)
     assert questions[0]["args"]["question"] == "Deploy where?"
     approvals = batch["approvals"]
     assert isinstance(approvals, list)
+    assert isinstance(approvals[0], dict)
+    assert isinstance(approvals[0]["args"], dict)
     assert approvals[0]["args"]["title"] == "Deploy?"
 
 

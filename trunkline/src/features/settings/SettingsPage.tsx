@@ -233,7 +233,6 @@ const builtinMcps = [
   { id: 'gateway', name: 'Gateway', description: 'Route conversations, send messages, and coordinate agents.' },
   { id: 'projects', name: 'Projects', description: 'Discover and manage your project workspaces.' },
   { id: 'history', name: 'History', description: 'Search and read conversation history.' },
-  { id: 'todos', name: 'Todos', description: 'Track tasks and their dependencies.' },
   { id: 'tentacles', name: 'MCP management', description: 'Discover, install, and authorize MCP integrations.' },
   { id: 'skills', name: 'Skills', description: 'Discover and read your installed skills.' },
 ]

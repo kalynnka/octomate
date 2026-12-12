@@ -39,10 +39,9 @@ from octomate.events import (
     ResultSegmentEvent,
     ResultTextDeltaEvent,
     RunActivityChangedEvent,
-    TodoCreatedEvent,
+    TodoSnapshotEvent,
 )
 from octomate.schemas.segments import MessageSegment
-from octomate.schemas.todos import Todo
 from octomate.tentacles.inkling.agent import Agent
 
 
@@ -205,7 +204,7 @@ class InjectingCapability(AbstractCapability[None]):
     """Minimal capability that injects one extra event onto the run stream,
     exercising custom events carried by a capability."""
 
-    event: TodoCreatedEvent
+    event: TodoSnapshotEvent
 
     async def wrap_run_event_stream(
         self,
@@ -221,9 +220,7 @@ class InjectingCapability(AbstractCapability[None]):
 
 
 async def test_capability_injected_events_reach_consumer() -> None:
-    injected = TodoCreatedEvent(
-        todo=Todo(conversation_id=uuid7(), ref="r1", content="ship it")
-    )
+    injected = TodoSnapshotEvent(conversation_id=uuid7(), items=())
     agent = Agent(
         TestModel(custom_output_text="ok"),
         # v2 infers `object` deps by default; the capability below is typed on
