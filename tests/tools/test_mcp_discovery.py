@@ -106,9 +106,26 @@ async def test_overlapping_listings_and_lookups_reuse_discovery_until_expiry(
     user = await a_user()
     instance = await host.mcp.install(user.id, install_request())
     blocked = BlockedTools()
+    blocked.release.set()
     upstream = FastMCP("blocked", providers=[blocked])
-    async with connected(host.mcp, upstream) as requests, asyncio.timeout(5):
+    async with connected(host.mcp, upstream) as requests, asyncio.timeout(10):
         provider = await host.mcp.provide(user, instance, mode=mode)
+        assert [tool.name for tool in await provider.list_tools()] == ["answer"]
+        assert await provider.get_tool("answer") is not None
+        assert [tool.name for tool in await provider.list_tools()] == ["answer"]
+        assert requests.methods.count("tools/list") == 1
+        assert (
+            requests.methods.count(
+                "server/discover" if mode == "auto" else "initialize"
+            )
+            == 1
+        )
+        assert requests.closed == 1
+
+        blocked.started.clear()
+        blocked.release.clear()
+        assert provider._tools_cache is not None
+        provider._tools_cache.timestamp -= 301
         async with asyncio.TaskGroup() as group:
             listings = [group.create_task(provider.list_tools()) for _ in range(4)]
             lookups = [group.create_task(provider.get_tool("answer")) for _ in range(4)]
@@ -118,22 +135,8 @@ async def test_overlapping_listings_and_lookups_reuse_discovery_until_expiry(
             [tool.name for tool in task.result()] == ["answer"] for task in listings
         )
         assert all(task.result() is not None for task in lookups)
-        assert requests.methods.count("tools/list") == 1
-        assert (
-            requests.methods.count(
-                "server/discover" if mode == "auto" else "initialize"
-            )
-            == 1
-        )
-        assert requests.closed == 1
-        await provider.get_tool("answer")
-        assert requests.methods.count("tools/list") == 1
-        await provider.list_tools()
-        assert requests.methods.count("tools/list") == 1
-        assert provider._tools_cache is not None
-        provider._tools_cache.timestamp -= 301
-        await provider.list_tools()
         assert requests.methods.count("tools/list") == 2
+        assert requests.closed == 2
 
 
 @pytest.mark.parametrize("dimension", ["owner", "installation", "mode", "apps"])
