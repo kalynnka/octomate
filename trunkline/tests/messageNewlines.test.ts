@@ -408,6 +408,19 @@ test('live and replayed reasoning retain their formats and authoritative complet
   }
 })
 
+test('replay shows only the final confirmed checklist and honors a clear', () => {
+  const snapshot = {
+    event_kind: 'todo_snapshot', conversation_id: 'conversation', checklist_id: null,
+    items: [{ ref: null, content: 'Build', active_form: '', status: 'in_progress', parent_ref: null }],
+  } as const
+  const message = { id: 'start', run_id: 'run', kind: 'response' as const, timestamp: '2026-11-05T00:00:00Z', thread_messages: [], parts: [],
+    meta: { todo_snapshot: { ...snapshot, items: [...snapshot.items] } } }
+  const updated = { ...message, kind: 'request' as const, id: 'finish', meta: { todo_snapshot: { ...snapshot, items: [{ ...snapshot.items[0], status: 'completed' as const }] } } }
+  const cards = replayRun([message, updated], 'Claude')
+  assert.deepEqual(cards.map(card => card.item), [{ kind: 'plan', steps: [{ n: '01', text: 'Build', status: 'done' }] }])
+  assert.deepEqual(replayRun([message, { ...updated, meta: { todo_snapshot: { ...snapshot, items: [] } } }], 'Claude'), [])
+})
+
 test('tool icons distinguish execution, files and unknown tools in live calls and replay', () => {
   for (const [name, icon] of [
     ['exec', 'code'], ['functions.exec', 'code'], ['mcp__tools__exec', 'code'],

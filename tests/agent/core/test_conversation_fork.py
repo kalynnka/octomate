@@ -366,6 +366,29 @@ async def test_native_fork_leaves_unfinished_turns_behind(bound: bool) -> None:
     assert landed.active_agent_tentacle_id == "claude"
 
 
+async def test_request_metadata_follows_the_forks_own_history() -> None:
+    manager = ConversationManager()
+    source = await manager.ensure(await a_thread("source"), agent_tentacle_id="claude")
+    target = await manager.ensure(await a_thread("target"), agent_tentacle_id="claude")
+    await manager.record_agent_run(
+        source,
+        str(uuid7()),
+        [
+            ModelRequest(parts=[UserPromptPart("start")], metadata={"step": 0}),
+            ModelResponse(parts=[TextPart("done")], metadata={"step": 1}),
+        ],
+    )
+    await manager.fork(source, target)
+    await manager.record_agent_run(
+        source,
+        str(uuid7()),
+        [ModelRequest(parts=[UserPromptPart("continue")], metadata={"step": 2})],
+    )
+    assert await manager.latest_request_metadata(source.id, "step") == 2
+    assert await manager.latest_request_metadata(target.id, "step") == 0
+    assert await manager.latest_request_metadata(target.id, "missing") is None
+
+
 async def test_abandoning_a_shared_tool_call_leaves_the_fork_resuming_it() -> None:
     manager = ConversationManager()
     source = await manager.ensure(await a_thread("source"), agent_tentacle_id="inkling")

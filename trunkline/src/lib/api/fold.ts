@@ -352,6 +352,19 @@ export interface ReplayChild {
   report?: string
 }
 
+function planSteps(event: TodoSnapshotEvent) {
+  return event.items.map((todo, index) => ({
+    n: String(index + 1).padStart(2, '0'),
+    text: todo.content,
+    status:
+      todo.status === 'completed'
+        ? ('done' as const)
+        : todo.status === 'in_progress'
+          ? ('active' as const)
+          : ('idle' as const),
+  }))
+}
+
 /** One replayed card with the message that produced it, which is where it sorts:
  * message ids are uuid7 and a run is only appended to, so their order is the
  * order a live stream would have delivered. `id` names the message and part it
@@ -489,8 +502,12 @@ export function replayRun(
   }
 
   const cards: ReplayCard[] = []
+  const checklist = messages.findLast(message => message.meta?.todo_snapshot)
   index = 0
   for (const message of messages) {
+    if (message === checklist && message.meta?.todo_snapshot?.items.length) {
+      cards.push({ id: `${message.id}.plan`, message: message.id, item: { kind: 'plan', steps: planSteps(message.meta.todo_snapshot) } })
+    }
     if (message.kind !== 'response') continue
     for (const [n, part] of message.parts.entries()) {
       const push = (item: LedgerItemDraft) => {
@@ -685,16 +702,7 @@ export class TurnFold {
   private refreshPlan(event: TodoSnapshotEvent) {
     const key = JSON.stringify([event.conversation_id, event.checklist_id])
     const uid = this.planUids.get(key)
-    const steps = event.items.map((todo, index) => ({
-      n: String(index + 1).padStart(2, '0'),
-      text: todo.content,
-      status:
-        todo.status === 'completed'
-          ? ('done' as const)
-          : todo.status === 'in_progress'
-            ? ('active' as const)
-            : ('idle' as const),
-    }))
+    const steps = planSteps(event)
     if (uid !== undefined) {
       this.sink.patch(uid, { steps })
     } else if (steps.length) {

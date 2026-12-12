@@ -1464,8 +1464,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                             await self.record_compaction(
                                 conversation, boundary, summaries
                             )
-                    for event in accumulator.consume(
-                        message, command=command is not None
+                    async for event in accumulator.stream(
+                        message,
+                        conversation=conversation,
+                        conversations=self.conversations,
+                        command=command is not None,
                     ):
                         if command is not None and not command_ready:
                             command_ready = True

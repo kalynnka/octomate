@@ -15,11 +15,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from typing import Literal, TypedDict
 
 from anyio.abc import ObjectSendStream
 from fastapi import UploadFile
 from octomate_protocol.visualizations import HtmlSnapshot
-from pydantic import UUID7, ValidationError
+from pydantic import UUID7, TypeAdapter, ValidationError
 from pydantic_ai import AgentRunResult
 from pydantic_ai._agent_graph import GraphAgentState
 from pydantic_ai.messages import (
@@ -48,6 +49,7 @@ from octomate.events import (
     RunActivityChangedEvent,
     RunEndedEvent,
     RunStartedEvent,
+    StreamEvents,
 )
 from octomate.managers.conversation import ConversationManager
 from octomate.managers.files import FileManager
@@ -60,8 +62,10 @@ from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import (
     ThreadKey,
 )
+from octomate.schemas.todos import TodoEntry
 from octomate.schemas.user import UserProfile
 from octomate.telemetry import codex_logfire
+from octomate.tentacles.checklist import NativeChecklist
 from octomate.tentacles.codex.adapter import (
     CODEX_PROVIDER_NAME,
     codex_metadata,
@@ -104,6 +108,18 @@ class PendingCompaction:
     last_item_id: str | None
 
 
+class RecordedStep(TypedDict):
+    step: str
+    status: Literal["pending", "in_progress", "completed"]
+
+
+class RecordedPlan(TypedDict):
+    plan: list[RecordedStep]
+
+
+recorded_plan_adapter = TypeAdapter(RecordedPlan)
+
+
 @dataclass
 class OpenTurn:
     """The turn being assembled off the stream.
@@ -121,6 +137,7 @@ class OpenTurn:
     permission_mode: str | None = None
     messages: list[ModelMessage] = field(default_factory=list)
     answer: str = ""
+    checklist: NativeChecklist | None = None
     pending_calls: dict[str, NativeToolCallPart] = field(default_factory=dict)
     usage: RequestUsage | None = None
     part_index: int = 0
@@ -507,6 +524,9 @@ class CodexTranscriptTailer:
                     end_offset=end,
                     timestamp=line.timestamp,
                     source=state.source,
+                    checklist=NativeChecklist(state.conversation.id)
+                    if state.conversation
+                    else None,
                 )
                 state.open_turn.native = await NativeRun.open(
                     run_id=turn_id,
@@ -691,6 +711,9 @@ class CodexTranscriptTailer:
                     end_offset=end,
                     timestamp=line.timestamp,
                     source="subagent",
+                    checklist=NativeChecklist(tail.conversation.id)
+                    if tail.conversation
+                    else None,
                 )
                 return
         kind = payload_type(line)
@@ -1199,7 +1222,7 @@ class CodexTranscriptTailer:
     @staticmethod
     def consume_response_item(
         turn: OpenTurn, line: RolloutLine, *, captured: bool = False
-    ) -> Iterator[AgentStreamEvent]:
+    ) -> Iterator[StreamEvents[str]]:
         """Yield whole items, hiding captured references without editing the rollout."""
         payload = line.payload
         kind = payload_type(line)
@@ -1357,3 +1380,24 @@ class CodexTranscriptTailer:
                         },
                     )
                 )
+                if (
+                    call.tool_name != "update_plan"
+                    or output != "Plan updated"
+                    or turn.checklist is None
+                ):
+                    return
+                try:
+                    plan = (
+                        recorded_plan_adapter.validate_json(call.args)
+                        if isinstance(call.args, str)
+                        else recorded_plan_adapter.validate_python(call.args)
+                    )
+                except ValidationError:
+                    return
+                yield from turn.checklist.replace(
+                    tuple(
+                        TodoEntry(content=item["step"], status=item["status"])
+                        for item in plan["plan"]
+                    )
+                )
+                turn.checklist.record(turn.messages[-1])
