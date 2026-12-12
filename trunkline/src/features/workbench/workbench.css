@@ -43,6 +43,7 @@
 .trk-breadcrumb-trail > span { font-size: 13px; color: var(--fg-3); }
 .trk-breadcrumb-trail button { gap: 5px; max-width: 100%; }
 .trk-breadcrumb-trail button > span { overflow: hidden; text-overflow: ellipsis; }
+.trk-breadcrumb-trail button:hover > span { color: var(--color-accent); }
 .trk-breadcrumb-trail button > svg { flex-shrink: 0; width: 12px; height: 12px; }
 .trk-breadcrumb-trail button[aria-current] { font-weight: 700; color: var(--fg-1); }
 .trk-breadcrumb-trail button[aria-expanded=true] { color: var(--fg-1); text-decoration: underline; text-underline-offset: 3px; }
@@ -88,7 +89,7 @@
 .trk-workbench-file-panel .trk-pdf-pages { background: transparent; }
 .trk-workbench-breadcrumb-bar [role="alert"] { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-red); }
 .trk-workbench-breadcrumb-bar button { display: inline-flex; align-items: center; justify-content: center; flex: none; width: auto; min-width: 20px; height: 20px; padding: 0 4px; border: 0; border-radius: 0; background: transparent; color: var(--fg-2); font: inherit; cursor: pointer; }
-.trk-workbench-breadcrumb-bar button:hover { background: var(--hover); color: var(--color-accent); }
+.trk-workbench-breadcrumb-bar > button:hover, .trk-breadcrumb-picker button:hover { background: var(--hover); color: var(--color-accent); }
 .trk-workbench-source { flex: 1; min-height: 0; overflow: auto; padding: 10px 0; color: var(--fg-1); }
 .trk-workbench-source-lines { display: flex; position: relative; min-width: 100%; width: max-content; }
 .trk-workbench-source pre { margin: 0; padding: 0 12px; background: transparent; position: relative; font: 400 10.5px/19px var(--font-mono); tab-size: 4; }
