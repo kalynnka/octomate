@@ -130,7 +130,7 @@ export interface ApiUsage {
  *  was delivered as. */
 interface ApiBound {
   thread_messages: ApiThreadMessage[]
-  meta?: { todo_snapshot?: TodoSnapshotEvent } | null
+  meta?: { todo_snapshot?: TodoSnapshotEvent; todo_snapshots?: TodoSnapshotEvent[] } | null
 }
 
 export type ApiModelMessage =

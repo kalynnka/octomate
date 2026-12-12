@@ -316,6 +316,13 @@ def main() -> None:
                 case "session/prompt":
                     session_id = message["params"]["sessionId"]
                     pending = message["id"], session_id
+                    for update in json.loads(os.getenv("ACP_TEST_UPDATES", "[]")):
+                        send(
+                            {
+                                "method": "session/update",
+                                "params": {"sessionId": session_id, "update": update},
+                            }
+                        )
                     callback_method = os.getenv("ACP_TEST_CALLBACK") or message[
                         "params"
                     ].get("_meta", {}).get(

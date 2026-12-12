@@ -508,6 +508,9 @@ export function replayRun(
     if (message === checklist && message.meta?.todo_snapshot?.items.length) {
       cards.push({ id: `${message.id}.plan`, message: message.id, item: { kind: 'plan', steps: planSteps(message.meta.todo_snapshot) } })
     }
+    for (const snapshot of message.meta?.todo_snapshots ?? []) {
+      cards.push({ id: `${message.id}.plan.${JSON.stringify(snapshot.checklist_id)}`, message: message.id, item: { kind: 'plan', steps: planSteps(snapshot) } })
+    }
     if (message.kind !== 'response') continue
     for (const [n, part] of message.parts.entries()) {
       const push = (item: LedgerItemDraft) => {

@@ -421,6 +421,19 @@ test('replay shows only the final confirmed checklist and honors a clear', () =>
   assert.deepEqual(replayRun([message, { ...updated, meta: { todo_snapshot: { ...snapshot, items: [] } } }], 'Claude'), [])
 })
 
+test('ACP replay keeps concurrent checklists distinct on the same response', () => {
+  const snapshots = ['Build', 'Test'].map(name => ({
+    event_kind: 'todo_snapshot' as const, conversation_id: 'conversation', checklist_id: name,
+    items: [{ ref: null, content: name, active_form: '', status: 'in_progress' as const, parent_ref: null }],
+  }))
+  const cards = replayRun([{
+    id: 'response', run_id: 'run', kind: 'response', timestamp: '2026-11-05T00:00:00Z',
+    thread_messages: [], parts: [], meta: { todo_snapshots: snapshots },
+  }], 'ACP')
+  assert.deepEqual(cards.map(({ item }) => item.kind === 'plan' && item.steps[0].text), ['Build', 'Test'])
+  assert.notEqual(cards[0].id, cards[1].id)
+})
+
 test('tool icons distinguish execution, files and unknown tools in live calls and replay', () => {
   for (const [name, icon] of [
     ['exec', 'code'], ['functions.exec', 'code'], ['mcp__tools__exec', 'code'],

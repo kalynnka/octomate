@@ -18,13 +18,16 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from uuid_utils.compat import uuid7
 
+from octomate.events import TodoSnapshotEvent
 from octomate.tentacles.acp.history import AcpHistory, ContentBlock, content_value
+from octomate.types.json import JsonObject
 
 
 @pytest.mark.parametrize("window", [0, 128000])
 def test_context_snapshot_is_independent_of_billing(window: int) -> None:
-    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]))
+    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]), uuid7())
     for used in (100, 900):
         events = history.feed(
             schema.SessionNotification(
@@ -84,7 +87,9 @@ def test_content_is_retained_without_fetching_resources(
     block: ContentBlock, expected: str | BinaryContent
 ) -> None:
     assert content_value(block) == expected
-    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[block]))
+    history = AcpHistory(
+        schema.PromptRequest(session_id="native", prompt=[block]), uuid7()
+    )
     assert isinstance(history.request.parts[0], UserPromptPart)
     assert history.request.parts[0].content == [expected]
     assert history.request.metadata is not None
@@ -92,7 +97,7 @@ def test_content_is_retained_without_fetching_resources(
 
 
 def test_stream_boundaries_and_event_snapshots() -> None:
-    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]))
+    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]), uuid7())
     first = history.feed(
         schema.SessionNotification(
             session_id="native", update=acp.update_agent_message_text("hel")
@@ -144,8 +149,66 @@ def test_stream_boundaries_and_event_snapshots() -> None:
     assert history.end_part() == []
 
 
+@pytest.mark.parametrize("id_field", ["id", "planId"])
+def test_plan_replacements_are_scoped_to_their_id(id_field: str) -> None:
+    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]), uuid7())
+    first: JsonObject = {"content": "Build", "status": "pending", "priority": "high"}
+    second: JsonObject = {"content": "Test", "status": "in_progress", "priority": "low"}
+
+    def feed(update: JsonObject) -> list[TodoSnapshotEvent]:
+        events = history.feed({"sessionId": "native", "update": update})
+        assert history.updates[-1] == update
+        return [event for event in events if isinstance(event, TodoSnapshotEvent)]
+
+    [legacy] = feed({"sessionUpdate": "plan", "entries": [first]})
+    assert legacy.checklist_id is None
+    assert legacy.conversation_id == history.conversation_id
+    assert not feed({"sessionUpdate": "plan", "entries": [first]})
+    for key in ("a", "b"):
+        [snapshot] = feed(
+            {
+                "sessionUpdate": "plan_update",
+                "plan": {id_field: key, "type": "items", "entries": [first, second]},
+            }
+        )
+        assert snapshot.checklist_id == key
+        assert snapshot.items[1].status == "in_progress"
+    [reordered] = feed(
+        {
+            "sessionUpdate": "plan_update",
+            "plan": {id_field: "a", "type": "items", "entries": [second, first]},
+        }
+    )
+    assert [item.content for item in reordered.items] == ["Test", "Build"]
+    [removed] = feed({"sessionUpdate": "plan_removed", id_field: "a"})
+    assert removed.key == reordered.key
+    assert removed.items == ()
+    assert not feed({"sessionUpdate": "plan_removed", id_field: "a"})
+    assert list(history.checklists) == [None, "b"]
+    [empty] = feed({"sessionUpdate": "plan", "entries": []})
+    assert empty.key == legacy.key
+    assert empty.items == ()
+    assert not feed({"sessionUpdate": "current_mode_update", "currentModeId": "plan"})
+    assert not feed(
+        {
+            "sessionUpdate": "plan_update",
+            "plan": {id_field: "doc", "type": "file", "uri": "file:///work/plan.md"},
+        }
+    )
+    markdown: JsonObject = {
+        "sessionUpdate": "plan_update",
+        "plan": {id_field: "b", "type": "markdown", "content": "- [ ] proposal"},
+    }
+    [cleared] = feed(markdown)
+    assert cleared.checklist_id == "b"
+    assert cleared.items == ()
+    assert not feed(markdown)
+    assert not history.checklists
+    assert history.parts == []
+
+
 def test_tool_progress_keeps_inputs_raw_results_and_diff() -> None:
-    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]))
+    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]), uuid7())
     started = history.feed(
         schema.SessionNotification(
             session_id="native",
@@ -188,7 +251,7 @@ def test_tool_progress_keeps_inputs_raw_results_and_diff() -> None:
 
 
 def test_binary_reply_has_inline_data_and_ledger_label() -> None:
-    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]))
+    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]), uuid7())
     events = history.feed(
         schema.SessionNotification(
             session_id="native",
