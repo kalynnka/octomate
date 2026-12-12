@@ -6,15 +6,30 @@ from typing import Literal
 
 import pytest
 from anyio.abc import ObjectSendStream
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from octomate_protocol.stream import StreamEof, StreamLine, StreamWelcome
+from pydantic_ai.messages import (
+    EnqueuedMessagesEvent,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
+from pydantic_ai.usage import RequestUsage
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.websockets import WebSocketDisconnect
 
 from octomate import Octomate
 from octomate.database import async_session
-from octomate.nerve import Impulse
+from octomate.events import (
+    ReflexAsleepEvent,
+    RunEndedEvent,
+    RunResultEvent,
+    RunStartedEvent,
+)
+from octomate.nerve import Impulse, ThreadTopic
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
-from octomate.schemas.thread import ThreadKey, ThreadMessage
+from octomate.schemas.thread import Kick, MessageBinding, ThreadKey, ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.claude.hooks import ClaudeHookInput
 from octomate.tentacles.claude.ingest import ClaudeHookIngest
@@ -23,14 +38,198 @@ from octomate.tentacles.codex.hooks import CodexHookInput
 from octomate.tentacles.codex.ingest import CodexHookIngest
 from octomate.tentacles.codex.tailer import CodexTranscriptTailer
 from octomate.tentacles.deepseek.tailer import DeepseekEventTailer
-from tests.agent.claude.test_tailer import assistant_record, prompt_record
+from tests.agent.claude import test_stream as claude
+from tests.agent.claude.test_tailer import (
+    assistant_record,
+    prompt_record,
+    tool_result_record,
+)
+from tests.agent.codex import test_stream as codex
+from tests.agent.deepseek import test_stream as deepseek
 from tests.agent.deepseek.test_native_ingest import turn_events
 from tests.support.managers import a_thread
-from tests.support.nerve import publish_transcript
+from tests.support.nerve import held, publish_transcript
 
 SESSION_ID = "sess-tail"
 SENDER = UserProfile(channel_user_id="lu", name="lu")
 Runtime = Literal["claude", "codex", "deepseek"]
+
+
+@pytest.mark.parametrize(
+    ("runtime", "terminal", "outcome"),
+    [
+        ("codex", "task_complete", "completed"),
+        ("codex", "turn_aborted", "cancelled"),
+        ("claude", "stop", "completed"),
+        ("claude", "interrupt", "cancelled"),
+        ("deepseek", "completed", "completed"),
+        ("deepseek", "interrupted", "cancelled"),
+        ("deepseek", "error", "failed"),
+    ],
+)
+async def test_only_the_new_turn_in_a_driven_session_wakes_a_native_reflex(
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+    runtime: Runtime,
+    terminal: str,
+    outcome: str,
+) -> None:
+    match runtime:
+        case "codex":
+            provider, path = codex, codex.CODEX_STREAM_PATH
+            client, agent = codex.stream_client(storage=tmp_path)
+            old_turn, new_turn = "turn-a", "turn-b"
+            usage = codex.event(
+                7,
+                "token_count",
+                info={"last_token_usage": {"input_tokens": 12, "output_tokens": 7}},
+            )
+            frames = codex.frames(
+                [
+                    *codex.TURN_A,
+                    *codex.TURN_B[:-1],
+                    usage,
+                    codex.event(8, terminal, turn_id=new_turn),
+                ]
+            )
+        case "claude":
+            provider, path = claude, claude.CLAUDE_STREAM_PATH
+            client, agent = claude.stream_client()
+            old_turn, new_turn = "p1", "p2"
+            records = [
+                prompt_record(old_turn, "first ask", 1),
+                assistant_record("a1", 2, [{"type": "text", "text": "first answer"}]),
+                claude.stop_summary_record("a1", 3),
+                prompt_record(new_turn, "second ask", 4),
+                assistant_record("a2", 5, [{"type": "text", "text": "second answer"}]),
+            ]
+            if terminal == "interrupt":
+                marker = tool_result_record(new_turn, "interrupt", 6)
+                marker["message"] = {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "[Request interrupted by user]"}
+                    ],
+                }
+                records.append(marker)
+            else:
+                records.append(claude.stop_summary_record("a2", 6))
+            frames = claude.frames(records)
+        case "deepseek":
+            provider, path = deepseek, deepseek.DEEPSEEK_STREAM_PATH
+            client, agent = deepseek.stream_client()
+            old_turn, new_turn = f"{deepseek.SESSION_ID}:1", f"{deepseek.SESSION_ID}:2"
+            records = [
+                *turn_events(1, 0, "first ask", "first answer"),
+                *turn_events(2, 4, "second ask", "second answer", reason=terminal),
+            ]
+            frames = [
+                (None, seq, seq + 1, json.dumps({"event": record}))
+                for seq, record in enumerate(records)
+            ]
+
+    host = agent.octomate
+    key = ThreadKey.model_validate(provider.SESSION_ADDRESS)
+    driven = await host.conversations.ensure(
+        await a_thread(), agent_tentacle_id=agent.id
+    )
+    original = await host.conversations.record_agent_run(
+        driven,
+        run_id="driven-run",
+        messages=[
+            ModelRequest(parts=[UserPromptPart(content="first ask")]),
+            ModelResponse(
+                parts=[TextPart(content="first answer")],
+                usage=RequestUsage(input_tokens=31, output_tokens=9),
+            ),
+        ],
+        external_id=key.chat_id,
+        native_turn_id=old_turn,
+    )
+    assert original is not None
+
+    with client:
+        assert client.portal is not None
+        with (
+            client.portal.wrap_async_context_manager(
+                host.nerves.events.subscribe(ThreadTopic(key))
+            ) as live,
+            client.websocket_connect(path, headers=provider.AUTH) as socket,
+        ):
+            socket.send_text(provider.hello_json())
+            welcome = StreamWelcome.model_validate_json(socket.receive_text())
+            for _, start, end_offset, line in frames:
+                socket.send_text(
+                    StreamLine(
+                        conversation_id=welcome.conversation_id,
+                        start=start,
+                        end=end_offset,
+                        line=line,
+                    ).model_dump_json()
+                )
+            if runtime == "codex":
+                codex.upload_transcript(
+                    socket,
+                    welcome.conversation_id,
+                    b"".join(f"{line}\n".encode() for _, _, _, line in frames),
+                )
+            socket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect) as closed:
+                socket.receive_text()
+            assert closed.value.code == 1000, closed.value.reason
+            events = [item.event for item in held(live)]
+
+    [start_event] = [event for event in events if isinstance(event, RunStartedEvent)]
+    [queued] = [event for event in events if isinstance(event, EnqueuedMessagesEvent)]
+    [result] = [event for event in events if isinstance(event, RunResultEvent)]
+    [ended] = [event for event in events if isinstance(event, RunEndedEvent)]
+    [asleep] = [event for event in events if isinstance(event, ReflexAsleepEvent)]
+    assert start_event.external
+    assert ended.external
+    assert result.output == "second answer"
+    assert ended.outcome == asleep.outcome == outcome
+    assert key not in host.active_reflexes
+
+    async with async_session() as session:
+        assert await session.count(AgentRun) == 2
+        stored = await session.get(AgentRun, original.id)
+        assert stored is not None
+        assert [message.id for message in stored.messages] == [
+            message.id for message in original.messages
+        ]
+        request, response = stored.messages
+        assert request.message_text == "first ask"
+        assert response.message_text == "first answer"
+        assert isinstance(response, ModelResponse)
+        assert response.usage == RequestUsage(input_tokens=31, output_tokens=9)
+
+        [native] = await session.list(ExternalAgentRun, limit=None)
+        assert native.id == new_turn
+        assert native.conversation_id == welcome.conversation_id
+        prompt, reply, *rest = native.messages
+        assert [message.message_text for message in rest] == (
+            ["[Request interrupted by user]"] if terminal == "interrupt" else []
+        )
+        assert prompt.message_text == "second ask"
+        assert reply.message_text == result.output
+        assert isinstance(reply, ModelResponse)
+        tokens_in, tokens_out = (10, 5) if runtime == "deepseek" else (12, 7)
+        assert reply.usage.input_tokens == result.usage.input_tokens == tokens_in
+        assert reply.usage.output_tokens == result.usage.output_tokens == tokens_out
+
+        [kick] = await session.list(Kick, limit=None)
+        assert kick.outcome == outcome
+        bindings = await session.list(MessageBinding, limit=None)
+        assert (
+            await session.count(ThreadMessage) == len(bindings) == len(native.messages)
+        )
+        assert {binding.run_id for binding in bindings} == {native.id}
+        rows = {
+            binding.model_message_id: binding.thread_message_id for binding in bindings
+        }
+        assert rows.keys() == {message.id for message in native.messages}
+        assert str(rows[prompt.id]) == queued.enqueue_id
+        assert rows[reply.id] == ended.thread_message_id
 
 
 @pytest.mark.parametrize("runtime", ["claude", "codex", "deepseek"])

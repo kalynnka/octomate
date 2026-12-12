@@ -4,6 +4,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from functools import cached_property
 from io import BytesIO
@@ -14,6 +15,7 @@ import httpx2
 import pytest
 from fastapi import UploadFile
 from fastapi.routing import APIRoute, APIWebSocketRoute
+from octomate_protocol.stream import StreamHello, StreamLine, StreamWelcome
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
     ModelMessage,
@@ -36,7 +38,7 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.auth import current_user
 from octomate.config import OctomateConfig
-from octomate.config.agents import CodexConfig, DeepseekConfig, InklingConfig
+from octomate.config.agents import DeepseekConfig, InklingConfig
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.database import async_session
 from octomate.events import (
@@ -53,6 +55,7 @@ from octomate.schemas.mcp import NoAuthMcp, OAuthMcp
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.oauth import OAuthConnection
+from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import (
     FileSegment,
     MessageSegment,
@@ -64,7 +67,6 @@ from octomate.schemas.segments import (
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.channel import ChannelTentacle
-from octomate.tentacles.codex import CodexTentacle
 from octomate.tentacles.deepseek import DeepseekTentacle
 from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.inkling.agent import Agent
@@ -83,6 +85,9 @@ from octomate.tentacles.trunkline.base import (
 from octomate.types.deferred import DeferredResponseMode
 from octomate.types.json import JsonObject
 from octomate.types.permissions import InklingPermissionMode, PermissionMode
+from tests.agent.claude import test_stream as claude
+from tests.agent.codex import test_stream as codex
+from tests.agent.deepseek import test_stream as deepseek
 from tests.managers.test_oauth import FakeDeviceFlow
 from tests.support.agents import FakeAgent, build_non_stream_agent, build_scripted_agent
 from tests.support.managers import (
@@ -91,8 +96,8 @@ from tests.support.managers import (
     a_registry,
 )
 from tests.support.mcp import served_inkling_mcp
-from tests.support.nerve import awake_on, listening, publish_transcript, settled
-from tests.support.users import a_user, auth_config
+from tests.support.nerve import awake_on, listening, settled
+from tests.support.users import a_api_key, a_user, auth_config
 
 # The console drives one configured reception agent through octomate.kick.
 RECEPTION_MODEL = "deepseek:deepseek-v4-pro"
@@ -553,76 +558,141 @@ async def test_activity_refresh_restores_awake_work_and_clears_finished_work(
     assert octomate.nerves.events.subscribers == {}
 
 
-async def test_activity_refresh_restores_a_native_turn_without_another_event() -> None:
-    octomate = Octomate()
+@pytest.mark.parametrize(
+    ("provider", "first_turn"),
+    [
+        ("codex", "completed"),
+        ("codex", "replay"),
+        ("claude", "completed"),
+        ("claude", "replay"),
+        ("deepseek", "completed"),
+        ("deepseek", "interrupted"),
+        ("deepseek", "error"),
+    ],
+)
+async def test_activity_refresh_restores_a_native_turn_without_another_event(
+    provider: str, first_turn: str, tmp_path: Path
+) -> None:
+    match provider:
+        case "codex":
+            _, agent = codex.stream_client(storage=tmp_path)
+            path = codex.CODEX_STREAM_PATH
+            hello = StreamHello.model_validate_json(codex.hello_json())
+            first = codex.frames(codex.TURN_A)
+            second = codex.frames(codex.TURN_B[:2], start=first[-1][2])
+        case "claude":
+            _, agent = claude.stream_client()
+            path = claude.CLAUDE_STREAM_PATH
+            hello = StreamHello.model_validate_json(claude.hello_json())
+            first = claude.frames(
+                [*claude.TURN_ONE, claude.stop_summary_record("a2", 5)]
+            )
+            second = claude.frames(claude.TURN_TWO[:1], start=first[-1][2])
+        case "deepseek":
+            _, agent = deepseek.stream_client()
+            path = deepseek.DEEPSEEK_STREAM_PATH
+            hello = StreamHello.model_validate_json(deepseek.hello_json())
+            records = deepseek.turn_events(
+                1, 0, "first ask", "first answer", reason=first_turn
+            )
+            next_records = deepseek.turn_events(
+                2, len(records), "second ask", "second answer"
+            )
+            frames = [
+                (None, seq, seq + 1, json.dumps({"event": record}))
+                for seq, record in enumerate(records + next_records[:2])
+            ]
+            first, second = frames[: len(records)], frames[len(records) :]
+        case _:
+            pytest.fail(provider)
+    if first_turn == "replay":
+        hello.catchup_end = first[-1][2]
+    host = agent.octomate
     scripted, _ = build_scripted_agent(["done"])
-    await _register(octomate, scripted)
-    agent = CodexTentacle(
-        octomate,
-        habitats=octomate.habitats["native"],
-        config=CodexConfig(),
-        commands=octomate.commands,
-        projects=octomate.projects,
-        threads=octomate.threads,
-        files=octomate.files,
-        conversations=octomate.conversations,
-        deferred_actions=octomate.deferred_actions,
-        workspaces=octomate.workspaces,
-        users=octomate.users,
-        bearers=octomate.bearers,
-        auth=octomate.auth,
-        gateway_manager=octomate.gateway,
-    )
-    octomate.connect(agent)
-    session_id = str(uuid7())
+    await _register(host, scripted)
+    await a_api_key(console_user(), "activity-test")
     key = ThreadKey(
-        channel_tentacle_id=agent.id, chat_type="thread", chat_id=session_id
+        channel_tentacle_id=agent.id, chat_type="thread", chat_id=hello.session_id
     )
-    sender = UserProfile(channel_user_id="operator", user_id=CONSOLE_USER_ID)
-    address = key.address(sender.channel_user_id)
-    async with octomate.nerves.events.publish(address) as impulses:
-        state, _ = await agent.session_tailer.attach_remote(
-            session_id, Path("/client/session.jsonl"), sender, address, impulses
+
+    async with (
+        asyncio.timeout(5),
+        host.nerves.events.subscribe(ThreadTopic(key)) as live,
+        AsyncExitStack() as stack,
+    ):
+        upload = ConsoleSocket(
+            host, path=path, headers=[(b"authorization", b"Bearer activity-test")]
         )
-        assert agent.native_running_threads == set()
-        offset = 0
-        for payload in (
-            {"type": "task_started", "turn_id": str(uuid7())},
-            {"type": "user_message", "message": "private prompt"},
-        ):
-            line = json.dumps(
-                {
-                    "timestamp": "2026-11-06T00:00:00Z",
-                    "type": "event_msg",
-                    "payload": payload,
-                }
-            )
-            end = offset + len(line.encode()) + 1
-            await publish_transcript(
-                state, agent.session_tailer.feed_remote(state, None, line, offset, end)
-            )
-            offset = end
-        thread = await octomate.threads.get(key)
+        stack.push_async_callback(upload.leave)
+        assert (await upload.outbound.get())["type"] == "websocket.accept"
+        upload.inbound.put_nowait(
+            {"type": "websocket.receive", "text": hello.model_dump_json()}
+        )
+        welcome = StreamWelcome.model_validate_json(
+            (await upload.outbound.get())["text"]
+        )
+        thread = await host.threads.get(key, with_messages=False)
         assert thread is not None
-        assert agent.native_running_threads == {key}
-        for expected in ("working", "working", "run_ended"):
-            if expected == "run_ended":
-                agent.session_tailer.detach_remote(state)
-                assert agent.native_running_threads == set()
-            socket = ConsoleSocket(octomate, path="/api/trunkline/live/activity")
-            assert (await socket.outbound.get())["type"] == "websocket.accept"
-            socket.inbound.put_nowait(
-                {
-                    "type": "websocket.receive",
-                    "text": json.dumps({"thread_ids": [str(thread.id)]}),
-                }
-            )
-            initial = await asyncio.wait_for(socket.outbound.get(), 1)
-            event = json.loads(initial["text"])["event"]
-            assert (event.get("activity") or event["event_kind"]) == expected
-            assert "private prompt" not in initial["text"]
-            await socket.leave()
-    assert octomate.nerves.events.subscribers == {}
+
+        async def snapshot() -> trunkline_activity.ActivityUpdate:
+            socket = ConsoleSocket(host, path="/api/trunkline/live/activity")
+            try:
+                assert (await socket.outbound.get())["type"] == "websocket.accept"
+                socket.inbound.put_nowait(
+                    {
+                        "type": "websocket.receive",
+                        "text": json.dumps({"thread_ids": [str(thread.id)]}),
+                    }
+                )
+                initial = await socket.outbound.get()
+                assert initial["type"] == "websocket.send"
+                assert "second ask" not in initial["text"]
+                assert "now commit" not in initial["text"]
+                return trunkline_activity.ActivityUpdate.model_validate_json(
+                    initial["text"]
+                )
+            finally:
+                await socket.leave()
+
+        def send(frames: list[codex.Frame]) -> None:
+            for _, start, end, line in frames:
+                frame = StreamLine(
+                    conversation_id=welcome.conversation_id,
+                    start=start,
+                    end=end,
+                    line=line,
+                )
+                upload.inbound.put_nowait(
+                    {"type": "websocket.receive", "text": frame.model_dump_json()}
+                )
+
+        assert key not in host.active_reflexes
+        send(first)
+        if first_turn == "replay":
+            boundary = await anext(item async for item in live if not item.replay)
+            assert isinstance(boundary.event, RunEndedEvent)
+        else:
+            await settled(live)
+        assert key not in host.active_reflexes
+        idle = await snapshot()
+        assert isinstance(idle.event, RunEndedEvent)
+        assert idle.started_at is None
+
+        send(second)
+        await anext(
+            item async for item in live if item.event.event_kind == "enqueued_messages"
+        )
+        working = await snapshot()
+        assert isinstance(working.event, RunActivityChangedEvent)
+        assert working.event.activity == "working"
+        assert working.started_at == host.active_reflexes[key].started_at
+        assert await snapshot() == working
+
+    assert key not in host.active_reflexes
+    assert await asyncio.wait_for(snapshot(), 1) == idle
+    assert host.nerves.events.subscribers == {}
+    async with async_session() as session:
+        assert await session.count(ExternalAgentRun) == 1
 
 
 async def test_a_console_watches_a_thread_over_its_live_socket(

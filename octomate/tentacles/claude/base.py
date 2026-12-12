@@ -314,16 +314,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             threads=self.threads,
         )
 
-    @property
-    def native_running_threads(self) -> set[ThreadKey]:
-        return {
-            ThreadKey.model_validate(state.address)
-            for state in self.session_tailer.sessions.values()
-            if state.open_turn is not None
-            and state.open_turn.native is not None
-            and not state.replay
-        }
-
     @cached_property
     def hook_router(self) -> APIRouter:
         """The routes behind `routers()`; cached so they are built once. The guard

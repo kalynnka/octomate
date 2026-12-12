@@ -409,16 +409,6 @@ class CodexTentacle(AgentTentacle[str, None]):
             handler=self.handle_sdk_request,
         )
 
-    @property
-    def native_running_threads(self) -> set[ThreadKey]:
-        return {
-            ThreadKey.model_validate(state.address)
-            for state in self.session_tailer.sessions.values()
-            if state.open_turn is not None
-            and state.open_turn.native is not None
-            and not state.replay
-        }
-
     @cached_property
     def hook_router(self) -> APIRouter:
         """The hook pipe native Codex sessions POST their events into, and the stream

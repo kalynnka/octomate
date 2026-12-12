@@ -86,7 +86,6 @@ from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.messages import ModelRequest
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
-from octomate.schemas.thread import ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse
 from octomate.telemetry import agent_input_message_attributes, deepseek_logfire
@@ -272,14 +271,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             self.session_tailer,
             self.session_locks,
         )
-
-    @property
-    def native_running_threads(self) -> set[ThreadKey]:
-        return {
-            ThreadKey.model_validate(state.address)
-            for state in self.session_tailer.sessions.values()
-            if state.open_turn is not None and state.open_turn.native is not None
-        }
 
     @cached_property
     def hook_router(self) -> APIRouter:
