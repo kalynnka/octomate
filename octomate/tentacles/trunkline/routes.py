@@ -101,6 +101,7 @@ from octomate.managers.user import UserManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import AgentTopic, Nerves, ThreadTopic, UserTopic
 from octomate.schemas.agent import AgentInfo
+from octomate.schemas.comments import CommentData
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import DeferredActionBatch
 from octomate.schemas.messages import ModelRequest, ModelResponse
@@ -151,6 +152,9 @@ class DirectiveBody(BaseModel):
     """
 
     text: str
+    reviews: list[CommentData] = Field(
+        default_factory=list, description="File and line annotations in composer order."
+    )
     attachment_ids: list[UUID7] = Field(
         default_factory=list,
         description="Stored file IDs owned by the authenticated sender.",
@@ -699,6 +703,7 @@ def build_trunkline_router(
             thread_id=thread_key,
             user=user,
             text=body.text,
+            reviews=body.reviews,
             attachment_ids=body.attachment_ids,
             message_id=body.message_id,
             reply=body.reply,

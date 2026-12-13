@@ -113,6 +113,30 @@ for (const width of [1440, 390]) {
     expect(Math.abs(projectIcon.x + projectIcon.width / 2 - tabDot.x - tabDot.width / 2)).toBeLessThan(1)
     await page.screenshot({ path: `/private/tmp/inky-tab-focus-after-${width}.png` })
     const input = page.getByRole('textbox', { name: 'Directive', exact: true })
+    if (width === 1440) {
+      const create = page.getByRole('button', { name: 'New trunkline thread' })
+      const drafts = tabs.getByRole('tab', { name: 'New thread' })
+      await create.click()
+      await expect(firstTab).toHaveCSS('font-style', 'italic')
+      await expect(drafts).toHaveAttribute('draggable', 'true')
+      await expect(drafts).toHaveCSS('font-style', 'normal')
+      await expect(page.locator('#trk-thread-pane #trk-ntstrip')).toBeVisible()
+      await input.fill('First draft')
+      await create.click()
+      await expect(drafts).toHaveCount(2)
+      await expect(drafts.last()).toHaveAttribute('aria-selected', 'true')
+      await expect(input).toHaveValue('')
+      await input.fill('Second draft')
+      await firstTab.click()
+      await expect(input).toHaveValue('')
+      await drafts.first().click()
+      await expect(input).toHaveValue('First draft')
+      await tabs.getByRole('button', { name: 'Close New thread' }).first().click()
+      await expect(input).toHaveValue('Second draft')
+      await drafts.press('Delete')
+      await expect(firstTab).toHaveAttribute('aria-selected', 'true')
+      await expect(firstTab).toHaveCSS('font-style', 'italic')
+    }
     for (const id of [second.id, first.id]) {
       await page.evaluate(async id => {
         const path = '/src/state/console.ts'

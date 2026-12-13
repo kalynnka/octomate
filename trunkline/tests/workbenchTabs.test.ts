@@ -4,6 +4,26 @@ import { threadTabId, useWorkbench } from '../src/state/workbench.ts'
 
 beforeEach(() => useWorkbench.getState().reset())
 
+test('attachments use a temporary preview without disturbing pinned files or the sidebar', () => {
+  const workbench = useWorkbench.getState()
+  const file = { kind: 'file', id: 'file', threadId: 'thread', name: 'notes.txt', path: '/notes.txt' } as const
+  workbench.open(file)
+  workbench.pin(file.id)
+  workbench.setSidebar('changes')
+  const first = { kind: 'attachment', id: 'attachment:a', name: file.name, url: 'a', mediaType: 'text/plain' } as const
+  workbench.open(first)
+  workbench.pin(first.id)
+  workbench.open(first)
+  assert.equal(useWorkbench.getState().previewFile, first.id)
+  const second = { ...first, id: 'attachment:b', url: 'b' }
+  workbench.open(second)
+  assert.deepEqual(useWorkbench.getState().tabs, [second, file])
+  assert.equal(useWorkbench.getState().sidebar, 'changes')
+  workbench.close(second.id)
+  assert.equal(useWorkbench.getState().shownFile.right, file.id)
+  assert.equal(useWorkbench.getState().sidebar, 'changes')
+})
+
 test('revealing a folder preserves the current preview tab and pane layout', () => {
   const workbench = useWorkbench.getState()
   const file = { kind: 'file', id: 'file', threadId: 'thread', path: '/volume/file', name: 'file' } as const
@@ -196,4 +216,21 @@ test('working files and their pinned Git comparisons stay distinct when resolvin
   assert.equal(useWorkbench.getState().activeFile, file.id)
   assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), ['working', 'unstaged', 'staged'])
   assert.equal(useWorkbench.getState().sidebar, 'workspace')
+})
+
+test('review drafts stay with their thread and only submitted notes clear on acceptance', () => {
+  const workbench = useWorkbench.getState()
+  const note = { source: 'file', path: '/vol/notes', revision: '1', comment: 'change this' } as const
+  workbench.open({ kind: 'thread', channelId: 'trunkline', threadId: 'a', id: 'a' })
+  workbench.pin('a')
+  workbench.updateReview('a', [], note)
+  const pending = useWorkbench.getState().reviews.a
+  workbench.open({ kind: 'thread', channelId: 'trunkline', threadId: 'b', id: 'b' })
+  assert.equal(useWorkbench.getState().reviews.b, undefined)
+  const edited = { ...note, comment: 'edited' }
+  workbench.updateReview('a', pending, edited)
+  workbench.updateReview('a', pending)
+  assert.deepEqual(useWorkbench.getState().reviews.a, [edited])
+  workbench.close('a')
+  assert.equal(useWorkbench.getState().reviews.a, undefined)
 })

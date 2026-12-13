@@ -30,6 +30,80 @@ def git_runtime(workspace_client: WorkspaceClient) -> None:
     habitat.config = habitat.config.model_copy(update={"reh_dir": Path(directory)})
 
 
+async def test_update_selected_changes(workspace_client: WorkspaceClient) -> None:
+    c = workspace_client
+    repo = c.root / "clone"
+    repo.mkdir()
+    habitat = NativeHabitat()
+    await git(habitat, repo, "init", "-b", "main", "--template=")
+    name = "-[a]\nfile"
+    file = repo / name
+    file.write_text("base")
+    (repo / "keep").write_text("keep")
+    volume = str(c.project.volume_id)
+    with c.http.websocket_connect(c.url) as socket:
+        assert receive(socket) == ([200], None)
+
+        def update(action: str, scope: str, *paths: str, denied: bool = False) -> None:
+            send(
+                socket,
+                1,
+                "update",
+                [
+                    volume,
+                    {
+                        "repository": "clone",
+                        "action": action,
+                        "scope": scope,
+                        "paths": [*paths],
+                    },
+                ],
+                channel="git",
+            )
+            header, result = receive(socket)
+            assert header == [202 if denied else 201, 1], result
+
+        update("stage", "untracked", name, "missing", denied=True)
+        assert not await git(habitat, repo, "ls-files")
+        update("stage", "untracked", name, "keep")
+        update("unstage", "staged", "keep")
+        assert await git(habitat, repo, "show", ":" + name) == "base"
+        assert not await git(habitat, repo, "ls-files", "keep")
+        await git(
+            habitat,
+            repo,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-m",
+            "base",
+        )
+        file.write_text("index")
+        update("stage", "unstaged", name)
+        file.write_text("working")
+        update("discard", "staged", name, denied=True)
+        update("discard", "untracked", name, denied=True)
+        assert file.read_text() == "working"
+        update("discard", "unstaged", name)
+        assert file.read_text() == "index"
+        update("unstage", "staged", name)
+        assert file.read_text() == "index"
+        assert await git(habitat, repo, "show", ":" + name) == "base"
+        file.unlink()
+        update("discard", "unstaged", name)
+        assert file.read_text() == "base"
+        await git(habitat, repo, "mv", "--", name, "after")
+        update("unstage", "staged", "after")
+        assert not await git(habitat, repo, "diff", "--cached")
+        update("discard", "untracked", "after", "keep", denied=True)
+        update("discard", "untracked", "../keep", denied=True)
+        update("discard", "untracked", "after")
+        assert not (repo / "after").exists()
+        assert (repo / "keep").read_text() == "keep"
+
+
 async def test_status_then_selected_diff(workspace_client: WorkspaceClient) -> None:
     c = workspace_client
     c.principal.scopes = ["api:read"]
@@ -66,6 +140,25 @@ async def test_status_then_selected_diff(workspace_client: WorkspaceClient) -> N
     volume = str(c.project.volume_id)
     with c.http.websocket_connect(c.url) as socket:
         assert receive(socket) == ([200], None)
+        send(
+            socket,
+            2,
+            "update",
+            [
+                volume,
+                {
+                    "repository": "a clone",
+                    "action": "stage",
+                    "scope": "untracked",
+                    "paths": ["image"],
+                },
+            ],
+            channel="git",
+        )
+        header, error = receive(socket)
+        assert header == [202, 2]
+        assert isinstance(error, dict)
+        assert error["code"] == "NoPermissions"
         send(socket, 1, "changes", [volume], channel="git")
         assert receive(socket) == (
             [201, 1],

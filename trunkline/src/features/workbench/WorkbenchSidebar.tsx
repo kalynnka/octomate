@@ -47,7 +47,7 @@ export function WorkbenchSidebar() {
       onClick={() => setSidebar('workspace')}><Icon name="folder" size={11} /></button>
     <button type="button" role="tab" id="trk-sidebar-changes-tab" aria-label="Changes" title="Changes"
       aria-selected={sidebar === 'changes'} aria-controls="trk-sidebar-changes" tabIndex={sidebar === 'changes' ? 0 : -1}
-      onClick={() => setSidebar('changes')}><Icon name="gitBranch" size={12} /></button>
+      onClick={() => setSidebar('changes')}><Icon name="git" size={12} /></button>
     <button type="button" role="tab" id="trk-sidebar-timeline-tab" aria-label="Timeline" title="Timeline"
       aria-selected={sidebar === 'timeline'} aria-controls="trk-sidebar-timeline" tabIndex={sidebar === 'timeline' ? 0 : -1}
       onClick={() => setSidebar('timeline')}>

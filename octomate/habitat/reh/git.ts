@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
 type DiffRequest = {
@@ -10,6 +10,10 @@ type DiffRequest = {
   context: 3 | 20;
 };
 type Counts = { additions: number; deletions: number } | { binary: true };
+type GitUpdate = Pick<DiffRequest, 'repository' | 'scope'> & {
+  action: 'stage' | 'unstage' | 'discard';
+  paths: string[];
+};
 type Change = { status: string; path: string; original: string | null; staged?: Counts; unstaged?: Counts };
 
 const [checkout, request, size] = process.argv.slice(1);
@@ -176,9 +180,36 @@ async function diff({ repository, path, original, context, scope }: DiffRequest)
   return git(repository, ['diff', ...trackedOptions, lines, ...flags, '--', ...paths]);
 }
 
+async function update({ repository, action, scope, paths }: GitUpdate) {
+  await checkRepository(repository);
+  const { files } = await status(repository);
+  const current = new Map(files.filter(file => matches(file.status, scope)).map(file => [file.path, file]));
+  const selected = new Set<string>();
+  for (const path of paths) {
+    const file = current.get(path);
+    if (!file || lstatSync(join(repository, path), { throwIfNoEntry: false })?.isDirectory()) throw denied;
+    selected.add(path);
+    if (action === 'unstage' && file.status[0] === 'R' && file.original) selected.add(file.original);
+  }
+  if (action === 'discard') {
+    if (scope === 'untracked') {
+      const target = resolve(repository, paths[0]);
+      if (realpathSync(target) !== target || !lstatSync(target).isFile()) throw denied;
+      unlinkSync(target);
+    } else {
+      await git(repository, ['restore', '--worktree', '--', paths[0]]);
+    }
+  } else {
+    const args = action === 'stage' ? ['add', '-A'] : ['reset', '-q'];
+    await git(repository, [...args, '--pathspec-from-file=-', '--pathspec-file-nul'], [...selected].join('\0') + '\0');
+  }
+  return null;
+}
+
 try {
-  const target: DiffRequest | { directory: string } | null = JSON.parse(request);
-  const result = !target ? await changes() : 'directory' in target ? await ignored(target.directory) : await diff(target);
+  const target: DiffRequest | GitUpdate | { directory: string } | null = JSON.parse(request);
+  const result = !target ? await changes() : 'directory' in target ? await ignored(target.directory)
+    : 'action' in target ? await update(target) : await diff(target);
   if (typeof result === 'string' && result.split('\n').length > 10001) throw tooLarge;
   const output = JSON.stringify(result);
   if (Buffer.byteLength(output) > limit) throw tooLarge;
