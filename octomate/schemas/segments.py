@@ -1,5 +1,5 @@
 """Message segments: the typed pieces — text, mentions, images, markdown, replies,
-files, cards — a message is made of on every platform."""
+reviews, files, cards — a message is made of on every platform."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from pydantic_ai.messages import UserContent
 from typing_extensions import TypedDict
 
 from octomate.schemas.annotations import InternalMessageAnnotations
+from octomate.schemas.comments import CommentData
 from octomate.types.json import JsonObject, JsonValue
 
 
@@ -159,6 +160,24 @@ class ReplySegment(Segment):
         return f"[reply: {self.data['id']}]"
 
 
+class CommentSegment(Segment):
+    """A comment on one file or one range, including the selected snapshot."""
+
+    type: Literal["review"] = "review"
+    data: CommentData
+
+    def __str__(self) -> str:
+        note = self.data
+        path, source = note.target
+        location = f"{path}:{note.range}" if note.range else path
+        parts = [f"[Code review: {location} ({source}, revision {note.revision})]"]
+        if note.range:
+            parts.append("> " + note.range.excerpt.replace("\n", "\n> "))
+        if note.comment:
+            parts.append(note.comment)
+        return "\n".join(parts)
+
+
 class FileSegment(Segment):
     """An image or ordinary file, referenced by resource location or stored ID."""
 
@@ -231,6 +250,7 @@ MessageSegment = Annotated[
     | AtSegment
     | MarkdownSegment
     | ReplySegment
+    | CommentSegment
     | FileSegment
     | CardSegment,
     Discriminator("type"),

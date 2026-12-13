@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { NewThreadDraft } from './console.ts'
-import type { ReviewNote } from '../features/workbench/changes/feedback.ts'
+import type { CommentNote } from '../lib/api/comments.ts'
 import type { DocumentSymbol } from '../features/workbench/symbols.ts'
 import type { GitDiff } from '../lib/api/workspace.ts'
 
@@ -12,7 +12,7 @@ type ActivityDiff = { scope: 'activity'; editId: string; patch: string; time: st
 export type GitSection = { scope: 'section'; group: GitDiff['scope']; volume: string; repository: string }
 export type WorkbenchTab = { pane?: Pane } & (
   | { kind: 'thread'; id: string; channelId: string; threadId: string; conversationId?: string; draft?: NewThreadDraft }
-  | { kind: 'file'; id: string; threadId: string; path: string; name: string; reference?: boolean; base?: string; line?: number; resourcePath?: string; diff?: GitDiff | ActivityDiff | GitSection; review?: { note: ReviewNote } }
+  | { kind: 'file'; id: string; threadId: string; path: string; name: string; reference?: boolean; base?: string; line?: number; resourcePath?: string; diff?: GitDiff | ActivityDiff | GitSection; review?: { note: CommentNote } }
 )
 
 export function tabPane(tab: WorkbenchTab): Pane {
@@ -31,8 +31,8 @@ interface WorkbenchState {
   sidebar: Sidebar
   folder: { threadId: string; path: string } | null
   drafts: Record<string, string>
-  reviews: Record<string, ReviewNote[]>
-  updateReview(threadId: string, remove: ReviewNote[], add?: ReviewNote): void
+  reviews: Record<string, CommentNote[]>
+  updateReview(threadId: string, remove: CommentNote[], add?: CommentNote): void
   open(tab: WorkbenchTab): void
   registerThread(key: string, threadId: string): void
   move(id: string, pane: Pane, before: string | null): void

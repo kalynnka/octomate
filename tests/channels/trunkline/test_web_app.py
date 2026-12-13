@@ -186,7 +186,7 @@ async def _send(
     client: httpx2.AsyncClient,
     octomate: Octomate,
     thread_key: str,
-    body: dict[str, str | bool | list[str] | ReplyData | None],
+    body: dict[str, str | bool | list[str] | list[JsonObject] | ReplyData | None],
 ) -> httpx2.Response:
     """Post a directive over HTTP and wait for its turn to settle, as the console
     does on the thread's socket."""
@@ -992,6 +992,96 @@ async def test_directive_refuses_unavailable_attachments_before_dispatch(
         )
         is None
     )
+
+
+@pytest.mark.parametrize(("text", "with_reply"), [("Check these", True), ("", False)])
+async def test_review_segments_reach_the_agent_and_history(
+    octomate: Octomate, text: str, with_reply: bool
+) -> None:
+    agent, _ = build_scripted_agent(["first answer", "done"])
+    channel = await _register(octomate, agent)
+    await _post(channel, "first question")
+    thread = await a_loaded_thread(octomate.threads, _console_address())
+    target = next(row for row in thread.messages if row.direction == "outbound")
+    reply: ReplyData | None = (
+        {"id": str(target.id), "content": "first answer"} if with_reply else None
+    )
+    volume = str(uuid7())
+    message_id = uuid7().hex
+    notes: list[JsonObject] = [
+        {
+            "source": "git",
+            "path": f"/{volume}/repo/app.py",
+            "revision": "a..b",
+            "git": {
+                "volume": volume,
+                "repository": "repo",
+                "path": "app.py",
+                "original": None,
+                "scope": "unstaged",
+            },
+            "context": 3,
+            "comment": "Keep the original",
+            "range": {"side": "old", "start": 2, "end": 3, "excerpt": "one\ntwo"},
+        },
+        {
+            "source": "file",
+            "path": f"/{volume}/README",
+            "revision": "1/2/3",
+            "workspacePath": "/volumes/project/README",
+            "comment": "Update the docs",
+        },
+        {
+            "source": "agent",
+            "path": "test.py",
+            "revision": "edit-1",
+            "time": "10:00",
+            "comment": "",
+            "range": {"side": "new", "start": 8, "end": 8, "excerpt": "test()"},
+        },
+    ]
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://test",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        response = await _send(
+            client,
+            octomate,
+            "thread-1",
+            {"message_id": message_id, "text": text, "reviews": notes, "reply": reply},
+        )
+        assert response.status_code == 202, response.text
+        page = await client.get(
+            f"/api/trunkline/threads/{thread.id}/conversations/messages"
+        )
+    [(request, row)] = [
+        (message, entry)
+        for message in page.json()["items"]
+        for entry in message["thread_messages"]
+        if entry["platform_message_id"] == message_id
+    ]
+    if reply:
+        assert row["reply_id"] == reply["id"]
+        assert row["segments"][0] == {"type": "reply", "data": reply}
+    else:
+        assert not row["reply_id"]
+        assert [s["type"] for s in row["segments"]] == ["review"] * len(notes)
+    assert row["message_text"] == (text or None)
+    assert [s["data"] for s in row["segments"] if s["type"] == "review"] == notes
+    prompt = next(
+        p["content"] for p in request["parts"] if p["part_kind"] == "user-prompt"
+    )
+    assert f"[Code review: repo/app.py:2-3 (unstaged old, volume {volume}" in prompt
+    assert "> one\n> two\nKeep the original" in prompt
+    assert "/volumes/project/README" in prompt
+    assert "Update the docs" in prompt
+    assert "test.py:8 (agent edit 10:00" in prompt
+    assert "> test()" in prompt
+    if reply:
+        assert f"[reply: {reply['id']}] first answer" in prompt
+    if text:
+        assert text in prompt
 
 
 async def test_directive_quotes_an_earlier_message(octomate: Octomate) -> None:

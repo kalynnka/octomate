@@ -7,6 +7,7 @@
  */
 import { create } from 'zustand'
 import { flushSync } from 'react-dom'
+import type { CommentNote } from '@/lib/api/comments'
 import type {
   AskAnswer,
   DocLine,
@@ -364,7 +365,7 @@ export interface ConsoleActions {
   toggleComment(id: string): void
   applyRev(ids: string[]): void
   setComposer(text: string): void
-  sendDirective(text: string, attachmentIds?: string[], accepted?: () => void): void
+  sendDirective(text: string, attachmentIds?: string[], reviews?: CommentNote[], accepted?: () => void): void
   interruptRun(): Promise<void>
   sendReview(text: string): void
   startNewThread(): void
@@ -1119,18 +1120,18 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
   }
 
-  const sendLiveDirective = (sendKey: string, selId: string, text: string, attachmentIds: string[], accepted?: () => void) => {
+  const sendLiveDirective = (sendKey: string, selId: string, text: string, attachmentIds: string[], reviews?: CommentNote[], accepted?: () => void) => {
     // No route on the wire: an owned thread's route is fixed (a mid-thread
     // model switch busts the KV cache); the pick only rides a thread's first
     // directive, in sendNewThread.
     const { quote } = get()
     const messageId = deliveryId()
     set({ running: true, composer: '', quote: null })
-    const uid = push({ kind: 'user', t: nowClock(), who: operator(), text, attachmentIds, messageId, reply: quote ?? undefined } as LedgerItem)
+    const uid = push({ kind: 'user', t: nowClock(), who: operator(), text, reviews, attachmentIds, messageId, reply: quote ?? undefined } as LedgerItem)
     scrollChatBottom()
     let posted = false
     void runLive(selId, { key: sendKey }, async () => {
-      await sendDirective(sendKey, { text, attachment_ids: attachmentIds.length ? attachmentIds : undefined, message_id: messageId, ...(quote && { reply: { id: quote.id, content: quote.text } }) })
+      await sendDirective(sendKey, { text, reviews, attachment_ids: attachmentIds.length ? attachmentIds : undefined, message_id: messageId, ...(quote && { reply: { id: quote.id, content: quote.text } }) })
       posted = true
       accepted?.()
     }).then(() => {
@@ -1832,7 +1833,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
     },
 
-    sendDirective(text: string, attachmentIds: string[] = [], accepted?: () => void) {
+    sendDirective(text: string, attachmentIds: string[] = [], reviews?: CommentNote[], accepted?: () => void) {
       const s = get()
       if (s.running) return
       if (s.ntOn) {
@@ -1842,9 +1843,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       if (s.detail?.kind === 'native_thread') return
       if (s.detail?.live) {
         const live = text.trim()
-        if (!live && !attachmentIds.length) return
+        if (!live && !attachmentIds.length && !reviews?.length) return
         if (s.detail.sendKey) {
-          sendLiveDirective(s.detail.sendKey, s.selThreadId, live, attachmentIds, accepted)
+          sendLiveDirective(s.detail.sendKey, s.selThreadId, live, attachmentIds, reviews, accepted)
         } else {
           push({
             kind: 'notice',

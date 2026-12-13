@@ -55,7 +55,7 @@ export function ProjectStrip() {
             flexShrink: 0,
           }}
         >
-          <Icon name="gitBranch" size={10} />
+          <Icon name="git" size={10} />
           worktree
         </span>
       )}
@@ -67,7 +67,7 @@ export function ProjectStrip() {
           <span style={{ width: 1, height: 14, background: 'var(--trk-vline)', flexShrink: 0 }} />
           {project.git ? (
             <span title="git state of the shared tree" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-              <Icon name="gitBranch" size={11} style={{ color: 'var(--fg-2)' }} />
+              <Icon name="git" size={11} style={{ color: 'var(--fg-2)' }} />
               <TextSwap style={{ ...mono(8.5, 700), color: 'var(--fg-1)', whiteSpace: 'nowrap' }}>{project.branch ?? ''}</TextSwap>
               <span style={{ ...mono(8.5, 700), color: project.dirty ? 'var(--color-gold)' : 'var(--color-sage)', whiteSpace: 'nowrap' }}>
                 <TextSwap>{project.stat ?? ''}</TextSwap>

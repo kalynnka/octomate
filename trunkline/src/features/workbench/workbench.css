@@ -330,16 +330,24 @@
 .trk-review-editor form button[type=submit]:hover { filter: brightness(1.08); }
 .trk-review-editor form textarea { resize: none; background: transparent; padding: 5px 8px; font: 400 11px/1.45 "Noto Serif SC", serif; }
 .trk-review-editor form textarea:focus { outline: none; border-color: var(--fg-3); }
-.trk-review-notes { display: grid; gap: 5px; margin-bottom: 6px; }
-.trk-composer .trk-review-notes { max-height: min(180px, 24vh); }
-.trk-review-notes > div { min-width: 0; padding: 4px 8px; background: var(--surface-raised); border-left: 2px solid var(--color-accent); }
+.trk-review-notes {
+  display: flex; flex-wrap: wrap; max-height: min(180px, 24vh);
+  gap: 4px; margin-bottom: 4px; font-size: 10px; line-height: 1.3;
+}
+.trk-review-notes > div {
+  box-sizing: border-box; min-width: 0; max-width: min(100%, 240px); padding: 2px 5px; background: var(--surface-raised); border: 1px solid var(--line-divider);
+}
+.trk-review-notes .trk-review-note-head button { padding: 0; height: 16px; }
+.trk-review-notes .trk-review-note-head button:first-child { display: flex; align-items: center; min-width: 0; color: var(--fg-1); }
+.trk-review-notes .trk-review-note-head button:first-child svg { flex: none; margin-right: 4px; }
+.trk-review-notes .trk-review-note-head span { overflow: hidden; text-overflow: ellipsis; }
+.trk-review-note-head :is(small, strong) + button { margin-left: auto; }
+.trk-review-note-head button:last-child:not(:first-child) { display: grid; place-items: center; flex: none; width: 16px; height: 16px; padding: 0; }
 .trk-review-note-head, .trk-review-editor form > div:last-child { display: flex; align-items: center; gap: 6px; }
 .trk-review-note-head > :first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: var(--color-accent); }
-:is(.trk-review-editor, .trk-review-notes) button { font: inherit; color: var(--fg-2); cursor: pointer; border: 0; background: transparent; padding: 2px 4px; }
-:is(.trk-review-editor, .trk-review-notes) button:hover { background: var(--hover); color: var(--color-accent); }
-:is(.trk-review-editor, .trk-review-notes) pre { margin: 4px 0; padding: 5px 8px; background: var(--page-bg); max-height: 95px; overflow: auto; font: inherit; white-space: pre; }
-:is(.trk-review-editor, .trk-review-notes) textarea { box-sizing: border-box; width: 100%; resize: vertical; font: inherit; color: inherit; padding: 5px; background: var(--page-bg); border: 1px solid var(--line-divider); }
-:is(.trk-review-editor, .trk-review-notes) button[type=submit] { display: block; margin-left: auto; color: var(--color-accent); font-weight: 700; }
-.trk-review-notes summary { font-size: 9.5px; color: var(--fg-2); }
-.trk-review-notes summary { cursor: pointer; }
+:is(.trk-review-editor, .trk-review-notes, .trk-review-attached) button { font: inherit; color: var(--fg-2); cursor: pointer; border: 0; background: transparent; padding: 2px 4px; }
+:is(.trk-review-editor, .trk-review-notes, .trk-review-attached) button:hover { background: var(--hover); color: var(--color-accent); }
+.trk-review-editor pre { margin: 4px 0; padding: 5px 8px; background: var(--page-bg); max-height: 95px; overflow: auto; font: inherit; white-space: pre; }
+.trk-review-editor textarea { box-sizing: border-box; width: 100%; resize: vertical; font: inherit; color: inherit; padding: 5px; background: var(--page-bg); border: 1px solid var(--line-divider); }
+.trk-review-editor button[type=submit] { display: block; margin-left: auto; color: var(--color-accent); font-weight: 700; }
 .trk-review-comment { white-space: pre-wrap; overflow-wrap: anywhere; }

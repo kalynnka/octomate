@@ -107,6 +107,8 @@ async def test_send_tool_exposes_no_channel_fields() -> None:
         kinds.append(fields["kind"]["const"])
     assert set(kinds) == {"dm", "here"}
     rendered = json.dumps(schema)
+    assert '"reply"' in rendered
+    assert '"review"' in rendered
     for runtime_state in ("im", "alice", "room", "lark"):
         assert f'"{runtime_state}"' not in rendered
 

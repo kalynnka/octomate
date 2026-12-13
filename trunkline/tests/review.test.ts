@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { matchesReview, readReview, reviewRange, reviewTab, reviewText, type ReviewNote } from '../src/features/workbench/changes/feedback.ts'
+import { matchesComment, commentRange, commentTab } from '../src/features/workbench/changes/feedback.ts'
+import { readReview, type CommentNote } from '../src/lib/api/comments.ts'
 import { groupChanges, parsePatch, recordedPatch } from '../src/features/workbench/changes/review.ts'
 
 test('recorded creations and deletions keep literal prefixes, empty lines and line numbers', () => {
@@ -64,31 +65,33 @@ test('binary and rename metadata are preserved without inventing text changes', 
   assert.equal(adds + dels, 0)
 })
 
-test('feedback preserves literal code, paths and multiline comments through chat text', () => {
+test('review segments and older messages preserve literal code, paths and multiline comments', () => {
   const line = ['<tag>', '', '```']
-  const range = reviewRange('file', 3, 1, (_, n) => line[n - 1])
-  const note: ReviewNote = { source: 'file', path: '/volume/a b.ts', revision: '1/2/3', range, comment: '💬\n\nAnother line' }
+  const range = commentRange('file', 3, 1, (_, n) => line[n - 1])
+  const note: CommentNote = { source: 'file', path: '/volume/a b.ts', revision: '1/2/3', range, comment: '💬\n\nAnother line' }
   assert.equal(range?.excerpt, line.join('\n'))
-  for (const instructions of ['', 'Next\n\nthing']) {
-    assert.deepEqual(readReview(reviewText([note], instructions)), { notes: [note], instructions })
+  const legacy = 'Code review\n' + JSON.stringify([note])
+  for (const text of ['', 'Next\n\nthing']) {
+    assert.deepEqual(readReview(text, [{ type: 'review', data: note }]), { reviews: [note], text })
+    assert.deepEqual(readReview(legacy + (text && '\n\n' + text), []), { reviews: [note], text })
   }
-  assert.equal(readReview('Code review\nnot a serialized review'), null)
-  assert.equal(readReview('Code review\n[{"source":"file"}]'), null)
-  assert.equal(readReview(reviewText([{ ...note, range: { side: 'old', start: 1, end: 1, excerpt: '' } }], '')), null)
-  assert.equal(matchesReview(note, note, (_, n) => line[n - 1]), true)
-  assert.equal(matchesReview(note, { ...note, revision: 'updated' }, (_, n) => line[n - 1]), false)
-  assert.equal(matchesReview(note, note, () => 'changed'), false)
+  assert.equal(readReview('Code review\nnot a serialized review', []), null)
+  assert.equal(readReview('Code review\n[{"source":"file"}]', []), null)
+  assert.equal(readReview('', [{ type: 'review', data: { ...note, range: { side: 'old', start: 1, end: 1, excerpt: '' } } }]), null)
+  assert.equal(matchesComment(note, note, (_, n) => line[n - 1]), true)
+  assert.equal(matchesComment(note, { ...note, revision: 'updated' }, (_, n) => line[n - 1]), false)
+  assert.equal(matchesComment(note, note, () => 'changed'), false)
 })
 
 test('deleted lines stay on the old side and a range cannot bridge a missing hunk', () => {
   const git = { volume: 'vol', repository: 'repo', path: 'after', original: 'before', scope: 'staged' } as const
   const old = new Map([[1, 'old'], [3, 'end']])
-  const range = reviewRange('old', 1, 1, (_, n) => old.get(n))
-  const note: ReviewNote = { source: 'git', path: '/vol/repo/after', revision: 'a..b', git, context: 20, range, comment: 'restore' }
-  assert.equal(reviewRange('old', 1, 3, (_, n) => old.get(n)), undefined)
-  assert.deepEqual(readReview(reviewText([note], ''))?.notes, [note])
-  assert.equal(matchesReview(note, note, (side, n) => side === 'old' ? old.get(n) : 'new'), true)
-  assert.equal(matchesReview(note, { ...note, git: { ...git, scope: 'unstaged' } }, () => 'old'), false)
-  assert.deepEqual(reviewTab('thread', note, [])?.diff, git)
-  assert.equal(reviewTab('thread', { source: 'agent', revision: 'missing', path: 'after', time: '12:00', comment: '' }, []), undefined)
+  const range = commentRange('old', 1, 1, (_, n) => old.get(n))
+  const note: CommentNote = { source: 'git', path: '/vol/repo/after', revision: 'a..b', git, context: 20, range, comment: 'restore' }
+  assert.equal(commentRange('old', 1, 3, (_, n) => old.get(n)), undefined)
+  assert.deepEqual(readReview('', [{ type: 'review', data: note }])?.reviews, [note])
+  assert.equal(matchesComment(note, note, (side, n) => side === 'old' ? old.get(n) : 'new'), true)
+  assert.equal(matchesComment(note, { ...note, git: { ...git, scope: 'unstaged' } }, () => 'old'), false)
+  assert.deepEqual(commentTab('thread', note, [])?.diff, git)
+  assert.equal(commentTab('thread', { source: 'agent', revision: 'missing', path: 'after', time: '12:00', comment: '' }, []), undefined)
 })

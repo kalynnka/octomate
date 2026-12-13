@@ -1,18 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { Icon } from '@/components/Icon'
+import { isCommentNote, type CommentNote, type CommentTarget, type Side } from '@/lib/api/comments'
 import { useAuth } from '@/state/auth'
 import { useConsole } from '@/state/console'
 import { tabPane, useWorkbench } from '@/state/workbench'
 import type { FileTab } from '../contents'
-import { matchesReview, readReview, reviewLabel, reviewRange, type ReviewNote, type ReviewTarget, type Side } from './feedback'
+import { matchesComment, commentLabel, commentRange } from './feedback'
 
-function lineLabel({ start, end, side }: NonNullable<ReviewNote['range']>) {
+function lineLabel({ start, end, side }: NonNullable<CommentNote['range']>) {
   const label = 'L' + String(start).padStart(2, '0') + (end === start ? '' : '–L' + String(end).padStart(2, '0'))
   return side === 'file' ? label : label + ' · ' + side
 }
 
-export function useReview(file: FileTab, target: ReviewTarget | undefined, line: (side: Side, n: number) => string | undefined, loading: boolean) {
+export function useReview(file: FileTab, target: CommentTarget | undefined, line: (side: Side, n: number) => string | undefined, loading: boolean) {
   const { threadId } = file
   const username = useAuth(s => s.user?.username ?? 'operator')
   const active = useConsole(s => s.selThreadId === threadId && !s.selConversationId && !s.ntOn)
@@ -21,7 +22,7 @@ export function useReview(file: FileTab, target: ReviewTarget | undefined, line:
   const live = useConsole(useShallow(s => active ? s.live.filter(item => item.kind === 'user') : []))
   const queued = useWorkbench(s => s.reviews[threadId])
   const sent = useMemo(() => [...ledger ?? [], ...live].flatMap(item =>
-    item.kind === 'user' ? readReview(item.text)?.notes.map(note => ({ note, who: item.who })) ?? [] : []), [ledger, live])
+    item.kind === 'user' ? item.reviews?.map(note => ({ note, who: item.who })) ?? [] : []), [ledger, live])
   const [selected, select] = useState(file.review?.note)
   const [anchor, setAnchor] = useState<number>()
   const [error, setError] = useState('')
@@ -39,8 +40,8 @@ export function useReview(file: FileTab, target: ReviewTarget | undefined, line:
     setError('')
   }, [file.review, threadId])
   const notes = target && active ? [...(queued ?? []).map(note => ({ note, who: username })), ...sent]
-    .filter(({ note }) => matchesReview(note, target, line)) : []
-  const valid = selected && target && matchesReview(selected, target, line)
+    .filter(({ note }) => matchesComment(note, target, line)) : []
+  const valid = selected && target && matchesComment(selected, target, line)
   const range = valid ? selected?.range : undefined
   const enabled = writable && target
   useLayoutEffect(() => {
@@ -49,6 +50,15 @@ export function useReview(file: FileTab, target: ReviewTarget | undefined, line:
     editor.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [selected, anchor, loading, valid])
 
+  function openEditor(note: CommentNote, from?: number, comment = queued?.includes(note) ? note.comment : '') {
+    setError('')
+    setExtending(false)
+    setAnchor(from)
+    useWorkbench.getState().pin(file.id)
+    setInitialComment(comment)
+    select(note)
+  }
+
   function start(side?: Side, number?: number, extend = false, dragStart?: number) {
     if (!enabled) return
     if (extend && anchor && range && side !== range.side) {
@@ -56,16 +66,12 @@ export function useReview(file: FileTab, target: ReviewTarget | undefined, line:
       return
     }
     const from = dragStart ?? (extend && anchor && side === range?.side ? anchor : number)
-    const selection = side && number && from ? reviewRange(side, from, number, line) : undefined
+    const selection = side && number && from ? commentRange(side, from, number, line) : undefined
     if (number && !selection) { setError('Select consecutive lines on the same side of the diff.'); return }
-    setError('')
-    setExtending(false)
-    setAnchor(from)
-    useWorkbench.getState().pin(file.id)
     const existing = !dragStart && !extend && notes.find(({ note }) => number === undefined ? !note.range : note.range && note.range.side === side && number >= note.range.start && number <= note.range.end)?.note
-    setInitialComment(extend && range ? editor.current?.querySelector('textarea')?.value ?? ''
-      : existing && queued?.includes(existing) ? existing.comment : '')
-    select(existing || { ...target, range: selection, comment: '' })
+    const note = existing || { ...target, range: selection, comment: '' }
+    if (!isCommentNote(note)) { setError('The selection does not match this review target.'); return }
+    openEditor(note, from, extend && range ? editor.current?.querySelector('textarea')?.value : undefined)
   }
 
   function moveDrag(event: PointerEvent<HTMLButtonElement>) {
@@ -73,7 +79,7 @@ export function useReview(file: FileTab, target: ReviewTarget | undefined, line:
     const row = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-line]')
     if (!row || !event.currentTarget.closest('.trk-review-patch')?.contains(row)) return
     const to = Number(row.dataset[drag.side])
-    if (!to || to === drag.to || !reviewRange(drag.side, drag.from, to, line)) return
+    if (!to || to === drag.to || !commentRange(drag.side, drag.from, to, line)) return
     setDrag({ ...drag, to })
   }
 
@@ -112,9 +118,9 @@ export function useReview(file: FileTab, target: ReviewTarget | undefined, line:
   const panel = active && selected && <div key="editor" className="trk-review-editor" ref={editor}
     onKeyDown={event => { if (event.key === 'Escape') select(undefined) }}>
     <div className="trk-review-note-head">
-      <strong>{range ? '● ' + lineLabel(range) : reviewLabel(selected)}</strong>
+      <strong>{range ? '● ' + lineLabel(range) : commentLabel(selected)}</strong>
       {enabled && valid && <small>{username} · {editing ? 'editing' : 'commenting'}</small>}
-      {(!enabled || !valid) && <button type="button" aria-label="Close review" onClick={() => select(undefined)}>×</button>}
+      <button type="button" aria-label="Close review" onClick={() => select(undefined)}><Icon name="close" size={11} /></button>
     </div>
     {!valid && !loading && <div role="status">{target ? 'Changed since review.' : 'Reviewed version unavailable.'} Original feedback preserved.</div>}
     {!valid && selected.range && <pre>{selected.range.excerpt}</pre>}
@@ -156,12 +162,17 @@ export function useReview(file: FileTab, target: ReviewTarget | undefined, line:
     if (!note.range || entry === opened) continue
     const { side, end } = note.range
     const cards = inline[side].get(end) ?? []
+    const attached = queued?.includes(note)
     cards.push(<div className="trk-review-attached" key={index}>
       <div className="trk-review-note-head">
         <strong>C{String(index + 1).padStart(2, '0')} · {lineLabel(note.range)}</strong>
-        <small>{who} · {queued?.includes(note) ? 'attached' : 'sent'}</small>
+        <small>{who} · {attached ? 'attached' : 'sent'}</small>
+        {attached && enabled && <button type="button" onClick={() => openEditor(note, note.range?.start)}>Edit</button>}
+        {attached && <button type="button" aria-label={'Dismiss ' + commentLabel(note)} onClick={() => useWorkbench.getState().updateReview(threadId, [note])}>
+          <Icon name="close" size={11} />
+        </button>}
       </div>
-      <div className="trk-review-comment">{note.comment || 'Quoted code'}</div>
+      {(note.comment || !attached) && <div className="trk-review-comment">{note.comment || 'Quoted code'}</div>}
     </div>)
     inline[side].set(end, cards)
   }

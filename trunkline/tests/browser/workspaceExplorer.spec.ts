@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { pdfFixture } from './pdfFixture'
 import { expect, test as base, type WebSocketRoute } from '@playwright/test'
+import type { DirectiveBody } from '../../src/lib/api/events'
 import { decodeWorkspaceFrame, encodeWorkspaceFrame, type WorkspaceRpcValue } from '../../src/lib/api/workspaceProtocol'
 
 const first = '01a188dd-9bd4-7252-ab06-dfc69e7263a9'
@@ -1770,7 +1771,7 @@ test('file opening selects the tree, loads with skeletons, and closing the last 
 test('review comments survive a refused send, replay from history and flag changed code', async ({ page, workspace }) => {
   const path = root.path + '/src/main.ts'
   workspace.files.set(path, new TextEncoder().encode('one\ntwo\nthree'))
-  const posts: { text: string }[] = []
+  const posts: DirectiveBody[] = []
   await page.route('**/threads/first-key/messages', route => {
     posts.push(route.request().postDataJSON())
     return posts.length === 1 ? route.fulfill({ status: 409, json: { detail: 'Already running' } }) : route.fulfill({ status: 202 })
@@ -1792,7 +1793,7 @@ test('review comments survive a refused send, replay from history and flag chang
   await button('Comment on line 1').click()
   await button('Comment on line 2').click({ modifiers: ['Shift'] })
   await button('Add to composer').click()
-  await expect(page.locator('[data-source-end="2"] + .trk-review-attached')).toContainText('Quoted code')
+  await expect(page.locator('[data-source-end="2"] + .trk-review-attached')).toContainText('L01–L02')
   await expect(button('Review line 1')).toHaveAttribute('data-marked', 'true')
   await button('Comment on file').click()
   await page.getByRole('textbox', { name: 'Review comment' }).fill('Temporary')
@@ -1807,35 +1808,61 @@ test('review comments survive a refused send, replay from history and flag chang
   await editor.getByRole('textbox').press('Shift+Enter')
   await expect(editor.getByRole('textbox')).toHaveValue('Why?\n')
   await editor.getByRole('textbox').press('Enter')
-  await expect(page.locator('[data-line="delete"] + .trk-review-attached')).toContainText('Why?')
+  const attached = page.locator('[data-line="delete"] + .trk-review-attached')
+  await expect(attached).toContainText('Why?')
   const queue = page.locator('.trk-composer .trk-review-notes')
-  await queue.getByText('Edit').last().click()
-  await page.getByRole('textbox', { name: 'Edit review comment' }).fill('Keep the original')
-  await button('Save').click()
+  await expect(queue.getByText('Edit')).toHaveCount(0)
+  await expect(queue.locator('details')).toHaveCount(0)
+  await attached.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(editor.getByRole('textbox')).toHaveValue('Why?')
+  await expect(editor.getByRole('textbox')).toBeFocused()
+  await editor.getByRole('textbox').fill('Keep the original')
+  await button('Update note').click()
+  await expect(attached).toContainText('Keep the original')
+  const chips = queue.locator(':scope > div')
+  await expect(chips).toHaveText(['main.ts:1–2', 'main.ts:2'])
+  const reference = queue.getByRole('button', { name: 'src/main.ts:2 · staged old', exact: true })
+  await expect(reference).toHaveAttribute('title', /src\/main.ts\nKeep the original/)
+  const [source, diff] = await chips.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()))
+  expect(diff.y).toBe(source.y)
+  expect(diff.height).toBeLessThanOrEqual(24)
   expect(posts).toHaveLength(0)
+  await page.getByRole('link', { name: /Open file: .*main.ts:80/ }).hover()
+  await button('More message actions').click()
+  await button('Quote message').click()
   await button('Send ↵').click()
   await expect(page.getByText(/Already running/).first()).toBeVisible()
+  await expect(page.locator('.trk-composer-quote')).toContainText('Review source')
   await expect(draft).toHaveValue('Please fix both')
-  await expect(queue).toContainText('Keep the original')
+  await expect(reference).toHaveAttribute('title', /Keep the original/)
   await expect(page.locator('.trk-user-message .trk-review-notes')).toHaveCount(0)
   await draft.press('Enter')
   await expect(queue).toHaveCount(0)
   await expect(draft).toHaveValue('')
   expect(posts).toHaveLength(2)
   expect(posts[0].text).toBe(posts[1].text)
-  expect(posts[1].text).toContain('Please fix both')
-  expect(posts[1].text).not.toContain('Temporary')
-  expect(JSON.parse(posts[1].text.split('\n')[1])).toMatchObject([
+  expect(posts[1].text).toBe('Please fix both')
+  expect(posts[1].reply).toEqual(posts[0].reply)
+  expect(posts[1].reply).toMatchObject({ id: '01a25e57-b53f-7d30-90fe-3e188beae5c0', content: expect.stringContaining('Review source') })
+  expect(posts[0].reviews).toEqual(posts[1].reviews)
+  expect(posts[1].reviews).toMatchObject([
     { source: 'file', workspacePath: '/volumes/project/src/main.ts', range: { start: 1, end: 2, excerpt: 'one\ntwo' } },
     { source: 'git', git: { scope: 'staged' }, range: { side: 'old', start: 2, excerpt: '  const answer = 40' }, comment: 'Keep the original' },
   ])
   const timestamp = '2026-12-11T02:00:00Z'
   await page.route('**/threads/' + first + '/messages*', route => route.fulfill({ json: { items: [
     { kind: 'message', id: 'review', thread_id: first, happened_at: timestamp, created_at: timestamp, direction: 'inbound',
-      actor_kind: 'human', sender: null, segments: [], message_text: posts[1].text },
+      actor_kind: 'human', sender: null, reply_id: posts[1].reply!.id, message_text: posts[1].text,
+      segments: [{ type: 'reply', data: posts[1].reply }, ...posts[1].reviews!.map(data => ({ type: 'review', data })),
+        { type: 'text', data: { text: posts[1].text } }] },
   ], total: 1, has_more: false } }))
   workspace.files.set(path, new TextEncoder().encode('new\ntwo\nthree'))
   await page.reload()
+  const sent = page.locator('.trk-user-message .trk-review-notes')
+  await expect(page.locator('.trk-user-message .trk-reply-text')).toContainText('Review source')
+  await expect(sent.locator(':scope > div')).toHaveText(['main.ts:1–2', 'main.ts:2'])
+  await expect(sent.locator('button')).toHaveCount(2)
+  await expect(sent.getByText('main.ts:2', { exact: true })).toHaveAttribute('title', /Keep the original/)
   await button('src/main.ts:1–2 · file').click()
   await expect(page.locator('.trk-review-editor')).toContainText('Changed since review')
   await expect(page.locator('.trk-review-editor pre')).toHaveText('one\ntwo')
@@ -1845,7 +1872,8 @@ test('review comments survive a refused send, replay from history and flag chang
   await expect(page.locator('.trk-review-editor')).toContainText('Keep the original')
   await expect(page.locator('.trk-review-patch .trk-review-attached')).toHaveCount(0)
   await button('Cancel').click()
-  await expect(page.locator('[data-line="delete"] + .trk-review-attached')).toContainText('Keep the original')
+  await expect(attached).toContainText('Keep the original')
+  await expect(attached.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0)
   await button('Review old line 2').click()
   workspace.clean = true
   await button('Refresh diff').click()
@@ -1863,9 +1891,9 @@ test('review comments survive a refused send, replay from history and flag chang
 })
 
 test('an earlier Agent patch can be quoted, reopened and sent without extra instructions', async ({ page, workspace }) => {
-  const posts: string[] = []
+  const posts: DirectiveBody[] = []
   await page.route('**/threads/first-key/messages', route => {
-    posts.push(route.request().postDataJSON().text)
+    posts.push(route.request().postDataJSON())
     return route.fulfill({ status: 202 })
   })
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -1903,7 +1931,8 @@ test('an earlier Agent patch can be quoted, reopened and sent without extra inst
   await expect(page.locator('.trk-review-patch [data-selected]')).toHaveCount(2)
   await page.getByRole('button', { name: 'Send ↵' }).click()
   await expect.poll(() => posts.length).toBe(1)
-  expect(JSON.parse(posts[0].split('\n')[1])).toMatchObject([
+  expect(posts[0].text).toBe('')
+  expect(posts[0].reviews).toMatchObject([
     { source: 'agent', revision: 'original', comment: '', range: { start: 1, end: 2, excerpt: 'original\nsecond' } },
   ])
   expect(workspace.requests.some(item => item.command === 'diff')).toBe(false)
@@ -1983,7 +2012,7 @@ test('diff gutter drags preview a range and quote only the starting side in eith
   await expect(sign).toBeHidden()
   await page.mouse.click(slot!.x + slot!.width / 2, slot!.y + slot!.height / 2)
   await expect(editor).toContainText('L02 · new')
-  await editor.getByRole('button', { name: 'Cancel' }).click()
+  await editor.getByRole('button', { name: 'Close review' }).click()
   await expect(sign).toBeVisible()
   for (const [side, from, to, expected] of [
     ['old', 2, 4, '  const answer = 40\n  return answer\n}'],
@@ -2000,8 +2029,17 @@ test('diff gutter drags preview a range and quote only the starting side in eith
     await expect(editor.getByRole('textbox')).toBeFocused()
     await button('Add to composer').click()
     const note = page.locator('.trk-composer .trk-review-notes > div').last()
-    await expect(note.locator('pre')).toHaveText(expected)
+    await expect(note).toHaveText('main.ts:2–4')
+    const excerpt = await page.evaluate(async threadId => {
+      const path = '/src/state/workbench.ts'
+      const { useWorkbench } = await import(path)
+      return useWorkbench.getState().reviews[threadId].at(-1).range.excerpt
+    }, first)
+    expect(excerpt).toBe(expected)
   }
+  await button('Dismiss src/main.ts:2–4 · staged old').click()
+  await expect(button('src/main.ts:2–4 · staged old')).toHaveCount(0)
+  await expect(button('src/main.ts:2–4 · staged new')).toBeVisible()
   await button('Comment on old line 1').click()
   await expect(editor).toContainText('L01 · old')
   expect(workspace.requests.filter(request => request.command === 'diff')).toHaveLength(1)

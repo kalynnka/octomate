@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
+from pydantic.json_schema import JsonSchemaMode
 from pydantic_ai import BinaryContent
 from uuid_utils.compat import uuid7
 
@@ -186,6 +187,74 @@ def test_segment_schema_exposes_only_one_file_kind() -> None:
     assert "file" in mapping
     assert "image" not in mapping
     assert "attachment" not in mapping
+
+
+@pytest.mark.parametrize("mode", ["validation", "serialization"])
+def test_segment_schema_includes_reviews(mode: JsonSchemaMode) -> None:
+    mapping = SEGMENT_ADAPTER.json_schema(mode=mode)["discriminator"]["mapping"]
+    assert "review" in mapping
+    assert "reply" in mapping
+
+
+def test_diff_reviews_reject_file_ranges() -> None:
+    volume = str(uuid7())
+    for target in [
+        {"source": "agent", "time": "12:00"},
+        {
+            "source": "git",
+            "context": 3,
+            "git": {
+                "volume": volume,
+                "repository": ".",
+                "path": "a.py",
+                "scope": "staged",
+                "original": None,
+            },
+        },
+    ]:
+        with pytest.raises(ValidationError, match="side"):
+            SEGMENT_ADAPTER.validate_python(
+                {
+                    "type": "review",
+                    "data": {
+                        **target,
+                        "path": f"/{volume}/a.py",
+                        "revision": "1",
+                        "comment": "",
+                        "range": {
+                            "side": "file",
+                            "start": 1,
+                            "end": 1,
+                            "excerpt": "one",
+                        },
+                    },
+                }
+            )
+
+
+@pytest.mark.parametrize(
+    ("side", "start", "end"),
+    [("old", 1, 1), ("file", 0, 0), ("file", 2, 1), ("file", 1, 2)],
+)
+def test_file_review_requires_a_matching_range(side: str, start: int, end: int) -> None:
+    with pytest.raises(ValidationError):
+        SEGMENT_ADAPTER.validate_python(
+            {
+                "type": "review",
+                "data": {
+                    "source": "file",
+                    "path": "a.py",
+                    "revision": "1",
+                    "comment": "",
+                    "range": {
+                        "side": side,
+                        "start": start,
+                        "end": end,
+                        "excerpt": "one",
+                    },
+                },
+            }
+        )
 
 
 def test_mime_type_controls_image_delivery_before_filename() -> None:

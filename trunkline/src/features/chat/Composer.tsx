@@ -2,8 +2,7 @@ import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, use
 import type { SyntheticEvent } from 'react'
 import { ComposerPrimitive, useAui, useAuiEvent, useAuiState } from '@assistant-ui/react'
 import { useWorkbench } from '@/state/workbench'
-import { ReviewNotes } from '@/features/workbench/changes/ReviewNotes'
-import { reviewText } from '@/features/workbench/changes/feedback'
+import { CommentNotes } from '@/features/workbench/changes/CommentNotes'
 import { useAuth } from '@/state/auth'
 import { useConsole } from '@/state/console'
 import { TextSwap } from '@/components/TextSwap'
@@ -633,8 +632,8 @@ export function Composer() {
     if (!reviewing || !canSubmit || running) return
     const pasted = pastes.flatMap(a => a.content ?? []).filter(p => p.type === 'text').map(p => p.text)
     const fileIds = files.flatMap(a => a.content ?? []).flatMap(p => p.type === 'file' && typeof p.data === 'string' ? [p.data] : [])
-    const text = reviewText(reviews, [composerText, ...pasted].filter(Boolean).join('\n\n'))
-    useConsole.getState().actions.sendDirective(text, fileIds, () => {
+    const text = [composerText, ...pasted].filter(Boolean).join('\n\n')
+    useConsole.getState().actions.sendDirective(text, fileIds, reviews, () => {
       const workbench = useWorkbench.getState()
       workbench.updateReview(selThreadId, reviews)
       if (workbench.drafts[selThreadId] === composerText) workbench.saveDraft(selThreadId, '')
@@ -956,7 +955,7 @@ export function Composer() {
             }}><Icon name={expanded ? 'collapse' : 'expand'} size={14} /></button>
         </div>
         <div className="trk-composer-body" style={{ padding: 'var(--trk-comp-pad, 9px 24px 11px)' }}>
-          {reviewing && <ReviewNotes key={selThreadId} notes={reviews} draft />}
+          {reviewing && <CommentNotes key={selThreadId} notes={reviews} draft />}
           {queue.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '0 0 8px' }}>
               {queue.map((q) => (

@@ -7,6 +7,7 @@
  * the adapters without touching the UI.
  */
 import type { ThreadReads } from './live'
+import type { CommentNote } from './comments'
 
 import type { ApiThread, MessageAnnotations, RunEndedEvent } from './events'
 
@@ -185,7 +186,7 @@ export type LedgerItem =
       text: string
       tone: 'plain' | 'summon'
     }
-  | { kind: 'user'; attachmentIds?: string[]; uid: string; messageId?: string; t: string; who: string; userId?: string | null; text: string; annotations?: MessageAnnotations | null; workspace?: string; reply?: MessageReply; chips?: QueueChip[] }
+  | { kind: 'user'; attachmentIds?: string[]; uid: string; messageId?: string; t: string; who: string; userId?: string | null; text: string; reviews?: CommentNote[]; annotations?: MessageAnnotations | null; workspace?: string; reply?: MessageReply; chips?: QueueChip[] }
   | { kind: 'agent'; uid: string; messageId?: string; agentId?: string; subagentId?: string; label: string; blocks: AgentBlock[]; workspace?: string; reply?: MessageReply }
   | { kind: 'code'; uid: string; lang: string; lines: string[] }
   /** `thinking` is false once the part closed — the card folds itself then,

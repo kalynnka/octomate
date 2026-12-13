@@ -3,6 +3,7 @@
  * the console renders (types.ts). One direction only — the console never posts
  * these shapes back.
  */
+import { readReview } from './comments'
 import type {
   ApiAgentRun,
   ApiConversation,
@@ -437,6 +438,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     const reply = replyOf(message)
     const annotations = message.segments.find(segment => segment.data.annotations)?.data.annotations
     if (message.direction === 'inbound' && message.actor_kind === 'human') {
+      const review = readReview(text, message.segments)
       questionReplies.push(...nativeQuestionReplies(text) ?? [])
       keyed.push({
         key,
@@ -448,7 +450,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
           t: clock(message.happened_at),
           who: message.sender?.name || 'operator',
           userId: message.sender?.user_id,
-          text: promptText(text),
+          ...(review ?? { text: promptText(text) }),
           attachmentIds: message.segments.flatMap(segment => segment.type === 'file' && typeof segment.data.file_id === 'string' ? [segment.data.file_id] : []),
           ...(annotations && { annotations, workspace }),
           ...(reply && { reply }),

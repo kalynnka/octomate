@@ -10,7 +10,7 @@ import { tabPane, threadTabId, useWorkbench } from '@/state/workbench'
 import { FileIcon } from '../FileIcon'
 import type { FileTab } from '../contents'
 import { useChanges } from './useChanges'
-import { editTime, readReview } from './feedback'
+import { editTime } from './feedback'
 import { comparisons, groupChanges, recordedPatch } from './review'
 
 const labels: Record<string, string> = {
@@ -230,10 +230,7 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
     let prompt = ''
     const calls = []
     for (const item of chatRows(ledger ?? [], live)) {
-      if (item.kind === 'user') {
-        const review = readReview(item.text)
-        prompt = review ? review.instructions || review.notes.map(note => note.comment || note.path).join(' · ') : item.text
-      }
+      if (item.kind === 'user') prompt = item.text || item.reviews?.map(note => note.comment || note.path).join(' · ') || ''
       if (item.kind === 'tool' && item.action?.kind === 'edit') calls.push({ item, prompt })
     }
     return calls.reverse()
@@ -268,7 +265,7 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
         {reposOpen && <div className="trk-review-group trk-review-repos">
           {repositories.map(({ id, name, repo }) => <button key={id} type="button" aria-pressed={id === current.id}
             title={name + ' · ' + repo.branch} onClick={() => setRepository(id)}>
-            <Icon name="gitBranch" size={13} /><span>{name}</span><small>{repo.branch}</small>
+            <Icon name="git" size={13} /><span>{name}</span><small>{repo.branch}</small>
           </button>)}
         </div>}
         <RepositoryChanges root={current.root} repo={current.repo} threadId={threadId} filter={filter.trim().toLowerCase()}
