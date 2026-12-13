@@ -6,6 +6,7 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal
 
@@ -165,3 +166,10 @@ class OutboundAttachment:
     name: str
     media_type: str
     chunks: AsyncIterator[bytes]
+
+    async def read(self) -> bytes:
+        """Collect the remaining content for transports that require a complete file."""
+        with BytesIO() as data:
+            async for chunk in self.chunks:
+                data.write(chunk)
+            return data.getvalue()

@@ -27,7 +27,7 @@ from octomate.habitat.reh.filesystem import FileType
 from octomate.habitat.reh.workspace import RehFileStream
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.files import FileManager, prefetch
-from octomate.managers.habitat import Interruption, Invocation, RunInterrupted
+from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
@@ -199,11 +199,16 @@ async def stored(
 async def collect(
     files: FileManager, source: HabitatFileData, *, invocation: Invocation
 ) -> bytes:
-    async with files.live(source, invocation=invocation) as chunks:
+    async with files.live(
+        source, workspace=invocation.workspace, habitat=invocation.habitat
+    ) as chunks:
         return b"".join([chunk async for chunk in chunks])
 
 
-async def test_prefetch_overlaps_one_read_and_stops_when_consumer_leaves() -> None:
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_prefetch_overlaps_one_read_and_stops_when_consumer_leaves(
+    cancel: bool,
+) -> None:
     started = anyio.Event()
     stopped = anyio.Event()
     reads = 0
@@ -221,11 +226,15 @@ async def test_prefetch_overlaps_one_read_and_stops_when_consumer_leaves() -> No
             stopped.set()
 
     stream = Mock(spec=AsyncFileStream, read=read)
-    async with aclosing(prefetch(stream, Interruption())) as chunks:
-        assert await anext(chunks) == b"first"
-        with anyio.fail_after(2):
-            await started.wait()
-        assert reads == 2
+    with anyio.CancelScope() as scope:
+        async with aclosing(prefetch(stream)) as chunks:
+            assert await anext(chunks) == b"first"
+            with anyio.fail_after(2):
+                await started.wait()
+            assert reads == 2
+            if cancel:
+                scope.cancel()
+                await checkpoint()
     assert stopped.is_set()
 
 
@@ -240,22 +249,40 @@ async def test_stream_round_trip(
     )
     copy = await files.materialize(stored.id, invocation=invocation)
     assert (attachments / copy.relative_path).read_bytes() == data
-    async with files.live(copy, invocation=invocation) as chunks:
+    async with files.live(
+        copy,
+        workspace=invocation.workspace,
+        habitat=invocation.habitat,
+    ) as chunks:
         parts = [chunk async for chunk in chunks]
     assert all(0 < len(part) <= 512 * 1024 for part in parts)
     assert b"".join(parts) == data
 
 
-async def test_live_stops_between_chunks(
-    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+@pytest.mark.parametrize("live", [False, True])
+async def test_dematerialize_stops_between_chunks(
+    files: FileManager, destination: tuple[Invocation, Path], live: bool
 ) -> None:
     invocation, _ = destination
-    copy = await files.materialize(stored.id, invocation=invocation)
-    async with files.live(copy, invocation=invocation) as chunks:
-        assert await anext(chunks)
+    owner_id = invocation.owner_id
+    assert owner_id is not None
+    stored = await files.write(
+        UploadFile(BytesIO(bytes(1024 * 1024)), filename="result.bin"),
+        owner_id=owner_id,
+    )
+    source = (
+        await files.materialize(stored.id, invocation=invocation)
+        if live
+        else StoredFileData(file_id=stored.id)
+    )
+    async with files.dematerialize(
+        source, owner_id=owner_id, invocation=invocation
+    ) as upload:
+        assert await anext(upload.chunks)
         await invocation.interruption.request()
         with pytest.raises(RunInterrupted):
-            await anext(chunks)
+            await anext(upload.chunks)
+    assert not files.lock(stored.id).locked()
 
 
 async def test_materialize_is_on_demand_and_retained_for_the_thread(
@@ -460,6 +487,14 @@ async def test_live_rejects_foreign_references_and_attachment_escapes(
         with pytest.raises(PermissionError):
             await collect(files, source, invocation=invocation)
 
+    if isinstance(invocation.habitat, SbxHabitat):
+        foreign = replace(invocation.habitat, user_id=uuid7())
+        with pytest.raises(PermissionError, match="owners do not match"):
+            async with files.live(
+                copy, workspace=invocation.workspace, habitat=foreign
+            ):
+                pytest.fail("A different owner's habitat cannot read this workspace")
+
     path = attachments / copy.relative_path
     path.unlink()
     path.symlink_to(attachments / private)
@@ -477,10 +512,11 @@ async def test_live_does_not_fall_back_to_the_stored_original(
         await collect(files, copy, invocation=invocation)
 
 
-async def test_live_checks_interruption_before_reading(
+async def test_dematerialize_checks_interruption_before_reading(
     files: FileManager, destination: tuple[Invocation, Path]
 ) -> None:
     invocation, _ = destination
+    assert invocation.owner_id is not None
     source = HabitatFileData(
         thread_id=invocation.thread_id,
         volume_id=invocation.volume.id,
@@ -488,7 +524,10 @@ async def test_live_checks_interruption_before_reading(
     )
     await invocation.interruption.request()
     with pytest.raises(RunInterrupted):
-        await collect(files, source, invocation=invocation)
+        async with files.dematerialize(
+            source, owner_id=invocation.owner_id, invocation=invocation
+        ):
+            pytest.fail("An interrupted run must not open a file")
 
 
 async def test_habitat_mkdir_reuses_only_directories_when_requested(
@@ -638,6 +677,30 @@ async def test_failed_write_cleans_up_and_returns_no_handle(
     with pytest.raises(OSError, match="transfer failed"):
         await files.materialize(stored.id, invocation=invocation)
     assert list(thread_directory.iterdir()) == []
+
+
+async def test_materialize_cleans_up_when_interrupted_during_write(
+    files: FileManager,
+    stored: FileVariant,
+    destination: tuple[Invocation, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invocation, attachments_path = destination
+
+    async def interrupt(data: bytes) -> int:
+        await invocation.interruption.request()
+        return len(data)
+
+    writer = (
+        anyio.AsyncFile
+        if isinstance(invocation.habitat, NativeHabitat)
+        else RehFileStream
+    )
+    monkeypatch.setattr(writer, "write", AsyncMock(side_effect=interrupt))
+    with pytest.raises(RunInterrupted):
+        await files.materialize(stored.id, invocation=invocation)
+    assert not files.lock(stored.id).locked()
+    assert list((attachments_path / str(invocation.thread_id)).iterdir()) == []
 
 
 async def test_transfer_cancellation_shields_cleanup(

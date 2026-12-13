@@ -536,6 +536,40 @@ test('progress messages stay separate and completed plans use the final harness 
   ])
 })
 
+test('sent files keep their segment positions live and when the ledger reopens', async () => {
+  const { liveThreadDetail } = await server.ssrLoadModule('/src/lib/api/live.ts')
+  const items: LedgerItem[] = []
+  const fold = new TurnFold({
+    push(draft) { items.push({ ...draft, uid: 'reply' }); return 'reply' },
+    patch() {}, done() {},
+  }, 'codex')
+  const segments = [
+    { type: 'reply', data: { id: 'parent' } },
+    { type: 'markdown', data: { text: 'Report' } },
+    { type: 'file', data: { relative_path: 'private/figure.png', volume_id: 'volume', thread_id: 'source' } },
+    { type: 'file', data: { file_id: 'original' } },
+  ]
+  fold.feed({ event_kind: 'message_sent', thread_message_id: 'message', segments, destination: {} })
+  const detail = liveThreadDetail({
+    thread: { id: 'source', kind: 'thread', channel_tentacle_id: 'trunkline', handoffs: [], active_agent_tentacle_id: 'codex' },
+    conversations: [], modelMessages: [], projects: [], batches: [], usage: {},
+    cursors: { model: null, unbound: null }, totals: { model: 0, unbound: 1 },
+    unbound: [{ kind: 'message', id: 'message', direction: 'outbound', actor_kind: 'agent',
+      happened_at: '2026-10-29T00:00:00Z', agent_tentacle_id: 'codex', segments }],
+  })
+  const [item] = items
+  assert.equal(item.kind, 'agent')
+  assert.deepEqual(item.blocks, [
+    { type: 'p', text: 'Report' },
+    { type: 'live-file', messageId: 'message', index: 2, name: 'figure.png' },
+    { type: 'stored-file', fileId: 'original' },
+  ])
+  assert.deepEqual(detail.ledger.find((row: LedgerItem) => row.kind === 'agent').blocks, item.blocks)
+  const html = renderToStaticMarkup(createElement(LedgerRow, { item: { ...item, blocks: item.blocks.slice(0, 2) }, cardMax: '100%' }))
+  assert.match(html, /\/api\/files\/messages\/message\/2\/content/)
+  assert.doesNotMatch(html, /private\/|volume_id/)
+})
+
 for (const [agent, label] of [
   [undefined, 'Octomate'],
   ['Claude', 'Octomate(Claude)'],

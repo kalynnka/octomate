@@ -18,7 +18,7 @@ import type {
   WireSegment,
   WireTodo,
 } from '@/lib/api/events'
-import type { AskAnswer, AskQuestion, CommandActivity, LedgerItem, LedgerItemDraft } from '@/lib/api/types'
+import type { AgentBlock, AskAnswer, AskQuestion, CommandActivity, LedgerItem, LedgerItemDraft } from '@/lib/api/types'
 
 /**
  * A batch's unanswered actions as feeler cards. Both sources reach this: the
@@ -250,6 +250,20 @@ export function segmentText(segment: WireSegment): string {
   // Text-ish segments carry `text`; reply segments carry `content`.
   const text = segment.data.text ?? segment.data.content
   return typeof text === 'string' ? text : JSON.stringify(segment.data)
+}
+
+export function sentBlocks(segments: WireSegment[], messageId?: string | null): AgentBlock[] {
+  return segments.flatMap<AgentBlock>((segment, index) => {
+    const { type, data } = segment
+    if (type === 'reply') return []
+    if (type === 'at') return [{ type: 'p', text: `@${data.name || data.user_id}` }]
+    if (type !== 'file') return [{ type: 'p', text: segmentText(segment) }]
+    if (typeof data.file_id === 'string') return [{ type: 'stored-file', fileId: data.file_id }]
+    if (messageId && typeof data.relative_path === 'string') {
+      return [{ type: 'live-file', messageId, index, name: data.relative_path.split('/').at(-1)! }]
+    }
+    return [{ type: 'p', text: 'Attachment unavailable' }]
+  })
 }
 
 function argsText(args: string | Record<string, unknown> | null): string {
@@ -828,10 +842,7 @@ export class TurnFold {
           kind: 'agent',
           agentId: this.nativeAgent,
           label: botLabel(this.nativeAgent),
-          blocks: event.segments.map((segment) => ({
-            type: 'p',
-            text: segmentText(segment),
-          })),
+          blocks: sentBlocks(event.segments, event.thread_message_id),
         })
         break
       case 'oauth_authorization':

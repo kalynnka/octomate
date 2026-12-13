@@ -277,13 +277,11 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
         reply_to: str | None = None,
     ) -> IMMessageID | None:
         thread = address.channel_thread_id if address.chat_type == "thread" else None
-        data = BytesIO()
-        async for chunk in attachment.chunks:
-            data.write(chunk)
+        data = await attachment.read()
         try:
             response = await self.client.files_upload_v2(
                 channel=address.chat_id or address.user_id,
-                file=data.getvalue(),
+                file=data,
                 filename=attachment.name,
                 thread_ts=reply_to or thread,
             )

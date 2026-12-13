@@ -17,6 +17,7 @@ from fastapi import UploadFile
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
+from octomate.habitat import Habitat, ManagedHabitat
 from octomate.managers.base import Locks, Manager
 from octomate.managers.habitat import Interruption, Invocation
 from octomate.schemas.files import (
@@ -27,37 +28,46 @@ from octomate.schemas.files import (
     OutboundAttachment,
 )
 from octomate.schemas.segments import HabitatFileData, StoredFileData
+from octomate.schemas.workspaces import Workspace
 from octomate.types.files import AsyncFileStream, FileProviderName
 from octomate.utils import complete_on_cancel
 
 
 async def prefetch(
     stream: AsyncFileStream,
-    interruption: Interruption,
     *,
     expected_size: int | None = None,
 ) -> AsyncGenerator[bytes]:
     """Read one chunk ahead while the consumer sends the current chunk."""
     size = 512 * 1024
     received = 0
-    interruption.check()
     pending = asyncio.ensure_future(stream.read(size))
     try:
         while chunk := await pending:
-            interruption.check()
             received += len(chunk)
             if expected_size is not None and received > expected_size:
                 raise ValueError("Stored content size differs from file metadata")
             pending = asyncio.ensure_future(stream.read(size))
             yield chunk
-            interruption.check()
-        interruption.check()
         if expected_size is not None and received != expected_size:
             raise ValueError("Stored content size differs from file metadata")
     finally:
         pending.cancel()
         with CancelScope(shield=True):
             await asyncio.gather(pending, return_exceptions=True)
+
+
+async def interruptible(
+    chunks: AsyncIterator[bytes], interruption: Interruption
+) -> AsyncGenerator[bytes]:
+    """Check for a run stop before waiting for a chunk and after the read settles."""
+    while True:
+        interruption.check()
+        chunk = await anext(chunks, None)
+        interruption.check()
+        if chunk is None:
+            return
+        yield chunk
 
 
 class FileOffsetConflict(ValueError):
@@ -361,7 +371,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
 
     @asynccontextmanager
     async def stored(
-        self, file_id: uuid.UUID, *, owner_id: uuid.UUID, interruption: Interruption
+        self, file_id: uuid.UUID, *, owner_id: uuid.UUID
     ) -> AsyncGenerator[tuple[FileVariant, AsyncIterator[bytes]]]:
         """Hold the file lock from the owner lookup through the last read."""
         async with self.lock(file_id):
@@ -375,7 +385,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 raise FileNotFoundError(stored.key) from exc
             try:
                 async with aclosing(
-                    prefetch(reader, interruption, expected_size=stored.size)
+                    prefetch(reader, expected_size=stored.size)
                 ) as chunks:
                     yield stored, chunks
             except opendal.exceptions.NotFound as exc:
@@ -392,24 +402,26 @@ class FileManager(Manager, Locks[uuid.UUID]):
         invocation: Invocation | None = None,
     ) -> AsyncGenerator[OutboundAttachment]:
         """Open an authorized outbound reference without copying it to core."""
+        if invocation is not None:
+            invocation.interruption.check()
         if isinstance(source, HabitatFileData):
             if invocation is None or invocation.owner_id != owner_id:
                 raise PermissionError("A habitat file requires its owner's invocation")
             name = source.relative_path.name
-            async with self.live(source, invocation=invocation) as chunks:
+            async with self.live(
+                source, workspace=invocation.workspace, habitat=invocation.habitat
+            ) as chunks:
                 yield OutboundAttachment(
                     name=name,
                     media_type=mimetypes.guess_type(name)[0]
                     or "application/octet-stream",
-                    chunks=chunks,
+                    chunks=interruptible(chunks, invocation.interruption),
                 )
             return
 
-        async with self.stored(
-            source.file_id,
-            owner_id=owner_id,
-            interruption=invocation.interruption if invocation else Interruption(),
-        ) as (stored, chunks):
+        async with self.stored(source.file_id, owner_id=owner_id) as (stored, chunks):
+            if invocation is not None:
+                chunks = interruptible(chunks, invocation.interruption)
             yield OutboundAttachment(
                 name=stored.name, media_type=stored.media_type, chunks=chunks
             )
@@ -446,17 +458,16 @@ class FileManager(Manager, Locks[uuid.UUID]):
 
         async def transfer(chunks: AsyncIterator[bytes], path: PurePosixPath) -> None:
             async with filesystem.open(str(path), "xb") as writer:
-                async for chunk in chunks:
+                async for chunk in interruptible(chunks, invocation.interruption):
                     if await writer.write(chunk) != len(chunk):
                         raise OSError("Incomplete attachment write")
 
         allocated: PurePosixPath | None = None
         try:
-            async with self.stored(
-                file_id,
-                owner_id=invocation.owner_id,
-                interruption=invocation.interruption,
-            ) as (stored, chunks):
+            async with self.stored(file_id, owner_id=invocation.owner_id) as (
+                stored,
+                chunks,
+            ):
                 invocation.interruption.check()
                 if not (await filesystem.stat(str(thread_directory.parent))).is_dir:
                     raise NotADirectoryError(str(thread_directory.parent))
@@ -512,48 +523,58 @@ class FileManager(Manager, Locks[uuid.UUID]):
             volume_id=volume_id,
             relative_path=target.relative_to(roots[volume_id]),
         )
-        async with self.live(source, invocation=invocation):
+        invocation.interruption.check()
+        async with self.live(source, workspace=workspace, habitat=invocation.habitat):
+            invocation.interruption.check()
             return source
 
     @asynccontextmanager
     async def live(
-        self, source: HabitatFileData, *, invocation: Invocation
+        self,
+        source: HabitatFileData,
+        *,
+        workspace: Workspace,
+        habitat: Habitat,
     ) -> AsyncGenerator[AsyncIterator[bytes]]:
-        """Stream a live file through its source invocation, leaving the file in place.
+        """Stream a live file from a mounted workspace, leaving the file in place.
 
         Paths are volume-relative, but only the selected checkout or the source
         thread's attachment directory is authorized for delivery.
         """
-        invocation.interruption.check()
-        workspace = invocation.workspace
-        if invocation.owner_id is None or source.thread_id != invocation.thread_id:
-            raise PermissionError("A file requires its owning thread's invocation")
+        if workspace.owner_id is None or source.thread_id != workspace.thread_id:
+            raise PermissionError("A file requires its owning thread's workspace")
+
+        if (
+            isinstance(habitat, ManagedHabitat)
+            and habitat.user_id != workspace.owner_id
+        ):
+            raise PermissionError("Habitat and workspace owners do not match")
 
         attachments = workspace.attachments
         if attachments is not None and source.volume_id == attachments.id:
-            root = invocation.attachments
-            if root is None:
+            mount = habitat.mounts["attachments"]
+            if mount is None:
                 raise PermissionError("The attachments volume is not mounted")
-            path = root.parent / source.relative_path
+            root = mount / str(workspace.thread_id)
+            path = mount / source.relative_path
         else:
             working = (workspace.volume, *workspace.additional_volumes)
             volume = next((v for v in working if v.id == source.volume_id), None)
             if volume is None:
                 raise PermissionError("Volume is not selected by this workspace")
-            base = invocation.habitat.path(volume)
+            base = habitat.path(volume)
             root = base / workspace.directory
             path = base / source.relative_path
 
         if not path.is_relative_to(root):
             raise PermissionError("File is outside the authorized directory")
-        filesystem = invocation.habitat.filesystem
+        filesystem = habitat.filesystem
         resolved = PurePosixPath(await filesystem.realpath(str(path)))
         if not resolved.is_relative_to(root):
             raise PermissionError("File resolves outside the authorized directory")
-        invocation.interruption.check()
         async with (
             filesystem.open(str(resolved), "rb") as reader,
-            aclosing(prefetch(reader, invocation.interruption)) as chunks,
+            aclosing(prefetch(reader)) as chunks,
         ):
             yield chunks
 
