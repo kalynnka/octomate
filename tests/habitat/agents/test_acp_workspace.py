@@ -34,12 +34,7 @@ async def client(
 
     monkeypatch.setattr(SrtHabitat, "realpath", realpath)
 
-    def filesystem(_habitat: SrtHabitat, cwd: str) -> LocalWorkspaceBackend:
-        return LocalWorkspaceBackend(cwd)
-
-    monkeypatch.setattr(
-        "octomate.tentacles.acp.workspace.WorkspaceFileSystem", filesystem
-    )
+    monkeypatch.setattr(SrtHabitat, "workspace_backend", LocalWorkspaceBackend)
     node = shutil.which("node")
     assert node is not None
     habitat = SrtHabitat(
@@ -287,7 +282,7 @@ async def test_running_output_cancelled_wait_kill_and_cleanup(
     }
     terminal = client.terminals[created.terminal_id]
     with anyio.fail_after(5):
-        while not terminal.output:  # noqa: ASYNC110 - Wait for a real subprocess output boundary.
+        while not terminal.output.endswith("\n"):  # noqa: ASYNC110
             await asyncio.sleep(0.01)
     pid = int(terminal.output)
     assert terminal.status is None

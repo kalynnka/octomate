@@ -1,9 +1,12 @@
 """On-demand attachment copies remain available across runs of their owning thread."""
 
+import os
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import opendal
@@ -20,17 +23,28 @@ from octomate.config.habitat import SbxHabitatConfig
 from octomate.database import async_session
 from octomate.habitat import NativeHabitat
 from octomate.habitat.reh.client import RehClient, RpcValue
-from octomate.habitat.reh.workspace import WorkspaceFileSystem
+from octomate.habitat.reh.filesystem import FileType
+from octomate.habitat.reh.workspace import RehFileStream
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.files import FileManager
-from octomate.managers.habitat import Invocation
+from octomate.managers.files import FileManager, prefetch
+from octomate.managers.habitat import Invocation, RunInterrupted
+from octomate.managers.user import UserManager
+from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import FileVariant
-from octomate.schemas.thread import Thread
+from octomate.schemas.segments import FileSegment, HabitatFileData, StoredFileData
+from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
+from octomate.schemas.user import UserProfile
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.schemas.workspaces import Workspace
-from tests.support.managers import a_habitat_manager, a_thread, a_workspace_manager
+from octomate.types.files import AsyncFileStream
+from tests.support.managers import (
+    a_habitat_manager,
+    a_thread,
+    a_thread_manager,
+    a_workspace_manager,
+)
 from tests.support.users import a_user
 
 
@@ -39,7 +53,7 @@ async def destination(
     request: pytest.FixtureRequest,
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
-) -> tuple[Invocation, Path]:
+) -> AsyncGenerator[tuple[Invocation, Path]]:
     owner = await a_user()
     thread_id = await a_thread()
     host = tmp_path / "unmounted"
@@ -60,14 +74,44 @@ async def destination(
     if request.param == "native":
         native = NativeHabitat()
         native.mounts["attachments"] = PurePosixPath(attachments_path)
-        return Invocation(
-            id=uuid7(), conversation=conversation, workspace=workspace, habitat=native
-        ), attachments_path
+        yield (
+            Invocation(
+                id=uuid7(),
+                conversation=conversation,
+                workspace=workspace,
+                habitat=native,
+            ),
+            attachments_path,
+        )
+        return
 
-    # Emulate the remote filesystem behind RPC; guest paths do not exist on core.
+    # Emulate short reads and writes behind RPC. Guest paths do not exist on core.
+    descriptors: set[int] = set()
+
     async def call(channel: str, command: str, args: RpcValue) -> RpcValue:
         assert channel == "remoteFilesystem"
         assert isinstance(args, list)
+        if command in {"read", "write", "close"}:
+            fd = args[0]
+            assert isinstance(fd, int)
+            assert fd in descriptors
+            if command == "close":
+                os.close(fd)
+                descriptors.remove(fd)
+                return None
+            position = args[1]
+            assert isinstance(position, int)
+            if command == "read":
+                length = args[2]
+                assert isinstance(length, int)
+                assert 0 < length <= 65536
+                content = os.pread(fd, min(length, 49152), position)
+                return [content, len(content)]
+            data = args[2]
+            assert isinstance(data, bytes)
+            assert len(data) <= 65536
+            assert args[3:] == [0, len(data)]
+            return os.pwrite(fd, data[:49152], position)
         resource = args[0]
         assert isinstance(resource, dict)
         path = resource["path"]
@@ -79,7 +123,8 @@ async def destination(
             case "stat":
                 info = target.stat()
                 return {
-                    "type": 2 if target.is_dir() else 1,
+                    "type": (FileType.DIRECTORY if target.is_dir() else FileType.FILE)
+                    | (FileType.SYMBOLIC_LINK if target.is_symlink() else 0),
                     "size": info.st_size,
                     "ctime": 0,
                     "mtime": 0,
@@ -92,26 +137,41 @@ async def destination(
                 target.write_bytes(data)
             case "readFile":
                 return target.read_bytes()
+            case "open":
+                options = args[1]
+                assert isinstance(options, dict)
+                flags = (
+                    os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                    if options["create"]
+                    else os.O_RDONLY
+                )
+                fd = os.open(target, flags)
+                descriptors.add(fd)
+                return fd
             case "delete":
                 await LocalWorkspaceBackend(guest).remove(str(target))
             case _:
                 raise ValueError(f"Unexpected filesystem operation: {command}")
         return None
 
-    client = RehClient(
-        AsyncMock(spec=ClientConnection), max_message_bytes=16 * 1024 * 1024
-    )
+    client = RehClient(AsyncMock(spec=ClientConnection), max_message_bytes=65536 + 1024)
     client.call = AsyncMock(side_effect=call)
     remote = SbxHabitat(
         config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
         user_id=owner.id,
         host_path=host,
     )
+    remote.mounts["home"] = PurePosixPath("/volumes/home")
+    (guest / "volumes/home").mkdir()
     remote.mounts["attachments"] = PurePosixPath("/volumes/attachments")
     remote.rpc = AsyncMock(return_value=client)
-    return Invocation(
-        id=uuid7(), conversation=conversation, workspace=workspace, habitat=remote
-    ), attachments_path
+    yield (
+        Invocation(
+            id=uuid7(), conversation=conversation, workspace=workspace, habitat=remote
+        ),
+        attachments_path,
+    )
+    assert not descriptors
 
 
 @pytest.fixture
@@ -136,8 +196,100 @@ async def stored(
     )
 
 
+async def collect(
+    files: FileManager, source: HabitatFileData, *, invocation: Invocation
+) -> bytes:
+    async with files.live(
+        source, workspace=invocation.workspace, habitat=invocation.habitat
+    ) as chunks:
+        return b"".join([chunk async for chunk in chunks])
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_prefetch_overlaps_one_read_and_stops_when_consumer_leaves(
+    cancel: bool,
+) -> None:
+    started = anyio.Event()
+    stopped = anyio.Event()
+    reads = 0
+
+    async def read(size: int) -> bytes:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return b"first"
+        started.set()
+        try:
+            await anyio.sleep_forever()
+            pytest.fail("Read-ahead should be cancelled when the consumer leaves")
+        finally:
+            stopped.set()
+
+    stream = Mock(spec=AsyncFileStream, read=read)
+    with anyio.CancelScope() as scope:
+        async with aclosing(prefetch(stream)) as chunks:
+            assert await anext(chunks) == b"first"
+            with anyio.fail_after(2):
+                await started.wait()
+            assert reads == 2
+            if cancel:
+                scope.cancel()
+                await checkpoint()
+    assert stopped.is_set()
+
+
+@pytest.mark.parametrize("size", [0, 1024 * 1024 + 17])
+async def test_stream_round_trip(
+    files: FileManager, destination: tuple[Invocation, Path], size: int
+) -> None:
+    invocation, attachments = destination
+    data = os.urandom(size)
+    stored = await files.write(
+        UploadFile(BytesIO(data), filename="result.bin"), owner_id=invocation.owner_id
+    )
+    copy = await files.materialize(stored.id, invocation=invocation)
+    assert (attachments / copy.relative_path).read_bytes() == data
+    async with files.live(
+        copy,
+        workspace=invocation.workspace,
+        habitat=invocation.habitat,
+    ) as chunks:
+        parts = [chunk async for chunk in chunks]
+    assert all(0 < len(part) <= 512 * 1024 for part in parts)
+    assert b"".join(parts) == data
+
+
+@pytest.mark.parametrize("live", [False, True])
+async def test_dematerialize_stops_between_chunks(
+    files: FileManager, destination: tuple[Invocation, Path], live: bool
+) -> None:
+    invocation, _ = destination
+    owner_id = invocation.owner_id
+    assert owner_id is not None
+    stored = await files.write(
+        UploadFile(BytesIO(bytes(1024 * 1024)), filename="result.bin"),
+        owner_id=owner_id,
+    )
+    source = (
+        await files.materialize(stored.id, invocation=invocation)
+        if live
+        else StoredFileData(file_id=stored.id)
+    )
+    async with files.dematerialize(
+        source, owner_id=owner_id, invocation=invocation
+    ) as upload:
+        assert await anext(upload.chunks)
+        await invocation.interruption.request()
+        with pytest.raises(RunInterrupted):
+            await anext(upload.chunks)
+    assert not files.lock(stored.id).locked()
+
+
 async def test_materialize_is_on_demand_and_retained_for_the_thread(
-    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+    files: FileManager,
+    stored: FileVariant,
+    destination: tuple[Invocation, Path],
+    tmp_path: Path,
 ) -> None:
     invocation, attachments_path = destination
     data = await files.read(stored.id, owner_id=invocation.owner_id)
@@ -152,11 +304,270 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     assert materialized.relative_path.parts[0] == str(invocation.thread_id)
     copy = attachments_path / materialized.relative_path
     assert copy.read_bytes() == data
-    copy.write_bytes(b"agent edits the retained copy")
+    edited = b"agent edits the retained copy"
+    copy.write_bytes(edited)
+    assert await collect(files, materialized, invocation=invocation) == edited
+    assert copy.read_bytes() == edited
+    storage = tmp_path / "stored"
+    assert [p for p in storage.rglob("*") if p.is_file()] == [storage / stored.key]
     assert await files.read(stored.id, owner_id=invocation.owner_id) == data
     assert not invocation.workspace.volume.path.exists()
     assert invocation.workspace.attachments is not None
     assert not invocation.workspace.attachments.path.exists()
+
+
+async def test_dematerialize_streams_the_selected_version(
+    files: FileManager, destination: tuple[Invocation, Path], tmp_path: Path
+) -> None:
+    invocation, attachments = destination
+    owner_id = invocation.owner_id
+    assert owner_id is not None
+    data = os.urandom(1024 * 1024 + 17)
+    stored = await files.write(
+        UploadFile(
+            BytesIO(data),
+            filename="result.png",
+            headers=Headers({"content-type": "application/octet-stream"}),
+        ),
+        owner_id=owner_id,
+    )
+    original = StoredFileData(file_id=stored.id)
+    live = await files.materialize(stored.id, invocation=invocation)
+    (attachments / live.relative_path).write_bytes(b"edited")
+
+    async with files.dematerialize(original, owner_id=owner_id) as upload:
+        assert upload.name == "result.png"
+        assert upload.media_type == "application/octet-stream"
+        parts = [part async for part in upload.chunks]
+        assert len(parts) > 1
+        assert b"".join(parts) == data
+
+    async with files.dematerialize(
+        live, owner_id=owner_id, invocation=invocation
+    ) as upload:
+        assert upload.name == "result.png"
+        assert upload.media_type == "image/png"
+        assert b"".join([part async for part in upload.chunks]) == b"edited"
+    storage = tmp_path / "stored"
+    assert [p for p in storage.rglob("*") if p.is_file()] == [storage / stored.key]
+
+
+async def test_dematerialize_requires_the_source_owner_and_live_invocation(
+    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, attachments = destination
+    owner_id = invocation.owner_id
+    assert owner_id is not None
+    live = await files.materialize(stored.id, invocation=invocation)
+    with pytest.raises(PermissionError):
+        async with files.dematerialize(live, owner_id=owner_id):
+            pytest.fail("A live file needs an invocation")
+    with pytest.raises(PermissionError):
+        async with files.dematerialize(live, owner_id=uuid7(), invocation=invocation):
+            pytest.fail("A different owner cannot borrow the source invocation")
+    with pytest.raises(FileNotFoundError):
+        async with files.dematerialize(
+            StoredFileData(file_id=stored.id), owner_id=uuid7()
+        ):
+            pytest.fail("A different owner cannot read the stored file")
+    (attachments / live.relative_path).unlink()
+    with pytest.raises(FileNotFoundError):
+        async with files.dematerialize(live, owner_id=owner_id, invocation=invocation):
+            pytest.fail("A missing live file must not deliver the original")
+
+
+async def test_abandoned_upload_closes_the_stream_and_releases_the_file(
+    files: FileManager, stored: FileVariant
+) -> None:
+    assert stored.owner_id is not None
+    source = StoredFileData(file_id=stored.id)
+    async with files.dematerialize(source, owner_id=stored.owner_id) as upload:
+        assert files.lock(stored.id).locked()
+        assert await anext(upload.chunks)
+    assert not files.lock(stored.id).locked()
+    assert await anext(upload.chunks, None) is None
+
+
+@pytest.mark.parametrize("size_delta", [-1, 1])
+async def test_attachment_rejects_a_changed_stream_after_the_size_check(
+    files: FileManager, stored: FileVariant, size_delta: int
+) -> None:
+    assert stored.owner_id is not None
+    reader = AsyncMock()
+    reader.read.side_effect = [bytes(stored.size + size_delta), b""]
+    storage = Mock(wraps=files.storage)
+    storage.open = AsyncMock(return_value=reader)
+    manager = FileManager(storage=storage)
+    source = StoredFileData(file_id=stored.id)
+    async with manager.dematerialize(source, owner_id=stored.owner_id) as upload:
+        with pytest.raises(ValueError, match="differs from file metadata"):
+            _ = [chunk async for chunk in upload.chunks]
+    reader.close.assert_awaited_once()
+    assert not manager.lock(stored.id).locked()
+
+
+async def test_outbound_ledger_keeps_only_the_source_reference_for_a_materialized_file(
+    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, _ = destination
+    copy = await files.materialize(stored.id, invocation=invocation)
+    manager = a_thread_manager(users=UserManager(), nerve=Nerve(), files=files)
+    message = await manager.record_outbound(
+        ThreadKey(channel_tentacle_id="test", chat_type="dm", chat_id="other"),
+        agent_tentacle_id="inkling",
+        segments=[FileSegment(data=copy)],
+        sender=UserProfile(channel_user_id="bot", name="Bot"),
+        owner_id=invocation.owner_id,
+    )
+    async with async_session() as session:
+        restored = await session.get(ThreadMessage, message.id)
+    assert restored is not None
+    assert restored.thread_id != invocation.thread_id
+    assert restored.segments == [
+        FileSegment(
+            data=HabitatFileData(
+                thread_id=invocation.thread_id,
+                volume_id=copy.volume_id,
+                relative_path=copy.relative_path,
+            )
+        )
+    ]
+
+
+@pytest.mark.parametrize("additional", [False, True])
+async def test_live_reads_only_the_selected_checkout(
+    files: FileManager, destination: tuple[Invocation, Path], additional: bool
+) -> None:
+    invocation, attachments = destination
+    primary = invocation.volume
+    other = Volume(
+        owner_id=invocation.owner_id,
+        storage=HostDirectory(primary.path.parent / "other"),
+    )
+    workspace = replace(invocation.workspace, additional_volumes=[other], worktree=True)
+    invocation = replace(invocation, workspace=workspace)
+    volume = other if additional else primary
+    project = attachments.parent / volume.path.name
+    if isinstance(invocation.habitat, NativeHabitat):
+        invocation.habitat.mounts["working"][volume.id] = PurePosixPath(project)
+    checkout = project / workspace.directory
+    checkout.mkdir(parents=True)
+    (checkout / "result.bin").write_bytes(b"\x00\xff")
+    (project / "result.bin").write_bytes(b"outside checkout")
+    source = HabitatFileData(
+        thread_id=invocation.thread_id,
+        volume_id=volume.id,
+        relative_path=PurePosixPath(workspace.directory) / "result.bin",
+    )
+    path = invocation.habitat.path(volume) / source.relative_path
+    assert await files.reference(str(path), invocation=invocation) == source
+    assert await collect(files, source, invocation=invocation) == b"\x00\xff"
+    with pytest.raises(PermissionError):
+        await collect(
+            files,
+            replace(source, relative_path=PurePosixPath("result.bin")),
+            invocation=invocation,
+        )
+
+
+async def test_live_rejects_foreign_references_and_attachment_escapes(
+    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, attachments = destination
+    copy = await files.materialize(stored.id, invocation=invocation)
+    sibling = uuid7()
+    private = PurePosixPath(str(sibling)) / "private"
+    (attachments / private).parent.mkdir()
+    (attachments / private).write_bytes(b"other thread")
+    for source in (
+        replace(copy, thread_id=sibling),
+        replace(copy, volume_id=uuid7()),
+        replace(copy, relative_path=private),
+    ):
+        with pytest.raises(PermissionError):
+            await collect(files, source, invocation=invocation)
+
+    if isinstance(invocation.habitat, SbxHabitat):
+        foreign = replace(invocation.habitat, user_id=uuid7())
+        with pytest.raises(PermissionError, match="owners do not match"):
+            async with files.live(
+                copy, workspace=invocation.workspace, habitat=foreign
+            ):
+                pytest.fail("A different owner's habitat cannot read this workspace")
+
+    path = attachments / copy.relative_path
+    path.unlink()
+    path.symlink_to(attachments / private)
+    with pytest.raises(PermissionError, match="resolves outside"):
+        await collect(files, copy, invocation=invocation)
+
+
+async def test_live_does_not_fall_back_to_the_stored_original(
+    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, attachments = destination
+    copy = await files.materialize(stored.id, invocation=invocation)
+    (attachments / copy.relative_path).unlink()
+    with pytest.raises(FileNotFoundError):
+        await collect(files, copy, invocation=invocation)
+
+
+async def test_dematerialize_checks_interruption_before_reading(
+    files: FileManager, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, _ = destination
+    assert invocation.owner_id is not None
+    source = HabitatFileData(
+        thread_id=invocation.thread_id,
+        volume_id=invocation.volume.id,
+        relative_path=PurePosixPath("missing"),
+    )
+    await invocation.interruption.request()
+    with pytest.raises(RunInterrupted):
+        async with files.dematerialize(
+            source, owner_id=invocation.owner_id, invocation=invocation
+        ):
+            pytest.fail("An interrupted run must not open a file")
+
+
+async def test_habitat_mkdir_reuses_only_directories_when_requested(
+    destination: tuple[Invocation, Path],
+) -> None:
+    invocation, attachments = destination
+    habitat = invocation.habitat
+    directory = invocation.attachments
+    assert directory is not None
+    await habitat.mkdir(directory)
+    with pytest.raises(FileExistsError):
+        await habitat.mkdir(directory)
+    await habitat.mkdir(directory, exist_ok=True)
+
+    (attachments / "file").write_bytes(b"existing")
+    (attachments / "link").symlink_to(directory.name, target_is_directory=True)
+    for name in ("file", "link"):
+        with pytest.raises(FileExistsError):
+            await habitat.mkdir(directory.parent / name, exist_ok=True)
+    with pytest.raises(FileNotFoundError):
+        await habitat.mkdir(directory / "missing" / "child", exist_ok=True)
+
+
+async def test_shared_filesystem_keeps_workspace_roots_independent(
+    destination: tuple[Invocation, Path],
+) -> None:
+    invocation, attachments = destination
+    habitat = invocation.habitat
+    shared = habitat.filesystem
+    assert invocation.attachments is not None
+    other = replace(invocation.workspace, thread_id=uuid7())
+    sibling = replace(invocation, workspace=other)
+    assert sibling.attachments is not None
+    for thread in (invocation.attachments, sibling.attachments):
+        (attachments / thread.name).mkdir()
+        workspace = habitat.workspace_backend(str(thread))
+        assert await workspace.working_dir() == str(thread)
+        with pytest.raises(ValueError, match="workspace root"):
+            await workspace.remove(str(thread))
+    assert sibling.habitat.filesystem is shared
 
 
 async def test_repeated_materialization_does_not_overwrite_an_earlier_copy(
@@ -210,6 +621,10 @@ async def test_copy_survives_invocation_teardown_and_reentry(
             == path
         )
         assert await anyio.Path(path).read_bytes() == b"retained attachment"
+        assert (
+            await collect(files, materialized, invocation=second)
+            == b"retained attachment"
+        )
     assert await anyio.Path(path).exists()
     assert (
         await files.read(stored.id, owner_id=thread.owner_id) == b"retained attachment"
@@ -249,21 +664,43 @@ async def test_failed_write_cleans_up_and_returns_no_handle(
     invocation, attachments_path = destination
     thread_directory = attachments_path / str(invocation.thread_id)
 
-    async def fail(path: str, data: bytes) -> None:
-        (next(thread_directory.iterdir()) / PurePosixPath(path).name).write_bytes(
-            data[:17]
-        )
+    async def fail(data: bytes) -> None:
+        (next(thread_directory.iterdir()) / stored.name).write_bytes(data[:17])
         raise OSError("transfer failed")
 
-    backend = (
-        WorkspaceFileSystem
-        if isinstance(invocation.habitat, SbxHabitat)
-        else LocalWorkspaceBackend
+    writer = (
+        anyio.AsyncFile
+        if isinstance(invocation.habitat, NativeHabitat)
+        else RehFileStream
     )
-    monkeypatch.setattr(backend, "write_bytes", AsyncMock(side_effect=fail))
+    monkeypatch.setattr(writer, "write", AsyncMock(side_effect=fail))
     with pytest.raises(OSError, match="transfer failed"):
         await files.materialize(stored.id, invocation=invocation)
     assert list(thread_directory.iterdir()) == []
+
+
+async def test_materialize_cleans_up_when_interrupted_during_write(
+    files: FileManager,
+    stored: FileVariant,
+    destination: tuple[Invocation, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invocation, attachments_path = destination
+
+    async def interrupt(data: bytes) -> int:
+        await invocation.interruption.request()
+        return len(data)
+
+    writer = (
+        anyio.AsyncFile
+        if isinstance(invocation.habitat, NativeHabitat)
+        else RehFileStream
+    )
+    monkeypatch.setattr(writer, "write", AsyncMock(side_effect=interrupt))
+    with pytest.raises(RunInterrupted):
+        await files.materialize(stored.id, invocation=invocation)
+    assert not files.lock(stored.id).locked()
+    assert list((attachments_path / str(invocation.thread_id)).iterdir()) == []
 
 
 async def test_transfer_cancellation_shields_cleanup(
@@ -273,17 +710,17 @@ async def test_transfer_cancellation_shields_cleanup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     invocation, attachments_path = destination
-    backend = (
-        WorkspaceFileSystem
-        if isinstance(invocation.habitat, SbxHabitat)
-        else LocalWorkspaceBackend
-    )
 
-    async def cancel(path: str, data: bytes) -> None:
+    async def cancel(data: bytes) -> None:
         scope.cancel()
         await checkpoint()
 
-    monkeypatch.setattr(backend, "write_bytes", AsyncMock(side_effect=cancel))
+    writer = (
+        anyio.AsyncFile
+        if isinstance(invocation.habitat, NativeHabitat)
+        else RehFileStream
+    )
+    monkeypatch.setattr(writer, "write", AsyncMock(side_effect=cancel))
     with anyio.CancelScope() as scope:
         await files.materialize(stored.id, invocation=invocation)
         pytest.fail("A canceled transfer must not return a handle")
@@ -312,6 +749,24 @@ async def test_preexisting_symlink_is_not_followed_or_removed(
         await files.materialize(stored.id, invocation=invocation)
     assert directory.is_symlink()
     assert sentinel.read_bytes() == b"unrelated file"
+
+
+async def test_allocation_collision_preserves_the_retained_copy(
+    files: FileManager,
+    stored: FileVariant,
+    destination: tuple[Invocation, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invocation, attachments = destination
+    allocation_id = uuid7()
+    monkeypatch.setattr("octomate.managers.files.uuid7", lambda: allocation_id)
+    first = await files.materialize(stored.id, invocation=invocation)
+    retained = attachments / first.relative_path
+    retained.write_bytes(b"retained edits")
+
+    with pytest.raises(FileExistsError):
+        await files.materialize(stored.id, invocation=invocation)
+    assert retained.read_bytes() == b"retained edits"
 
 
 async def test_corrupt_stored_content_never_creates_a_copy(

@@ -65,6 +65,7 @@ from octomate.tentacles.siphon import Siphon
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
+    from octomate.schemas.files import OutboundAttachment
     from octomate.tentacles.discord import DiscordTentacle
     from octomate.tentacles.lark import LarkTentacle
     from octomate.tentacles.napcat import NapcatTentacle
@@ -152,6 +153,16 @@ class ChannelInk[MessageT](ABC):
     async def download_file(self, file: FileData, message_id: str) -> UploadFile:
         """Download a platform resource with its filename and MIME type."""
         raise NotImplementedError("This channel does not support file downloads")
+
+    async def send_file(
+        self,
+        address: ChannelAddress,
+        attachment: OutboundAttachment,
+        *,
+        reply_to: str | None = None,
+    ) -> IMMessageID | None:
+        """Consume the attachment before returning its platform identifier."""
+        raise NotImplementedError("This channel does not support file uploads")
 
     @abstractmethod
     async def send_message(

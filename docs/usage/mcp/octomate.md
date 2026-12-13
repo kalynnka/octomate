@@ -18,6 +18,10 @@ If Octomate's tools do not appear, revisit the MCP setup for that client. Sessio
 collection and the MCP connection are separate; seeing a transcript in Trunkline
 does not by itself mean the agent can use Octomate's tools.
 
+If your agent instructions refer to Octomate's former MCP todo tools, remove
+those references and ask the agent to use its own
+[task checklist](../agents/index.md#task-checklists).
+
 The tools that only read, inspecting agents and destinations, reading history
 and listing your services' tools, are marked read-only, so an agent that asks
 before an MCP tool call, such as Codex, runs those without asking.

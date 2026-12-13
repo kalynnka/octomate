@@ -11,9 +11,8 @@ One stream, with these event families:
   as `ResultTextDeltaEvent`s instead. Rendering (typing text, sending segments,
   or handling any other structured value) is a *consumer* concern; the event
   just carries the typed value.
-- **Display events** (`DisplayEvent`) — fire-and-forget, e.g. the granular todo
-  events (`TodoCreatedEvent`/`TodoUpdatedEvent`/`TodoStatusChangedEvent`/
-  `TodoCompletedEvent`/`TodoDeletedEvent`), each carrying the affected `Todo`.
+- **Display events** (`DisplayEvent`) — fire-and-forget, e.g. a complete
+  checklist (`TodoSnapshotEvent`) after a task change.
 - **Action batch** (`ActionBatchEvent`) — a persisted batch of deferred actions
   (questions + approvals). Its response mode and blocking flag distinguish a live
   wait, a deferred continuation, and an asynchronous request.
@@ -50,7 +49,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 
 from pydantic import (
     UUID7,
@@ -60,6 +59,7 @@ from pydantic import (
     Field,
     JsonValue,
     TypeAdapter,
+    field_validator,
 )
 from pydantic_ai import AgentRunResultEvent, AgentStreamEvent
 from pydantic_ai.result import FinalResult
@@ -77,7 +77,7 @@ from octomate.schemas.deferred import (
 )
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.thread import Handoff
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
 from octomate.schemas.triage import GatewayAction
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse, QuestionAnswer
@@ -431,61 +431,45 @@ class ArtifactAvailableEvent(DisplayEvent):
     artifact_id: UUID7 = Field(description="The artifact's independent identity.")
 
 
-class TodoCreatedEvent(DisplayEvent):
-    """A todo was created."""
-
-    event_kind: Literal["todo_created"] = "todo_created"
-    todo: Todo
+class ChecklistKey(NamedTuple):
+    conversation_id: UUID7
+    checklist_id: str | None = None
 
 
-class TodoUpdatedEvent(DisplayEvent):
-    """A todo's content or placement changed."""
+class TodoSnapshotEvent(DisplayEvent, frozen=True):
+    """Replace one checklist in a conversation. An empty tuple clears it."""
 
-    event_kind: Literal["todo_updated"] = "todo_updated"
-    todo: Todo
-    previous: Todo | None = None
+    event_kind: Literal["todo_snapshot"] = "todo_snapshot"
+    conversation_id: UUID7
+    checklist_id: str | None = Field(
+        default=None, min_length=1, description="Provider checklist ID, if supplied."
+    )
+    items: tuple[TodoEntry, ...]
 
+    @field_validator("items")
+    @classmethod
+    def unique_refs(cls, items: tuple[TodoEntry, ...]) -> tuple[TodoEntry, ...]:
+        refs = [item.ref for item in items if item.ref is not None]
+        if len(refs) != len(set(refs)):
+            raise ValueError("Task IDs must be unique within a checklist")
+        return items
 
-class TodoStatusChangedEvent(DisplayEvent):
-    """A todo moved to another status."""
-
-    event_kind: Literal["todo_status_changed"] = "todo_status_changed"
-    todo: Todo
-    previous: Todo | None = None
-
-
-class TodoCompletedEvent(DisplayEvent):
-    """A todo was completed."""
-
-    event_kind: Literal["todo_completed"] = "todo_completed"
-    todo: Todo
-
-
-class TodoDeletedEvent(DisplayEvent):
-    """A todo was deleted."""
-
-    event_kind: Literal["todo_deleted"] = "todo_deleted"
-    todo: Todo
-
-
-# The granular todo events a capability emits as the agent mutates its todo list.
-type TodoEvent = (
-    TodoCreatedEvent
-    | TodoUpdatedEvent
-    | TodoStatusChangedEvent
-    | TodoCompletedEvent
-    | TodoDeletedEvent
-)
+    @property
+    def key(self) -> ChecklistKey:
+        return ChecklistKey(self.conversation_id, self.checklist_id)
 
 
 class MessageSentEvent(DisplayEvent):
-    """The gate's `send` emitted `segments` to be delivered mid-run, without ending
-    the turn. Emit-only: the tool touches no channel. Where it goes is settled by
-    the time this is emitted — `destination` is None for the run's own conversation,
-    and otherwise a surface the gate resolved from the identity registry."""
+    """A mid-turn send. Uploads finish while the source invocation is still open,
+    so their events report a delivery the channel has already made."""
 
     event_kind: Literal["message_sent"] = "message_sent"
     segments: list[MessageSegment]
+    presented: bool = Field(
+        default=False,
+        exclude=True,
+        description="The channel already delivered these segments before publication.",
+    )
     destination: ChannelAddress | None = Field(
         default=None,
         description="None for this conversation. Otherwise the address the gate "
@@ -626,7 +610,7 @@ type StreamEvents[OutputT] = (
     | ResultSegmentEvent
     | ResultTextDeltaEvent
     | FinalResult[OutputT]
-    | TodoEvent
+    | TodoSnapshotEvent
     | MessageSentEvent
     | ArtifactAvailableEvent
     | OAuthAuthorizationEvent
@@ -665,7 +649,7 @@ type WireEvent = (
     ]
     | ResultSegmentEvent
     | ResultTextDeltaEvent
-    | TodoEvent
+    | TodoSnapshotEvent
     | MessageSentEvent
     | ArtifactAvailableEvent
     | OAuthDeviceAuthorizationEvent

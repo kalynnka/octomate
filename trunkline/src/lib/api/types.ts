@@ -118,6 +118,8 @@ export interface DiffCard {
 /** One block of an agent message. Inline `code` spans use backtick markup. */
 export type AgentBlock =
   | { type: 'p'; text: string; annotations?: MessageAnnotations | null }
+  | { type: 'stored-file'; fileId: string }
+  | { type: 'live-file'; messageId: string; index: number; name: string }
   | { type: 'ul'; items: string[] }
   | { type: 'diff'; diff: DiffCard }
 

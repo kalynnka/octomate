@@ -39,6 +39,11 @@ upgrading its Codex dependency to refresh the available models.
 
 ## Driven runs
 
+Octomate enables Codex's `update_plan` tool for driven runs. When Codex uses
+it, you can follow the [checklist](index.md#task-checklists) as steps change.
+For a separate Codex CLI session, set `tools.update_plan.enabled = true` in
+the top level of your Codex `config.toml` if the tool is unavailable.
+
 One app-server process handles model discovery, skill discovery and all driven
 conversations. Octomate saves a new native thread ID before starting its first turn.
 Before each later turn, it loads the conversation's native ID from the database,

@@ -6,19 +6,49 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
+from anyio import CancelScope
 from pydantic_ai.workspaces import FileEntry, Workspace, WorkspaceUnavailableError
 
 from octomate.habitat.reh.commands import RemoteCommands
-from octomate.habitat.reh.filesystem import FileType, RemoteFileSystem
+from octomate.habitat.reh.filesystem import FileType, OpenOptions, RemoteFileSystem
 
 if TYPE_CHECKING:
     from octomate.habitat.base import ManagedHabitat
 
 
 @dataclass
-class WorkspaceFileSystem:
+class RehFileStream:
+    filesystem: RemoteFileSystem
+    descriptor: int
+    limit: int  # Payload budget after reserving room for the RPC envelope.
+    position: int = 0
+
+    async def read(self, size: int) -> bytes:
+        length = min(size, self.limit)
+        data, count = await self.filesystem.read(self.descriptor, self.position, length)
+        if not 0 <= count <= min(length, len(data)):
+            raise OSError("Invalid remote read count")
+        self.position += count
+        return data[:count]
+
+    async def write(self, data: bytes) -> int:
+        offset = 0
+        while offset < len(data):
+            chunk = data[offset : offset + self.limit]
+            count = await self.filesystem.write(
+                self.descriptor, self.position, chunk, 0, len(chunk)
+            )
+            if not 0 < count <= len(chunk):
+                raise OSError("Invalid remote write count")
+            self.position += count
+            offset += count
+        return offset
+
+
+@dataclass
+class RehWorkspaceBackend:
     habitat: ManagedHabitat
     cwd: str
 
@@ -44,6 +74,34 @@ class WorkspaceFileSystem:
     async def realpath(self, path: str) -> str:
         async with self.connect():
             return await self.habitat.realpath(path)
+
+    @asynccontextmanager
+    async def open(
+        self, path: str, mode: Literal["rb", "xb"]
+    ) -> AsyncGenerator[RehFileStream]:
+        """Open a resolved file or create a fresh attachment in an allocated directory."""
+        async with self.connect() as files:
+            limit = files.client.max_message_bytes - 1024
+            if limit <= 0:
+                raise ValueError("RPC message limit is too small for file transfers")
+            if mode == "xb":
+                # REH's create flag truncates existing files.
+                try:
+                    await files.stat(path)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise FileExistsError(path)
+            elif (await files.stat(path)).type != FileType.FILE:
+                raise OSError(f"not a regular file: {path!r}")
+            with CancelScope(shield=True) as scope:
+                descriptor = await files.open(path, OpenOptions(create=mode == "xb"))
+                try:
+                    scope.shield = False
+                    yield RehFileStream(files, descriptor, limit)
+                finally:
+                    scope.shield = True
+                    await files.close(descriptor)
 
     async def read_bytes(self, path: str) -> bytes:
         async with self.connect() as files:

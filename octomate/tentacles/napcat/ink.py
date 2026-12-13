@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import mimetypes
 from io import BytesIO
@@ -11,6 +12,8 @@ from fastapi import UploadFile
 from pydantic import JsonValue, SecretStr
 from starlette.datastructures import Headers
 
+from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.files import OutboundAttachment
 from octomate.schemas.segments import FileData
 from octomate.tentacles.channel import ChannelInk
 from octomate.tentacles.feelers.output import IMMessageID
@@ -143,6 +146,30 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
     async def open_dm(self, user_id: str, opener: str | None = None) -> str | None:
         """A QQ user's own id is their private chat id, so nothing has to be opened."""
         return user_id or None
+
+    async def send_file(
+        self,
+        address: ChannelAddress,
+        attachment: OutboundAttachment,
+        *,
+        reply_to: str | None = None,
+    ) -> IMMessageID | None:
+        encoded = base64.b64encode(await attachment.read()).decode("ascii")
+        image = attachment.media_type.startswith("image/")
+        data: JsonObject = {"file": f"base64://{encoded}"}
+        if not image:
+            data["name"] = attachment.name
+        message = NapcatOutboundMessage(
+            segments=[{"type": "image" if image else "file", "data": data}]
+        )
+        chat_id = address.chat_id or address.user_id
+        return await self.send_message(
+            chat_id,
+            address.chat_type,
+            [message],
+            channel_thread_id=address.channel_thread_id or chat_id,
+            reply_to=reply_to,
+        )
 
     async def send_message(
         self,

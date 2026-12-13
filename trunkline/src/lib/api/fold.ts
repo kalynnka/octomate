@@ -19,9 +19,9 @@ import type {
   WireDeferredApproval,
   WireDeferredQuestion,
   WireSegment,
-  WireTodo,
+  TodoSnapshotEvent,
 } from '@/lib/api/events'
-import type { AskAnswer, AskQuestion, CommandActivity, LedgerItem, LedgerItemDraft, RecordedEdit } from '@/lib/api/types'
+import type { AgentBlock, AskAnswer, AskQuestion, CommandActivity, LedgerItem, LedgerItemDraft, RecordedEdit } from '@/lib/api/types'
 
 /**
  * A batch's unanswered actions as feeler cards. Both sources reach this: the
@@ -255,6 +255,20 @@ export function segmentText(segment: WireSegment): string {
   return typeof text === 'string' ? text : JSON.stringify(segment.data)
 }
 
+export function sentBlocks(segments: WireSegment[], messageId?: string | null): AgentBlock[] {
+  return segments.flatMap<AgentBlock>((segment, index) => {
+    const { type, data } = segment
+    if (type === 'reply') return []
+    if (type === 'at') return [{ type: 'p', text: `@${data.name || data.user_id}` }]
+    if (type !== 'file') return [{ type: 'p', text: segmentText(segment) }]
+    if (typeof data.file_id === 'string') return [{ type: 'stored-file', fileId: data.file_id }]
+    if (messageId && typeof data.relative_path === 'string') {
+      return [{ type: 'live-file', messageId, index, name: data.relative_path.split('/').at(-1)! }]
+    }
+    return [{ type: 'p', text: 'Attachment unavailable' }]
+  })
+}
+
 function argsText(args: string | Record<string, unknown> | null): string {
   if (args == null) return ''
   return typeof args === 'string' ? args : JSON.stringify(args)
@@ -374,6 +388,19 @@ export interface ReplayChild {
   name?: string | null
   /** What the child handed back as a message of its own; the call's result then only points at it. */
   report?: string
+}
+
+function planSteps(event: TodoSnapshotEvent) {
+  return event.items.map((todo, index) => ({
+    n: String(index + 1).padStart(2, '0'),
+    text: todo.content,
+    status:
+      todo.status === 'completed'
+        ? ('done' as const)
+        : todo.status === 'in_progress'
+          ? ('active' as const)
+          : ('idle' as const),
+  }))
 }
 
 /** One replayed card with the message that produced it, which is where it sorts:
@@ -506,8 +533,15 @@ export function replayRun(
   }
 
   const cards: ReplayCard[] = []
+  const checklist = messages.findLast(message => message.meta?.todo_snapshot)
   index = 0
   for (const message of messages) {
+    if (message === checklist && message.meta?.todo_snapshot?.items.length) {
+      cards.push({ id: `${message.id}.plan`, message: message.id, item: { kind: 'plan', steps: planSteps(message.meta.todo_snapshot) } })
+    }
+    for (const snapshot of message.meta?.todo_snapshots ?? []) {
+      cards.push({ id: `${message.id}.plan.${JSON.stringify(snapshot.checklist_id)}`, message: message.id, item: { kind: 'plan', steps: planSteps(snapshot) } })
+    }
     if (message.kind !== 'response') continue
     for (const [n, part] of message.parts.entries()) {
       const push = (item: LedgerItemDraft) => {
@@ -562,8 +596,7 @@ export class TurnFold {
   private thinkIndex: number | null = null
   private thinkParts = new Map<number, { uid: string; text: string; started: number | null }>()
   private toolUids = new Map<string, { uid: string; args: string }>()
-  private planUid: string | null = null
-  private todos = new Map<string, WireTodo>()
+  private planUids = new Map<string, string>()
   private subUids = new Map<string, string>()
   private sawReply = false
   resultEnd: { uid: string; usage: string } | undefined
@@ -703,23 +736,14 @@ export class TurnFold {
     })
   }
 
-  private refreshPlan() {
-    const steps = [...this.todos.values()]
-      .sort((a, b) => a.position - b.position)
-      .map((todo, index) => ({
-        n: String(index + 1).padStart(2, '0'),
-        text: todo.content,
-        status:
-          todo.status === 'completed'
-            ? ('done' as const)
-            : todo.status === 'in_progress'
-              ? ('active' as const)
-              : ('idle' as const),
-      }))
-    if (this.planUid === null) {
-      this.planUid = this.sink.push({ kind: 'plan', steps })
-    } else {
-      this.sink.patch(this.planUid, { steps })
+  private refreshPlan(event: TodoSnapshotEvent) {
+    const key = JSON.stringify([event.conversation_id, event.checklist_id])
+    const uid = this.planUids.get(key)
+    const steps = planSteps(event)
+    if (uid !== undefined) {
+      this.sink.patch(uid, { steps })
+    } else if (steps.length) {
+      this.planUids.set(key, this.sink.push({ kind: 'plan', steps }))
     }
   }
 
@@ -822,16 +846,8 @@ export class TurnFold {
       case 'result_text_delta':
         this.appendReply(event.delta)
         break
-      case 'todo_created':
-      case 'todo_updated':
-      case 'todo_status_changed':
-      case 'todo_completed':
-        this.todos.set(event.todo.ref, event.todo)
-        this.refreshPlan()
-        break
-      case 'todo_deleted':
-        this.todos.delete(event.todo.ref)
-        this.refreshPlan()
+      case 'todo_snapshot':
+        this.refreshPlan(event)
         break
       case 'message_sent':
         this.closeStream()
@@ -840,10 +856,7 @@ export class TurnFold {
           kind: 'agent',
           agentId: this.nativeAgent,
           label: botLabel(this.nativeAgent),
-          blocks: event.segments.map((segment) => ({
-            type: 'p',
-            text: segmentText(segment),
-          })),
+          blocks: sentBlocks(event.segments, event.thread_message_id),
         })
         break
       case 'oauth_authorization':

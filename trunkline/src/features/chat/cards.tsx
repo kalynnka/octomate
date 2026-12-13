@@ -21,6 +21,8 @@ import { toolHeader, toolSummary, type TraceGroup } from './trace'
 import { messageText, messageQuote, type ChatMessage } from './ledger'
 import { pathOf } from '@/state/url'
 import { CommentNotes } from '@/features/workbench/changes/CommentNotes'
+import { mediaTypes } from '@/features/workbench/contents'
+import { AttachmentCard } from './AttachmentCard'
 import { MessageReferences } from './MessageReferences'
 import { StoredAttachment } from './StoredAttachment'
 import { cardKind, display, ellipsis, fieldLabel, label, metaLine, microMeta, microSection, mono, sectionLabel, serif, statusNote } from '@/components/text'
@@ -265,6 +267,16 @@ function AgentRow({ item, cardMax, showAgentLabel, children }: { item: Extract<L
       <div style={{ minWidth: 0, ...serif(14.5), lineHeight: 1.75, color: 'var(--fg-1)', textWrap: 'pretty' }}>
         {item.reply && <ReplyPreview reply={item.reply} />}
         {item.blocks.map((b, i) => {
+          if (b.type === 'stored-file')
+            return <div key={i} className="trk-message-attachments"><StoredAttachment id={b.fileId} /></div>
+          if (b.type === 'live-file') {
+            const extension = b.name.split('.').at(-1)?.toLowerCase() ?? ''
+            const mediaType = Object.hasOwn(mediaTypes, extension) ? mediaTypes[extension] : 'application/octet-stream'
+            return <div key={i} className="trk-message-attachments">
+              <AttachmentCard name={b.name} mediaType={mediaType} note="Live workspace file"
+                url={`/api/files/messages/${encodeURIComponent(b.messageId)}/${b.index}/content`} />
+            </div>
+          }
           if (b.type === 'p')
             return (
               <div key={i} style={{ margin: i === item.blocks.length - 1 ? 0 : '0 0 10px' }}>
@@ -1494,7 +1506,7 @@ export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }:
     case 'think':
       return <ThinkRow item={item} cardMax={cardMax} />
     case 'plan':
-      return <PlanRow item={item} cardMax={cardMax} i={i} />
+      return item.steps.length ? <PlanRow item={item} cardMax={cardMax} i={i} /> : null
     case 'tool':
       return <ToolRow item={item} cardMax={cardMax} />
     case 'file':

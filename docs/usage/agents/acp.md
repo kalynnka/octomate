@@ -106,6 +106,29 @@ provider and its tools inside the sandbox. Native execution does not add habitat
 isolation. See [configuration](../../installation/configuration.md) for where
 to declare habitats and tentacles.
 
+## Task checklists
+
+When a connected harness sends a [task checklist](index.md#task-checklists),
+Octomate shows its progress and clears the list when the harness removes it.
+The harness controls which tools it offers. For example, to enable
+`update_plan` in `codex-acp`, set the following under your harness entry in
+`tentacles.yaml` and restart Octomate.
+
+```yaml
+tentacles:
+  codex_acp:
+    type: acp_agent
+    provider:
+      command: codex-acp
+      env:
+        CODEX_CONFIG: '{"tools.update_plan.enabled":true}'
+```
+
+When you connect an ACP client to Octomate, it receives checklist updates
+live and when you load a session. Clients that support multiple plans can
+show each checklist separately. Other clients receive one combined list.
+Clearing one checklist leaves the others intact.
+
 ## Session settings
 
 The model selector contains choices from the enabled agent tentacles.

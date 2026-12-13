@@ -15,6 +15,8 @@ from openai_codex.generated.v2_all import (
     ItemStartedNotification,
     ReasoningTextDeltaNotification,
     ThreadItem,
+    TurnCompletedNotification,
+    TurnPlanUpdatedNotification,
 )
 from pydantic_ai.messages import (
     EnqueuedMessagesEvent,
@@ -22,11 +24,13 @@ from pydantic_ai.messages import (
     FunctionToolResultEvent,
     NativeToolCallPart,
     PartEndEvent,
+    PartStartEvent,
     TextPart,
     ThinkingPart,
     ToolReturnPart,
 )
 from sqlalchemy.ext.asyncio import AsyncEngine
+from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.database import async_session
@@ -34,6 +38,7 @@ from octomate.events import (
     RunEndedEvent,
     RunStartedEvent,
     StreamEvents,
+    TodoSnapshotEvent,
     to_wire,
 )
 from octomate.managers.conversation import ConversationManager
@@ -41,6 +46,7 @@ from octomate.nerve import Impulse, ThreadTopic
 from octomate.schemas.compactions import ExternalCompaction
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import ThreadKey
+from octomate.tentacles.checklist import NativeChecklist
 from octomate.tentacles.codex.adapter import CodexRunAccumulator
 from octomate.tentacles.codex.hooks import CodexHookInput
 from octomate.tentacles.codex.tailer import CodexTranscriptTailer, OpenTurn
@@ -241,13 +247,13 @@ def test_rollout_parts_match_the_completed_driven_parts() -> None:
             RolloutLine(timestamp=NOW, type="response_item", payload=payload),
         )
     ]
-    assert [event.event_kind for event in tailed] == [
-        "part_start",
-        "part_end",
-        "function_tool_call",
-        "function_tool_result",
-        "part_start",
-        "part_end",
+    assert [type(event) for event in tailed] == [
+        PartStartEvent,
+        PartEndEvent,
+        FunctionToolCallEvent,
+        FunctionToolResultEvent,
+        PartStartEvent,
+        PartEndEvent,
     ]
     assert final_parts(tailed) == final_parts(events)
     assert [part.part_kind for message in turn.messages for part in message.parts] == [
@@ -256,6 +262,92 @@ def test_rollout_parts_match_the_completed_driven_parts() -> None:
         "builtin-tool-return",
         "text",
     ]
+
+
+def test_confirmed_rollout_plan_matches_live_checklist() -> None:
+    owner = uuid7()
+    live = CodexRunAccumulator(conversation_id=owner)
+    live.begin("work")
+    update = notification(
+        "turn/plan/updated",
+        TurnPlanUpdatedNotification.model_validate(
+            {
+                "threadId": SESSION_ID,
+                "turnId": TURN_ID,
+                "plan": [{"step": "Check", "status": "inProgress"}],
+            }
+        ),
+    )
+    [snapshot] = live.consume(update)
+    assert isinstance(snapshot, TodoSnapshotEvent)
+    assert snapshot.conversation_id == owner
+    assert snapshot.items[0].status == "in_progress"
+    assert not list(live.consume(update))
+    list(
+        live.consume(
+            notification(
+                "turn/completed",
+                TurnCompletedNotification.model_validate(
+                    {
+                        "threadId": SESSION_ID,
+                        "turn": {
+                            "id": TURN_ID,
+                            "items": [],
+                            "itemsView": "full",
+                            "status": "completed",
+                        },
+                    }
+                ),
+            )
+        )
+    )
+    saved = live.messages[-1].metadata
+    assert saved is not None
+    assert saved["todo_snapshot"] == snapshot.model_dump(mode="json")
+
+    turn = OpenTurn(TURN_ID, 0, 0, NOW, "local", checklist=NativeChecklist(owner))
+    args = '{"plan":[{"step":"Check","status":"in_progress"}]}'
+    for call_id, arguments, output, expected in [
+        ("failed", args, "invalid arguments", []),
+        ("invalid", "{}", "Plan updated", []),
+        ("success", args, "Plan updated", [snapshot]),
+        ("duplicate", args, "Plan updated", []),
+        (
+            "clear",
+            '{"plan":[]}',
+            "Plan updated",
+            [TodoSnapshotEvent(conversation_id=owner, items=())],
+        ),
+    ]:
+        call = RolloutLine(
+            timestamp=NOW,
+            type="response_item",
+            payload={
+                "type": "function_call",
+                "name": "update_plan",
+                "call_id": call_id,
+                "arguments": arguments,
+            },
+        )
+        result = RolloutLine(
+            timestamp=NOW,
+            type="response_item",
+            payload={
+                "type": "function_call_output",
+                "call_id": call_id,
+                "output": output,
+            },
+        )
+        events = [
+            event
+            for line in (call, result)
+            for event in CodexTranscriptTailer.consume_response_item(turn, line)
+        ]
+        assert [e for e in events if isinstance(e, TodoSnapshotEvent)] == expected
+        if expected:
+            saved = turn.messages[-1].metadata
+            assert saved is not None
+            assert saved["todo_snapshot"] == expected[0].model_dump(mode="json")
 
 
 def test_rollout_keeps_commentary_and_reasoning_formats_separate() -> None:
@@ -318,7 +410,7 @@ def test_encrypted_reasoning_keeps_one_part_without_copying_ciphertext(
             turn, RolloutLine(timestamp=NOW, type="response_item", payload=payload)
         )
     )
-    assert [event.event_kind for event in events] == ["part_start", "part_end"]
+    assert [type(event) for event in events] == [PartStartEvent, PartEndEvent]
     completed = events[-1]
     assert isinstance(completed, PartEndEvent)
     part = completed.part

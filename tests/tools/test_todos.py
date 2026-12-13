@@ -1,182 +1,118 @@
-"""MCP todos persist in the calling conversation and publish each mutation once."""
+"""Inkling's local todo tools persist tasks in the run's conversation."""
 
-from fastmcp import Client
+import pytest
+from pydantic_ai.messages import ToolReturn
 from sqlalchemy.ext.asyncio import AsyncEngine
-from uuid_utils.compat import uuid7
 
-from octomate.events import (
-    TodoCompletedEvent,
-    TodoCreatedEvent,
-    TodoDeletedEvent,
-    TodoStatusChangedEvent,
-)
+from octomate.events import TodoSnapshotEvent
 from octomate.managers.conversation import ConversationManager
-from octomate.managers.gateway import OctomateSession
-from octomate.managers.todos import TodoManager
-from octomate.mcp.todos import update_events
-from octomate.nerve import ChannelTopic, Nerves
-from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.todos import Todo
-from tests.support.managers import FakeThreadManager, a_thread, a_workspace_manager
-from tests.support.mcp import core_tool_server
-from tests.support.nerve import held
-from tests.support.users import an_owned_profile
+from octomate.schemas.todos import TodoItem
+from octomate.tentacles.inkling.capabilities.todos import TodoCapability
+from tests.support.managers import a_thread
 
 
-async def a_session() -> OctomateSession:
-    threads = FakeThreadManager()
+@pytest.fixture
+async def todos(in_memory_engine: AsyncEngine) -> TodoCapability:
     conversation = await ConversationManager().ensure(
-        await a_thread(), agent_tentacle_id="agent"
+        await a_thread(), agent_tentacle_id="inkling"
     )
-    return OctomateSession(
-        user_profile=an_owned_profile(),
-        channel_routes={},
-        current_agent_id="agent",
-        conversation_id=conversation.id,
-        conversation_address=ChannelAddress("im", "dm", "alice", "alice"),
-        nerves=Nerves(),
-        users=threads.users,
-        threads=threads,
-        workspaces=a_workspace_manager(),
-    )
+    return TodoCapability(conversation_id=conversation.id)
 
 
-async def test_add_todo_emits_created_event_and_persists(
-    in_memory_engine: AsyncEngine,
+async def test_todos_survive_a_new_capability_in_the_same_conversation(
+    todos: TodoCapability,
 ) -> None:
-    session = await a_session()
-    assert session.conversation_id is not None
-    async with (
-        session.nerves.events.subscribe(ChannelTopic("im")) as events,
-        Client(core_tool_server(session)) as client,
-    ):
-        result = await client.call_tool(
-            "add_todo", {"content": "Run tests", "active_form": "Running tests"}
-        )
-        [created] = [impulse.event for impulse in held(events)]
-    assert isinstance(created, TodoCreatedEvent)
-    persisted = await TodoManager().list_todos(session.conversation_id)
-    assert len(persisted) == 1
-    assert persisted[0].ref == created.todo.ref
-    assert persisted[0].content == "Run tests"
-    assert "Added" in result.data
-
-
-def test_update_events_derivation() -> None:
-    cid = uuid7()
-    pending = Todo(conversation_id=cid, ref="r1", content="x", status="pending")
-    started = Todo(conversation_id=cid, ref="r1", content="x", status="in_progress")
-    done = Todo(conversation_id=cid, ref="r1", content="x", status="completed")
-
-    assert [type(e).__name__ for e in update_events(started, started)] == [
-        "TodoUpdatedEvent"
-    ]
-    assert [type(e).__name__ for e in update_events(started, pending)] == [
-        "TodoUpdatedEvent",
-        "TodoStatusChangedEvent",
-    ]
-    assert [type(e).__name__ for e in update_events(done, started)] == [
-        "TodoUpdatedEvent",
-        "TodoStatusChangedEvent",
-        "TodoCompletedEvent",
-    ]
-
-
-async def test_status_change_publishes_update_status_and_completion_once(
-    in_memory_engine: AsyncEngine,
-) -> None:
-    session = await a_session()
-    assert session.conversation_id is not None
-    todo = await TodoManager().add_todo(
-        session.conversation_id, content="test", active_form="testing"
+    result = await todos.add_todo("Run tests", "Running tests")
+    assert isinstance(result.metadata, TodoSnapshotEvent)
+    assert result.metadata.conversation_id == todos.conversation_id
+    [item] = result.metadata.items
+    assert item.ref is not None
+    resumed = TodoCapability(conversation_id=todos.conversation_id)
+    assert f"[{item.ref}] Run tests" in await resumed.read_todos()
+    other = await ConversationManager().ensure(
+        await a_thread("bob"), agent_tentacle_id="inkling"
     )
-    async with (
-        session.nerves.events.subscribe(ChannelTopic("im")) as events,
-        Client(core_tool_server(session)) as client,
-    ):
-        await client.call_tool(
-            "update_todo_status", {"todo_id": todo.ref, "status": "completed"}
-        )
-        changed = [impulse.event for impulse in held(events)]
-    assert [type(event).__name__ for event in changed] == [
-        "TodoUpdatedEvent",
-        "TodoStatusChangedEvent",
-        "TodoCompletedEvent",
-    ]
-    assert isinstance(changed[1], TodoStatusChangedEvent)
-    assert isinstance(changed[2], TodoCompletedEvent)
-    assert changed[2].todo.status == "completed"
-    stored = await TodoManager().get_todo(session.conversation_id, todo.ref)
+    separate = TodoCapability(conversation_id=other.id)
+    assert await separate.remove_todo(item.ref) == f"No todo with id '{item.ref}'."
+    assert "Run tests" in await resumed.read_todos()
+
+
+async def test_status_change_returns_the_complete_checklist(
+    todos: TodoCapability,
+) -> None:
+    await todos.write_todos(
+        [
+            TodoItem(id="one", content="Build", active_form="Building"),
+            TodoItem(id="two", content="Test", active_form="Testing", parent_id="one"),
+        ]
+    )
+    result = await todos.update_todo_status("two", "completed")
+    assert isinstance(result, ToolReturn)
+    assert isinstance(result.metadata, TodoSnapshotEvent)
+    first, second = result.metadata.items
+    assert first.status == "pending"
+    assert second.parent_ref == first.ref
+    assert second.status == "completed"
+    stored = await todos.manager.get_todo(todos.conversation_id, "two")
     assert stored is not None
     assert stored.status == "completed"
 
 
-async def test_write_todos_emits_diff_events(in_memory_engine: AsyncEngine) -> None:
-    session = await a_session()
-    assert session.conversation_id is not None
-    manager = TodoManager()
-    old = await manager.add_todo(
-        session.conversation_id, content="old", active_form="olding"
-    )
-    async with (
-        session.nerves.events.subscribe(ChannelTopic("im")) as events,
-        Client(core_tool_server(session)) as client,
-    ):
-        await client.call_tool(
-            "write_todos", {"todos": [{"content": "new", "active_form": "renewing"}]}
-        )
-        deleted, created = [impulse.event for impulse in held(events)]
-    assert isinstance(deleted, TodoDeletedEvent)
-    assert deleted.todo.ref == old.ref
-    assert isinstance(created, TodoCreatedEvent)
-    persisted = await manager.list_todos(session.conversation_id)
-    assert {todo.ref for todo in persisted} == {created.todo.ref}
-
-
-async def test_set_dependency_rejects_cycles(in_memory_engine: AsyncEngine) -> None:
-    session = await a_session()
-    assert session.conversation_id is not None
-    manager = TodoManager()
-    first = await manager.add_todo(
-        session.conversation_id, content="first", active_form="firsting"
-    )
-    second = await manager.add_todo(
-        session.conversation_id, content="second", active_form="seconding"
-    )
-    async with Client(core_tool_server(session)) as client:
-        forward = await client.call_tool(
-            "set_dependency", {"todo_id": second.ref, "depends_on_id": first.ref}
-        )
-        assert "now depends on" in forward.data
-        rejected = await client.call_tool(
-            "set_dependency", {"todo_id": first.ref, "depends_on_id": second.ref}
-        )
-    assert rejected.data == "Cannot add dependency: it would create a cycle."
-    stored = await manager.get_todo(session.conversation_id, first.ref)
-    assert stored is not None
-    assert stored.depends_on == []
-
-
-async def test_get_available_tasks_excludes_blocked(
-    in_memory_engine: AsyncEngine,
+async def test_write_todos_replaces_and_clears_the_checklist(
+    todos: TodoCapability,
 ) -> None:
-    session = await a_session()
-    assert session.conversation_id is not None
-    manager = TodoManager()
-    blocker = await manager.add_todo(
-        session.conversation_id, content="dig", active_form="digging"
+    await todos.add_todo("Old", "Doing old")
+    created = await todos.write_todos(
+        [TodoItem(content="New", active_form="Doing new")]
     )
-    blocked = await manager.add_todo(
-        session.conversation_id, content="fill", active_form="filling"
+    assert isinstance(created.metadata, TodoSnapshotEvent)
+    assert [item.content for item in created.metadata.items] == ["New"]
+    cleared = await todos.write_todos([])
+    assert isinstance(cleared.metadata, TodoSnapshotEvent)
+    assert cleared.metadata.items == ()
+    assert await todos.manager.list_todos(todos.conversation_id) == []
+
+
+async def test_removing_a_subtask_preserves_its_parent(todos: TodoCapability) -> None:
+    await todos.write_todos(
+        [TodoItem(id="one", content="Build", active_form="Building")]
     )
-    await manager.update_todo(
-        session.conversation_id, blocked.ref, depends_on=[blocker.ref]
+    created = await todos.add_subtask("one", "Test", "Testing")
+    assert isinstance(created, ToolReturn)
+    assert isinstance(created.metadata, TodoSnapshotEvent)
+    parent, child = created.metadata.items
+    assert child.parent_ref == parent.ref
+    assert child.ref is not None
+    removed = await todos.remove_todo(child.ref)
+    assert isinstance(removed, ToolReturn)
+    assert isinstance(removed.metadata, TodoSnapshotEvent)
+    assert removed.metadata.items == (parent,)
+
+
+async def test_dependencies_reject_cycles_and_block_unfinished_work(
+    todos: TodoCapability,
+) -> None:
+    await todos.write_todos(
+        [
+            TodoItem(id="one", content="Dig", active_form="Digging"),
+            TodoItem(id="two", content="Fill", active_form="Filling"),
+        ]
     )
-    async with Client(core_tool_server(session)) as client:
-        rendered = (await client.call_tool("get_available_tasks", {})).data
-        assert blocker.ref in rendered
-        assert blocked.ref not in rendered
-        await manager.update_todo(
-            session.conversation_id, blocker.ref, status="completed"
-        )
-        assert blocked.ref in (await client.call_tool("get_available_tasks", {})).data
+    forward = await todos.set_dependency("two", "one")
+    assert isinstance(forward, ToolReturn)
+    assert isinstance(forward.metadata, TodoSnapshotEvent)
+    assert forward.metadata.items[1].status == "blocked"
+    assert (
+        await todos.set_dependency("one", "two")
+        == "Cannot add dependency: it would create a cycle."
+    )
+    assert (
+        await todos.update_todo_status("two", "in_progress")
+        == "Cannot start 'Fill' — it has incomplete dependencies."
+    )
+    available = await todos.get_available_tasks()
+    assert "[one]" in available
+    assert "[two]" not in available
+    await todos.update_todo_status("one", "completed")
+    assert isinstance(await todos.update_todo_status("two", "in_progress"), ToolReturn)
+    assert "[two]" in await todos.get_available_tasks()

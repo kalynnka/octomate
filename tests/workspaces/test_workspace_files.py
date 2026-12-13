@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
 import anyio
+import httpx2
 import pytest
 from fastapi import WebSocket
 from pydantic import UUID7, JsonValue, SecretStr
@@ -36,8 +37,9 @@ from octomate.schemas.authorization import OAuthPrincipal
 from octomate.schemas.files import File
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.project import Project
+from octomate.schemas.segments import FileSegment, HabitatFileData, TextSegment
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
-from octomate.schemas.user import User
+from octomate.schemas.user import User, UserProfile
 from octomate.schemas.volumes import Volume
 from octomate.schemas.workspaces import Workspace
 from octomate.workspaces import connect_workspace
@@ -136,6 +138,8 @@ async def workspace_client(
     if remote:
         assert isinstance(residence.habitat, ManagedHabitat)
         residence.habitat.host_path = host.parent
+        residence.habitat.mounts["home"] = PurePosixPath("/volumes/home")
+        (guest / "volumes/home").mkdir()
 
         async def prepare(*volumes: Volume) -> None:
             for volume in volumes:
@@ -250,6 +254,57 @@ def receive(socket: WebSocketTestSession) -> tuple[RpcValue, RpcValue]:
     body, end = decode(frame, offset)
     assert end == len(frame)
     return header, body
+
+
+async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
+    workspace_client: WorkspaceClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = workspace_client
+    path = c.root / "report.pdf"
+    path.write_bytes(b"original")
+    source = HabitatFileData(
+        thread_id=c.thread.id,
+        volume_id=c.project.volume_id,
+        relative_path=PurePosixPath(path.name),
+    )
+    message = await c.app.threads.record_outbound(
+        c.thread,
+        agent_tentacle_id=next(iter(c.app.agents)),
+        segments=[TextSegment(data={"text": "report"}), FileSegment(data=source)],
+        sender=UserProfile(channel_user_id="bot", name="Bot"),
+    )
+    url = f"/api/files/messages/{message.id}"
+    data = bytes(range(256)) * 4097
+    path.write_bytes(data)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=c.app), base_url="http://octomate"
+    ) as client:
+        response = await client.get(f"{url}/1/content")
+        assert response.status_code == 200, response.text[:200]
+        assert response.content == data
+        assert response.headers["content-type"] == "application/pdf"
+        assert response.headers["content-disposition"].endswith("''report.pdf")
+        assert (await client.get(f"{url}/0/content")).status_code == 404
+        assert (await client.get(f"{url}/2/content")).status_code == 404
+        assert (await client.get(f"{url}/-1/content")).status_code == 422
+        path.unlink()
+        if c.remote:
+            # REH uses a shell realpath for missing files. The fixture only serves filesystem RPC.
+            monkeypatch.setattr(
+                "octomate.habitat.base.Workspace.realpath",
+                AsyncMock(return_value="/volumes/project/report.pdf"),
+            )
+        assert (await client.get(f"{url}/1/content")).status_code == 404
+        outside = c.root.parent / "private"
+        outside.write_bytes(b"private")
+        path.symlink_to(outside)
+        assert (await client.get(f"{url}/1/content")).status_code == 404
+        path.unlink()
+        path.write_bytes(b"private")
+        other = await a_user("other")
+        c.principal.user_id = other.id
+        assert (await client.get(f"{url}/1/content")).status_code == 404
 
 
 @pytest.mark.parametrize("browser", [False, True])

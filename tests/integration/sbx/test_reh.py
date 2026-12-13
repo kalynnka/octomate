@@ -13,7 +13,7 @@ from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.filesystem import RemoteFileSystem
-from octomate.habitat.reh.workspace import WorkspaceFileSystem
+from octomate.habitat.reh.workspace import RehWorkspaceBackend
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
@@ -77,7 +77,7 @@ async def test_commands_and_files_share_reh(
         )
         == b"1000:700\n1000:700\n1000:600\n"
     )
-    storage = WorkspaceFileSystem(habitat, str(data))
+    storage = RehWorkspaceBackend(habitat, str(data))
     settings = str(data / "data" / "Machine" / "settings.json")
     extension = str(data / "extensions" / ".storage-probe")
     await storage.write_bytes(settings, b'{"editor.tabSize": 7}')

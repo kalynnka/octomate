@@ -969,6 +969,8 @@ async def test_run_tags_sdk_session_as_cli_entrypoint(
     options = FakeClaudeClient.last_options
     assert isinstance(options, ClaudeAgentOptions)
     assert options.env["CLAUDE_CODE_ENTRYPOINT"] == "cli"
+    assert options.env["CLAUDE_CODE_ENABLE_TASKS"] == "true"
+    assert options.env["CLAUDE_CODE_ENABLE_TODO_TOOLS"] == "true"
     assert options.env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
     assert options.env["OCTOMATE_AUDIT_CANARY"] == ""
 

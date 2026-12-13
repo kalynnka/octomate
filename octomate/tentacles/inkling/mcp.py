@@ -29,7 +29,6 @@ from octomate.mcp.gateway import (
 from octomate.mcp.history import HISTORY_TOOLS, history_instructions
 from octomate.mcp.projects import project_instructions
 from octomate.mcp.server import history_tool, tentacle_instructions
-from octomate.mcp.todos import TODO_TOOL_NAMES, todo_instructions
 from octomate.schemas.triage import TELEPORT_DEFER_KIND
 from octomate.types.json import JsonObject
 
@@ -117,7 +116,6 @@ class OctomateTools(Toolset[None]):
                 project_instructions(),
                 handoff_instructions(),
                 history_instructions(lambda name: name),
-                todo_instructions(),
                 tentacle_instructions(),
             )
         )
@@ -179,12 +177,6 @@ class OctomateTools(Toolset[None]):
                 defer_loading=True,
             ),
             Toolset(
-                tools.filtered(lambda ctx, tool: tool.name in TODO_TOOL_NAMES),
-                id="todos",
-                description="Persisted task list for planning and tracking multi-step work.",
-                defer_loading=True,
-            ),
-            Toolset(
                 tools.filtered(lambda ctx, tool: tool.name in HISTORY_TOOLS),
                 id="history",
                 description="Search and page the current user's conversation history.",
@@ -193,8 +185,7 @@ class OctomateTools(Toolset[None]):
             Toolset(
                 tools.filtered(
                     lambda ctx, tool: (
-                        tool.name not in {*names, *TODO_TOOL_NAMES}
-                        and not tool.name.startswith("projects_")
+                        tool.name not in names and not tool.name.startswith("projects_")
                     )
                 ),
                 id="tentacles",

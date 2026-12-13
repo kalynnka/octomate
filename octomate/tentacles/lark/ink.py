@@ -23,6 +23,8 @@ from lark_oapi.api.cardkit.v1 import (
 )
 from lark_oapi.api.contact.v3 import GetUserRequest
 from lark_oapi.api.im.v1 import (
+    CreateFileRequest,
+    CreateFileRequestBody,
     CreateImageRequest,
     CreateImageRequestBody,
     CreateMessageRequest,
@@ -50,6 +52,7 @@ from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.files import OutboundAttachment
 from octomate.schemas.segments import FileData
 from octomate.telemetry import lark_logfire
 from octomate.tentacles.channel import (
@@ -60,6 +63,8 @@ from octomate.tentacles.lark.schema import (
     LarkBotInfoResponse,
     LarkCardReference,
     LarkCardSettings,
+    LarkFileContent,
+    LarkImageContent,
     LarkImageResource,
     LarkOutboundMessage,
     LarkStreamCard,
@@ -434,6 +439,64 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
     async def open_dm(self, user_id: str, opener: str | None = None) -> str | None:
         """A user's own open_id is their 1:1 chat id, so nothing has to be opened."""
         return user_id or None
+
+    async def send_file(
+        self,
+        address: ChannelAddress,
+        attachment: OutboundAttachment,
+        *,
+        reply_to: str | None = None,
+    ) -> IMMessageID | None:
+        if attachment.media_type.startswith("image/"):
+            key = await self.upload_media(await attachment.read())
+            if not key:
+                return None
+            message = LarkOutboundMessage(
+                msg_type="image",
+                content=LarkImageContent(image_key=key).model_dump_json(),
+            )
+        else:
+            im = self.client.im
+            if im is None:
+                raise RuntimeError("Lark IM API is unavailable")
+            with io.BytesIO(await attachment.read()) as data:
+                request = (
+                    CreateFileRequest.builder()
+                    .request_body(
+                        CreateFileRequestBody.builder()
+                        .file_type("stream")
+                        .file_name(attachment.name)
+                        .file(data)
+                        .build()
+                    )
+                    .build()
+                )
+                response = await im.v1.file.acreate(request)
+            if (
+                not response.success()
+                or not response.data
+                or not response.data.file_key
+            ):
+                logger.warning(
+                    "LarkInk: file upload failed: %s %s", response.code, response.msg
+                )
+                return None
+            message = LarkOutboundMessage(
+                msg_type="file",
+                content=LarkFileContent(
+                    file_key=response.data.file_key
+                ).model_dump_json(),
+            )
+        chat_id = address.chat_id or address.user_id
+        thread = address.channel_thread_id
+        return await self.send_message(
+            chat_id,
+            address.chat_type,
+            [message],
+            channel_thread_id=thread or chat_id,
+            reply_to=reply_to,
+            reply_in_thread=bool(thread and thread.startswith("om_")),
+        )
 
     @lark_logfire.instrument("lark.send_message", extract_args=["chat_id", "chat_type"])
     async def send_message(

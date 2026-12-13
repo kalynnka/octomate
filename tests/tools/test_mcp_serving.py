@@ -86,14 +86,6 @@ OCTOMATE_TOOLS = [
     "projects_update",
     "projects_promote",
     *map(history_tool, HISTORY_TOOLS),
-    "read_todos",
-    "write_todos",
-    "add_todo",
-    "update_todo_status",
-    "remove_todo",
-    "add_subtask",
-    "set_dependency",
-    "get_available_tasks",
 ]
 
 
@@ -266,6 +258,8 @@ def test_every_tentacle_composing_mcp_is_a_provider_and_its_type_is_proxied_once
 def test_instructions_describe_only_user_scoped_discovery() -> None:
     instructions = octomate_instructions()
     assert "current user's installed MCPs" in instructions
+    assert "Task management" not in instructions
+    assert "write_todos" not in instructions
     assert "oauth_connect" in instructions
 
 
@@ -469,6 +463,10 @@ async def test_a_served_call_runs_against_the_turn_its_header_names(
             result = await client.call_tool(
                 "gateway_inspect", {"reveal": "destinations"}
             )
+            with pytest.raises(ToolError, match="Unknown tool"):
+                await client.call_tool(
+                    "add_todo", {"content": "Test", "active_form": "Testing"}
+                )
             # Naming a channel browses it instead, and this one runs nobody.
             with pytest.raises(ToolError, match="No connected agent serves"):
                 await client.call_tool(
