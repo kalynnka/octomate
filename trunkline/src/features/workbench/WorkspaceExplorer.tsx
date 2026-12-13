@@ -1,26 +1,32 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Icon } from '@/components/Icon'
+import type { WorkspaceRoot } from '@/lib/api/workspace'
 import { useWorkbench } from '@/state/workbench'
 import { FileIcon } from './FileIcon'
+import { SidebarOutline } from './SymbolOutline'
 import { WorkspaceTree, treeRows, type TreeRow, type TreeSnapshot } from './tree'
 
 const rowHeight = 26
 
-export function WorkspaceExplorer({ threadId, actions }: { threadId: string; actions?: ReactNode }) {
+type Picker = { directory: WorkspaceRoot; selected: string; pick: (row: TreeRow) => void }
+
+export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: string; actions?: ReactNode; picker?: Picker }) {
   const queryClient = useQueryClient()
   const cached = useQuery<TreeSnapshot>({ queryKey: ['workspace-tree', threadId], queryFn: skipToken })
-  const [tree] = useState(() => new WorkspaceTree(threadId, cached.data))
+  const [tree] = useState(() => new WorkspaceTree(threadId, cached.data, picker?.directory))
   const snapshot = useSyncExternalStore(tree.subscribe, tree.getSnapshot)
   const [refreshing, setRefreshing] = useState(false)
   const [filter, setFilter] = useState('')
-  const [selected, setSelected] = useState('')
-  const folder = useWorkbench(s => s.folder)
+  const [selected, setSelected] = useState(picker?.selected ?? '')
+  const folder = useWorkbench(s => picker ? null : s.folder)
   const [viewport, setViewport] = useState({ top: 0, height: 600 })
   const container = useRef<HTMLDivElement>(null)
   const id = useId()
   const typed = useRef({ text: '', at: 0 })
-  const rows = useMemo(() => treeRows(snapshot, filter), [snapshot, filter])
+  const directory = picker?.directory.path
+  const parent = directory && snapshot.status === 'ready' ? snapshot.folders.get(directory) : undefined
+  const rows = useMemo(() => treeRows(snapshot, filter, directory), [snapshot, filter, directory])
   const loading = refreshing || snapshot.status === 'loading' || (snapshot.status === 'ready' && snapshot.roots.some(root => {
     const folder = snapshot.folders.get(root.path)
     return folder?.loading && !folder.entries.length
@@ -29,10 +35,10 @@ export function WorkspaceExplorer({ threadId, actions }: { threadId: string; act
   const start = Math.max(0, Math.floor(viewport.top / rowHeight) - 4)
   const end = Math.min(rows.length, Math.ceil((viewport.top + viewport.height) / rowHeight) + 4)
   useEffect(() => {
-    if (snapshot.status === 'ready') queryClient.setQueryData(['workspace-tree', threadId], snapshot)
-  }, [queryClient, threadId, snapshot])
+    if (!directory && snapshot.status === 'ready') queryClient.setQueryData(['workspace-tree', threadId], snapshot)
+  }, [queryClient, threadId, snapshot, directory])
   useEffect(() => {
-    // Let the sidebar paint before starting the first workspace connection.
+    // Paint the tree before starting the first workspace connection.
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => void tree.start())
     })
@@ -55,6 +61,16 @@ export function WorkspaceExplorer({ threadId, actions }: { threadId: string; act
     else if (top + rowHeight > element.scrollTop + element.clientHeight) element.scrollTop = top + rowHeight - element.clientHeight
     setViewport({ top: element.scrollTop, height: element.clientHeight })
   }, [rows])
+  const initialSelection = useRef(Boolean(picker))
+  useLayoutEffect(() => {
+    if (directory) container.current?.focus({ preventScroll: true })
+  }, [directory])
+  useLayoutEffect(() => {
+    if (!initialSelection.current || !rows.length) return
+    focus(active)
+    initialSelection.current = false
+  }, [rows, active, focus])
+
   const refresh = async () => {
     setRefreshing(true)
     try {
@@ -68,6 +84,7 @@ export function WorkspaceExplorer({ threadId, actions }: { threadId: string; act
       else tree.expand(row.resource)
       return
     }
+    if (picker) return picker.pick(row)
     useWorkbench.getState().open({ kind: 'file', id: `${threadId}:${row.resource.path}`, threadId, path: row.resource.path, name: row.name })
   }
 
@@ -78,7 +95,7 @@ export function WorkspaceExplorer({ threadId, actions }: { threadId: string; act
       if (!(row.type & 2) || (folder.path !== row.resource.path && !folder.path.startsWith(`${row.resource.path}/`))) continue
       const expanded = snapshot.folders.get(row.resource.path)
       if (!expanded?.expanded) tree.expand(row.resource)
-      if (folder.path === row.resource.path) {
+      if (folder.path === row.resource.path || (folder.path + '/').startsWith(row.resource.path + '/.git/')) {
         focus(index)
         container.current?.focus()
         useWorkbench.setState({ folder: null })
@@ -89,19 +106,19 @@ export function WorkspaceExplorer({ threadId, actions }: { threadId: string; act
   }, [folder, threadId, snapshot, filter, rows, tree, focus])
 
   return <>
-    <div className="trk-workbench-file-filter">
+    {!picker && <div className="trk-workbench-file-filter">
       <label><Icon name="search" size={10} /><input aria-label="Filter loaded files" placeholder="Filter files…" title="Filter files in loaded folders"
         value={filter} disabled={snapshot.status !== 'ready' || !snapshot.roots.length}
         onChange={event => { setFilter(event.target.value); container.current!.scrollTop = 0; setViewport(value => ({ ...value, top: 0 })) }}
         onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); container.current?.focus(); focus(0) } }} /></label>
       <div className="trk-workbench-sidebar-actions">
-        <button type="button" aria-label="Refresh workspace" title="Refresh workspace" disabled={!threadId || refreshing || snapshot.status === 'loading'} onClick={() => void refresh()}>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M5 7a8 8 0 0 1 13-2l2 2M4 17l2 2a8 8 0 0 0 13-2" /></svg>
+        <button type="button" aria-label="Refresh workspace" disabled={!threadId || refreshing || snapshot.status === 'loading'} onClick={() => void refresh()}>
+          <Icon name="refresh" size={12} />
         </button>
         {actions}
       </div>
-    </div>
-    <div ref={container} role="tree" aria-label="Workspace files" tabIndex={0} className="trk-workbench-tree"
+    </div>}
+    <div ref={container} role="tree" aria-label={picker ? 'Breadcrumb files' : 'Workspace files'} tabIndex={0} className="trk-workbench-tree"
       aria-busy={loading} aria-activedescendant={!refreshing && rows.length && active >= start && active < end ? `${id}-${active}` : undefined}
       onScroll={event => setViewport({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight })}
       onKeyDown={event => {
@@ -128,11 +145,11 @@ export function WorkspaceExplorer({ threadId, actions }: { threadId: string; act
           const cachedFolder = snapshot.status === 'ready' ? snapshot.folders.get(row.resource.path) : undefined
           const folder = cachedFolder?.expanded ? cachedFolder : undefined
           const status = folder?.error ?? folder?.watchError ?? (folder && !folder.loading && !folder.entries.length ? 'Empty folder' : '')
-          return <div key={row.resource.path} id={`${id}-${index}`} role="treeitem" aria-label={row.name} aria-description={status || undefined}
+          return <div key={row.resource.path} id={`${id}-${index}`} role="treeitem" aria-label={row.name} aria-description={status || (row.ignored ? 'Ignored by Git' : undefined)}
             aria-level={row.level} aria-posinset={row.position} aria-setsize={row.siblings} aria-selected={active === index}
             aria-expanded={row.type & 2 ? Boolean(folder) : undefined} aria-busy={folder?.loading || undefined}
-            className="trk-workbench-tree-row" data-root={row.level === 1 || undefined} data-error={Boolean(folder?.error || folder?.watchError) || undefined}
-            title={`${row.resource.path}${status ? ` — ${status}` : ''}`} style={{ top: index * rowHeight, height: rowHeight, paddingLeft: 8 + (row.level - 1) * 14 }}
+            className="trk-workbench-tree-row" data-root={!picker && row.level === 1 || undefined} data-error={Boolean(folder?.error || folder?.watchError) || undefined}
+            title={picker ? undefined : `${row.resource.path}${status ? ` — ${status}` : ''}`} style={{ top: index * rowHeight, height: rowHeight, paddingLeft: 8 + (row.level - 1) * 14 }}
             onClick={() => { focus(index); container.current?.focus(); activate(row) }}
             onDoubleClick={() => {
               const { activeFile, pin } = useWorkbench.getState()
@@ -140,9 +157,9 @@ export function WorkspaceExplorer({ threadId, actions }: { threadId: string; act
             }}>
             <span className="lt-disclose" data-open={folder ? '' : undefined} aria-hidden="true">{row.type & 2 ? '›' : ''}</span>
             {row.type & 2 ? <Icon name="folder" size={14} /> : <FileIcon name={row.name} />}
-            <span className="trk-workbench-tree-name">{row.name}</span>
+            <span className="trk-workbench-tree-name" data-ignored={row.ignored || undefined}>{row.name}</span>
             {row.type & 64 ? <span title="Symbolic link" aria-label="Symbolic link">↗</span> : null}
-            {row.level > 1 && folder?.loading && !folder.entries.length && <span className="lt-skeleton trk-workbench-folder-skeleton" aria-hidden="true" />}
+            {(picker || row.level > 1) && folder?.loading && !folder.entries.length && <span className="lt-skeleton trk-workbench-folder-skeleton" aria-hidden="true" />}
             {status && <span className="trk-workbench-tree-status">{status}</span>}
           </div>
         })}
@@ -152,10 +169,13 @@ export function WorkspaceExplorer({ threadId, actions }: { threadId: string; act
         {[48, 62, 44, 68, 52, 38].map((width, index) => <div key={index} style={{ paddingLeft: index === 0 && (refreshing || !rows.length) ? 14 : 28 }} aria-hidden="true">
           <span className="lt-skeleton" /><span className="lt-skeleton" style={{ width: `${width}%` }} />
         </div>)}
-      </div> : !rows.length && <p className="trk-workbench-explorer-status" role={snapshot.status === 'error' ? 'alert' : 'status'}>
-        {!threadId ? 'Open a thread to browse its workspace.' : snapshot.status === 'error' ? `${snapshot.message} Use Refresh to retry.` : !snapshot.roots.length ? 'No workspace roots are available.' : 'No matching loaded files.'}
+      </div> : picker && !rows.length ? <p className="trk-workbench-explorer-status" role={snapshot.status === 'error' || parent?.error ? 'alert' : 'status'}>
+        {snapshot.status === 'error' ? snapshot.message : parent?.error ?? 'Empty folder'}
+      </p> : !rows.length && <p className="trk-workbench-explorer-status" role={snapshot.status === 'error' ? 'alert' : 'status'}>
+        {!threadId ? 'Open a thread to browse its workspace.' : snapshot.status === 'error' ? snapshot.message : !snapshot.roots.length ? 'This thread has no workspace.' : 'No matching loaded files.'}
       </p>}
     </div>
-    <div className="trk-workbench-sidebar-footer">{filter ? 'Filtering loaded folders' : 'Read-only workspace'}</div>
+    {!picker && <SidebarOutline files={container} />}
+    {!picker && <div className="trk-workbench-sidebar-footer">{filter ? 'Filtering loaded folders' : 'Read-only workspace'}</div>}
   </>
 }

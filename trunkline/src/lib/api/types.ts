@@ -120,6 +120,12 @@ export type AgentBlock =
   | { type: 'ul'; items: string[] }
   | { type: 'diff'; diff: DiffCard }
 
+export type RecordedEdit = {
+  id: string
+  time: number
+  files: { path: string; kind: 'add' | 'update' | 'delete'; diff: string }[]
+}
+
 export type ToolDetail =
   | { type: 'plain'; args: string; res: string }
   | { type: 'kv'; heading: string; rows: [string, string][] }
@@ -201,6 +207,7 @@ export type LedgerItem =
       status: 'run' | 'done'
       badge?: { label: string; tone: 'gold' | 'terra' }
       detail: ToolDetail
+      edit?: RecordedEdit
       /** Command classifications supplied by the harness, before display arguments are clipped. */
       activities?: CommandActivity[]
       /** Recorded action and target, extracted before display arguments are clipped. */

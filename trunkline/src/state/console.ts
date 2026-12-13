@@ -796,6 +796,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       } else if (event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
         void invalidateThreadConversations(thId)
         void invalidateThreadRunBriefs(thId)
+        void queryClient.invalidateQueries({ queryKey: ['workspace-review', thId] })
       }
       if (conversationId) {
         if (event.event_kind === 'subagent_settled' || event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
@@ -1107,6 +1108,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
       void queryClient.invalidateQueries({ queryKey: ['thread-operations', selId] })
       void invalidateThreadRunBriefs(selId)
+      void queryClient.invalidateQueries({ queryKey: ['workspace-review', selId] })
     }
   }
 

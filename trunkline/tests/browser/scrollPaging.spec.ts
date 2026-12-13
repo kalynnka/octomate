@@ -101,7 +101,7 @@ for (const width of [1280, 390]) {
     // history must rebase that animation rather than cancel it or reverse it.
     await page.reload()
     await expect(log.locator('.trk-agent-message')).toHaveCount(40)
-    const toggle = page.locator('#trk-chathead [aria-controls="trk-trace-panel"]')
+    const toggle = page.locator('[aria-controls="trk-trace-panel"]')
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
     await page.evaluate(async () => {
       await document.fonts.ready

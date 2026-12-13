@@ -1,4 +1,5 @@
-import type { ThreadDetail } from '@/lib/api/types'
+import { useState } from 'react'
+import { useConsole } from '@/state/console'
 import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
 import { ellipsis, label, mono } from '@/components/text'
@@ -9,27 +10,18 @@ import { ellipsis, label, mono } from '@/components/text'
  * project holds still has somewhere to open, so the strip renders on the
  * directory rather than on the filing.
  */
-export function ProjectStrip({ detail, loading }: { detail: ThreadDetail | null; loading: boolean }) {
+export function ProjectStrip() {
+  const current = useConsole(s => s.detail)
+  const [shown, setShown] = useState(current)
+  if (current !== null && current !== shown) setShown(current)
+  const detail = current ?? shown
   const project = detail?.project
   const projects = detail?.reads?.projects
   const vscode = detail?.vscode
   const dir = detail?.cwd ?? vscode?.dir ?? project?.path
   if (!dir) return null
   return (
-    <div
-      id="trk-projstrip"
-      className="trk-header-roll"
-      aria-busy={loading}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 9,
-        minWidth: 0,
-        height: 16,
-        flexShrink: 0,
-        overflow: 'hidden',
-      }}
-    >
+    <div id="trk-projstrip" className="trk-workbench-breadcrumb-bar trk-header-roll" aria-busy={current === null}>
       <span
         style={{
           ...mono(11, 700),
@@ -44,7 +36,7 @@ export function ProjectStrip({ detail, loading }: { detail: ThreadDetail | null;
       </span>
       <TextSwap
         title={project ? `Projects: ${projects?.map(selected => selected.name).join(', ') ?? project.name} — primary: ${project.name}` : 'no project claims this directory — the session ran here all the same'}
-        style={{ ...(project ? { ...mono(9, 700), letterSpacing: '.08em', color: 'var(--fg-1)' } : { ...label(8, '.12em'), color: 'var(--fg-3)' }), whiteSpace: 'nowrap', flexShrink: 0 }}
+        style={{ ...(project ? { fontWeight: 700, color: 'var(--fg-1)' } : { ...label(8, '.12em'), color: 'var(--fg-3)' }), ...ellipsis, maxWidth: '50%', flexShrink: 0 }}
       >{project ? `${project.name}${projects && projects.length > 1 ? ` +${projects.length - 1}` : ''}` : 'no project'}</TextSwap>
       {project?.worktree && (
         <span
@@ -67,7 +59,7 @@ export function ProjectStrip({ detail, loading }: { detail: ThreadDetail | null;
           worktree
         </span>
       )}
-      <TextSwap title={dir} style={{ ...mono(8.5), color: 'var(--fg-3)', ...ellipsis, minWidth: 0, flexShrink: 1 }}>{dir}</TextSwap>
+      <TextSwap title={dir} style={{ ...ellipsis, minWidth: 0 }}>{dir}</TextSwap>
       {/* Unset git state is unknown, not absent: no endpoint reports it yet, and
           "no git" would be a claim about the tree nothing here has checked. */}
       {project?.git !== undefined && (
