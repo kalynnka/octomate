@@ -12,6 +12,7 @@ from octomate_protocol.gateway import (
     GatewayTool,
     gateway_tool,
 )
+from tomlkit.container import OutOfOrderTableProxy
 from tomlkit.items import Table
 
 from octomate_cli.config import CLISettings
@@ -22,6 +23,8 @@ from octomate_cli.tentacles.mcp import (
     octomate_secret,
     octomate_url,
 )
+
+TomlTable = Table | OutOfOrderTableProxy
 
 mcp_typer = typer.Typer(
     help="Manage the Octomate MCP entry for native Codex sessions.",
@@ -78,7 +81,7 @@ def mcp_install(
     if servers is None:
         servers = tomlkit.table(is_super_table=True)
         document["mcp_servers"] = servers
-    if not isinstance(servers, Table):
+    if not isinstance(servers, TomlTable):
         raise typer.BadParameter(f"{path} has a non-table 'mcp_servers' section")
     entry = tomlkit.table()
     entry["url"] = target
@@ -90,7 +93,10 @@ def mcp_install(
     headers[CLIENT_HEADER] = "codex"
     entry["http_headers"] = headers
     entry["tools"] = {gateway_tool(GatewayTool.TELEPORT): {"approval_mode": "prompt"}}
-    servers[OCTOMATE_SERVER_KEY] = entry
+    # Replacing a split entry in place can drop siblings in its later fragments.
+    if isinstance(servers.get(OCTOMATE_SERVER_KEY), OutOfOrderTableProxy):
+        del servers[OCTOMATE_SERVER_KEY]
+    document["mcp_servers"][OCTOMATE_SERVER_KEY] = entry
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(tomlkit.dumps(document))
     typer.echo(f"Installed the Octomate MCP entry → {target}")
@@ -122,7 +128,7 @@ def mcp_uninstall(config_file: McpConfigOption = None) -> None:
     path = mcp_config_file(config_file)
     document = load_toml(path)
     servers = document.get("mcp_servers")
-    if not isinstance(servers, Table) or OCTOMATE_SERVER_KEY not in servers:
+    if not isinstance(servers, TomlTable) or OCTOMATE_SERVER_KEY not in servers:
         typer.echo(f"No Octomate MCP entry in {path}")
         raise typer.Exit()
     del servers[OCTOMATE_SERVER_KEY]
@@ -137,8 +143,8 @@ def mcp_show(config_file: McpConfigOption = None) -> None:
     """Show the Octomate MCP entry, credential masked."""
     path = mcp_config_file(config_file)
     servers = load_toml(path).get("mcp_servers")
-    entry = servers.get(OCTOMATE_SERVER_KEY) if isinstance(servers, Table) else None
-    if not isinstance(entry, Table):
+    entry = servers.get(OCTOMATE_SERVER_KEY) if isinstance(servers, TomlTable) else None
+    if not isinstance(entry, TomlTable):
         typer.echo(f"No Octomate MCP entry in {path}")
         raise typer.Exit()
     headers = entry.get("http_headers")

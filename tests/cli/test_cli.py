@@ -1055,6 +1055,44 @@ def test_codex_mcp_reinstall_and_uninstall_leave_the_operators_file(
     assert table["mcp_servers"]["logfire"] == {"url": "https://l/mcp"}
 
 
+@pytest.mark.parametrize("split_after", ["logfire", "octomate"])
+def test_codex_mcp_handles_interleaved_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split_after: str
+) -> None:
+    gateway_ready(monkeypatch)
+    path = tmp_path / "config.toml"
+    logfire = '[mcp_servers.logfire]\nurl = "https://l/mcp"\n'
+    prefs = "[features]\nx = true  # machine prefs\n"
+    octomate = '[mcp_servers.octomate]\nurl = "https://old/mcp"\n'
+    headers = (
+        '[mcp_servers.octomate.http_headers]\nAuthorization = "Bearer old-token"\n'
+    )
+    if split_after == "logfire":
+        path.write_text(logfire + prefs + octomate + headers)
+    else:
+        path.write_text(octomate + prefs + headers + logfire)
+
+    result = runner.invoke(codex_typer, ["mcp", "show", "--config-file", str(path)])
+    assert result.exit_code == 0
+    assert "https://old/mcp" in result.output
+    assert "Bearer ***" in result.output
+    assert "old-token" not in result.output
+
+    result = runner.invoke(codex_typer, ["mcp", "install", "--config-file", str(path)])
+    assert result.exit_code == 0, result.output
+    servers = tomllib.loads(path.read_text())["mcp_servers"]
+    assert servers["octomate"]["url"] == "http://127.0.0.1:9999/mcp"
+    assert servers["logfire"] == {"url": "https://l/mcp"}
+
+    result = runner.invoke(
+        codex_typer, ["mcp", "uninstall", "--config-file", str(path)]
+    )
+    assert result.exit_code == 0
+    text = path.read_text()
+    assert "# machine prefs" in text
+    assert tomllib.loads(text) == tomllib.loads(logfire + prefs)
+
+
 def test_codex_mcp_show_masks_the_embedded_credential(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
