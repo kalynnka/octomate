@@ -20,8 +20,10 @@ for (const width of [1440, 390]) {
       socket.onMessage(message => {
         if (typeof message === 'string') throw new Error('Expected binary workspace frame')
         const { header } = decodeWorkspaceFrame(Uint8Array.from(message).buffer)
-        if (!Array.isArray(header) || header[0] !== 100) return
-        const body = header[3] === 'roots' ? socket.url().includes(first.id)
+        if (!Array.isArray(header)) return
+        if (header[0] === 104) return socket.send(Buffer.from(encodeWorkspaceFrame([200, header[1]], null)))
+        if (header[0] !== 100) return
+        const body = header[3] === 'roots' ? !header[4] && socket.url().includes(first.id)
           ? [{ scheme: 'vscode-remote', authority: 'octomate', path: `/${first.id}`, name: 'kraken' }] : temporaryRoots
           : header[3] === 'readdir' ? folders.map(name => [name, 2]) : header[3] === 'ignored' ? [] : null
         socket.send(Buffer.from(encodeWorkspaceFrame([201, header[1]], body)))
@@ -77,7 +79,7 @@ for (const width of [1440, 390]) {
     for (const divider of dividers) expect(divider).toEqual(dividers[0])
     await expect(panel.getByRole('textbox', { name: 'Filter loaded files' })).toBeEnabled()
     const { y, height } = (await panel.locator('.trk-workbench-file-filter > label').boundingBox())!
-    expect(await panel.locator('.trk-workbench-sidebar-actions').boundingBox()).toMatchObject({ y, height })
+    expect(await panel.locator('.trk-workbench-sidebar-tabs').boundingBox()).toMatchObject({ y, height })
     await expect(page.locator('#trk-timeline')).toBeHidden()
     await workspace.press('End')
     await expect(timeline).toBeFocused()

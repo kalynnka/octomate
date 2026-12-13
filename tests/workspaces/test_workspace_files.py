@@ -452,6 +452,107 @@ async def test_read_write_symlink_and_overwrite_boundaries(
     assert (c.root / "inside").read_bytes() == b"original"
 
 
+@pytest.mark.parametrize("workspace_client", ["native"], indirect=True)
+async def test_multiplexed_threads_keep_separate_roots_and_permissions(
+    workspace_client: WorkspaceClient, tmp_path: Path
+) -> None:
+    c = workspace_client
+    c.principal.scopes = ["api:read"]
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    (other_root / "file").write_bytes(b"other")
+    (c.root / "file").write_bytes(b"first")
+    project = a_project(other_root, owner_id=c.user.id, name="other")
+    async with async_session() as session:
+        session.add(project)
+        await session.commit()
+    other = await c.app.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="thread", chat_id="other"),
+        owner_id=c.user.id,
+        project=project,
+    )
+    first = await c.app.threads.get(c.thread.id)
+    assert first is not None
+    await c.app.threads.store_messages(
+        [
+            ThreadMessage(
+                thread_id=other.id,
+                direction="inbound",
+                actor_kind="human",
+                sender_id=first.messages[0].sender_id,
+            )
+        ],
+        other,
+    )
+    await c.app.conversations.ensure(
+        other.id, agent_tentacle_id=next(iter(c.app.agents))
+    )
+    file = c.resource("file", project.volume_id)
+    with c.http.websocket_connect(c.url) as socket:
+        assert receive(socket) == ([200], None)
+        socket.send_bytes(encode([104, 1]) + encode(str(other.id)))
+        assert receive(socket) == ([200, 1], None)
+        socket.send_bytes(
+            encode([100, 1, "remoteFilesystem", "readFile", 1])
+            + encode([c.resource("file")])
+        )
+        header, error = receive(socket)
+        assert header == [202, 1]
+        assert isinstance(error, dict)
+        assert error["code"] == "NoPermissions"
+        socket.send_bytes(
+            encode([100, 2, "remoteFilesystem", "writeFile", 1])
+            + encode([file, b"changed", {"create": True, "overwrite": True}])
+        )
+        header, error = receive(socket)
+        assert header == [202, 2]
+        assert isinstance(error, dict)
+        assert error["code"] == "NoPermissions"
+        send(socket, 3, "readFile", [c.resource("file")])
+        assert receive(socket) == ([201, 3], b"first")
+        socket.send_bytes(encode([105, 0]) + encode(None))
+        socket.send_bytes(
+            encode([100, 4, "remoteFilesystem", "readFile", 1]) + encode([file])
+        )
+        assert receive(socket) == ([201, 4], b"other")
+    assert not c.manager.residences[c.user.id].connections
+
+
+async def test_attachment_rechecks_ownership_and_habitat_without_closing_socket(
+    workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = workspace_client
+    target = await c.app.threads.get(c.thread.id, with_messages=False)
+    assert target is not None
+    target.owner_id = uuid7()
+    managers = agent_habitat_managers(c.app)
+    managers["other"] = HabitatManager(
+        c.manager.config, c.app.nerves.events, c.app.workspaces
+    )
+    c.app.dependency_overrides[agent_habitat_managers] = lambda: managers
+    with c.http.websocket_connect(c.url) as socket:
+        assert receive(socket) == ([200], None)
+        lookup = AsyncMock(return_value=target)
+        monkeypatch.setattr(c.app.threads, "get", lookup)
+        socket.send_bytes(encode([104, 1]) + encode(str(target.id)))
+        header, error = receive(socket)
+        assert header == [205, 1]
+        assert isinstance(error, dict)
+        assert error["code"] == "NoPermissions"
+        lookup.assert_awaited_once_with(
+            target.id, with_messages=False, user_id=c.user.id
+        )
+        target.owner_id = c.user.id
+        target.conversations[-1].agent_tentacle_id = "other"
+        socket.send_bytes(encode([104, 2]) + encode(str(target.id)))
+        header, error = receive(socket)
+        assert header == [205, 2]
+        assert isinstance(error, dict)
+        assert error["code"] == "DifferentHabitat"
+        send(socket, 1, "roots", channel="workspace")
+        assert receive(socket)[0] == [201, 1]
+
+
 async def test_scope_owner_and_origin_required(
     workspace_client: WorkspaceClient,
 ) -> None:

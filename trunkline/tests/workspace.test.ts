@@ -40,7 +40,8 @@ afterEach(() => {
   else Reflect.deleteProperty(globalThis, 'location')
 })
 
-test('connect waits for workspace initialization and scopes the same-origin socket to the thread', async () => {
+test('a prepared thread stays warm for 30 idle seconds and expires after its last user', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   Socket.autoReady = false
   const connecting = WorkspaceClient.connect('thread/child')
   await Promise.resolve()
@@ -54,7 +55,89 @@ test('connect waits for workspace initialization and scopes the same-origin sock
   socket.deliver([200], null)
   const client = await connecting
   client.close()
+  t.mock.timers.tick(29_999)
+  const again = await WorkspaceClient.connect('thread/child')
+  t.mock.timers.tick(30_000)
+  assert.equal(Socket.sockets.length, 1)
+  assert.equal(socket.closed, false)
+  again.close()
+  t.mock.timers.tick(30_000)
   assert.equal(socket.closed, true)
+})
+
+test('concurrent clients share setup, route out-of-order replies and cancel only their own requests', async () => {
+  const [first, second] = await Promise.all([WorkspaceClient.connect('a'), WorkspaceClient.connect('a')])
+  const socket = Socket.sockets[0]
+  const opening = WorkspaceClient.connect('b')
+  await Promise.resolve()
+  assert.equal(Socket.sockets.length, 1)
+  assert.deepEqual(socket.sent, [{ header: [104, 1], body: 'b' }])
+  socket.deliver([200, 1], null)
+  const other = await opening
+  const closed = assert.rejects(first.roots(), { code: 'Closed' })
+  const a = second.roots()
+  const b = other.roots()
+  first.close()
+  assert.deepEqual(socket.sent.slice(1).map(message => message.header), [
+    [100, 1, 'workspace', 'roots'], [100, 2, 'workspace', 'roots'], [100, 3, 'workspace', 'roots', 1], [101, 1],
+  ])
+  socket.deliver([201, 3], [{ ...root, name: 'b' }])
+  socket.deliver([201, 2], [{ ...root, name: 'a' }])
+  await closed
+  assert.equal((await a)[0].name, 'a')
+  assert.equal((await b)[0].name, 'b')
+  WorkspaceClient.reset('a')
+  assert.deepEqual(socket.sent.at(-1)?.header, [105, 0])
+  const reading = assert.rejects(other.roots(), { code: 'Closed' })
+  WorkspaceClient.reset()
+  await reading
+  assert.equal(socket.closed, true)
+})
+
+test('only a different habitat routes the thread to another socket', async () => {
+  await WorkspaceClient.connect('a')
+  const socket = Socket.sockets[0]
+  const denied = assert.rejects(WorkspaceClient.connect('b'), { code: 'NoPermissions' })
+  await Promise.resolve()
+  socket.deliver([205, 1], { code: 'NoPermissions', message: 'Denied' })
+  await denied
+  assert.equal(Socket.sockets.length, 1)
+  const other = Promise.all([WorkspaceClient.connect('c'), WorkspaceClient.connect('c')])
+  await Promise.resolve()
+  socket.deliver([205, 2], { code: 'DifferentHabitat', message: 'Other' })
+  await other
+  assert.equal(Socket.sockets.length, 2)
+  assert.match(Socket.sockets[1].url, /threads\/c\/workspace/)
+  assert.equal(socket.closed, false)
+})
+
+test('aborting the first caller leaves the queued thread and its socket alive', async () => {
+  Socket.autoReady = false
+  const controller = new AbortController()
+  const aborted = assert.rejects(WorkspaceClient.connect('a', controller.signal), { name: 'AbortError' })
+  const opening = WorkspaceClient.connect('b')
+  await Promise.resolve()
+  controller.abort()
+  await aborted
+  const socket = Socket.sockets[0]
+  socket.deliver([200], null)
+  assert.deepEqual(socket.sent.map(frame => frame.header), [[105, 0], [104, 1]])
+  socket.deliver([200, 1], null)
+  await opening
+  assert.equal(Socket.sockets.length, 1)
+})
+
+test('a failed first workspace cannot reject a second thread waiting for routing', async () => {
+  Socket.autoReady = false
+  const failed = assert.rejects(WorkspaceClient.connect('a'), { code: 'ConnectionFailed' })
+  const waiting = WorkspaceClient.connect('b')
+  await Promise.resolve()
+  Socket.autoReady = true
+  Socket.sockets[0].onerror?.()
+  await failed
+  await waiting
+  assert.equal(Socket.sockets.length, 2)
+  assert.match(Socket.sockets[1].url, /threads\/b\/workspace/)
 })
 
 test('roots, directory and metadata replies resolve by ID, including symlink flags', async () => {
@@ -211,8 +294,8 @@ test('connection lifetime abort rejects pending operations and releases watches'
   lifetime.abort()
   await Promise.all([pending, stream])
   assert.equal(errors[0]?.name, 'AbortError')
-  assert.equal(socket.closed, true)
-  assert.equal(socket.onmessage, null)
+  assert.equal(socket.closed, false)
+  assert.deepEqual(socket.sent.slice(-3).map(frame => frame.header), [[103, 1], [101, 3], [103, 4]])
   const sent = socket.sent.length
   dispose()
   client.close()

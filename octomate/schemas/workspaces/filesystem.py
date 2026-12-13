@@ -181,6 +181,13 @@ class WorkspaceFileSystem:
         if not isinstance(args, list) or not args:
             raise ValueError("Filesystem arguments must contain a resource")
         resource = WorkspaceResource.model_validate(args[0])
+        if command == "mkdir":
+            self.require_write()
+            if len(args) != 1:
+                raise ValueError("Unsupported mkdir arguments")
+            target = await self.resolve(resource, create=True)
+            await self.backend.mkdir(target)
+            return None
         if command == "writeFile":
             self.require_write()
             resource, content, options = write_adapter.validate_python(args)

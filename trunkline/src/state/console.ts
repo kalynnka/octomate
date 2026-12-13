@@ -7,6 +7,7 @@
  */
 import { create } from 'zustand'
 import { flushSync } from 'react-dom'
+import { WorkspaceClient } from '@/lib/api/workspace'
 import type { CommentNote } from '@/lib/api/comments'
 import type {
   AskAnswer,
@@ -2169,6 +2170,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
 
     /* ---------------------------------------------------- session -------- */
     signedOut() {
+      WorkspaceClient.reset()
       clearTurnTimers()
       useWorkbench.getState().reset()
       set({

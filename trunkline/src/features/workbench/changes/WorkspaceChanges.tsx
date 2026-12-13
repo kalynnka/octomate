@@ -1,5 +1,6 @@
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Fold } from '@/components/Fold'
 import { Icon } from '@/components/Icon'
 import { chatRows } from '@/features/chat/ledger'
 import { toolHeader } from '@/features/chat/trace'
@@ -97,9 +98,11 @@ function EditActivity({ threadId, edits, filter }: {
     const time = editTime.format(edit.time)
     return <details className="trk-review-group" key={item.uid} open>
       <summary>{time}<small>{files.length} {files.length === 1 ? 'file' : 'files'}</small><span>{item.agentId}</span></summary>
-      <EditPrompt uid={item.uid} prompt={prompt} />
-      {files.map(file => <ActivityFile key={file.path} editId={edit.id} id={JSON.stringify([threadId, 'activity', edit.id, file.path])}
-        threadId={threadId} file={file} agentId={item.agentId} time={time} />)}
+      <div className="trk-review-edit">
+        <EditPrompt uid={item.uid} prompt={prompt} />
+        {files.map(file => <ActivityFile key={file.path} editId={edit.id} id={JSON.stringify([threadId, 'activity', edit.id, file.path])}
+          threadId={threadId} file={file} agentId={item.agentId} time={time} />)}
+      </div>
     </details>
   })
   return <section className="trk-review-group trk-review-activity">
@@ -107,10 +110,10 @@ function EditActivity({ threadId, edits, filter }: {
   </section>
 }
 
-function ReviewHeading({ label, count, open, onClick, title }: {
-  label: string; count: number; open: boolean; onClick: () => void; title?: string
+function ReviewHeading({ label, count, open, onClick, title, disabled }: {
+  label: string; count: number; open: boolean; onClick: () => void; title?: string; disabled?: boolean
 }) {
-  return <button type="button" className="trk-outline-heading" aria-expanded={open} onClick={onClick} title={title}>
+  return <button type="button" className="trk-outline-heading" aria-expanded={open} onClick={onClick} title={title} disabled={disabled}>
     <span className="lt-disclose" data-open={open || undefined} aria-hidden="true">›</span>
     {label}<small>{count}</small>
   </button>
@@ -179,7 +182,7 @@ const RepositoryChanges = memo(function RepositoryChanges({ root, threadId, repo
           </div>}
           {(bulk || !open) && scope === destinations[0] && <span className="lt-scanbar" aria-hidden="true" />}
         </div>
-        {open && <div className="trk-review-group">{groups[scope].map(file => {
+        <Fold open={open}><div className="trk-review-group" inert={!open} aria-hidden={!open}>{groups[scope].map(file => {
           const name = file.path.split('/').at(-1) || file.path
           const path = root.path + folder + '/' + file.path
           const original = scope === 'staged' ? file.original : null
@@ -212,7 +215,7 @@ const RepositoryChanges = memo(function RepositoryChanges({ root, threadId, repo
               {stageButton(scope, [file])}
             </div>}
           </div>
-        })}</div>}
+        })}</div></Fold>
       </section>
     })}
   </section>
@@ -221,7 +224,12 @@ const RepositoryChanges = memo(function RepositoryChanges({ root, threadId, repo
 export function WorkspaceChanges({ threadId, actions }: { threadId: string; actions: ReactNode }) {
   const [filter, setFilter] = useState('')
   const [activityFilter, setActivityFilter] = useState('')
-  const [activity, setActivity] = useState(false)
+  const [activityState, setActivityState] = useState<'closed' | 'open' | 'closing'>('closed')
+  const activity = activityState === 'open'
+  const setActivity = useCallback((open: boolean) => {
+    if (open) setActivityState('open')
+    else if (activity) setActivityState(window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'closed' : 'closing')
+  }, [activity])
   const [repository, setRepository] = useState<string>()
   const [showRepos, setShowRepos] = useState(true)
   const ledger = useConsole(s => s.detail?.ledger)
@@ -242,32 +250,34 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
     return { root, repo, id: root.path + folder, name: root.name + folder }
   })) ?? []
   const current = repositories.find(item => item.id === repository) ?? repositories.find(item => item.repo.files.length) ?? repositories[0]
-  const reposOpen = !activity && showRepos
+  const reposOpen = Boolean(current) && !activity && showRepos
   return <>
     <div className="trk-workbench-file-filter">
       <label><Icon name="search" size={10} /><input aria-label={activity ? 'Filter activity' : 'Filter changes'}
         placeholder={activity ? 'Filter activity…' : 'Filter changes…'} value={activity ? activityFilter : filter}
         onChange={event => (activity ? setActivityFilter : setFilter)(event.target.value)} /></label>
-      <div className="trk-workbench-sidebar-actions">
-        <button type="button" aria-label="Refresh changes" aria-busy={query.isFetching} disabled={!threadId || query.isFetching}
+      {actions}
+    </div>
+    <div className="trk-repositories-heading">
+      <ReviewHeading label="Repositories" count={repositories.length} open={reposOpen} disabled={!current} onClick={() => {
+        setActivity(false)
+        setShowRepos(!reposOpen)
+      }} />
+      <div className="trk-review-tools">
+        <button type="button" aria-label="Refresh changes" title="Refresh" aria-busy={query.isFetching} disabled={!threadId || query.isFetching}
           onClick={() => void client.invalidateQueries({ queryKey: ['workspace-review', threadId] })}>
-          <Icon name="refresh" size={12} className={query.isFetching ? 'lt-spin' : undefined} />
+          <Icon name="refresh" size={11} className={query.isFetching ? 'lt-spin' : undefined} />
         </button>
-        {actions}
       </div>
     </div>
     <div className="trk-review-list" data-folded={activity || undefined} aria-busy={query.isFetching}>
       {current && <>
-        <ReviewHeading label="Repositories" count={repositories.length} open={reposOpen} onClick={() => {
-          setActivity(false)
-          setShowRepos(!reposOpen)
-        }} />
-        {reposOpen && <div className="trk-review-group trk-review-repos">
+        <Fold open={reposOpen}><div className="trk-review-group trk-review-repos" inert={!reposOpen} aria-hidden={!reposOpen}>
           {repositories.map(({ id, name, repo }) => <button key={id} type="button" aria-pressed={id === current.id}
             title={name + ' · ' + repo.branch} onClick={() => setRepository(id)}>
             <Icon name="git" size={13} /><span>{name}</span><small>{repo.branch}</small>
           </button>)}
-        </div>}
+        </div></Fold>
         <RepositoryChanges root={current.root} repo={current.repo} threadId={threadId} filter={filter.trim().toLowerCase()}
           activity={activity} setActivity={setActivity} />
       </>}
@@ -287,9 +297,16 @@ export function WorkspaceChanges({ threadId, actions }: { threadId: string; acti
         })}
     </div>
     {threadId && <ReviewHeading label="Agent activity" count={edits.length} open={activity} onClick={() => setActivity(!activity)} />}
-    {activity && <div className="trk-review-list">
-      <EditActivity threadId={threadId} edits={edits} filter={activityFilter.trim().toLowerCase()} />
-    </div>}
-    {activity && <div className="trk-workbench-sidebar-footer">Loaded chat only · Excludes shell commands</div>}
+    <div className="trk-review-history" inert={!activity} aria-hidden={!activity}
+      onTransitionEnd={event => {
+        if (event.target === event.currentTarget && event.propertyName === 'flex-grow' && !activity) setActivityState('closed')
+      }}>
+      {activityState !== 'closed' && <>
+        <div className="trk-review-list">
+          <EditActivity threadId={threadId} edits={edits} filter={activityFilter.trim().toLowerCase()} />
+        </div>
+        <div className="trk-workbench-sidebar-footer">Loaded chat only · Excludes shell commands</div>
+      </>}
+    </div>
   </>
 }

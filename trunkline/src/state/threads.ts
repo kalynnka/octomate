@@ -1,6 +1,7 @@
 import { fetchThread, invalidateThreadConversations } from '@/lib/api/client'
 import type { ApiThread, ThreadEvent, WireEvent } from '@/lib/api/events'
 import { api } from '@/lib/api'
+import { WorkspaceClient } from '@/lib/api/workspace'
 import { queryClient } from '@/lib/queryClient'
 import { useConsole } from '@/state/console'
 
@@ -60,6 +61,9 @@ export function watchThreads(onError: (message: string) => void, onReady?: () =>
           if (!thread) thread = await fetchThread(event.thread_id) ?? undefined
           if (stopped || !thread) return
           const updated = changedThread(thread, event)
+          if (event.event_kind === 'thread_project_bound' || updated.active_agent_tentacle_id !== thread.active_agent_tentacle_id) {
+            WorkspaceClient.reset(event.thread_id)
+          }
           queryClient.setQueryData<ApiThread[]>(['threads'], (rows = []) => [
             ...rows.filter(row => row.id !== updated.id), updated,
           ].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || b.id.localeCompare(a.id)))

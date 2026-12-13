@@ -117,11 +117,27 @@ export class WorkspaceTree {
     void this.load(scope)
   }
 
-  collapse(path: string): void {
+  async create(parent: WorkspaceResource, name: string, kind: 'file' | 'folder'): Promise<WorkspaceResource> {
+    if (!name.trim() || ['.', '..', '.git'].includes(name) || /[/\0]/.test(name)) throw new Error('Enter a single file or folder name.')
+    if (!this.client || this.snapshot.status !== 'ready') throw new Error('Workspace disconnected. Refresh to reconnect.')
+    const resource = { ...parent, path: `${parent.path}/${name}` }
+    try {
+      await this.client.create(resource, kind, this.lifetime.signal)
+    } catch (error) {
+      if (error instanceof WorkspaceError && error.code === 'EntryExists') throw new Error('That name is already in use.')
+      throw new Error(message(error))
+    }
+    const scope = this.folders.get(parent.path)
+    if (scope) await this.load(scope)
+    else this.expand(parent)
+    return resource
+  }
+
+  collapse(path?: string): void {
     if (this.snapshot.status !== 'ready') return
     const folders = new Map(this.snapshot.folders)
     for (const [key, folder] of folders) {
-      if (key !== path && !key.startsWith(`${path}/`)) continue
+      if (path && key !== path && !key.startsWith(`${path}/`)) continue
       const scope = this.folders.get(key)
       scope?.reading?.abort()
       scope?.lifetime.abort()
