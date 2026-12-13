@@ -23,7 +23,7 @@ from octomate.config.channels import TrunklineChannelConfig
 from octomate.events import MessageSentEvent
 from octomate.habitat import NativeHabitat
 from octomate.managers.files import FileManager
-from octomate.managers.gateway import GatewayManager, OctomateSession
+from octomate.managers.gateway import GatewayManager, OctomateSession, delivery_groups
 from octomate.managers.habitat import Invocation
 from octomate.managers.user import UserManager
 from octomate.nerve import ChannelTopic, Nerves
@@ -33,7 +33,9 @@ from octomate.schemas.segments import (
     FileSegment,
     HabitatFileData,
     MarkdownSegment,
+    ReplySegment,
     StoredFileData,
+    TextSegment,
 )
 from octomate.schemas.triage import DIRECT_TARGET, DirectTarget
 from octomate.schemas.user import UserProfile
@@ -91,7 +93,7 @@ def _gate(
     )
 
 
-async def test_send_returns_sent_and_announces_event() -> None:
+async def test_send_reports_publication_and_announces_event() -> None:
     session = _gate()
     threads = FakeThreadManager()
     async with (
@@ -103,7 +105,12 @@ async def test_send_returns_sent_and_announces_event() -> None:
             {"segments": [{"type": "markdown", "data": {"text": "halfway there"}}]},
         )
         [sent] = [impulse.event for impulse in held(events)]
-    assert result.data == "sent"
+    assert result.structured_content == {
+        "status": "published",
+        "thread_message_id": str(threads.outbounds[0].id),
+        "deliveries": [],
+        "failure": None,
+    }
     assert isinstance(sent, MessageSentEvent)
     assert sent.segments == [MarkdownSegment(data={"text": "halfway there"})]
     assert sent.destination == session.conversation_address
@@ -132,6 +139,22 @@ def slack(monkeypatch: pytest.MonkeyPatch) -> SlackTentacle:
     return channel
 
 
+def test_delivery_groups_preserve_original_indices_across_replies_and_files() -> None:
+    reply = ReplySegment(data={"id": "42"})
+    intro = TextSegment(data={"text": "Report"})
+    details = MarkdownSegment(data={"text": "**Results**"})
+    pdf = FileSegment(data=StoredFileData(file_id=uuid7()))
+    image = FileSegment(data=StoredFileData(file_id=uuid7()))
+    end = TextSegment(data={"text": "Done"})
+
+    assert list(delivery_groups([reply, intro, details, pdf, image, end])) == [
+        (1, [intro, details]),
+        (3, pdf),
+        (4, image),
+        (5, [end]),
+    ]
+
+
 @pytest.mark.parametrize("kind", ["here", "dm"])
 async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
     destination: tuple[Invocation, Path],
@@ -154,7 +177,7 @@ async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
     path = invocation.attachments.parent / copy.relative_path
     (attachments / copy.relative_path).write_bytes(b"edited")
     api = Mock()
-    api.upload = AsyncMock(return_value={"file": {"id": "F1"}})
+    api.upload = AsyncMock(side_effect=[{"file": {"id": f"F{i}"}} for i in range(1, 4)])
     api.post = AsyncMock(return_value={"ts": "123"})
     monkeypatch.setattr(slack.ink.client, "files_upload_v2", api.upload)
     monkeypatch.setattr(slack.ink.client, "chat_postMessage", api.post)
@@ -183,7 +206,7 @@ async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
         session.nerves.events.subscribe(ChannelTopic("im")) as events,
         Client(core_tool_server(session, threads=threads)) as client,
     ):
-        await client.call_tool(
+        result = await client.call_tool(
             "gateway_send",
             {
                 "destination": {"kind": kind},
@@ -219,6 +242,32 @@ async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
         ),
     ]
     [recorded] = threads.outbounds
+    assert result.structured_content == {
+        "status": "delivered",
+        "thread_message_id": str(recorded.id),
+        "deliveries": [
+            {
+                "kind": "file",
+                "segment_index": 0,
+                "filename": "result.txt",
+                "platform_id": "F1",
+            },
+            {"kind": "message", "segment_index": 1, "platform_id": "123"},
+            {
+                "kind": "file",
+                "segment_index": 2,
+                "filename": "diagram.png",
+                "platform_id": "F2",
+            },
+            {
+                "kind": "file",
+                "segment_index": 3,
+                "filename": "diagram.png",
+                "platform_id": "F3",
+            },
+        ],
+        "failure": None,
+    }
     assert recorded.platform_message_id == "F1"
     assert recorded.segments == sent.segments
     assert sent.segments == [
@@ -334,12 +383,15 @@ async def test_trunkline_receives_file_references_without_platform_upload(
         session.nerves.events.subscribe(ChannelTopic("im")) as events,
         Client(core_tool_server(session, threads=threads)) as client,
     ):
-        await client.call_tool(
+        result = await client.call_tool(
             "gateway_send",
             {"segments": [{"type": "file", "data": {"file_id": str(stored.id)}}]},
         )
         [sent] = held(events)
     assert isinstance(sent.event, MessageSentEvent)
+    assert result.data.status == "published"
+    assert result.data.deliveries == []
+    assert result.data.thread_message_id == str(sent.event.thread_message_id)
     assert not sent.event.presented
     assert sent.event.segments == [FileSegment(data=StoredFileData(file_id=stored.id))]
 
@@ -379,6 +431,74 @@ async def test_unconfirmed_upload_leaves_no_success_event_or_ledger_row(
     assert upload.await_args is not None
     assert upload.await_args.kwargs["thread_ts"] == "42"
     assert not threads.outbounds
+    assert not files.lock(stored.id).locked()
+
+
+@pytest.mark.parametrize("failure", ["message", "file", "exception"])
+async def test_partial_send_reports_and_records_only_confirmed_segments(
+    files: FileManager,
+    stored: FileVariant,
+    slack: SlackTentacle,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    upload = AsyncMock(
+        side_effect=[
+            {"file": {"id": "F1"}},
+            RuntimeError("/private/path") if failure == "exception" else {"file": {}},
+        ]
+    )
+    post = AsyncMock(return_value={} if failure == "message" else {"ts": "123"})
+    monkeypatch.setattr(slack.ink.client, "files_upload_v2", upload)
+    monkeypatch.setattr(slack.ink.client, "chat_postMessage", post)
+    threads = FakeThreadManager(files=files)
+    session = replace(_gate(), channels={"im": slack}, threads=threads)
+    assert stored.owner_id is not None
+    session.owner_id = stored.owner_id
+    file = {"type": "file", "data": {"file_id": str(stored.id)}}
+    async with (
+        session.nerves.events.subscribe(ChannelTopic("im")) as events,
+        Client(core_tool_server(session, threads=threads)) as client,
+    ):
+        result = await client.call_tool(
+            "gateway_send",
+            {
+                "segments": [
+                    {"type": "reply", "data": {"id": "42"}},
+                    file,
+                    {"type": "markdown", "data": {"text": "report"}},
+                    file,
+                    file,
+                ]
+            },
+            raise_on_error=False,
+        )
+        [sent] = [impulse.event for impulse in held(events)]
+    assert result.is_error
+    assert result.structured_content is not None
+    report = result.structured_content
+    assert report["status"] == "partial"
+    assert "/private/path" not in str(result.content)
+    confirmed = [
+        {
+            "kind": "file",
+            "segment_index": 1,
+            "filename": stored.name,
+            "platform_id": "F1",
+        },
+        {"kind": "message", "segment_index": 2, "platform_id": "123"},
+    ]
+    failed_index = 2 if failure == "message" else 3
+    assert report["failure"]["segment_index"] == failed_index
+    assert report["deliveries"] == confirmed[: failed_index - 1]
+    assert isinstance(sent, MessageSentEvent)
+    assert sent.presented
+    [recorded] = threads.outbounds
+    assert str(recorded.id) == report["thread_message_id"]
+    assert recorded.platform_message_id == "F1"
+    assert recorded.segments == sent.segments
+    assert len(recorded.segments) == failed_index
+    assert upload.await_count == (1 if failure == "message" else 2)
     assert not files.lock(stored.id).locked()
 
 
@@ -515,7 +635,8 @@ async def test_send_to_dm_is_refused_where_there_are_none() -> None:
             await client.call_tool(
                 "gateway_send", {"segments": [], "destination": {"kind": "dm"}}
             )
-        assert (await client.call_tool("gateway_send", {"segments": []})).data == "sent"
+        result = await client.call_tool("gateway_send", {"segments": []})
+        assert result.data.status == "published"
 
 
 @pytest.mark.parametrize("chat_type", ["dm", "thread"])

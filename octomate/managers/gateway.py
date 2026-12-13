@@ -10,7 +10,8 @@ an external runtime's tool call resolves its driving turn's session from.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Iterable
+import logging
+from collections.abc import AsyncGenerator, Iterable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -23,6 +24,7 @@ from pydantic_ai.tools import DeferredToolRequests
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.events import WireEvent
 from octomate.managers.base import Manager
+from octomate.managers.habitat import RunInterrupted
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.operations import (
@@ -40,6 +42,8 @@ from octomate.schemas.thread import ATTRIBUTABLE_KINDS, ThreadKey
 from octomate.schemas.triage import (
     DIRECT_TARGET,
     AgentRoute,
+    Delivery,
+    DeliveryResult,
     DirectTarget,
     GatewayDecision,
     HereTarget,
@@ -65,6 +69,8 @@ if TYPE_CHECKING:
     from octomate.managers.workspaces import WorkspaceManager
     from octomate.reflex.state import ReflexDeps
     from octomate.tentacles.channel import ChannelTentacle
+
+logger = logging.getLogger(__name__)
 
 COMMISSION_TIMEOUT = 900.0
 
@@ -92,6 +98,29 @@ class GatewayRefusal(Exception):
     """A spell that cannot proceed as named, with the sentence that teaches the
     caller what to name instead. MCP returns it as a tool error the model can
     correct from — one refusal, worded once, for every runtime."""
+
+
+def delivery_groups(
+    segments: list[MessageSegment],
+) -> Iterator[tuple[int, FileSegment | list[MessageSegment]]]:
+    """Keep each file separate and group adjacent message segments by their first input index."""
+    pending: list[MessageSegment] = []
+    start = 0
+    for index, segment in enumerate(segments):
+        match segment:
+            case ReplySegment():
+                continue
+            case FileSegment():
+                if pending:
+                    yield start, pending
+                    pending = []
+                yield index, segment
+            case _:
+                if not pending:
+                    start = index
+                pending.append(segment)
+    if pending:
+        yield start, pending
 
 
 @dataclass
@@ -632,54 +661,71 @@ class OctomateSession:
             ) from error
         return True
 
-    async def send_attachments(
-        self, target: ChannelAddress, segments: list[MessageSegment]
-    ) -> str | None:
-        """Deliver a mixed message in order, opening each file only for its upload."""
+    async def send_group(
+        self,
+        target: ChannelAddress,
+        index: int,
+        group: FileSegment | list[MessageSegment],
+        reply_to: str | None,
+    ) -> Delivery:
         channel = self.channels[target.channel_tentacle_id]
-        if isinstance(channel.config, TrunklineChannelConfig):
-            # The console receives the file references through its thread socket.
-            return None
-        reply_to, body = split_reply(segments)
-        first_id: str | None = None
-        pending: list[MessageSegment] = []
-
-        async def send_text() -> str:
-            if reply_to:
-                pending.insert(0, ReplySegment(data={"id": reply_to}))
-            message_id = await channel.feelers.segments.present(target, pending)
-            if not message_id:
-                raise GatewayRefusal("The channel did not confirm the message.")
-            return message_id
-
-        for segment in body:
-            if not isinstance(segment, FileSegment):
-                pending.append(segment)
-                continue
-            if pending:
-                message_id = await send_text()
-                first_id = first_id or message_id
-                pending = []
-            if not isinstance(segment.data, StoredFileData | HabitatFileData):
-                raise GatewayRefusal("An attachment must be resolved before delivery.")
-            async with self.threads.files.dematerialize(
-                segment.data, owner_id=self.owner_id, invocation=self.invocation
-            ) as attachment:
-                try:
+        match group:
+            case FileSegment(data=StoredFileData() | HabitatFileData() as source):
+                async with self.threads.files.dematerialize(
+                    source, owner_id=self.owner_id, invocation=self.invocation
+                ) as attachment:
                     message_id = await channel.ink.send_file(
                         target, attachment, reply_to=reply_to
                     )
-                except NotImplementedError as error:
-                    raise GatewayRefusal(str(error)) from error
-            if not message_id:
-                raise GatewayRefusal("The channel did not confirm the file upload.")
-            first_id = first_id or message_id
-        if pending:
-            message_id = await send_text()
-            first_id = first_id or message_id
-        if first_id is None:
-            raise GatewayRefusal("No attachment to deliver.")
-        return first_id
+                if not message_id:
+                    raise GatewayRefusal("The channel did not confirm the file upload.")
+                return {
+                    "kind": "file",
+                    "segment_index": index,
+                    "filename": attachment.name,
+                    "platform_id": message_id,
+                }
+            case FileSegment():
+                raise GatewayRefusal("An attachment must be resolved before delivery.")
+            case list():
+                if reply_to:
+                    group.insert(0, ReplySegment(data={"id": reply_to}))
+                message_id = await channel.feelers.segments.present(target, group)
+                if not message_id:
+                    raise GatewayRefusal("The channel did not confirm the message.")
+                return {
+                    "kind": "message",
+                    "segment_index": index,
+                    "platform_id": message_id,
+                }
+
+    async def send_attachments(
+        self, target: ChannelAddress, segments: list[MessageSegment]
+    ) -> DeliveryResult:
+        """Deliver a mixed message in order, opening each file only for its upload."""
+        channel = self.channels[target.channel_tentacle_id]
+        result = DeliveryResult()
+        if isinstance(channel.config, TrunklineChannelConfig):
+            # The console receives the file references through its thread socket.
+            return result
+        reply_to, _ = split_reply(segments)
+        for index, group in delivery_groups(segments):
+            try:
+                delivery = await self.send_group(target, index, group, reply_to)
+            except RunInterrupted:
+                raise
+            except Exception as error:
+                if isinstance(error, GatewayRefusal | NotImplementedError):
+                    reason = str(error)
+                else:
+                    logger.exception("Channel delivery failed at segment %d", index)
+                    reason = "Delivery could not be confirmed. Check the destination before retrying."
+                if not result.deliveries:
+                    raise GatewayRefusal(reason) from error
+                result.failure = {"segment_index": index, "reason": reason}
+                break
+            result.deliveries.append(delivery)
+        return result
 
     async def resolve_send(self, destination: SendTarget) -> ChannelAddress | None:
         """The address a send delivers to, or None for this conversation itself.

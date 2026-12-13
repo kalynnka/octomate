@@ -484,7 +484,7 @@ async def test_send_here_delivers_immediately_to_the_conversation() -> None:
             {"segments": [{"type": "markdown", "data": {"text": "halfway there"}}]},
         )
 
-    assert result.data == "sent"
+    assert result.data.status == "published"
     assert channel.recording_ink.sent
     [outbound] = threads.outbounds
     assert outbound.agent_tentacle_id == "inkling"
@@ -538,7 +538,7 @@ async def test_send_here_reaches_the_console_watching_a_trunkline_thread() -> No
             )
         [shown] = [impulse.event for impulse in held(live)]
 
-    assert result.data == "sent"
+    assert result.data.status == "published"
     assert isinstance(shown, MessageSentEvent)
     assert shown.segments == [MarkdownSegment(data={"text": "halfway"})]
     [outbound] = threads.outbounds
@@ -557,7 +557,7 @@ async def test_send_to_dm_opens_it_and_lands_there() -> None:
             },
         )
 
-    assert result.data == "sent"
+    assert result.data.status == "published"
     assert channel.opened_dms == ["alice"]
     [outbound] = threads.outbounds
     assert outbound.direction == "outbound"
@@ -732,7 +732,7 @@ async def test_a_native_send_delivers_to_a_crossing(
             },
         )
 
-    assert result.data == "sent"
+    assert result.data.status == "published"
     assert channel.opened_dms == ["alice"]
     [outbound] = threads.outbounds
     # The ledger row is attributed to the native runtime, never to a session.

@@ -23,6 +23,7 @@ from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.transforms import Namespace
+from fastmcp.tools import ToolResult
 from octomate_protocol.gateway import GATEWAY_NAMESPACE, GatewayTool
 from pydantic import Field, TypeAdapter
 
@@ -36,8 +37,10 @@ from octomate.schemas.segments import MessageSegment
 from octomate.schemas.triage import (
     DIRECT_TARGET,
     HERE_TARGET,
+    DeliveryResult,
     InspectFacet,
     SchemeTarget,
+    SendResult,
     SendTarget,
 )
 from octomate.types.json import JsonObject
@@ -501,16 +504,17 @@ def gateway_mcp(
             await native_handoff(session)
         return sentence
 
-    @mcp.tool(name=GatewayTool.SEND)
+    @mcp.tool(name=GatewayTool.SEND, output_schema=SendResult.model_json_schema())
     @spoken
     async def send(
         segments: list[MessageSegment],
         destination: SendTarget = HERE_TARGET,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> str:
+    ) -> ToolResult:
         """Deliver these segments immediately, without ending your turn — a progress
-        update, an intermediate result, an image or a file. What you send here is
-        already delivered: do NOT repeat it in your final reply.
+        update, an intermediate result, an image or a file. Once sent,
+        do NOT repeat it in your final reply. Published means the thread recorded the message.
+        A partial error lists confirmed deliveries. Do not resend those segments.
 
         Args:
             segments: What to deliver. A file segment takes an owned `file_id` or a
@@ -533,7 +537,6 @@ def gateway_mcp(
                 'use a destination with kind="dm" and an explicit connected channel ID.'
             )
         channel = session.channels[target.channel_tentacle_id]
-        platform_id = None
         async with session.sending:
             has_files = await session.resolve_attachments(segments)
             if address is not None:
@@ -544,13 +547,18 @@ def gateway_mcp(
                         f"{target.user_id!r}; nothing was delivered."
                     )
                 target = dm
-            if has_files:
-                platform_id = await session.send_attachments(target, segments)
+            delivery = (
+                await session.send_attachments(target, segments)
+                if has_files
+                else DeliveryResult()
+            )
+            if delivery.failure is not None:
+                segments = segments[: delivery.failure["segment_index"]]
             message = await thread_manager.record_outbound(
                 target,
                 agent_tentacle_id=session.current_agent_id,
                 segments=segments,
-                platform_message_id=platform_id,
+                platform_message_id=delivery.platform_message_id,
                 sender=channel.self_profile,
                 owner_id=session.owner_id,
             )
@@ -558,10 +566,18 @@ def gateway_mcp(
                 segments=segments,
                 destination=target,
                 thread_message_id=message.id,
-                presented=platform_id is not None,
+                presented=delivery.platform_message_id is not None,
             )
             await session.publish(target, sent, private=address is not None)
-        return "sent"
+        result = SendResult(
+            status=delivery.status,
+            thread_message_id=message.id,
+            deliveries=delivery.deliveries,
+            failure=delivery.failure,
+        )
+        return ToolResult(
+            structured_content=result, is_error=result.failure is not None
+        )
 
     def parent_call(session: OctomateSession) -> str | None:
         if session.conversation_id is None:
