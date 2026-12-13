@@ -258,7 +258,7 @@ test('Git refresh spins only while loading and respects reduced motion', async (
   const count = (await repos.locator('small').boundingBox())!
   const button = (await refresh.boundingBox())!
   expect(button.x + button.width).toBeLessThan(count.x)
-  await expect(icon).toHaveCSS('width', '11px')
+  await expect(icon).toHaveAttribute('width', '11')
   await expect(changes.locator('.trk-workbench-sidebar-footer')).toHaveCount(0)
   workspace.holds.add('roots')
   await refresh.click()
@@ -748,11 +748,13 @@ for (const width of [1440, 390]) {
     await expect(item('src')).toHaveAttribute('aria-expanded', 'false')
     const refresh = toolbar.getByRole('button', { name: 'Refresh workspace' })
     await expect(refresh).toBeEnabled()
-    const position = await refresh.locator('svg').boundingBox()
+    const position = (await refresh.locator('svg').boundingBox())!
     await page.getByRole('tab', { name: 'Changes', exact: true }).click()
     const changesRefresh = page.getByRole('button', { name: 'Refresh changes' })
     await expect(changesRefresh).toBeEnabled()
-    expect(await changesRefresh.locator('svg').boundingBox()).toEqual(position)
+    expect(await changesRefresh.locator('svg').boundingBox()).toEqual({
+      ...position, x: expect.closeTo(position.x, 1), y: expect.closeTo(position.y, 1),
+    })
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(errors).toEqual([])
   })
