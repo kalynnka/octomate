@@ -27,6 +27,7 @@ from octomate.events import (
     RunReadyEvent,
     RunResultEvent,
     RunStartedEvent,
+    TodoSnapshotEvent,
 )
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.nerve import ThreadTopic
@@ -757,6 +758,62 @@ async def test_reflex_owns_dispatch_and_history(
         if allowed
         else {"outcome": "cancelled"}
     )
+
+
+async def test_negotiated_checklists_reach_the_stream_and_run_history(
+    agent: tuple[AcpAgentTentacle, UserProfile, Thread],
+    adapter_environment: dict[str, str],
+) -> None:
+    tentacle, sender, thread = agent
+    address = thread.key.address(sender.channel_user_id)
+    updates = [
+        {
+            "sessionUpdate": "plan_update",
+            "plan": {
+                "type": "items",
+                "planId": key,
+                "entries": [
+                    {"content": key, "status": "completed", "priority": "medium"}
+                ],
+            },
+        }
+        for key in ("a", "b", "c")
+    ]
+    updates.append({"sessionUpdate": "plan_removed", "planId": "b"})
+    tentacle.config.provider.env["ACP_TEST_UPDATES"] = SecretStr(json.dumps(updates))
+    async with (
+        invocation_for(
+            tentacle,
+            conversation_address=address,
+            thread_id=thread.id,
+            owner_id=sender.user_id,
+        ) as invocation,
+        tentacle.run_stream_events(
+            "work",
+            invocation=invocation,
+            conversation_address=address,
+            interactive=False,
+        ) as stream,
+    ):
+        snapshots = [
+            event async for event in stream if isinstance(event, TodoSnapshotEvent)
+        ]
+    log = await AsyncPath(adapter_environment["ACP_TEST_LOG"]).read_text()
+    initialize = json.loads(log.splitlines()[0])["message"]["params"]
+    assert initialize["clientCapabilities"]["plan"] == {}
+    assert [event.checklist_id for event in snapshots] == ["a", "b", "c", "b"]
+    assert snapshots[-1].items == ()
+    assert all(
+        event.conversation_id == invocation.conversation.id for event in snapshots
+    )
+    messages = await tentacle.conversations.history(invocation.conversation.id)
+    saved = messages[-1].metadata
+    assert saved is not None
+    assert isinstance(saved["updates"], list)
+    assert saved["updates"][:4] == updates
+    assert saved["todo_snapshots"] == [
+        snapshots[i].model_dump(mode="json") for i in (0, 3, 2)
+    ]
 
 
 async def test_direct_runs_reopen_the_conversation_without_dispatch(

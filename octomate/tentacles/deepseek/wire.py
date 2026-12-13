@@ -57,6 +57,18 @@ class SessionEvent(BaseModel):
     ignorable: bool = False
 
 
+class TodoItem(TypedDict):
+    content: str
+    status: Literal["pending", "in_progress", "completed"]
+
+
+class TodoWrite(TypedDict):
+    todos: list[TodoItem]
+
+
+todo_write_adapter = TypeAdapter(TodoWrite)
+
+
 class SessionEventFrame(BaseModel):
     """A mux frame carrying one session event, plus its render view when present."""
 

@@ -1281,6 +1281,8 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         env = {
             **invocation.habitat.environment,
             "CLAUDE_CODE_ENTRYPOINT": "cli",
+            "CLAUDE_CODE_ENABLE_TASKS": "true",
+            "CLAUDE_CODE_ENABLE_TODO_TOOLS": "true",
             # The CLI ends with the turn, killing any background task it started;
             # the stopped task's notice then opens the next turn ahead of its prompt.
             # TODO: reconsider enabling background tasks once Octomate can track
@@ -1464,8 +1466,11 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                             await self.record_compaction(
                                 conversation, boundary, summaries
                             )
-                    for event in accumulator.consume(
-                        message, command=command is not None
+                    async for event in accumulator.stream(
+                        message,
+                        conversation=conversation,
+                        conversations=self.conversations,
+                        command=command is not None,
                     ):
                         if command is not None and not command_ready:
                             command_ready = True

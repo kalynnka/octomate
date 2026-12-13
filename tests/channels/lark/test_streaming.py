@@ -30,12 +30,10 @@ from octomate.events import (
     ResultSegmentEvent,
     StreamEvents,
     SubagentStartedEvent,
-    TodoCompletedEvent,
-    TodoCreatedEvent,
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import CardData, CardSegment, FileData, FileSegment
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.lark.schema import LarkStreamCard
 from octomate.types.json import JsonObject
@@ -44,7 +42,13 @@ from tests.support.channels import (
     RecordingDeferredActions,
     drive,
 )
-from tests.support.scenarios import action_batch, batch_actions, mid_run_notice, play
+from tests.support.scenarios import (
+    action_batch,
+    batch_actions,
+    checklist,
+    mid_run_notice,
+    play,
+)
 
 JsonObjectAdapter = TypeAdapter[JsonObject](JsonObject)
 
@@ -223,13 +227,13 @@ async def test_lark_consume_renders_todo_checklist_card() -> None:
         chat_id="u1",
         user_id="u1",
     )
-    todo = Todo(conversation_id=uuid7(), ref="T1", content="Find the docs")
+    todo = TodoEntry(ref="T1", status="pending", content="Find the docs")
 
     async def events() -> AsyncIterator[
         StreamEvents[ChannelOutput] | AgentRunResultEvent[ChannelOutput]
     ]:
-        yield TodoCreatedEvent(todo=todo)
-        yield TodoCompletedEvent(todo=todo.model_copy(update={"status": "completed"}))
+        yield checklist(todo)
+        yield checklist(todo.model_copy(update={"status": "completed"}))
 
     await drive(channel, address, events())
 

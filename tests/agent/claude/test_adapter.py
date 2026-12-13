@@ -42,7 +42,7 @@ from pydantic_ai.messages import (
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
-from octomate.events import RunActivityChangedEvent
+from octomate.events import RunActivityChangedEvent, TodoSnapshotEvent
 from octomate.managers.conversation import ConversationManager
 from octomate.tentacles.claude.adapter import (
     ClaudeRunAccumulator,
@@ -140,6 +140,79 @@ def test_adapter_maps_a_full_turn_to_messages_and_events() -> None:
 
     assert acc.result_text == "found it"
     assert acc.session_id == "sess-1"
+
+
+async def test_only_confirmed_task_changes_replace_the_display(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    manager = ConversationManager()
+    conversation = await manager.ensure(await a_thread(), agent_tentacle_id="claude")
+    acc = ClaudeRunAccumulator()
+
+    async def run_tool(
+        name: str,
+        args: JsonObject,
+        result: JsonObject | None = None,
+        *,
+        failed: bool = False,
+    ) -> list[TodoSnapshotEvent]:
+        call_id = str(uuid7())
+        call = AssistantMessage(
+            model="m", content=[ToolUseBlock(id=call_id, name=name, input=args)]
+        )
+        reply = UserMessage(
+            content=[
+                ToolResultBlock(tool_use_id=call_id, content="ok", is_error=failed)
+            ],
+            tool_use_result=result,
+        )
+        return [
+            event
+            for message in (call, reply)
+            async for event in acc.stream(
+                message, conversation=conversation, conversations=manager
+            )
+            if isinstance(event, TodoSnapshotEvent)
+        ]
+
+    assert not await run_tool("ExitPlanMode", {"plan": "- [ ] Build"})
+    assert not await run_tool("TaskCreate", {"subject": "Failed"}, failed=True)
+    for ref in ("1", "2"):
+        [created] = await run_tool(
+            "TaskCreate", {"subject": "Task"}, {"task": {"id": ref, "subject": "Task"}}
+        )
+        assert created.items[-1].ref == ref
+    patch: JsonObject = {"taskId": "1", "subject": "Changed", "status": "completed"}
+    assert not await run_tool(
+        "TaskUpdate", patch, {"taskId": "1", "success": False, "updatedFields": []}
+    )
+    [renamed] = await run_tool(
+        "TaskUpdate",
+        patch,
+        {"taskId": "1", "success": True, "updatedFields": ["subject"]},
+    )
+    assert [(item.content, item.status) for item in renamed.items] == [
+        ("Changed", "pending"),
+        ("Task", "pending"),
+    ]
+    [removed] = await run_tool(
+        "TaskUpdate",
+        {"taskId": "1", "status": "deleted"},
+        {"taskId": "1", "success": True, "updatedFields": ["deleted"]},
+    )
+    assert removed.items == renamed.items[1:]
+    todos: JsonObject = {
+        "todos": [
+            {"content": "Build", "status": "in_progress", "activeForm": "Building"}
+        ]
+    }
+    [written] = await run_tool("TodoWrite", todos)
+    assert written.items[0].active_form == "Building"
+    assert written.items[0].ref is None
+    assert not await run_tool("TodoWrite", todos)
+    assert not await run_tool("TodoWrite", {"todos": []}, failed=True)
+    [cleared] = await run_tool("TodoWrite", todos, {"newTodos": []})
+    assert cleared.items == ()
 
 
 def test_adapter_error_tool_result_becomes_retried_tool_return() -> None:

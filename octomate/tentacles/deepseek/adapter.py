@@ -10,7 +10,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import UUID7, TypeAdapter, ValidationError
 from pydantic_ai import AgentRunResult
 
 # GraphAgentState is private pydantic-ai internals. A dsh run produces no real
@@ -41,6 +41,8 @@ from pydantic_ai.messages import ModelRequest as PydanticModelRequest
 from pydantic_ai.usage import RequestUsage, RunUsage
 
 from octomate.events import StreamEvents
+from octomate.schemas.todos import TodoEntry
+from octomate.tentacles.checklist import NativeChecklist
 from octomate.tentacles.deepseek.wire import (
     AssistantStreamChunk,
     ChunkEnvelope,
@@ -58,6 +60,7 @@ from octomate.tentacles.deepseek.wire import (
     provenance_of,
     request_route_of,
     text_of,
+    todo_write_adapter,
     tool_call_of,
     tool_result_of,
     turn_end_of,
@@ -165,7 +168,10 @@ class DeepseekRunAccumulator:
     persisted `ModelMessage` history, mirroring `CodexRunAccumulator`.
     """
 
-    def __init__(self, *, context_window: int | None = None) -> None:
+    def __init__(
+        self, *, context_window: int | None = None, conversation_id: UUID7 | None = None
+    ) -> None:
+        self.checklist = NativeChecklist(conversation_id) if conversation_id else None
         self.messages: list[ModelMessage] = []
         self.usage = RunUsage()
         self.result_text = ""
@@ -238,6 +244,17 @@ class DeepseekRunAccumulator:
             yield from self.consume_tool_call(event, payload)
         elif event.type == "tool/result":
             yield from self.consume_tool_result(event, payload)
+        elif event.type == "todo/write":
+            self.pending_events.append(payload)
+            if self.checklist is None:
+                return
+            try:
+                data = todo_write_adapter.validate_python(event.data)
+            except ValidationError:
+                return
+            yield from self.checklist.replace(
+                tuple(TodoEntry(**item) for item in data["todos"])
+            )
         elif event.type == "request/context":
             self.pending_events.append(payload)
             context = request_route_of(event)
@@ -558,6 +575,9 @@ class DeepseekRunAccumulator:
                 index = self.take_part_index()
                 yield PartStartEvent(index=index, part=part)
                 yield PartEndEvent(index=index, part=part)
+
+        if self.messages and self.checklist is not None:
+            self.checklist.record(self.messages[-1])
 
     def take_message_events(self, events: list[JsonValue]) -> list[JsonValue]:
         message_events = [*self.pending_events, *events]

@@ -85,6 +85,7 @@ from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.inkling.agent import Agent
 from octomate.tentacles.inkling.capabilities import UserScopedCapability
 from octomate.tentacles.inkling.capabilities.compaction import SummarizingCompaction
+from octomate.tentacles.inkling.capabilities.todos import TodoCapability
 from octomate.tentacles.inkling.deferred import (
     DeclineResolver,
     DeferredResolver,
@@ -995,6 +996,8 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         )
 
         capabilities = [*(capabilities or []), InklingUploads()]
+        if invocation.owner_id is not None:
+            capabilities.append(TodoCapability(conversation_id=conversation.id))
         home = invocation.workspace.home
         if home is None and isinstance(invocation.habitat, ManagedHabitat):
             raise ValueError("Managed memory requires a home volume")

@@ -1808,7 +1808,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     f"Answers to request_user_input_async {', '.join(async_requests)} "
                     f"(in question order):\n{user_prompt}"
                 )
-        accumulator = CodexRunAccumulator()
+        accumulator = CodexRunAccumulator(conversation_id=conversation.id)
         artifact_messages: dict[str, list[UUID7]] = {}
         accumulator.begin(user_prompt)
 

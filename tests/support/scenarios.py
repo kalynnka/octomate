@@ -40,11 +40,7 @@ from octomate.events import (
     ResultSegmentEvent,
     SubagentSettledEvent,
     SubagentStartedEvent,
-    TodoCompletedEvent,
-    TodoCreatedEvent,
-    TodoDeletedEvent,
-    TodoStatusChangedEvent,
-    TodoUpdatedEvent,
+    TodoSnapshotEvent,
 )
 from octomate.schemas.deferred import (
     ApprovalRequest,
@@ -60,7 +56,7 @@ from octomate.schemas.segments import (
     MarkdownSegment,
     MessageSegment,
 )
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject
@@ -252,35 +248,34 @@ def thinking_and_tools(answer: str = "the lookup finished cleanly") -> ChannelSc
     ]
 
 
-def scenario_todos() -> tuple[Todo, Todo]:
+def scenario_todos() -> tuple[TodoEntry, TodoEntry]:
     """The (completed, in-progress) pair the todo scenarios mutate."""
-    plan = Todo(
-        conversation_id=SCENARIO_CONVERSATION_ID,
+    plan = TodoEntry(
         ref="T1",
         content="Outline the plan",
         status="completed",
     )
-    docs = Todo(
-        conversation_id=SCENARIO_CONVERSATION_ID,
+    docs = TodoEntry(
         ref="T2",
         content="Find the docs",
         active_form="Finding the docs",
         status="in_progress",
-        position=1,
     )
     return plan, docs
 
 
+def checklist(*items: TodoEntry) -> TodoSnapshotEvent:
+    return TodoSnapshotEvent(conversation_id=SCENARIO_CONVERSATION_ID, items=items)
+
+
 def todo_progress(answer: str = "tasks updated") -> ChannelScript:
     plan, docs = scenario_todos()
+    pending = plan.model_copy(update={"status": "pending"})
     return [
-        TodoCreatedEvent(todo=plan.model_copy(update={"status": "pending"})),
-        TodoCreatedEvent(todo=docs.model_copy(update={"status": "pending"})),
-        TodoStatusChangedEvent(
-            todo=docs,
-            previous=docs.model_copy(update={"status": "pending"}),
-        ),
-        TodoCompletedEvent(todo=plan),
+        checklist(pending),
+        checklist(pending, docs.model_copy(update={"status": "pending"})),
+        checklist(pending, docs),
+        checklist(plan, docs),
         *streamed_text(answer),
     ]
 
@@ -768,15 +763,12 @@ def showcase(
                 tool_call_id="call_lookup_1",
             )
         ),
-        TodoCreatedEvent(todo=pending_plan),
-        TodoCreatedEvent(todo=pending_docs),
-        TodoUpdatedEvent(todo=updated_docs, previous=pending_docs),
-        TodoStatusChangedEvent(
-            todo=docs,
-            previous=updated_docs,
-        ),
-        TodoCompletedEvent(todo=plan),
-        TodoDeletedEvent(todo=docs),
+        checklist(pending_plan),
+        checklist(pending_plan, pending_docs),
+        checklist(pending_plan, updated_docs),
+        checklist(pending_plan, docs),
+        checklist(plan, docs),
+        checklist(plan),
         MessageSentEvent(
             segments=[MarkdownSegment(data={"text": "Showcase events rendered."})]
         ),

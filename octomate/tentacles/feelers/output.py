@@ -55,6 +55,7 @@ from octomate.events import (
     ActionBatchEvent,
     ActionBatchUpdatedEvent,
     ArtifactAvailableEvent,
+    ChecklistKey,
     MessageSentEvent,
     OAuthAuthorizationEvent,
     ResultSegmentEvent,
@@ -63,12 +64,7 @@ from octomate.events import (
     SubagentActivityStatus,
     SubagentSettledEvent,
     SubagentStartedEvent,
-    TodoCompletedEvent,
-    TodoCreatedEvent,
-    TodoDeletedEvent,
-    TodoEvent,
-    TodoStatusChangedEvent,
-    TodoUpdatedEvent,
+    TodoSnapshotEvent,
     WireEvent,
 )
 from octomate.schemas.conversation import ChannelAddress
@@ -78,7 +74,7 @@ from octomate.schemas.segments import (
     ReplySegment,
     Segment,
 )
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
 from octomate.telemetry import channel_logfire
 from octomate.types.deferred import ASK_QUESTIONS_TOOL_NAME
 from octomate.types.todos import STATUS_MARKERS
@@ -734,13 +730,7 @@ class TimelineState:
                     case ResultTextDeltaEvent():
                         answered = True
                         await self.answer_delta(event.delta)
-                    case (
-                        TodoCreatedEvent()
-                        | TodoUpdatedEvent()
-                        | TodoStatusChangedEvent()
-                        | TodoCompletedEvent()
-                        | TodoDeletedEvent()
-                    ):
+                    case TodoSnapshotEvent():
                         await self.todo(event)
                     case MessageSentEvent():
                         answered = True
@@ -879,7 +869,7 @@ class TimelineState:
         self, event: FunctionToolResultEvent | OutputToolResultEvent
     ) -> None: ...
 
-    async def todo(self, event: TodoEvent) -> None:
+    async def todo(self, event: TodoSnapshotEvent) -> None:
         await self.begin_entry()
 
     def capture_reply(self, reply_to: str | None) -> None:
@@ -935,11 +925,11 @@ class TimelineFeeler(Protocol):
     ) -> AbstractAsyncContextManager[TimelineState]: ...
 
 
-def render_todo_lines(todos: Iterable[Todo]) -> list[str]:
+def render_todo_lines(todos: Iterable[TodoEntry]) -> list[str]:
     """User-facing checklist lines (`- [x] …` task-list markdown, plaintext-safe):
     an in-progress item shows its active form, subtasks indent under their parent."""
     lines: list[str] = []
-    for todo in sorted(todos, key=lambda todo: (todo.position, todo.ref)):
+    for todo in todos:
         label = (
             todo.active_form
             if todo.status == "in_progress" and todo.active_form
@@ -1107,7 +1097,7 @@ class DefaultTimelineState[RawT, MessageT](TimelineState):
     deferred_actions: DeferredActionManager
     parts: list[MessageSegment] = field(default_factory=list)
     text_part: MarkdownSegment | None = None
-    todos: dict[str, Todo] = field(default_factory=dict)
+    todos: dict[ChecklistKey, tuple[TodoEntry, ...]] = field(default_factory=dict)
     message_id: IMMessageID | None = None
     reply_to: str | None = None
 
@@ -1124,14 +1114,12 @@ class DefaultTimelineState[RawT, MessageT](TimelineState):
         self.text_part = None
         self.parts.append(segment)
 
-    async def todo(self, event: TodoEvent) -> None:
+    async def todo(self, event: TodoSnapshotEvent) -> None:
         await self.begin_entry()
-        # No live transport: keep the latest snapshot; it rides as a checklist
-        # under the final message.
-        if isinstance(event, TodoDeletedEvent):
-            self.todos.pop(event.todo.ref, None)
+        if event.items:
+            self.todos[event.key] = event.items
         else:
-            self.todos[event.todo.ref] = event.todo
+            self.todos.pop(event.key, None)
 
     async def rotate(self) -> None:
         # The accumulated text was a mid-run notice: send it as its own message
@@ -1140,7 +1128,11 @@ class DefaultTimelineState[RawT, MessageT](TimelineState):
 
     async def send_parts(self, *, todo_block: bool = False) -> None:
         if todo_block and self.todos:
-            block = "Tasks:\n" + "\n".join(render_todo_lines(self.todos.values()))
+            block = "Tasks:\n" + "\n".join(
+                render_todo_lines(
+                    item for items in self.todos.values() for item in items
+                )
+            )
             await self.answer_delta(f"\n\n{block}" if self.parts else block)
         segments, self.parts = self.parts, []
         self.text_part = None

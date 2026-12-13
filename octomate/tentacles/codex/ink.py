@@ -126,6 +126,7 @@ PERMISSION_PROFILES: dict[Sandbox, PermissionProfile] = {
     Sandbox.full_access: ":danger-full-access",
 }
 DRIVEN_CONFIG_OVERRIDES = (
+    "tools.update_plan.enabled=true",
     "features.hooks=false",
     "features.plugins=false",
     "features.apps=false",

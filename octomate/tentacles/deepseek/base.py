@@ -619,9 +619,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         conversation = context.conversation
         assert conversation is not None
         accumulator = DeepseekRunAccumulator(
+            conversation_id=conversation.id,
             context_window=await self.conversations.latest_context_window(
                 conversation.id
-            )
+            ),
         )
         assert conversation.external_id is not None
         compactions = DeepseekCompactions(
@@ -1039,9 +1040,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             )
 
         accumulator = DeepseekRunAccumulator(
+            conversation_id=conversation.id,
             context_window=await self.conversations.latest_context_window(
                 conversation.id
-            )
+            ),
         )
         accumulator.begin(user_prompt)
 

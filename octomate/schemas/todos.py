@@ -33,6 +33,18 @@ class Todo(BaseTransmuter):
     updated_at: AwareDatetime = Field(default_factory=now_utc)
 
 
+class TodoEntry(BaseModel, frozen=True, from_attributes=True):
+    """One task in a displayed checklist."""
+
+    ref: str | None = Field(
+        default=None, min_length=1, description="Task ID, if supplied."
+    )
+    content: str
+    status: TodoStatus
+    active_form: str = ""
+    parent_ref: str | None = None
+
+
 class TodoWrite(TypedDict):
     """Write-payload for `TodoManager.write_todos` — one item to (re)create."""
 

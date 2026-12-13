@@ -670,7 +670,11 @@ class ClaudeTranscriptTailer:
             )
             if event is not None:
                 yield event
-        for event in turn.accumulator.consume(line):
+        async for event in turn.accumulator.stream(
+            line,
+            conversation=state.conversation,
+            conversations=self.conversation_manager,
+        ):
             yield event
         stamp(turn.accumulator.messages[written:], line.timestamp)
         turn.end_offset = end
@@ -1015,7 +1019,7 @@ class ClaudeTranscriptTailer:
                     line.prompt_id == turn.prompt_id
                     or line.source_tool_assistant_uuid in turn.calls
                 ):
-                    self.fold_subagent(tail, line, end)
+                    await self.fold_subagent(tail, line, end)
                 else:
                     await self.close_subagent_turn(state, tail)
                     tail.open_turn = self.begin_subagent_turn(line, start, end)
@@ -1039,7 +1043,7 @@ class ClaudeTranscriptTailer:
             case TranscriptAssistantLine():
                 tail.last_item_id = line.uuid
                 if tail.open_turn is not None:
-                    self.fold_subagent(tail, line, end)
+                    await self.fold_subagent(tail, line, end)
             case TranscriptSystemLine():
                 tail.omitted_uuids.add(line.uuid)
 
@@ -1067,7 +1071,7 @@ class ClaudeTranscriptTailer:
             permission_mode=line.permission_mode,
         )
 
-    def fold_subagent(
+    async def fold_subagent(
         self,
         tail: SubagentTail,
         line: TranscriptAssistantLine | TranscriptUserLine,
@@ -1080,7 +1084,11 @@ class ClaudeTranscriptTailer:
         if turn is None:
             raise RuntimeError(f"subagent {tail.agent_id}: no open turn to fold into")
         written = len(turn.accumulator.messages)
-        for _ in turn.accumulator.consume(line):
+        async for _ in turn.accumulator.stream(
+            line,
+            conversation=tail.conversation,
+            conversations=self.conversation_manager,
+        ):
             pass
         stamp(turn.accumulator.messages[written:], line.timestamp)
         turn.end_offset = end

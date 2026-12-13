@@ -13,7 +13,7 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, UserPromptPart
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
-from octomate.events import RunEndedEvent
+from octomate.events import RunEndedEvent, TodoSnapshotEvent
 from octomate.managers.conversation import ConversationManager
 from octomate.nerve import Impulse, Nerve, ThreadTopic
 from octomate.schemas.runs import ExternalAgentRun
@@ -181,6 +181,44 @@ async def test_reported_capacity_survives_native_reconnect_and_route_change() ->
     for run in conversation.runs:
         assert isinstance(run.messages[-1], ModelResponse)
         assert run.messages[-1].usage.input_tokens == run.context_used
+
+
+async def test_task_writes_replace_the_checklist_and_reconnect_is_silent() -> None:
+    octomate = Octomate()
+    _, tailer = wired(octomate)
+    tasks: JsonObject = {"todos": [{"content": "Check", "status": "in_progress"}]}
+    opening, prompt, _, _ = turn_events(1, 0, "work", "ok")
+    _, _, reply, end = turn_events(1, 6, "work", "ok")
+    events = [
+        opening,
+        prompt,
+        ev(2, "tool/call", {"name": "todo", "callId": "t", "arguments": "{}"}),
+        ev(3, "todo/write", tasks),
+        ev(4, "todo/write", tasks),
+        ev(5, "todo/write", {"todos": [{"content": "bad"}]}),
+        ev(6, "permission/preset", {"preset": "plan"}),
+        ev(7, "todo/write", {"todos": []}),
+        reply,
+        end,
+    ]
+    async with octomate.nerves.events.subscribe(
+        ThreadTopic(ThreadKey.model_validate(SESSION_ADDRESS))
+    ) as live:
+        await stream_events(tailer, octomate.nerves.events, events)
+        await stream_events(tailer, octomate.nerves.events, events)
+        snapshots = [
+            i.event for i in held(live) if isinstance(i.event, TodoSnapshotEvent)
+        ]
+    conversation = await native_conversation(octomate)
+    first, cleared = snapshots
+    assert first.items[0].content == "Check"
+    assert first.items[0].ref is None
+    assert first.conversation_id == cleared.conversation_id == conversation.id
+    assert cleared.items == ()
+    [run] = conversation.runs
+    saved = run.messages[-1].metadata
+    assert saved is not None
+    assert saved["todo_snapshot"] == cleared.model_dump(mode="json")
 
 
 async def test_streamed_events_assemble_the_turn_and_its_ledger() -> None:
