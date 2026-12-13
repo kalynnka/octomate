@@ -243,9 +243,10 @@ test('an agent file opens from the message in a temporary Markdown tab', async (
     agent_tentacle_id: 'codex', sender: null, message_text: '',
     segments: [{ type: 'file', data: { thread_id: thread.id, volume_id: 'volume', relative_path: 'docs/README.md' } }],
   })
-  const ready = Promise.withResolvers<void>()
+  let release!: () => void
+  const ready = new Promise<void>(resolve => { release = resolve })
   await page.route('**/api/files/messages/report/0/content', async route => {
-    await ready.promise
+    await ready
     await route.fulfill({ contentType: 'text/markdown', body: '# Report' })
   })
   await page.reload()
@@ -255,7 +256,7 @@ test('an agent file opens from the message in a temporary Markdown tab', async (
   const footer = panel.locator('.trk-workbench-file-footer')
   const loading = (await footer.boundingBox())!
   const pane = (await panel.boundingBox())!
-  ready.resolve()
+  release()
   expect(loading.y + loading.height).toBeCloseTo(pane.y + pane.height, 0)
   await expect(panel.getByRole('heading', { name: 'Report' })).toBeVisible()
   expect(await footer.boundingBox()).toMatchObject({ y: loading.y, height: loading.height })
