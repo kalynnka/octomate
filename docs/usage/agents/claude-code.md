@@ -29,6 +29,12 @@ the Claude Agent SDK bundles, so the models on offer follow the SDK's version.
 
 ## Driven runs
 
+Octomate enables Claude Code's native task and todo tools for driven runs.
+You can follow the [checklist](index.md#task-checklists) as Claude updates it.
+For a separate CLI session, set `CLAUDE_CODE_ENABLE_TASKS=true` and
+`CLAUDE_CODE_ENABLE_TODO_TOOLS=true` in Claude's environment if the tools
+are unavailable.
+
 A driven turn launches `claude` with the SDK in the thread's
 [workspace](../workspaces.md), passing the project's `extra_roots` as additional
 directories. Local customisation is off: the CLI runs in safe mode, so user
