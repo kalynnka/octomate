@@ -107,6 +107,7 @@ class AcpHistory:
     response: ModelResponse = field(init=False)
     parts: list[ModelResponsePart] = field(default_factory=list)
     updates: list[JsonValue] = field(default_factory=list)
+    # The last snapshot per checklist, including clears of earlier prompts.
     checklists: dict[str | None, TodoSnapshotEvent] = field(default_factory=dict)
     tools: dict[str, schema.ToolCall] = field(default_factory=dict)
     calls: dict[str, NativeToolCallPart] = field(default_factory=dict)
@@ -233,18 +234,13 @@ class AcpHistory:
     ) -> list[StreamEvents[str]]:
         if isinstance(update, schema.AgentPlanUpdate):
             key, entries = None, update.entries
-        elif isinstance(update, schema.AgentPlanContentUpdate) and isinstance(
-            update.plan, schema.PlanUpdateItems
-        ):
+        elif isinstance(update, schema.AgentPlanRemovedUpdate):
+            key, entries = update.id, []
+        elif isinstance(update.plan, schema.PlanUpdateItems):
             key, entries = update.plan.id, update.plan.entries
+        elif update.plan.id in self.checklists:
+            key, entries = update.plan.id, []
         else:
-            key = (
-                update.id
-                if isinstance(update, schema.AgentPlanRemovedUpdate)
-                else update.plan.id
-            )
-            entries = []
-        if not entries and key not in self.checklists:
             return []
         snapshot = TodoSnapshotEvent(
             conversation_id=self.conversation_id,
@@ -255,10 +251,7 @@ class AcpHistory:
         )
         if self.checklists.get(key) == snapshot:
             return []
-        if entries:
-            self.checklists[key] = snapshot
-        else:
-            self.checklists.pop(key, None)
+        self.checklists[key] = snapshot
         return [snapshot]
 
     def tool(

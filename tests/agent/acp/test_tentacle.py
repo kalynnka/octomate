@@ -812,7 +812,7 @@ async def test_negotiated_checklists_reach_the_stream_and_run_history(
     assert isinstance(saved["updates"], list)
     assert saved["updates"][:4] == updates
     assert saved["todo_snapshots"] == [
-        snapshots[i].model_dump(mode="json") for i in (0, 2)
+        snapshots[i].model_dump(mode="json") for i in (0, 3, 2)
     ]
 
 

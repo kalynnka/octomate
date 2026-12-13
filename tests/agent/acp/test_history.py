@@ -184,7 +184,7 @@ def test_plan_replacements_are_scoped_to_their_id(id_field: str) -> None:
     assert removed.key == reordered.key
     assert removed.items == ()
     assert not feed({"sessionUpdate": "plan_removed", id_field: "a"})
-    assert list(history.checklists) == [None, "b"]
+    assert history.checklists["a"] == removed
     [empty] = feed({"sessionUpdate": "plan", "entries": []})
     assert empty.key == legacy.key
     assert empty.items == ()
@@ -203,8 +203,35 @@ def test_plan_replacements_are_scoped_to_their_id(id_field: str) -> None:
     assert cleared.checklist_id == "b"
     assert cleared.items == ()
     assert not feed(markdown)
-    assert not history.checklists
+    assert history.checklists == {None: empty, "a": removed, "b": cleared}
     assert history.parts == []
+
+
+@pytest.mark.parametrize(
+    ("key", "update"),
+    [
+        (None, {"sessionUpdate": "plan", "entries": []}),
+        ("a", {"sessionUpdate": "plan_removed", "planId": "a"}),
+        (
+            "a",
+            {
+                "sessionUpdate": "plan_update",
+                "plan": {"type": "items", "planId": "a", "entries": []},
+            },
+        ),
+    ],
+)
+def test_first_update_can_clear_a_previous_prompt(
+    key: str | None, update: JsonObject
+) -> None:
+    history = AcpHistory(schema.PromptRequest(session_id="native", prompt=[]), uuid7())
+    notification: JsonObject = {"sessionId": "native", "update": update}
+    clear = TodoSnapshotEvent(
+        conversation_id=history.conversation_id, checklist_id=key, items=()
+    )
+    assert history.feed(notification) == [clear]
+    assert history.feed(notification) == []
+    assert history.checklists == {key: clear}
 
 
 def test_tool_progress_keeps_inputs_raw_results_and_diff() -> None:
