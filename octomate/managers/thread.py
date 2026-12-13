@@ -6,6 +6,7 @@ from __future__ import annotations
 import uuid
 from asyncio import TaskGroup
 from datetime import UTC, datetime
+from itertools import groupby
 
 from arcanus import Cursor, Page, Relation
 from arcanus.expression import Expression
@@ -30,7 +31,7 @@ from octomate.events import (
     ThreadProjectBoundEvent,
     ThreadTitleChangedEvent,
 )
-from octomate.history_search import history_search_text
+from octomate.history_search import history_search_text, is_han
 from octomate.managers.base import Locks, Manager
 from octomate.managers.conversation import own_runs
 from octomate.managers.files import FileManager
@@ -70,7 +71,7 @@ def history_match_query(query: str) -> str:
     """Chinese and English keywords expressed safely in FTS5's query language.
 
     Each whitespace-delimited term is its own quoted phrase, so every term must
-    match while operators and punctuation supplied by a caller stay literal.
+    match and FTS operators supplied by a caller are treated as text.
     """
     terms = query.split()
     if not terms:
@@ -1500,6 +1501,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             ThreadMessageFTS["message_text"].match(match_query),
             in_history_of(senders),
         ]
+        # FTS5 ignores separators between Han tokens. Verify each phrase before LIMIT.
+        for han, characters in groupby(query, is_han):
+            if han and len(phrase := "".join(characters)) > 1:
+                expressions.append(ThreadMessage["message_text"].contains(phrase))
         if actor_kind is not None:
             expressions.append(ThreadMessage["actor_kind"] == actor_kind)
         async with async_session() as session:

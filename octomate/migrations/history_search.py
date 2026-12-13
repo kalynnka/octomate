@@ -10,6 +10,7 @@ from alembic.autogenerate.api import AutogenContext
 from alembic.operations import MigrateOperation
 from alembic.operations.ops import UpgradeOps
 from alembic.runtime.environment import NameFilterParentNames, NameFilterType
+from alembic.util import CommandError
 
 from octomate.models.thread import ThreadMessageFTS
 
@@ -36,6 +37,9 @@ class HistoryIndexOp(MigrateOperation):
     def reverse(self) -> HistoryIndexOp:
         return HistoryIndexOp(self.reverse_statements, self.statements)
 
+    def to_diff_tuple(self) -> tuple[str, str]:
+        return ("rebuild_history_index", "thread_messages_fts")
+
 
 @renderers.dispatch_for(HistoryIndexOp)
 def render_history_index(
@@ -55,10 +59,17 @@ def history_index_rebuild(definition: tuple[str, ...]) -> tuple[str, ...]:
     if not definition:
         return drops
     insert = next(
-        statement
-        for statement in definition
-        if "CREATE TRIGGER thread_messages_fts_insert" in statement
+        (
+            statement
+            for statement in definition
+            if "CREATE TRIGGER thread_messages_fts_insert" in statement
+        ),
+        None,
     )
+    if insert is None:
+        raise CommandError(
+            "Cannot derive the history index backfill without thread_messages_fts_insert"
+        )
     expression = re.search(r"VALUES\s*\(new\.id,\s*(.*?)\);", insert, re.DOTALL)
     if expression is None:
         raise ValueError("history insert trigger has no supported text expression")

@@ -642,6 +642,7 @@ async def test_chat_history_search_stems_and_requires_every_literal_term() -> No
         ("繁體訊息檢索功能", "訊息檢索"),
         ("扩展汉字𠀀𠀁完成", "𠀀𠀁"),
         ("今天部署后修复配置", "部署 配置"),
+        ("配置检查后部署", "部署 配置"),
         ("部署corrected settings完成", "部署 correcting setting"),
         ("部署corrected settings完成", "部署correcting"),
         ('部署 OR "配置"', '部署 OR "配置"'),
@@ -656,6 +657,27 @@ async def test_chinese_history_keywords(message: str, query: str) -> None:
     hits = await manager.search_chat_messages(alice, query)
     assert [row.id for row in hits] == [hit.id]
     assert hits[0].message_text == message
+
+
+@pytest.mark.parametrize(
+    ("message", "query"),
+    [
+        ("部 署", "部署"),
+        ("部\n署", "部署"),
+        ("部\uff0c署", "部署"),
+        ("文件已发到总部。署名请写全称", "部署"),
+        ("发票已开, 发货时间待定", "开发"),
+        ("部.署corrected", "部署correcting"),
+        ("部署后配 置", "部署 配置"),
+        ("𠀀 𠀁", "𠀀𠀁"),
+    ],
+)
+async def test_history_requires_contiguous_han_text(message: str, query: str) -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    await manager.record_inbounds([event("m1", "alice", message)])
+    alice = await manager.users.profile("slack", "alice")
+    assert alice is not None
+    assert await manager.search_chat_messages(alice, query) == []
 
 
 async def test_chinese_history_requires_every_phrase() -> None:
@@ -680,6 +702,9 @@ async def test_chinese_history_ranking_and_actor_scope() -> None:
     )
     [newer] = await manager.record_inbounds(
         [event("m3", "alice", "部署配置")], happened_at=moment.replace(hour=1)
+    )
+    await manager.record_inbounds(
+        [event("m4", "alice", "部 署配置")], happened_at=moment.replace(hour=3)
     )
     await manager.record_outbound(
         address(),
