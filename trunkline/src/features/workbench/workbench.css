@@ -103,7 +103,7 @@
 .trk-workbench-markdown .trk-md { font: 400 12px/1.6 'Noto Serif SC', serif; }
 .trk-workbench-file-panel:not(:has(.trk-workbench-file-footer))::after { content: ''; flex: 0 0 var(--trk-footer-h); margin-top: auto; background: var(--trk-footer-bg); }
 .trk-workbench-file-footer, .trk-workbench-sidebar-footer { display: flex; align-items: center; flex-shrink: 0; box-sizing: border-box; height: var(--trk-footer-h); background: var(--trk-footer-bg); padding: 0 10px; color: var(--fg-3); font: 400 8px var(--font-mono); }
-.trk-workbench-file-footer { justify-content: space-between; flex-wrap: wrap; align-content: center; gap: 2px 6px; }
+.trk-workbench-file-footer { margin-top: auto; justify-content: space-between; flex-wrap: wrap; align-content: center; gap: 2px 6px; }
 .trk-workbench-file-failure {
   grid-template: minmax(0, 1fr) auto minmax(5lh, 1fr) / min(100%, 64ch);
   min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges;

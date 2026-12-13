@@ -4,6 +4,26 @@ import { threadTabId, useWorkbench } from '../src/state/workbench.ts'
 
 beforeEach(() => useWorkbench.getState().reset())
 
+test('attachments use a temporary preview without disturbing pinned files or the sidebar', () => {
+  const workbench = useWorkbench.getState()
+  const file = { kind: 'file', id: 'file', threadId: 'thread', name: 'notes.txt', path: '/notes.txt' } as const
+  workbench.open(file)
+  workbench.pin(file.id)
+  workbench.setSidebar('changes')
+  const first = { kind: 'attachment', id: 'attachment:a', name: file.name, url: 'a', mediaType: 'text/plain' } as const
+  workbench.open(first)
+  workbench.pin(first.id)
+  workbench.open(first)
+  assert.equal(useWorkbench.getState().previewFile, first.id)
+  const second = { ...first, id: 'attachment:b', url: 'b' }
+  workbench.open(second)
+  assert.deepEqual(useWorkbench.getState().tabs, [second, file])
+  assert.equal(useWorkbench.getState().sidebar, 'changes')
+  workbench.close(second.id)
+  assert.equal(useWorkbench.getState().shownFile.right, file.id)
+  assert.equal(useWorkbench.getState().sidebar, 'changes')
+})
+
 test('revealing a folder preserves the current preview tab and pane layout', () => {
   const workbench = useWorkbench.getState()
   const file = { kind: 'file', id: 'file', threadId: 'thread', path: '/volume/file', name: 'file' } as const

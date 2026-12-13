@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react'
 import { Icon } from '@/components/Icon'
 import { ellipsis } from '@/components/text'
+import { AttachmentTab } from '@/features/chat/FilePreview'
 import { useNestedSessions, useThreadSummary } from '@/lib/api/hooks'
 import { useThreadActivity } from '@/state/activity'
 import { useConsole } from '@/state/console'
@@ -12,7 +13,9 @@ import { WorkspaceFile } from './WorkspaceFile'
 import { useFileChanges } from './fileChanges'
 import './workbench.css'
 
-function fileTitle({ name, diff }: Extract<WorkbenchTab, { kind: 'file' }>) {
+function fileTitle(tab: Exclude<WorkbenchTab, { kind: 'thread' }>) {
+  if (tab.kind === 'attachment') return tab.name
+  const { name, diff } = tab
   if (diff?.scope === 'section') return 'Git: ' + name
   return diff ? name + ' · ' + (diff.scope === 'activity' ? diff.time : diff.scope) : name
 }
@@ -130,7 +133,7 @@ export function Workbench({ children }: { children: ReactNode }) {
     const left = pane === 'left'
     const group = tabs.filter(tab => tabPane(tab) === pane)
     const chat = chatPane === pane
-    const files = group.filter(tab => tab.kind === 'file')
+    const files = group.filter(tab => tab.kind !== 'thread')
     const file = files.find(item => item.id === shownFile[pane]) ?? (!chat ? files[0] : undefined)
     const panel = left ? 'trk-left-file-panel' : 'trk-file-panel'
     return <section id={left ? undefined : 'trk-file-pane'} className={left ? 'trk-workbench-thread' : 'trk-workbench-files'} aria-label={left ? undefined : 'File pane'}>
@@ -170,12 +173,12 @@ export function Workbench({ children }: { children: ReactNode }) {
           {group.map(tab => tab.kind === 'thread'
             ? <ThreadTab key={tab.id} tab={tab} before={drop?.before === tab.id} active={!file && tab.id === selected}
               focusable={!chat && !file && tab === group[0]} onClose={() => void closeTab(tab)} />
-            : <div key={tab.id} className="trk-workbench-tab" data-section={tab.diff?.scope === 'section' || undefined} data-tab-id={tab.id} data-before={drop?.before === tab.id || undefined} data-active={tab === file || undefined} data-preview={tab.id === previewFile || undefined}>
-              <button type="button" role="tab" draggable tabIndex={tab === file ? 0 : -1} aria-selected={tab === file} aria-controls={panel} title={tab.path}
-                aria-description={tab.id === previewFile ? 'Preview file. Double-click to keep open.' : undefined}
+            : <div key={tab.id} className="trk-workbench-tab" data-section={tab.kind === 'file' && tab.diff?.scope === 'section' || undefined} data-tab-id={tab.id} data-before={drop?.before === tab.id || undefined} data-active={tab === file || undefined} data-preview={tab.kind === 'attachment' || tab.id === previewFile || undefined}>
+              <button type="button" role="tab" draggable tabIndex={tab === file ? 0 : -1} aria-selected={tab === file} aria-controls={panel} title={tab.kind === 'attachment' ? tab.name : tab.path}
+                aria-description={tab.kind === 'attachment' ? 'Temporary read-only attachment' : tab.id === previewFile ? 'Preview file. Double-click to keep open.' : undefined}
                 onDoubleClick={() => useWorkbench.getState().pin(tab.id)} onClick={() => open(tab)}>
-                {tab.diff?.scope === 'section' ? <Icon name="fileDiff" /> : <FileIcon name={tab.name} />}
-                <span style={ellipsis}>{fileTitle(tab)}{tab.diff?.scope === 'section' && <SectionCount threadId={tab.threadId} section={tab.diff} />}</span>
+                {tab.kind === 'file' && tab.diff?.scope === 'section' ? <Icon name="fileDiff" /> : <FileIcon name={tab.name} />}
+                <span style={ellipsis}>{fileTitle(tab)}{tab.kind === 'file' && tab.diff?.scope === 'section' && <SectionCount threadId={tab.threadId} section={tab.diff} />}</span>
               </button>
               <button type="button" className="trk-workbench-tab-close" aria-label={`Close ${fileTitle(tab)}`} onClick={() => void closeTab(tab)}><Icon name="close" size={10} /></button>
             </div>)}
@@ -184,8 +187,9 @@ export function Workbench({ children }: { children: ReactNode }) {
       </div>
       {chat && <div hidden={!!file} id="trk-thread-pane" role="tabpanel" aria-label="Thread" className="trk-workbench-thread-body trk-dot-grid">{children}</div>}
       {(file || !chat) && <div id={panel} role="tabpanel" aria-label={file ? fileTitle(file) : 'Files'} className="trk-workbench-file-panel trk-dot-grid">
-        {watchErrors.length > 0 && <p role="alert" className="trk-workbench-empty">Live file updates stopped: {watchErrors.join('; ')}. Use Refresh to read the latest contents.</p>}
-        {file?.diff?.scope === 'section' ? <WorkspaceSection key={file.id} file={file} section={file.diff} />
+        {file?.kind !== 'attachment' && watchErrors.length > 0 && <p role="alert" className="trk-workbench-empty">Live file updates stopped: {watchErrors.join('; ')}. Use Refresh to read the latest contents.</p>}
+        {file?.kind === 'attachment' ? <AttachmentTab key={file.id} file={file} />
+          : file?.diff?.scope === 'section' ? <WorkspaceSection key={file.id} file={file} section={file.diff} />
           : file?.diff ? <WorkspaceDiff key={file.id} file={file} target={file.diff} /> : file ? <WorkspaceFile key={`${file.id}:${file.line ?? ''}`} file={file} /> : <p className="trk-workbench-empty">{group.length ? 'Select a thread' : 'No file selected'}</p>}
       </div>}
     </section>

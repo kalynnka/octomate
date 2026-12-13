@@ -80,18 +80,18 @@ function SourceCode({ text, language }: { text: string; language: string }) {
   return <pre ref={ref} data-language={language}><code>{text}</code></pre>
 }
 
-function Source({ rows, name, line, loadMore, root, onPosition, review }: {
-  review: ReturnType<typeof useReview>
+export function Source({ rows, name, line, loadMore, root, onPosition, review }: {
+  review?: ReturnType<typeof useReview>
   rows: string[]; name: string; line?: number; loadMore?: () => void
-  root: RefObject<HTMLDivElement | null>; onPosition: (line: number) => void
+  root: RefObject<HTMLDivElement | null>; onPosition?: (line: number) => void
 }) {
-  const initialLine = useRef(review.range ? undefined : line)
+  const initialLine = useRef(review?.range ? undefined : line)
   const [viewport, setViewport] = useState({ first: 0, height: 600 })
   const count = rows.length
   const nearEnd = viewport.first + viewport.height / 19 >= count - 24
   const first = count <= 300 ? 0 : Math.min(count - 1, Math.max(0, viewport.first - 24))
   const end = count <= 300 ? count : Math.min(count, viewport.first + Math.ceil(viewport.height / 19) + 24)
-  const breaks = [...review.inline.file.keys()].sort((a, b) => a - b)
+  const breaks = review ? [...review.inline.file.keys()].sort((a, b) => a - b) : []
   if (breaks.at(-1) !== count) breaks.push(count)
   const language = name.split('.').at(-1)?.toLowerCase() ?? ''
   useEffect(() => {
@@ -115,7 +115,7 @@ function Source({ rows, name, line, loadMore, root, onPosition, review }: {
       const top = sourceRow(event.currentTarget)
       const height = event.currentTarget.clientHeight
       setViewport({ first: top, height })
-      onPosition(line && line > top && line <= top + height / 19 ? line : top + 1)
+      onPosition?.(line && line > top && line <= top + height / 19 ? line : top + 1)
     }}
     onKeyDown={event => {
       if (event.target instanceof HTMLTextAreaElement || (event.key !== 'Home' && event.key !== 'End')) return
@@ -127,13 +127,14 @@ function Source({ rows, name, line, loadMore, root, onPosition, review }: {
         const start = breaks[index - 1] ?? 0
         const from = Math.max(start, first)
         const to = Math.min(stop, end)
-        const selected = review.range
+        const selected = review?.range
         const low = Math.max(selected?.start ?? 1, start + 1)
         const high = Math.min(selected?.end ?? 0, stop)
         return <Fragment key={start}>
           <div className="trk-source-block" data-source-start={start} data-source-end={stop}
             style={{ height: (stop - start) * 19, paddingTop: Math.min(stop - start, from - start) * 19 }}
             onClick={event => {
+              if (!onPosition) return
               const rect = event.currentTarget.getBoundingClientRect()
               onPosition(start + Math.floor((event.clientY - rect.top) * (stop - start) / rect.height) + 1)
             }}>
@@ -141,11 +142,11 @@ function Source({ rows, name, line, loadMore, root, onPosition, review }: {
             {high >= low && <span className="trk-workbench-source-selection" style={{ top: (low - start - 1) * 19, height: (high - low + 1) * 19 }} aria-hidden="true" />}
             {to > from && <>
               <pre className="trk-workbench-source-gutter">{Array.from({ length: to - from }, (_, i) =>
-                <span key={from + i}>{review.gutter('file', from + i + 1)}</span>)}</pre>
+                <span key={from + i}>{review ? review.gutter('file', from + i + 1) : from + i + 1}</span>)}</pre>
               <SourceCode text={rows.slice(from, to).join('\n')} language={language} />
             </>}
           </div>
-          {review.inline.file.get(stop)}
+          {review?.inline.file.get(stop)}
         </Fragment>
       })}
     </div>
