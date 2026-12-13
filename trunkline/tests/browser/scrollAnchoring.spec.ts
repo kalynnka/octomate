@@ -67,11 +67,10 @@ for (const width of [1280, 390]) {
       await page.goto('/threads/thread-a', { waitUntil: 'domcontentloaded' })
       await expect(page).toHaveTitle('Trunkline · Octomate')
       const log = page.locator('#trk-chatlog')
-      const composerGap = await log.evaluate(el => {
+      await expect.poll(() => log.evaluate(el => {
         const bounds = el.getBoundingClientRect()
         return (document.querySelector('.trk-composer-frame')!.getBoundingClientRect().top - bounds.bottom) / (bounds.height / el.clientHeight)
-      })
-      expect(composerGap).toBeCloseTo(0, 0)
+      })).toBeCloseTo(0, 0)
       await expect(log.getByText('End of latest answer.', { exact: true })).toBeVisible()
       await page.evaluate(async () => { await document.fonts.ready })
       await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)

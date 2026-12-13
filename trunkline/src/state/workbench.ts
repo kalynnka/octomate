@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import type { NewThreadDraft } from './console.ts'
+import type { ReviewNote } from '../features/workbench/changes/feedback.ts'
 import type { DocumentSymbol } from '../features/workbench/symbols.ts'
 import type { GitDiff } from '../lib/api/workspace.ts'
 
@@ -6,10 +8,11 @@ export const sidebarTitles = { workspace: 'Workspace', changes: 'Changes', timel
 type Sidebar = keyof typeof sidebarTitles
 
 export type Pane = 'left' | 'right'
-type ActivityDiff = { scope: 'activity'; patch: string; time: string; label: string }
+type ActivityDiff = { scope: 'activity'; editId: string; patch: string; time: string; label: string }
+export type GitSection = { scope: 'section'; group: GitDiff['scope']; volume: string; repository: string }
 export type WorkbenchTab = { pane?: Pane } & (
-  | { kind: 'thread'; id: string; channelId: string; threadId: string; conversationId?: string }
-  | { kind: 'file'; id: string; threadId: string; path: string; name: string; reference?: boolean; base?: string; line?: number; resourcePath?: string; diff?: GitDiff | ActivityDiff }
+  | { kind: 'thread'; id: string; channelId: string; threadId: string; conversationId?: string; draft?: NewThreadDraft }
+  | { kind: 'file'; id: string; threadId: string; path: string; name: string; reference?: boolean; base?: string; line?: number; resourcePath?: string; diff?: GitDiff | ActivityDiff | GitSection; review?: { note: ReviewNote } }
 )
 
 export function tabPane(tab: WorkbenchTab): Pane {
@@ -28,7 +31,10 @@ interface WorkbenchState {
   sidebar: Sidebar
   folder: { threadId: string; path: string } | null
   drafts: Record<string, string>
+  reviews: Record<string, ReviewNote[]>
+  updateReview(threadId: string, remove: ReviewNote[], add?: ReviewNote): void
   open(tab: WorkbenchTab): void
+  registerThread(key: string, threadId: string): void
   move(id: string, pane: Pane, before: string | null): void
   resolveFile(id: string, path: string): void
   pin(id: string): void
@@ -57,13 +63,28 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   sidebar: 'timeline',
   folder: null,
   drafts: {},
+  reviews: {},
+  updateReview: (threadId, remove, add) => set(state => {
+    const current = state.reviews[threadId] ?? []
+    const notes = current.filter(note => !remove.includes(note))
+    if (add) notes.splice(remove.length ? current.indexOf(remove[0]) : notes.length, 0, add)
+    const tabs = state.tabs.map(tab => tab.kind === 'file' && tab.threadId === threadId && tab.review && remove.includes(tab.review.note)
+      ? { ...tab, review: undefined } : tab)
+    return { tabs, reviews: { ...state.reviews, [threadId]: notes } }
+  }),
   open: tab => set(state => {
     if (tab.kind === 'file') {
       const existing = state.tabs.find(item => item.id === tab.id || (item.kind === 'file' && item.threadId === tab.threadId
         && !tab.diff && !item.diff && !tab.reference && (item.resourcePath ?? item.path) === tab.path))
       const pane = tabPane(existing ?? tab)
       const keep = (item: WorkbenchTab) => item.id !== state.previewFile || tabPane(item) !== pane
-      return { tabs: existing ? state.tabs.map(item => item.id === existing.id ? { ...item, line: tab.line } : item)
+      return { tabs: existing ? state.tabs.map(item => {
+        if (item.kind !== 'file' || item.id !== existing.id) return item
+        const next = { ...item, line: tab.line }
+        if (tab.review) next.review = tab.review
+        else delete next.review
+        return next
+      })
         : [...state.tabs.filter(item => tabPane(item) === 'left' && keep(item)), tab, ...state.tabs.filter(item => tabPane(item) === 'right' && keep(item))],
         previewFile: existing ? state.previewFile : tab.id,
         shownFile: { ...state.shownFile, [pane]: existing?.id ?? tab.id },
@@ -73,12 +94,30 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     const pane = tabPane(existing ?? tab)
     const shownFile = { ...state.shownFile, [pane]: null }
     if (existing) return { shownFile, split: pane === 'right' || state.split }
+    if (tab.draft) {
+      const tabs = [...state.tabs]
+      const right = tabs.findIndex(item => tabPane(item) === 'right')
+      tabs.splice(right < 0 ? tabs.length : right, 0, tab)
+      return { tabs, shownFile }
+    }
     const drafts = { ...state.drafts }
     if (state.previewThread) delete drafts[state.previewThread]
     return {
       tabs: [tab, ...state.tabs.filter(item => item.id !== state.previewThread)],
       previewThread: tab.id,
       shownFile,
+      drafts,
+    }
+  }),
+  registerThread: (key, threadId) => set(state => {
+    const draft = state.tabs.find(tab => tab.id === key)
+    if (draft?.kind !== 'thread' || !draft.draft) return state
+    const drafts = { ...state.drafts }
+    delete drafts[key]
+    return {
+      tabs: state.tabs.filter(tab => tab.id !== threadId).map(tab => tab === draft
+        ? { ...draft, draft: undefined, id: threadId, threadId } : tab),
+      previewThread: state.previewThread === threadId ? null : state.previewThread,
       drafts,
     }
   }),
@@ -128,9 +167,12 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     const neighbor = siblings.find(tab => state.tabs.indexOf(tab) >= index) ?? siblings.at(-1)
     const drafts = { ...state.drafts }
     delete drafts[id]
+    const reviews = { ...state.reviews }
+    delete reviews[id]
     return {
       tabs,
       drafts,
+      reviews,
       previewThread: state.previewThread === id ? null : state.previewThread,
       previewFile: state.previewFile === id ? null : state.previewFile,
       activeFile: state.activeFile === id ? neighbor?.id ?? files.at(-1)?.id ?? null : state.activeFile,
@@ -144,5 +186,5 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   setSidebar: sidebar => set({ sidebar }),
   revealFolder: (threadId, path) => set({ folder: { threadId, path }, sidebar: 'workspace' }),
   saveDraft: (id, text) => set(state => ({ drafts: { ...state.drafts, [id]: text } })),
-  reset: () => set({ tabs: [], previewThread: null, previewFile: null, activeFile: null, outline: null, shownFile: { left: null, right: null }, split: false, ratio: 50, sidebar: 'timeline', folder: null, drafts: {} }),
+  reset: () => set({ tabs: [], previewThread: null, previewFile: null, activeFile: null, outline: null, shownFile: { left: null, right: null }, split: false, ratio: 50, sidebar: 'timeline', folder: null, drafts: {}, reviews: {} }),
 }))

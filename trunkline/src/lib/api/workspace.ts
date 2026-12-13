@@ -11,6 +11,7 @@ export type GitCounts = { additions: number; deletions: number } | { binary: tru
 export type GitFile = { path: string; status: string; original: string | null; staged?: GitCounts; unstaged?: GitCounts }
 export type GitRepository = { repository: string; branch: string; files: GitFile[] }
 export type GitDiff = { volume: string; repository: string; path: string; original: string | null; scope: 'staged' | 'unstaged' | 'untracked' | 'conflict' }
+export type GitUpdate = { repository: string; scope: GitDiff['scope']; action: 'stage' | 'unstage' | 'discard'; paths: string[] }
 
 type Request = {
   kind: 100 | 102
@@ -196,6 +197,10 @@ export class WorkspaceClient {
     const value = await this.call('git', 'ignored', [volume, parts.join('/') || '.'], signal)
     if (!Array.isArray(value) || !value.every(name => typeof name === 'string')) throw new Error('Invalid Git ignore list')
     return new Set(value)
+  }
+
+  async updateChanges(volume: string, update: GitUpdate): Promise<void> {
+    await this.call('git', 'update', [volume, update])
   }
 
   async diff({ volume, ...target }: GitDiff, context: 3 | 20, signal?: AbortSignal): Promise<string> {

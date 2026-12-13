@@ -40,7 +40,7 @@ export function ChatLog() {
     const log = logRef.current!
     let ledgerHeight = 0  // The ledger's height as last laid out, to tell what a swap took away.
     const observer = new ResizeObserver(() => {
-      if (following.current) {
+      if (following.current && log.scrollHeight > log.clientHeight) {
         // Following never carries a card the reader just opened off the top: once it
         // would, the card's header is held there and the tail is theirs to return to.
         const card = opened.current?.isConnected ? opened.current : null

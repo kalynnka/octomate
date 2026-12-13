@@ -1,4 +1,4 @@
-import type { GitDiff, GitFile } from '../../../lib/api/workspace.ts'
+import type { GitDiff, GitFile, GitUpdate } from '../../../lib/api/workspace.ts'
 import type { RecordedEdit } from '../../../lib/api/types.ts'
 
 export const comparisons = {
@@ -23,10 +23,24 @@ export function recordedPatch({ kind, diff }: RecordedEdit['files'][number]) {
   return { patch, status: added ? 'A' : 'D', adds: added ? lines.length : 0, dels: added ? 0 : lines.length }
 }
 
-export function groupChanges(files: GitFile[]) {
-  const groups: Record<Scope, GitFile[]> = { conflict: [], staged: [], unstaged: [], untracked: [] }
+export function groupChanges(files: GitFile[], pending?: GitUpdate) {
+  const groups: Record<Scope, (GitFile & { moving?: boolean })[]> = { conflict: [], staged: [], unstaged: [], untracked: [] }
+  const moving = pending && pending.action !== 'discard' ? new Set(pending.paths) : undefined
   for (const file of files) {
-    const { status } = file
+    const { status, path, original } = file
+    if (moving?.has(path)) {
+      // Project the whole file once, even when it has changes on both sides of the index.
+      const code = status[1] === 'D' || status[0] === ' ' ? status[1] : status[0]
+      if (pending?.action === 'stage') {
+        groups.staged.push({ path, original, status: status === '??' ? 'A ' : code + ' ', moving: true })
+      } else if (status === '??' || 'ACR'.includes(status[0])) {
+        groups.untracked.push({ path, original: null, status: '??', moving: true })
+        if (status[0] === 'R' && original) groups.unstaged.push({ path: original, original: null, status: ' D', moving: true })
+      } else {
+        groups.unstaged.push({ path, original: null, status: ' ' + code, moving: true })
+      }
+      continue
+    }
     if (status === '??') groups.untracked.push(file)
     else if (status.includes('U') || status === 'AA' || status === 'DD') groups.conflict.push(file)
     else {

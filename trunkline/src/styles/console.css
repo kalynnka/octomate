@@ -30,6 +30,7 @@ a:hover {
   --trk-display-scale: 1;
   --trk-interface-scale: 0.9;
   --trk-footer-h: 30px;
+  --trk-footer-bg: color-mix(in srgb, var(--color-ink) 5%, var(--page-bg));
   --trk-zoom: calc(var(--trk-display-scale) * var(--trk-interface-scale));
   zoom: var(--trk-zoom);
   color-scheme: light;
@@ -584,7 +585,7 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
   animation: trkFlash 1.4s var(--ease-out) both;
 }
 
-.trk-shell-row > main::after {
+.trk-shell-row > :is(main, aside)::after {
   content: '';
   position: absolute;
   inset: calc(100% - var(--trk-footer-h)) 0 auto;

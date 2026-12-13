@@ -69,7 +69,12 @@ for (const width of [1440, 390]) {
     const panel = sidebar.getByRole('tabpanel', { name: 'Workspace', exact: true })
     await expect(panel).toContainText('kraken')
     await expect(panel).toContainText('Empty folder')
-    await expect(panel.locator('.trk-workbench-sidebar-footer')).toHaveCSS('border-top-style', 'solid')
+    const dividers = await page.locator('.trk-shell-row > :is(main, aside)').evaluateAll(panes => panes.map(pane => {
+      const style = getComputedStyle(pane, '::after')
+      return { line: style.borderTop, top: style.top }
+    }))
+    expect(dividers[0].line).toContain('solid')
+    for (const divider of dividers) expect(divider).toEqual(dividers[0])
     await expect(panel.getByRole('textbox', { name: 'Filter loaded files' })).toBeEnabled()
     const { y, height } = (await panel.locator('.trk-workbench-file-filter > label').boundingBox())!
     expect(await panel.locator('.trk-workbench-sidebar-actions').boundingBox()).toMatchObject({ y, height })
@@ -77,7 +82,7 @@ for (const width of [1440, 390]) {
     await workspace.press('End')
     await expect(timeline).toBeFocused()
     await expect(page.locator('#trk-timeline')).toBeVisible()
-    await expect(sidebar.getByRole('tabpanel', { name: 'Timeline' }).locator('.trk-workbench-sidebar-footer')).toHaveCSS('border-top-style', 'solid')
+    await expect(sidebar.getByRole('tabpanel', { name: 'Timeline' }).locator('.trk-workbench-sidebar-footer')).toHaveCSS('border-top-width', '0px')
     expect(await timelineNode!.evaluate(node => node.isConnected)).toBe(true)
     await timeline.press('Home')
     for (const reducedMotion of ['no-preference', 'reduce'] as const) {

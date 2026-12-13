@@ -4,24 +4,27 @@ import { ellipsis } from '@/components/text'
 import { useNestedSessions, useThreadSummary } from '@/lib/api/hooks'
 import { useThreadActivity } from '@/state/activity'
 import { useConsole } from '@/state/console'
-import { tabPane, threadTabId, useWorkbench, type Pane, type WorkbenchTab } from '@/state/workbench'
+import { tabPane, threadTabId, useWorkbench, type GitSection, type Pane, type WorkbenchTab } from '@/state/workbench'
 import { FileIcon } from './FileIcon'
-import { WorkspaceDiff } from './changes/WorkspaceDiff'
+import { WorkspaceDiff, WorkspaceSection } from './changes/WorkspaceDiff'
+import { useSection } from './changes/useChanges'
 import { WorkspaceFile } from './WorkspaceFile'
 import { useFileChanges } from './fileChanges'
 import './workbench.css'
 
 function fileTitle({ name, diff }: Extract<WorkbenchTab, { kind: 'file' }>) {
+  if (diff?.scope === 'section') return 'Git: ' + name
   return diff ? name + ' · ' + (diff.scope === 'activity' ? diff.time : diff.scope) : name
 }
 
-function showNewThread() {
-  useWorkbench.setState(state => state.shownFile.left ? { shownFile: { ...state.shownFile, left: null } } : state)
+function SectionCount({ threadId, section }: { threadId: string; section: GitSection }) {
+  const { files } = useSection(threadId, section, false)
+  return files ? ` (${files.length} ${files.length === 1 ? 'file' : 'files'})` : null
 }
 
 function activateThread(tab: Extract<WorkbenchTab, { kind: 'thread' }>) {
   const state = useConsole.getState()
-  if (!state.ntOn && threadTabId(state.selThreadId, state.selConversationId) === tab.id) useWorkbench.getState().open(tab)
+  if (threadTabId(state.selThreadId, state.selConversationId) === tab.id) useWorkbench.getState().open(tab)
   else void state.actions.selectThread(tab.channelId, tab.threadId, 'down', tab.conversationId)
 }
 
@@ -33,13 +36,15 @@ function ThreadTab({ tab, active, focusable, before, onClose }: {
   onClose: () => void
 }) {
   const thread = useThreadSummary(tab.threadId)
-  const activity = useThreadActivity(tab.threadId, tab.channelId === 'trunkline' ? thread?.key : undefined)
+  const activity = useThreadActivity(tab.threadId, tab.draft ? tab.id : tab.channelId === 'trunkline' ? thread?.key : undefined)
   const liveRunning = useConsole(s => s.selThreadId === tab.threadId && s.running)
   const threadRunning = Boolean(activity) || liveRunning
   const { data: nested } = useNestedSessions(tab.threadId, Boolean(tab.conversationId), threadRunning)
   const running = threadRunning && (!tab.conversationId || nested.some(session => session.id === tab.conversationId && session.running))
   const preview = useWorkbench(s => s.previewThread === tab.id)
-  const title = tab.conversationId ? `Subagent ${tab.conversationId.slice(-6)}` : thread?.title || 'Untitled thread'
+  const draftTitle = useConsole(s => s.selThreadId === tab.id ? s.ntTitle : tab.draft?.ntTitle)
+  const title = tab.draft ? draftTitle || 'New thread'
+    : tab.conversationId ? `Subagent ${tab.conversationId.slice(-6)}` : thread?.title || 'Untitled thread'
   const name = `${thread?.key || thread?.tag || tab.threadId} · ${title}`
   return <div className="trk-workbench-tab" data-tab-id={tab.id} data-before={before || undefined} data-active={active || undefined} data-preview={preview || undefined} data-running={running || undefined}>
     <button type="button" role="tab" draggable aria-selected={active} aria-controls="trk-thread-pane"
@@ -59,7 +64,6 @@ function ThreadTab({ tab, active, focusable, before, onClose }: {
 export function Workbench({ children }: { children: ReactNode }) {
   const threadId = useConsole(s => s.selThreadId)
   const conversationId = useConsole(s => s.selConversationId)
-  const newThread = useConsole(s => s.ntOn)
   const tabs = useWorkbench(s => s.tabs)
   const watchErrors = useFileChanges(tabs)
   const split = useWorkbench(s => s.split)
@@ -73,12 +77,15 @@ export function Workbench({ children }: { children: ReactNode }) {
   const selected = threadTabId(threadId, conversationId)
   const threads = tabs.filter(tab => tab.kind === 'thread')
   const current = threads.find(tab => tab.id === selected)
-  const chatPane = newThread || !current ? 'left' : tabPane(current)
+  const chatPane = current ? tabPane(current) : 'left'
 
-  useEffect(() => { if (newThread) showNewThread() }, [newThread])
+  useEffect(() => {
+    container.current?.querySelector('.trk-workbench-tab[data-active] [aria-controls="trk-thread-pane"]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [selected, chatPane])
 
   const closeTab = async (tab: WorkbenchTab) => {
-    if (tab === current && !newThread) {
+    if (tab === current) {
       const index = threads.indexOf(tab)
       const next = threads[index + 1] ?? threads[index - 1]
       if (next) await useConsole.getState().actions.selectThread(next.channelId, next.threadId, 'down', next.conversationId)
@@ -161,26 +168,25 @@ export function Workbench({ children }: { children: ReactNode }) {
             buttons[next].click()
           }}>
           {group.map(tab => tab.kind === 'thread'
-            ? <ThreadTab key={tab.id} tab={tab} before={drop?.before === tab.id} active={!file && !newThread && tab.id === selected}
+            ? <ThreadTab key={tab.id} tab={tab} before={drop?.before === tab.id} active={!file && tab.id === selected}
               focusable={!chat && !file && tab === group[0]} onClose={() => void closeTab(tab)} />
-            : <div key={tab.id} className="trk-workbench-tab" data-tab-id={tab.id} data-before={drop?.before === tab.id || undefined} data-active={tab === file || undefined} data-preview={tab.id === previewFile || undefined}>
+            : <div key={tab.id} className="trk-workbench-tab" data-section={tab.diff?.scope === 'section' || undefined} data-tab-id={tab.id} data-before={drop?.before === tab.id || undefined} data-active={tab === file || undefined} data-preview={tab.id === previewFile || undefined}>
               <button type="button" role="tab" draggable tabIndex={tab === file ? 0 : -1} aria-selected={tab === file} aria-controls={panel} title={tab.path}
                 aria-description={tab.id === previewFile ? 'Preview file. Double-click to keep open.' : undefined}
                 onDoubleClick={() => useWorkbench.getState().pin(tab.id)} onClick={() => open(tab)}>
-                <FileIcon name={tab.name} /><span style={ellipsis}>{fileTitle(tab)}</span>
+                {tab.diff?.scope === 'section' ? <Icon name="fileDiff" /> : <FileIcon name={tab.name} />}
+                <span style={ellipsis}>{fileTitle(tab)}{tab.diff?.scope === 'section' && <SectionCount threadId={tab.threadId} section={tab.diff} />}</span>
               </button>
               <button type="button" className="trk-workbench-tab-close" aria-label={`Close ${fileTitle(tab)}`} onClick={() => void closeTab(tab)}><Icon name="close" size={10} /></button>
             </div>)}
-          {left && newThread && <div className="trk-workbench-tab" data-active={!file || undefined}>
-            <button type="button" role="tab" tabIndex={file ? -1 : 0} aria-selected={!file} aria-controls="trk-thread-pane" onClick={showNewThread}>New thread</button>
-          </div>}
         </div>
         {!left && <button type="button" className="trk-workbench-pane-action" aria-label="Close file pane" onClick={closePane}><Icon name="close" size={12} /></button>}
       </div>
       {chat && <div hidden={!!file} id="trk-thread-pane" role="tabpanel" aria-label="Thread" className="trk-workbench-thread-body trk-dot-grid">{children}</div>}
       {(file || !chat) && <div id={panel} role="tabpanel" aria-label={file ? fileTitle(file) : 'Files'} className="trk-workbench-file-panel trk-dot-grid">
         {watchErrors.length > 0 && <p role="alert" className="trk-workbench-empty">Live file updates stopped: {watchErrors.join('; ')}. Use Refresh to read the latest contents.</p>}
-        {file?.diff ? <WorkspaceDiff key={file.id} file={file} target={file.diff} /> : file ? <WorkspaceFile key={`${file.id}:${file.line ?? ''}`} file={file} /> : <p className="trk-workbench-empty">{group.length ? 'Select a thread' : 'No file selected'}</p>}
+        {file?.diff?.scope === 'section' ? <WorkspaceSection key={file.id} file={file} section={file.diff} />
+          : file?.diff ? <WorkspaceDiff key={file.id} file={file} target={file.diff} /> : file ? <WorkspaceFile key={`${file.id}:${file.line ?? ''}`} file={file} /> : <p className="trk-workbench-empty">{group.length ? 'Select a thread' : 'No file selected'}</p>}
       </div>}
     </section>
   }

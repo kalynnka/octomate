@@ -20,6 +20,8 @@ import { CopyButton } from '@/components/CopyButton'
 import { toolHeader, toolSummary, type TraceGroup } from './trace'
 import { messageText, messageQuote, type ChatMessage } from './ledger'
 import { pathOf } from '@/state/url'
+import { readReview } from '@/features/workbench/changes/feedback'
+import { ReviewNotes } from '@/features/workbench/changes/ReviewNotes'
 import { MessageReferences } from './MessageReferences'
 import { StoredAttachment } from './StoredAttachment'
 import { cardKind, display, ellipsis, fieldLabel, label, metaLine, microMeta, microSection, mono, sectionLabel, serif, statusNote } from '@/components/text'
@@ -172,6 +174,8 @@ function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' 
   const userId = useAuth((s) => s.user?.id)
   const group = useConsole((s) => s.detail?.kind === 'group')
   const incoming = group && (!userId || item.userId !== userId)
+  const review = readReview(item.text)
+  const text = review?.instructions ?? item.text
   return (
     <div id={`pm-${item.uid}`} className="lt-entry lt-message-entry trk-user-message" style={{ display: 'flex', flexDirection: 'column', alignItems: incoming ? 'flex-start' : 'flex-end', gap: 6 }}>
       <CapsLabel>{item.who} · {item.t}</CapsLabel>
@@ -194,7 +198,8 @@ function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' 
       >
         {item.reply && <ReplyPreview reply={item.reply} />}
         {item.attachmentIds?.length ? <div className="trk-message-attachments">{item.attachmentIds.map(id => <StoredAttachment key={id} id={id} />)}</div> : null}
-        {item.text && <Markdown text={item.text} />}
+        {review && <ReviewNotes notes={review.notes} />}
+        {text && <Markdown text={text} />}
       </div>
       <MessageReferences annotations={item.annotations} workspace={item.workspace} position="after" />
       {children}

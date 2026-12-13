@@ -17,8 +17,11 @@ type Fixture = {
   release: (() => void)[]
   connections: Connection[]
   requests: { recursive?: boolean; kind: number; command: string; path: string; position?: number; length?: number }[]
+  updates: WorkspaceRpcValue[]
+  mainStatus?: string
   answer: number
   clean: boolean
+  nestedRepo?: boolean
   includeWorkspacePath: boolean
   change(path: string, file?: string, type?: 0 | 1 | 2): void
 }
@@ -26,7 +29,7 @@ type Fixture = {
 const test = base.extend<{ workspace: Fixture }>({
   workspace: async ({ context }, provide) => {
     const fixture: Fixture = {
-      answer: 42, clean: false, includeWorkspacePath: true,
+      answer: 42, clean: false, includeWorkspacePath: true, updates: [],
       files: new Map([[`${root.path}/src/main.ts`, new TextEncoder().encode('export const answer = 42\n')],
         [`${root.path}/README.md`, new TextEncoder().encode('# Project notes\n\n[Source](src/main.ts:2)\n\n[Folder](src/nested/)\n\n<script>unsafe()</script>')]]),
       directories: new Map([[root.path, [['src', 2], ['docs', 2], ['README.md', 1], ['link', 66]]],
@@ -85,24 +88,40 @@ const test = base.extend<{ workspace: Fixture }>({
           else deliver()
           return
         }
+        if (command === 'update') {
+          expect(header[2]).toBe('git')
+          expect(args[0]).toBe(first)
+          fixture.updates.push(args[1])
+          const deliver = () => fixture.failures.has('update')
+            ? reply([202, id], { code: 'NoPermissions', message: 'Read only' })
+            : reply([201, id], null)
+          if (fixture.holds.has('update')) fixture.release.push(deliver)
+          else deliver()
+          return
+        }
         if (command === 'changes') {
           expect(header[2]).toBe('git')
           expect(args).toEqual([first])
           reply([201, id], [{ repository: '.', branch: 'main', files: [
-            { status: 'MM', path: 'src/main.ts', original: null, staged: { additions: 1, deletions: 1 }, unstaged: { additions: 2, deletions: 1 } },
+            { status: fixture.mainStatus ?? 'MM', path: 'src/main.ts', original: null, staged: { additions: 1, deletions: 1 }, unstaged: { additions: 2, deletions: 1 } },
             { status: 'A ', path: 'src/config.ts', original: null, staged: { additions: 10, deletions: 0 } },
             { status: ' M', path: 'src/image.png', original: null, unstaged: { binary: true } },
-            { status: ' D', path: 'src/old.js', original: null }, { status: '??', path: 'notes.md', original: null },
-          ] }])
+            ...fixture.updates.some(item => item && typeof item === 'object' && 'action' in item && item.action === 'discard')
+              ? [] : [{ status: ' D', path: 'src/old.js', original: null, unstaged: { additions: 0, deletions: 1 } }],
+            { status: '??', path: 'notes.md', original: null },
+          ] }, ...fixture.nestedRepo ? [{ repository: 'client', branch: 'release', files: [
+            { status: 'M ', path: 'src/main.ts', original: null, staged: { additions: 1, deletions: 1 } },
+          ] }] : []])
           return
         }
         if (command === 'diff') {
           expect(header[2]).toBe('git')
           const { scope, context, path } = args[1] as { scope: string; context: number; path: string }
           if (fixture.clean) { reply([201, id], ''); return }
+          if (path === 'src/config.ts') { reply([201, id], '@@ -0,0 +1 @@\n+export const debug = true\n'); return }
           if (path === 'src/image.png') { reply([201, id], 'Binary files a/src/image.png and b/src/image.png differ\n'); return }
           if (path === 'src/old.js') { reply([201, id], 'deleted file mode 100644\n@@ -1 +0,0 @@\n-deleted source\n'); return }
-          expect(args).toEqual([first, { repository: '.', path: 'src/main.ts', original: null, context, scope }])
+          expect(args).toEqual([first, { repository: fixture.nestedRepo ? 'client' : '.', path: 'src/main.ts', original: null, context, scope }])
           const change = scope === 'staged' ? '-  const answer = 40\n+  const answer = 41' : `-  const answer = 41\n+  const answer = ${fixture.answer}\n+  log(answer)`
           reply([201, id], '@@ -1,4 +1,4 @@\n export function run() {\n' + change + '\n   return answer\n }\n' + (context === 20 ? ' // More context\n' : ''))
           return
@@ -234,6 +253,154 @@ test('Git refresh spins only while loading and respects reduced motion', async (
   await expect(icon).toHaveCSS('animation-name', 'none')
 })
 
+test('Git moves rows before the response, waits for status and rolls back rejected moves', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  workspace.mainStatus = ' M'
+  await page.goto('/threads/' + first)
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  const panel = page.getByRole('tabpanel', { name: 'Changes' })
+  const button = (name: string) => panel.getByRole('button', { name, exact: true })
+  const staged = button('staged · Modified · src/main.ts')
+  const unstaged = button('unstaged · Modified · src/main.ts')
+  await unstaged.hover()
+  workspace.holds.add('update')
+  workspace.holds.add('roots')
+  await button('Stage src/main.ts').click()
+  await expect.poll(() => workspace.release.length).toBe(1)
+  await expect(unstaged).toHaveCount(0)
+  await expect(staged).toHaveAttribute('aria-busy', 'true')
+  await expect(panel.getByRole('button', { name: /^Staged 2/i })).toBeVisible()
+  const scan = panel.locator('.trk-review-row > .lt-scanbar')
+  await expect(scan).toBeVisible()
+  await expect(staged.locator('..').locator('.lt-scanbar')).toBeVisible()
+  await expect.poll(() => scan.evaluate(el => getComputedStyle(el, '::after').animationName)).toBe('lt-scan')
+  workspace.release.shift()!()
+  await expect.poll(() => workspace.release.length).toBe(1)
+  await expect(staged).toBeDisabled()
+  workspace.mainStatus = 'M '
+  workspace.release.shift()!()
+  await expect(staged).toBeEnabled()
+  await expect(scan).toHaveCount(0)
+
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  workspace.failures.set('update', 'NoPermissions')
+  await button('Unstage 2 staged files').click()
+  await expect.poll(() => workspace.release.length).toBe(1)
+  await expect(staged).toHaveCount(0)
+  await expect(unstaged).toHaveAttribute('aria-busy', 'true')
+  await expect(button('untracked · Untracked · src/config.ts')).toHaveAttribute('aria-busy', 'true')
+  await expect(scan).toHaveCount(1)
+  await expect(panel.locator('.trk-review-row:has(.trk-outline-heading) > .lt-scanbar')).toBeVisible()
+  expect(await scan.evaluate(el => getComputedStyle(el, '::after').animationName)).toBe('none')
+  workspace.release.shift()!()
+  await expect(panel.getByRole('alert')).toContainText('Could not unstage')
+  await expect(staged).toBeEnabled()
+  await expect(unstaged).toHaveCount(0)
+  await expect(scan).toHaveCount(0)
+  await expect.poll(() => workspace.release.length).toBe(1)
+  workspace.release.shift()!()
+})
+
+test('section diff follows changes and file actions stay scoped to the chosen rows', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/threads/' + first)
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  const panel = page.getByRole('tabpanel', { name: 'Changes' })
+  const button = (name: string) => panel.getByRole('button', { name, exact: true })
+  await button('Open all unstaged changes').click()
+  await expect(page.getByRole('tab', { name: 'Git: Unstaged changes (3 files)' })).toBeVisible()
+  const section = page.getByRole('region', { name: 'Unstaged changes', exact: true })
+  await expect(section.getByText('deleted source')).toBeVisible()
+  await expect(section.getByText('Binary files differ')).toBeVisible()
+  const heading = section.getByRole('button', { name: /main.ts/ })
+  await heading.click()
+  await expect(section.getByRole('region', { name: 'main.ts diff' })).toBeHidden()
+  await heading.click()
+  await expect(section.getByRole('region', { name: 'main.ts diff' })).toContainText('answer = 42')
+  await button('unstaged · Deleted · src/old.js').hover()
+  await page.screenshot({ path: '/private/tmp/inky-section.png' })
+  const discard = button('Discard changes to src/old.js')
+  page.once('dialog', dialog => dialog.dismiss())
+  await discard.click()
+  expect(workspace.updates).toEqual([])
+  page.once('dialog', dialog => dialog.accept())
+  await discard.click()
+  await expect(page.getByRole('tab', { name: 'Git: Unstaged changes (2 files)' })).toBeVisible()
+  await expect(section.getByText('deleted source')).toHaveCount(0)
+  await button('Unstage 2 staged files').click()
+  const modified = button('unstaged · Modified · src/main.ts')
+  await expect(modified).toBeEnabled()
+  const status = modified.locator('[data-status]')
+  const before = (await status.boundingBox())!
+  await modified.hover()
+  expect(await status.boundingBox()).toEqual(before)
+  const stage = (await button('Stage src/main.ts').boundingBox())!
+  expect(stage.x + stage.width).toBeLessThan(before.x)
+  await button('Stage src/main.ts').click()
+  await expect.poll(() => workspace.updates).toEqual([
+    { repository: '.', action: 'discard', scope: 'unstaged', paths: ['src/old.js'] },
+    { repository: '.', action: 'unstage', scope: 'staged', paths: ['src/main.ts', 'src/config.ts'] },
+    { repository: '.', action: 'stage', scope: 'unstaged', paths: ['src/main.ts'] },
+  ])
+  await button('Open file src/main.ts').last().click()
+  await expect(page.getByRole('region', { name: 'main.ts source' })).toContainText('answer = 42')
+})
+
+test('a narrow staged section opens both patches and keeps comments on the selected file', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 390, height: 850 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/threads/' + first)
+  await page.evaluate(async () => { const path = '/src/state/console.ts'; const { useConsole } = await import(path); useConsole.getState().actions.setTheme('dark') })
+  await page.locator('[aria-controls="trk-trace-panel"]').click()
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  await page.getByRole('button', { name: 'Open all staged changes' }).click()
+  const tab = page.getByRole('tab', { name: 'Git: Staged changes (2 files)' })
+  await expect(tab).toBeVisible()
+  const config = page.getByRole('region', { name: 'config.ts diff' })
+  await expect(config).toContainText('export const debug')
+  await expect(page.getByRole('region', { name: 'main.ts diff' })).toContainText('answer = 41')
+  expect(workspace.requests.filter(request => request.command === 'diff')).toHaveLength(2)
+  await page.screenshot({ path: '/private/tmp/inky-section-mobile.png' })
+  await config.getByRole('button', { name: 'Comment on new line 1' }).click()
+  await page.getByRole('textbox', { name: 'Review comment' }).fill('Remove debug flag')
+  await page.getByRole('button', { name: 'Add to composer' }).click()
+  await expect(page.getByRole('button', { name: 'src/config.ts:1 · staged new', exact: true })).toBeVisible()
+})
+
+test('repository selection scopes files and activity temporarily folds Git sections', async ({ page, workspace }) => {
+  workspace.nestedRepo = true
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/threads/' + first)
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  const changes = page.getByRole('tabpanel', { name: 'Changes' })
+  const button = (name: RegExp) => changes.getByRole('button', { name })
+  const repos = button(/^Repositories/i)
+  const staged = button(/^Staged 2/i)
+  const unstaged = button(/^Unstaged 3/i)
+  const activity = button(/^Agent activity/i)
+  await expect(button(/^kraken main/)).toHaveAttribute('aria-pressed', 'true')
+  await staged.click()
+  await activity.click()
+  for (const heading of [repos, staged, unstaged]) await expect(heading).toHaveAttribute('aria-expanded', 'false')
+  await expect(changes.getByText('No recorded file edits in this chat.')).toBeVisible()
+  await activity.click()
+  await expect(repos).toHaveAttribute('aria-expanded', 'true')
+  await expect(staged).toHaveAttribute('aria-expanded', 'false')
+  await expect(unstaged).toHaveAttribute('aria-expanded', 'true')
+  await button(/^kraken\/client release/).click()
+  await expect(changes.getByText('config.ts')).toHaveCount(0)
+  await expect(unstaged).toHaveCount(0)
+  await button(/^staged · Modified · src\/main.ts/).click()
+  await expect(page.getByRole('region', { name: 'main.ts diff' })).toContainText('const answer = 41')
+  await button(/^kraken main/).click()
+  await expect(staged).toHaveAttribute('aria-expanded', 'false')
+  await activity.click()
+  await staged.click()
+  await expect(activity).toHaveAttribute('aria-expanded', 'false')
+  await expect(changes.getByText('config.ts')).toBeVisible()
+})
+
 test('binary, deleted and resolved comparisons describe the available content', async ({ page, workspace }) => {
   await page.goto(`/threads/${first}`)
   const toggle = page.locator('[aria-controls="trk-trace-panel"]')
@@ -242,8 +409,18 @@ test('binary, deleted and resolved comparisons describe the available content', 
   const changes = page.getByRole('tabpanel', { name: 'Changes' })
   await changes.getByRole('button', { name: 'unstaged · Modified · src/image.png' }).click()
   await expect(page.getByRole('region', { name: 'image.png diff' })).toContainText('Binary files differ')
-  await changes.getByRole('button', { name: 'unstaged · Deleted · src/old.js' }).click()
+  const deleted = changes.getByRole('button', { name: 'unstaged · Deleted · src/old.js' })
+  await expect(deleted.getByText('old.js')).toHaveCSS('text-decoration-line', 'line-through')
+  await expect(deleted.locator('b')).toHaveText(['D'])
+  await deleted.click()
   await expect(page.getByRole('region', { name: 'old.js diff' })).toContainText('deleted source')
+  await expect(page.locator('[data-line=delete] .trk-review-gutter > span')).toHaveCount(1)
+  expect(await page.locator('[data-line=delete] .trk-review-gutter').evaluate(el => el.clientWidth)).toBeLessThan(55)
+  await page.getByRole('button', { name: 'Comment on old line 1' }).click()
+  const code = await page.locator('[data-line=delete] code').boundingBox()
+  const editor = await page.locator('.trk-review-editor').boundingBox()
+  expect(Math.abs(editor!.x - code!.x)).toBeLessThan(1)
+  await page.getByRole('textbox', { name: 'Review comment' }).press('Escape')
   await expect(page.getByRole('button', { name: 'Open working file' })).toHaveCount(0)
   workspace.clean = true
   await page.getByRole('button', { name: 'Refresh diff' }).click()
@@ -266,6 +443,7 @@ test('agent activity reviews separate patches for the same file without requesti
       const changes = ['hello.py', 'index.html'].map(path => ({
         path: '/work/' + path, kind: { type: i ? 'update' : 'add' }, diff: i ? '@@ -1 +1 @@\n-hello\n+welcome\n' : 'hello\n',
       }))
+      if (i) changes.push({ path: '/work/old.js', kind: { type: 'delete' }, diff: 'old\n' })
       const tool = { tool_name: 'codex_file_change', tool_call_id: 'edit' + i }
       const content = { changes, status: 'completed', completedAtMs: 1797092427437 + i * 60000 }
       const [card] = replayRun([{ id: 'call' + i, kind: 'response', parts: [
@@ -276,10 +454,13 @@ test('agent activity reviews separate patches for the same file without requesti
     })
     useConsole.setState({ live })
   }, prompt)
-  await panel.getByRole('button', { name: /Agent 2/ }).click()
+  await panel.getByRole('button', { name: /Agent activity 2/i }).click()
   const groups = panel.locator('.trk-review-activity details')
   await expect(groups.first()).toContainText('Change the greeting')
   await expect(groups.first().locator('.trk-review-counts')).toHaveText(['+1−1', '+1−1'])
+  const deleted = groups.first().getByRole('button', { name: 'Deleted · old.js' })
+  await expect(deleted.getByText('old.js')).toHaveCSS('text-decoration-line', 'line-through')
+  await expect(deleted.locator('b')).toHaveText(['D'])
   const brief = groups.last().getByRole('button', { name: prompt })
   await expect(brief).toHaveCSS('font-size', '10px')
   await brief.hover()
@@ -346,20 +527,24 @@ for (const width of [1440, 390]) {
       useConsole.setState({ live: [{ kind: 'tool', uid: 'edit', name: 'Edit', icon: 'file-diff', agentId: 'codex',
         status: 'done', action: { kind: 'edit', target: 'main.ts' }, detail: { type: 'plain', args: 'src/main.ts', res: 'Edit recorded' } }] })
     })
-    const source = changes.getByRole('group', { name: 'Review source' })
-    const git = source.getByRole('button', { name: /Git 5/ })
-    const activity = source.getByRole('button', { name: /Agent 1/ })
-    await expect(git).toHaveAttribute('aria-pressed', 'true')
+    const activity = changes.getByRole('button', { name: /Agent activity 1/i })
+    await expect(activity).toHaveAttribute('aria-expanded', 'false')
+    const session = page.locator('#trk-thread-pane > :has([title="owning route"])')
+    if (width === 1440) {
+      const { y, height } = (await session.boundingBox())!
+      expect(await activity.boundingBox()).toMatchObject({ y, height })
+    }
+    await expect(activity).toHaveCSS('background-color', await session.evaluate(el => getComputedStyle(el).backgroundColor))
     await activity.click()
-    await expect(activity).toHaveAttribute('aria-pressed', 'true')
-    await expect(source.locator('.trk-tab-indicator')).toBeVisible()
-    await expect(changes.locator('.trk-workbench-sidebar-footer')).toHaveCSS('border-top-style', 'solid')
+    await expect(activity).toHaveAttribute('aria-expanded', 'true')
+    await expect(versions).toHaveCount(0)
+    await expect(changes.locator('.trk-workbench-sidebar-footer')).toHaveCSS('border-top-width', '0px')
     await expect(changes).toContainText('Loaded chat only · Excludes shell commands')
     await page.screenshot({ path: `/private/tmp/inky-activity-${width}.png` })
     await changes.getByRole('button', { name: 'main.ts codex done' }).click()
     await expect(page.locator('#pm-edit .trk-tool-toggle')).toHaveAttribute('aria-expanded', 'true')
     if (width === 390) await toggle.click()
-    await git.click()
+    else await activity.click()
     await changes.getByRole('button', { name: 'staged · Modified · src/main.ts', exact: true }).click()
     const patch = page.getByRole('region', { name: 'main.ts diff' })
     await expect(patch).toContainText('const answer = 40')
@@ -401,11 +586,14 @@ for (const width of [1440, 390]) {
     await expect(patch).toContainText('const answer = 43')
     for (const theme of ['light', 'dark']) {
       await page.evaluate(async theme => { const path = '/src/state/console.ts'; const { useConsole } = await import(path); useConsole.getState().actions.setTheme(theme) }, theme)
+      const diffFooter = await patch.evaluate(el => getComputedStyle(el.closest('.trk-workbench-file-panel')!, '::after').backgroundColor)
+      await expect(session).toHaveCSS('background-color', diffFooter)
       await page.screenshot({ path: `/private/tmp/inky-review-${width}-${theme}.png` })
     }
     workspace.files.set(root.path + '/src/main.ts', new TextEncoder().encode('export const answer = 43\n'))
     await page.getByRole('button', { name: 'Open working file' }).click()
     await expect(page.getByRole('region', { name: 'main.ts source' })).toContainText('answer = 43')
+    await expect(page.locator('.trk-workbench-file-footer')).toHaveCSS('background-color', await session.evaluate(el => getComputedStyle(el).backgroundColor))
     await expect.poll(() => watcher.closed).toBe(true)
     expect(errors).toEqual([])
   })
@@ -1577,4 +1765,244 @@ test('file opening selects the tree, loads with skeletons, and closing the last 
   await page.getByRole('button', { name: 'Close main.ts', exact: true }).click()
   await expect(timelineTab).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('#trk-file-pane')).toHaveCount(0)
+})
+
+test('review comments survive a refused send, replay from history and flag changed code', async ({ page, workspace }) => {
+  const path = root.path + '/src/main.ts'
+  workspace.files.set(path, new TextEncoder().encode('one\ntwo\nthree'))
+  const posts: { text: string }[] = []
+  await page.route('**/threads/first-key/messages', route => {
+    posts.push(route.request().postDataJSON())
+    return posts.length === 1 ? route.fulfill({ status: 409, json: { detail: 'Already running' } }) : route.fulfill({ status: 202 })
+  })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/threads/' + first)
+  const draft = page.getByRole('textbox', { name: 'Directive' })
+  await draft.fill('Please fix both')
+  await page.getByRole('link', { name: /Open file: .*main.ts:80/ }).click()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('Comment on line 1').click()
+  const inline = page.locator('.trk-workbench-source [data-source-end="1"] + .trk-review-editor')
+  await expect(inline.getByRole('textbox')).toBeFocused()
+  await inline.getByRole('textbox').fill('First line')
+  await button('Comment on line 2').click({ modifiers: ['Shift'] })
+  await expect(page.locator('[data-source-end="2"] + .trk-review-editor textarea')).toHaveValue('First line')
+  await page.getByRole('textbox', { name: 'Review comment' }).press('Escape')
+  await expect(page.locator('.trk-review-editor')).toHaveCount(0)
+  await button('Comment on line 1').click()
+  await button('Comment on line 2').click({ modifiers: ['Shift'] })
+  await button('Add to composer').click()
+  await expect(page.locator('[data-source-end="2"] + .trk-review-attached')).toContainText('Quoted code')
+  await expect(button('Review line 1')).toHaveAttribute('data-marked', 'true')
+  await button('Comment on file').click()
+  await page.getByRole('textbox', { name: 'Review comment' }).fill('Temporary')
+  await button('Add to composer').click()
+  await button('Remove src/main.ts · file').click()
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  await button('staged · Modified · src/main.ts').click()
+  await button('Comment on old line 2').click()
+  const editor = page.locator('[data-line="delete"] + .trk-review-editor')
+  await expect(editor).toContainText('L02 · old')
+  await editor.getByRole('textbox').fill('Why?')
+  await editor.getByRole('textbox').press('Shift+Enter')
+  await expect(editor.getByRole('textbox')).toHaveValue('Why?\n')
+  await editor.getByRole('textbox').press('Enter')
+  await expect(page.locator('[data-line="delete"] + .trk-review-attached')).toContainText('Why?')
+  const queue = page.locator('.trk-composer .trk-review-notes')
+  await queue.getByText('Edit').last().click()
+  await page.getByRole('textbox', { name: 'Edit review comment' }).fill('Keep the original')
+  await button('Save').click()
+  expect(posts).toHaveLength(0)
+  await button('Send ↵').click()
+  await expect(page.getByText(/Already running/).first()).toBeVisible()
+  await expect(draft).toHaveValue('Please fix both')
+  await expect(queue).toContainText('Keep the original')
+  await expect(page.locator('.trk-user-message .trk-review-notes')).toHaveCount(0)
+  await draft.press('Enter')
+  await expect(queue).toHaveCount(0)
+  await expect(draft).toHaveValue('')
+  expect(posts).toHaveLength(2)
+  expect(posts[0].text).toBe(posts[1].text)
+  expect(posts[1].text).toContain('Please fix both')
+  expect(posts[1].text).not.toContain('Temporary')
+  expect(JSON.parse(posts[1].text.split('\n')[1])).toMatchObject([
+    { source: 'file', workspacePath: '/volumes/project/src/main.ts', range: { start: 1, end: 2, excerpt: 'one\ntwo' } },
+    { source: 'git', git: { scope: 'staged' }, range: { side: 'old', start: 2, excerpt: '  const answer = 40' }, comment: 'Keep the original' },
+  ])
+  const timestamp = '2026-12-11T02:00:00Z'
+  await page.route('**/threads/' + first + '/messages*', route => route.fulfill({ json: { items: [
+    { kind: 'message', id: 'review', thread_id: first, happened_at: timestamp, created_at: timestamp, direction: 'inbound',
+      actor_kind: 'human', sender: null, segments: [], message_text: posts[1].text },
+  ], total: 1, has_more: false } }))
+  workspace.files.set(path, new TextEncoder().encode('new\ntwo\nthree'))
+  await page.reload()
+  await button('src/main.ts:1–2 · file').click()
+  await expect(page.locator('.trk-review-editor')).toContainText('Changed since review')
+  await expect(page.locator('.trk-review-editor pre')).toHaveText('one\ntwo')
+  await expect(page.locator('.trk-review-line[data-selected]')).toHaveCount(0)
+  await button('src/main.ts:2 · staged old').click()
+  await expect(button('Review old line 2')).toHaveAttribute('data-selected', 'true')
+  await expect(page.locator('.trk-review-editor')).toContainText('Keep the original')
+  await expect(page.locator('.trk-review-patch .trk-review-attached')).toHaveCount(0)
+  await button('Cancel').click()
+  await expect(page.locator('[data-line="delete"] + .trk-review-attached')).toContainText('Keep the original')
+  await button('Review old line 2').click()
+  workspace.clean = true
+  await button('Refresh diff').click()
+  await expect(page.locator('.trk-review-editor')).toContainText('Reviewed version unavailable')
+  await expect(page.locator('.trk-review-editor pre')).toHaveText('  const answer = 40')
+  await page.evaluate(async () => {
+    const store = '/src/state/console.ts'
+    const { useConsole } = await import(store)
+    useConsole.setState({ detail: { ...useConsole.getState().detail, sendKey: undefined } })
+  })
+  await button('src/main.ts:1–2 · file').click()
+  await expect(page.locator('.trk-workbench-source code')).toContainText('new')
+  await expect(button('Comment on file')).toHaveCount(0)
+  await expect(button('Comment on line 1')).toHaveCount(0)
+})
+
+test('an earlier Agent patch can be quoted, reopened and sent without extra instructions', async ({ page, workspace }) => {
+  const posts: string[] = []
+  await page.route('**/threads/first-key/messages', route => {
+    posts.push(route.request().postDataJSON().text)
+    return route.fulfill({ status: 202 })
+  })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/threads/' + first)
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  await expect(page.getByText('config.ts')).toBeVisible()
+  await page.evaluate(async () => {
+    const path = '/src/state/console.ts'
+    const { useConsole } = await import(path)
+    useConsole.setState({ live: ['original', 'revised'].map((version, index) => ({
+      kind: 'tool', uid: version, name: 'Edit', icon: 'file-diff', agentId: 'codex', status: 'done',
+      action: { kind: 'edit', target: 'main.ts' }, detail: { type: 'plain', args: 'main.ts', res: 'Done' },
+      edit: { id: version, time: 1797092427437 + index * 60000, files: [
+        { kind: 'add', path: '/volumes/project/src/main.ts', diff: version + '\nsecond\n' },
+      ] },
+    })) })
+  })
+  await page.getByRole('button', { name: /Agent activity 2/i }).click()
+  const revisions = page.getByRole('button', { name: 'Added · main.ts' })
+  await revisions.last().click()
+  await page.getByRole('button', { name: 'Comment on new line 1' }).click()
+  await page.getByRole('button', { name: 'Comment on new line 2' }).click({ modifiers: ['Shift'] })
+  await expect(page.locator('.trk-review-editor')).toContainText('L01–L02 · new')
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.getByRole('button', { name: 'Comment on new line 2' }).dragTo(
+    page.getByRole('button', { name: 'Comment on new line 1' }))
+  await expect(page.locator('.trk-review-editor')).toContainText('L01–L02 · new')
+  await page.getByRole('button', { name: 'Add to composer' }).click()
+  await page.getByRole('button', { name: /Close main.ts ·/ }).click()
+  await revisions.first().click()
+  await expect(page.locator('.trk-review-patch')).toContainText('revised')
+  await page.locator('.trk-composer .trk-review-note-head button').first().click()
+  await expect(page.locator('.trk-review-patch')).toContainText('original')
+  await expect(page.locator('[data-line="add"] + .trk-review-editor')).toContainText('L01–L02 · new')
+  await expect(page.locator('.trk-review-patch [data-selected]')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Send ↵' }).click()
+  await expect.poll(() => posts.length).toBe(1)
+  expect(JSON.parse(posts[0].split('\n')[1])).toMatchObject([
+    { source: 'agent', revision: 'original', comment: '', range: { start: 1, end: 2, excerpt: 'original\nsecond' } },
+  ])
+  expect(workspace.requests.some(item => item.command === 'diff')).toBe(false)
+})
+
+test('narrow review returns to the composer and keeps notes from multiple files', async ({ page, workspace }) => {
+  workspace.files.set(root.path + '/src/main.ts', new TextEncoder().encode('first\nsecond'))
+  await page.setViewportSize({ width: 390, height: 850 })
+  await page.goto('/threads/' + first)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.getByRole('link', { name: /Open file: .*main.ts:80/ }).click()
+  await button('Comment on line 1').click()
+  await button('Extend range').click()
+  await button('Comment on line 2').click()
+  await button('Add to composer').click()
+  await expect(button('src/main.ts:1–2 · file')).toBeVisible()
+  await page.locator('[aria-controls="trk-trace-panel"]').click()
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  await page.getByRole('treeitem', { name: 'README.md' }).click()
+  await page.locator('[aria-controls="trk-trace-panel"]').click()
+  await button('Comment on file').click()
+  await page.getByRole('textbox', { name: 'Review comment' }).fill('Update the examples')
+  await button('Add to composer').click()
+  await expect(button('README.md · file')).toBeVisible()
+  await button('src/main.ts:1–2 · file').click()
+  await expect(page.locator('[data-source-end="2"] + .trk-review-editor')).toContainText('L01–L02')
+  await expect(page.locator('.trk-workbench-source [data-selected]')).toHaveCount(2)
+})
+
+test('inline comments keep their positions across virtualized source rows', async ({ page, workspace }) => {
+  const lines = Array.from({ length: 900 }, (_, i) => 'const value' + (i + 1) + ' = true')
+  workspace.files.set(root.path + '/src/main.ts', new TextEncoder().encode(lines.join('\n')))
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/threads/' + first)
+  await page.getByRole('link', { name: /Open file: .*main.ts:80/ }).click()
+  const source = page.getByRole('region', { name: 'main.ts source' })
+  for (const n of [81, 85]) {
+    await source.getByRole('button', { name: 'Comment on line ' + n, exact: true }).click()
+    const input = source.locator('[data-source-end="' + n + '"] + .trk-review-editor textarea')
+    await input.fill('Note ' + n)
+    await input.press('Enter')
+  }
+  await expect(source.locator('.trk-review-attached .trk-review-comment')).toHaveText(['Note 81', 'Note 85'])
+  await source.press('Control+End')
+  await expect(source).toContainText('value900')
+  await expect(source.locator('.trk-review-line').first()).not.toHaveText('1')
+  await page.getByRole('button', { name: 'src/main.ts:85 · file', exact: true }).click()
+  await expect(source.locator('.trk-review-editor textarea')).toHaveValue('Note 85')
+  await expect(source.getByRole('button', { name: 'Review line 85' })).toBeInViewport()
+  await expect(source.locator('.trk-review-editor')).toBeInViewport()
+})
+
+test('diff gutter drags preview a range and quote only the starting side in either direction', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/threads/' + first)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  await button('staged · Modified · src/main.ts').click()
+  const patch = page.getByRole('region', { name: 'main.ts diff' })
+  const editor = patch.locator('.trk-review-editor')
+  const context = patch.locator('[data-new="1"]')
+  const handles = () => context.locator('button').evaluateAll(buttons =>
+    buttons.map(button => getComputedStyle(button, '::before').visibility))
+  await expect(context).toBeVisible()
+  expect(await handles()).toEqual(['hidden', 'hidden'])
+  await context.locator('code').hover()
+  expect(await handles()).toEqual(['hidden', 'visible'])
+  await button('Comment on old line 1').hover()
+  expect(await handles()).toEqual(['visible', 'hidden'])
+  const added = patch.locator('[data-line=add]')
+  const sign = added.locator('b')
+  await expect(sign).toBeVisible()
+  await expect(sign).toHaveText('+')
+  const slot = await sign.boundingBox()
+  await added.locator('code').hover()
+  await expect(sign).toBeHidden()
+  await page.mouse.click(slot!.x + slot!.width / 2, slot!.y + slot!.height / 2)
+  await expect(editor).toContainText('L02 · new')
+  await editor.getByRole('button', { name: 'Cancel' }).click()
+  await expect(sign).toBeVisible()
+  for (const [side, from, to, expected] of [
+    ['old', 2, 4, '  const answer = 40\n  return answer\n}'],
+    ['new', 4, 2, '  const answer = 41\n  return answer\n}'],
+  ] as const) {
+    await button('Comment on ' + side + ' line ' + from).hover()
+    await page.mouse.down()
+    const end = await patch.locator('[data-' + side + '="' + to + '"] code').boundingBox()
+    await page.mouse.move(end!.x + 4, end!.y + end!.height / 2, { steps: 8 })
+    await expect(patch.locator('[data-selected]')).toHaveCount(3)
+    await expect(editor).toHaveCount(0)
+    await page.mouse.up()
+    await expect(editor).toContainText('L02–L04 · ' + side)
+    await expect(editor.getByRole('textbox')).toBeFocused()
+    await button('Add to composer').click()
+    const note = page.locator('.trk-composer .trk-review-notes > div').last()
+    await expect(note.locator('pre')).toHaveText(expected)
+  }
+  await button('Comment on old line 1').click()
+  await expect(editor).toContainText('L01 · old')
+  expect(workspace.requests.filter(request => request.command === 'diff')).toHaveLength(1)
 })

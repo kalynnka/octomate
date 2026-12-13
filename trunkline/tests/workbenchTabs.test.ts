@@ -197,3 +197,20 @@ test('working files and their pinned Git comparisons stay distinct when resolvin
   assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), ['working', 'unstaged', 'staged'])
   assert.equal(useWorkbench.getState().sidebar, 'workspace')
 })
+
+test('review drafts stay with their thread and only submitted notes clear on acceptance', () => {
+  const workbench = useWorkbench.getState()
+  const note = { source: 'file', path: '/vol/notes', revision: '1', comment: 'change this' } as const
+  workbench.open({ kind: 'thread', channelId: 'trunkline', threadId: 'a', id: 'a' })
+  workbench.pin('a')
+  workbench.updateReview('a', [], note)
+  const pending = useWorkbench.getState().reviews.a
+  workbench.open({ kind: 'thread', channelId: 'trunkline', threadId: 'b', id: 'b' })
+  assert.equal(useWorkbench.getState().reviews.b, undefined)
+  const edited = { ...note, comment: 'edited' }
+  workbench.updateReview('a', pending, edited)
+  workbench.updateReview('a', pending)
+  assert.deepEqual(useWorkbench.getState().reviews.a, [edited])
+  workbench.close('a')
+  assert.equal(useWorkbench.getState().reviews.a, undefined)
+})

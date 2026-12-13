@@ -2,6 +2,10 @@ import type { CSSProperties, ReactNode } from 'react'
 
 /** Lucide-style outline icons — the exact paths the design comp uses. */
 const PATHS: Record<string, ReactNode> = {
+  comment: <path d="M3 4h18v13H9l-6 4zM7 9h10M7 12h6" />,
+  plus: <path d="M4 12h16M12 4v16" />,
+  minus: <path d="M4 12h16" />,
+  discard: <path d="M3 4v8h8M3 12l6-6a7 7 0 0 1 10 10l-5 5" />,
   externalLink: <><path d="M15 3h6v6m0-6L10 14" /><path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" /></>,
   refresh: <path d="M21 3v6h-6M3 21v-6h6M21 9a9.5 9.5 0 0 0-16.7-2M3 15a9.5 9.5 0 0 0 16.7 2" />,
   download: <><path d="M12 3v12m-5-5 5 5 5-5" /><path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4" /></>,
@@ -117,10 +121,9 @@ const PATHS: Record<string, ReactNode> = {
   ),
   fileDiff: (
     <>
-      <path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4" />
+      <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9l5 5v13a2 2 0 0 1-2 2Z" />
       <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-      <path d="m3 12.5 5 5" />
-      <path d="m8 12.5-5 5" />
+      <path d="M8 11h6M11 8v6M8 18h8" />
     </>
   ),
   send: (
