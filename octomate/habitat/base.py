@@ -17,7 +17,6 @@ from octomate_protocol.config import HabitatType
 from pydantic import UUID7, SecretStr
 from pydantic_ai.workspaces import (
     CommandResult,
-    LocalWorkspaceBackend,
     Workspace,
     WorkspaceCommand,
     WorkspaceUnavailableError,
@@ -26,6 +25,7 @@ from pydantic_core import to_json
 from yarl import URL
 
 from octomate.config.habitat import BaseHabitatConfig
+from octomate.habitat.local import LocalWorkspaceBackend
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.filesystem import FileType, RemoteFileSystem

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 import uuid
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, BinaryIO
@@ -23,12 +24,32 @@ from octomate.schemas.files import (
     FileVariantAdapter,
     MaterializedFile,
 )
-from octomate.types.files import FileProviderName
+from octomate.types.files import AsyncFileStream, FileProviderName
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
-    from octomate.managers.habitat import Invocation
+    from octomate.managers.habitat import Interruption, Invocation
     from octomate.schemas.segments import HabitatFileData
+
+
+async def prefetch(
+    stream: AsyncFileStream, interruption: Interruption
+) -> AsyncGenerator[bytes]:
+    """Read one chunk ahead while the consumer sends the current chunk."""
+    size = 512 * 1024
+    interruption.check()
+    pending = asyncio.ensure_future(stream.read(size))
+    try:
+        while chunk := await pending:
+            interruption.check()
+            pending = asyncio.ensure_future(stream.read(size))
+            yield chunk
+            interruption.check()
+        interruption.check()
+    finally:
+        pending.cancel()
+        with CancelScope(shield=True):
+            await asyncio.gather(pending, return_exceptions=True)
 
 
 class FileOffsetConflict(ValueError):
@@ -346,7 +367,6 @@ class FileManager(Manager, Locks[uuid.UUID]):
 
         This is an owner-scoped internal operation. Callers must first authorize
         conversation visibility; a file ID is not a conversation access grant.
-        Copies use whole-buffer filesystem I/O, as does the existing RPC client.
         """
         attachments = invocation.workspace.attachments
         thread_directory = invocation.attachments
@@ -359,45 +379,72 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 "File materialization requires an owned attachments volume"
             )
         invocation.interruption.check()
-        stored = await self.get(file_id, owner_id=invocation.owner_id)
-        data = await self.read(file_id, owner_id=invocation.owner_id)
-        if len(data) != stored.size:
-            raise ValueError("Stored file changed while preparing materialization")
-        invocation.interruption.check()
         filesystem = invocation.habitat.filesystem
-        if not (await filesystem.stat(str(thread_directory.parent))).is_dir:
-            raise NotADirectoryError(str(thread_directory.parent))
-        if await filesystem.realpath(str(thread_directory)) != str(thread_directory):
-            raise PermissionError(
-                "Attachment directory resolves outside its allocation"
-            )
-        await invocation.habitat.mkdir(thread_directory, exist_ok=True)
-        directory = thread_directory / str(uuid7())
-        path = directory / stored.name
-        materialized = MaterializedFile(
-            file=stored,
-            thread_id=invocation.thread_id,
-            volume_id=attachments.id,
-            relative_path=path.relative_to(thread_directory.parent),
-        )
-        await invocation.habitat.mkdir(directory)
-        try:
-            if await filesystem.realpath(str(directory)) != str(directory):
+
+        async def transfer(stored: FileVariant, path: PurePosixPath) -> None:
+            reader = await self.storage.open(stored.key, "rb")
+            try:
+                copied = 0
+                async with (
+                    filesystem.open(str(path), "xb") as writer,
+                    aclosing(prefetch(reader, invocation.interruption)) as chunks,
+                ):
+                    async for chunk in chunks:
+                        copied += await writer.write(chunk)
+                if copied != stored.size:
+                    raise ValueError(
+                        "Stored file changed while preparing materialization"
+                    )
+            finally:
+                await complete_on_cancel(reader.close())
+
+        async with self.lock(file_id):
+            stored = await self.get(file_id, owner_id=invocation.owner_id)
+            try:
+                metadata = await self.storage.stat(stored.key)
+            except opendal.exceptions.NotFound as exc:
+                raise FileNotFoundError(stored.key) from exc
+            if metadata.content_length != stored.size:
+                raise ValueError("Stored content size differs from file metadata")
+            invocation.interruption.check()
+            if not (await filesystem.stat(str(thread_directory.parent))).is_dir:
+                raise NotADirectoryError(str(thread_directory.parent))
+            if await filesystem.realpath(str(thread_directory)) != str(
+                thread_directory
+            ):
                 raise PermissionError(
                     "Attachment directory resolves outside its allocation"
                 )
-            invocation.interruption.check()
-            await filesystem.write_bytes(str(path), data)
-            return materialized
-        except BaseException:
-            with CancelScope(shield=True):
-                await filesystem.remove(str(directory))
-            raise
+            await invocation.habitat.mkdir(thread_directory, exist_ok=True)
+            directory = thread_directory / str(uuid7())
+            path = directory / stored.name
+            materialized = MaterializedFile(
+                file=stored,
+                thread_id=invocation.thread_id,
+                volume_id=attachments.id,
+                relative_path=path.relative_to(thread_directory.parent),
+            )
+            await invocation.habitat.mkdir(directory)
+            try:
+                if await filesystem.realpath(str(directory)) != str(directory):
+                    raise PermissionError(
+                        "Attachment directory resolves outside its allocation"
+                    )
+                invocation.interruption.check()
+                await transfer(stored, path)
+                return materialized
+            except BaseException as exc:
+                with CancelScope(shield=True):
+                    await filesystem.remove(str(directory))
+                if isinstance(exc, opendal.exceptions.NotFound):
+                    raise FileNotFoundError(stored.key) from exc
+                raise
 
+    @asynccontextmanager
     async def dematerialize(
         self, source: HabitatFileData, *, invocation: Invocation
-    ) -> bytes:
-        """Read a live file through its source invocation, leaving the file in place.
+    ) -> AsyncGenerator[AsyncIterator[bytes]]:
+        """Stream a live file through its source invocation, leaving the file in place.
 
         Paths are volume-relative, but only the selected checkout or the source
         thread's attachment directory is authorized for delivery.
@@ -429,9 +476,11 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if not resolved.is_relative_to(root):
             raise PermissionError("File resolves outside the authorized directory")
         invocation.interruption.check()
-        data = await filesystem.read_bytes(str(resolved))
-        invocation.interruption.check()
-        return data
+        async with (
+            filesystem.open(str(resolved), "rb") as reader,
+            aclosing(prefetch(reader, invocation.interruption)) as chunks,
+        ):
+            yield chunks
 
     async def delete(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None

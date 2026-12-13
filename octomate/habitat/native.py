@@ -18,13 +18,13 @@ from anyio.to_thread import run_sync
 from octomate_protocol.config import HabitatType
 from pydantic_ai.workspaces import (
     CommandResult,
-    LocalWorkspaceBackend,
     WorkspaceCommand,
 )
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import NativeHabitatConfig
 from octomate.habitat.base import Habitat, HabitatError, RehPaths
+from octomate.habitat.local import LocalWorkspaceBackend
 from octomate.schemas.volumes import Volume
 
 
