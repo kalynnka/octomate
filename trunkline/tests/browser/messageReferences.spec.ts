@@ -41,6 +41,8 @@ for (const width of [1280, 390]) {
     const prefixedResponse: ApiModelMessage = { ...response, id: 'intro', parts: [{ part_kind: 'text', content: 'Assistant message with prepended context.', provider_details: { annotations: fixture.ide } }] }
     const sockets = new Set<WebSocketRoute>()
     await page.routeWebSocket(/\/api\/trunkline\/live/, socket => { sockets.add(socket); socket.onClose(() => sockets.delete(socket)) })
+    await page.routeWebSocket('**/api/threads/thread-a/workspace/rpc', socket =>
+      socket.close({ code: 4409, reason: 'Files from external sessions are not available in Trunkline.' }))
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
@@ -133,7 +135,7 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole('tooltip')).toHaveCount(0)
     await page.keyboard.press('Enter')
     await expect(ide.getByRole('button', { name: 'Unavailable file: src/main.py', exact: true }).locator('code')).toHaveText('main.py')
-    await expect(page.getByRole('tooltip')).toContainText('This file can’t be opened here yet.')
+    await expect(page.getByRole('tooltip')).toContainText('Files from external sessions are not available in Trunkline.')
     await expect(page.getByRole('tooltip')).toContainText('Active file · Selection · Open tab')
     await expect(page.locator('html')).toHaveAttribute('data-copied', code)
     await context.press('Enter')
@@ -165,7 +167,7 @@ for (const width of [1280, 390]) {
     await memoryReference.click()
     const unavailableMemory = memoryCard.getByRole('button', { name: 'Unavailable file: MEMORY.md:274–275', exact: true })
     await expect(unavailableMemory.locator('code')).toHaveText('MEMORY.md:274–275')
-    await expect(page.getByRole('tooltip')).toContainText('This file can’t be opened here yet.')
+    await expect(page.getByRole('tooltip')).toContainText('Files from external sessions are not available in Trunkline.')
     await expect(unavailableMemory.locator(':scope > svg')).toHaveCount(0)
     await expect(memoryCard.getByText('Verified against current code', { exact: true })).toHaveCount(1)
     await expect(memoryCard.getByText('01a1863b-63d4-78d1-9a53-944134fc9f01', { exact: true })).toBeVisible()

@@ -54,6 +54,10 @@ names unchanged, including plugin-specific levels.
 
 ## Driven runs
 
+When DeepSeek Harness uses `todo_write`, Octomate shows its
+[checklist](index.md#task-checklists). You can track progress without
+entering plan mode.
+
 You can change a driven conversation's [permission mode](permissions.md) while
 it is running. Ordinary prompts and commands use the selected model and permissions.
 

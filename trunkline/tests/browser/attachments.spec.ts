@@ -394,7 +394,7 @@ test('an unreadable image shows a useful hint and keeps download available', asy
 const interactiveHtml = `<style>body{padding:24px}button{padding:12px}</style><h1>Attachment report</h1>
 <p id="count">0</p><button onclick="document.querySelector('#count').textContent = Number(document.querySelector('#count').textContent) + 1">Add one</button>`
 
-test('HTML attachments reuse the sandbox in a popup and a standalone tab', async ({ page }) => {
+test('HTML attachments reuse the sandbox in a popup and a standalone tab', async ({ page, browserName }) => {
   const fontRequests: Route[] = []
   let holdFonts = false
   await page.context().route('https://fonts.googleapis.com/**', route => {
@@ -404,22 +404,27 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   const state = await scenario(page, { viewerPath: '/work/artifacts' })
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'report.html', mimeType: 'text/html', buffer: Buffer.from(interactiveHtml) })
   await expect(page.getByLabel('Attachments', { exact: true })).toContainText('Ready')
+  const fileId = [...state.files.keys()][0]
+  // WebKit omits multipart file bytes from intercepted requests.
+  if (browserName === 'webkit') await page.context().route(`**/api/files/${fileId}/content`, route =>
+    route.fulfill({ contentType: 'text/html', body: interactiveHtml }))
   await page.getByRole('button', { name: 'Preview report.html' }).click()
   const dialog = page.getByRole('dialog', { name: 'Preview report.html' })
   const inner = dialog.frameLocator('iframe').frameLocator('iframe')
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await inner.getByRole('button', { name: 'Add one' }).click()
   await expect(inner.locator('#count')).toHaveText('1')
-  const blockedRequest = page.waitForEvent('console', { predicate: message => message.type() === 'error' && message.text().includes("connect-src 'none'") })
   const sandbox = await inner.locator('body').evaluate(async () => {
     let parentBlocked = false, storageBlocked = false, networkBlocked = false
     try { void window.parent.document } catch { parentBlocked = true }
     try { localStorage.setItem('sandbox-escape', 'bad') } catch { storageBlocked = true }
+    const violation = new Promise<string>(resolve => {
+      document.addEventListener('securitypolicyviolation', event => resolve(event.effectiveDirective), { once: true })
+    })
     try { await fetch('https://outside.invalid/private') } catch { networkBlocked = true }
-    return { parentBlocked, storageBlocked, networkBlocked }
+    return { parentBlocked, storageBlocked, networkBlocked, directive: await violation }
   })
-  expect(sandbox).toEqual({ parentBlocked: true, storageBlocked: true, networkBlocked: true })
-  const blockedRequestError = (await blockedRequest).text()
+  expect(sandbox).toEqual({ parentBlocked: true, storageBlocked: true, networkBlocked: true, directive: 'connect-src' })
   await dialog.getByRole('button', { name: 'Source' }).click()
   await expect(dialog.locator('pre')).toHaveText(interactiveHtml)
   await expect(dialog.locator('pre .hljs-attr').first()).toBeVisible()
@@ -429,13 +434,14 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   await expect(inner.locator('#count')).toHaveText('0')
   const open = dialog.locator('.trk-file-preview-header').getByRole('link', { name: 'Open in new tab' })
   await expect(dialog.locator('.trk-file-preview-header').getByRole('link', { name: 'Download' })).toBeVisible()
-  await expect(open).toHaveAttribute('href', `/work/artifacts/files/${[...state.files.keys()][0]}`)
+  const viewer = `/attachments/${fileId}`
+  await expect(open).toHaveAttribute('href', viewer)
   await expect(open).toHaveAttribute('rel', 'noopener noreferrer')
   const popupPromise = page.waitForEvent('popup')
   await open.click()
   const popup = await popupPromise
   await expect(dialog).not.toBeVisible()
-  await expect(popup).toHaveURL(/\/work\/artifacts\/files\//)
+  await expect(popup).toHaveURL(viewer)
   expect(await popup.evaluate(() => window.opener)).toBeNull()
   const saved = popup.frameLocator('iframe').frameLocator('iframe')
   await expect(saved.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
@@ -454,7 +460,7 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   await expect(popup.locator('.trk-artifact-stage')).toHaveAttribute('aria-busy', 'false')
   await popup.screenshot({ path: '/private/tmp/trunkline-html-tab.png', animations: 'disabled' })
   await popup.setViewportSize({ width: 390, height: 844 })
-  await expect(popup.locator('.trk-artifact-frame')).toHaveCSS('height', '844px')
+  await expect.poll(async () => (await popup.locator('.trk-artifact-frame').boundingBox())?.height).toBeCloseTo(844, 1)
   await popup.screenshot({ path: '/private/tmp/trunkline-html-tab-mobile.png', animations: 'disabled' })
   await popup.close()
   await page.getByRole('button', { name: 'Preview report.html' }).click()
@@ -475,7 +481,7 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   await page.getByRole('button', { name: 'Preview report.html' }).click()
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await expect(dialog.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/files\/.*\/content$/)
-  expect(new Set(state.errors)).toEqual(new Set([blockedRequestError]))
+  expect(state.errors.filter(error => !error.includes('connect-src') || !error.includes('outside.invalid'))).toEqual([])
 })
 
 for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {
@@ -495,7 +501,7 @@ for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {
 
 test('standalone HTML viewer honors file denial without rendering content', async ({ page }) => {
   await scenario(page)
-  await page.goto('/artifacts/files/019b0123-4567-7000-8000-000000000009')
+  await page.goto('/attachments/019b0123-4567-7000-8000-000000000009')
   await expect(page.getByRole('alert')).toHaveText('File unavailable or access denied.')
   await expect(page.locator('iframe')).toHaveCount(0)
 })

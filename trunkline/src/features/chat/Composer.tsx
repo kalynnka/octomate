@@ -792,7 +792,7 @@ export function Composer() {
       <div ref={composerFrame} className="trk-composer-frame" data-expanded={sized || undefined} style={{ position: 'relative', borderTop: `2px solid ${mode || line ? 'var(--color-teal)' : 'var(--trk-bracket)'}` }}>
         <button
           type="button"
-          className="trk-composer-resize"
+          className="trk-composer-resize hov-resize"
           aria-label="Resize input area"
           title="Drag to resize input · ↑↓ adjust · double-click to reset"
           onPointerDown={(event) => {

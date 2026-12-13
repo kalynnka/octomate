@@ -6,10 +6,12 @@ export function BracketTabs<Id extends string>({
   tabs,
   current,
   onPick,
+  compact = false,
 }: {
   tabs: { id: Id; label: string }[]
   current: Id
   onPick: (id: Id) => void
+  compact?: boolean
 }) {
   return (
     <div className="trk-bracket-tabs" style={{ display: 'flex', flexDirection: 'column' }}>
@@ -27,12 +29,11 @@ export function BracketTabs<Id extends string>({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: 4,
+                gap: compact ? 2 : 4,
                 cursor: 'pointer',
-                paddingBottom: 10,
+                ...(compact ? { padding: 0, minHeight: 30, ...label(9, '.03em') } : { paddingBottom: 10, ...label(10, '.16em') }),
                 border: 0,
                 background: 'transparent',
-                ...label(10, '.16em'),
                 color: on ? 'var(--color-accent)' : 'var(--fg-3)',
               }}
             >

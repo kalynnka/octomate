@@ -66,8 +66,8 @@ notice and artifact preview in each configured channel. Missing channel or artif
 configuration skips that preview. These checks send saved overview metadata only;
 they do not create artifacts or run MCP tools. Open the card's button, or NapCat's
 text link, while signed in as the artifact owner to inspect the viewer. The shared
-browser window and Trunkline embed have separate automated coverage: from
-`trunkline/`, run `pnpm test:browser` for the isolated Firefox suite.
+browser window and Trunkline embed have separate automated coverage in the
+[Trunkline browser suite](#trunkline-ui-checks).
 
 Run `uv run pytest tests/trigger/test_inkling.py` to check that the configured
 DeepSeek model returns structured replies and mentions. It uses fictional QQ
@@ -77,3 +77,11 @@ identifiers and sends nothing to a chat platform.
 subclass over a recording ink, a scripted agent at the tentacle level and at the
 model level, in-memory manager fakes, and the canonical run scenarios every
 rendering test replays.
+
+## Trunkline UI checks
+
+From `trunkline/`, run `pnpm test` for the Node tests used by Trunkline CI.
+Run `pnpm test:browser` to check interactions and layout. Playwright launches
+Google Chrome in headless mode with a temporary profile and stops at the first
+failure. See the [UI development guide](https://github.com/kalynnka/octomate/blob/main/trunkline/README.md#checking-ui-changes)
+for setup and examples of running individual tests.

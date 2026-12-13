@@ -1,4 +1,4 @@
-"""Compose gateway, history, todos and installed integrations on one MCP server."""
+"""Compose gateway, history and installed integrations on one MCP server."""
 
 from __future__ import annotations
 
@@ -41,7 +41,6 @@ from octomate.mcp.oauth import OAUTH_NAMESPACE, mount_oauth
 from octomate.mcp.projects import project_instructions, projects_mcp
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider, ToolSearch
 from octomate.mcp.skills import skills_mcp
-from octomate.mcp.todos import todo_instructions, todos_mcp
 from octomate.nerve import Nerves
 from octomate.schemas.mcp import (
     McpCatalogSummary,
@@ -114,7 +113,6 @@ def tentacle_instructions() -> str:
 def octomate_instructions() -> str:
     return "\n".join(
         [
-            todo_instructions(),
             gateway_instructions(gateway_tool),
             project_instructions(),
             handoff_instructions(),
@@ -364,7 +362,6 @@ def octomate_mcp(
     )
     mcp.mount(projects_mcp(resolve_session))
     mcp.mount(history_mcp(resolve_session, thread_manager))
-    mcp.mount(todos_mcp(resolve_session))
     mcp.mount(proxy_mcp(resolve_session, manager=manager))
     mcp.mount(skills_mcp(resolve_session, manager=skills))
     mcp.mount(artifacts_mcp(resolve_session, manager=artifacts))

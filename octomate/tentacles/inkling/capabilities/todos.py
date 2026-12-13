@@ -1,39 +1,20 @@
-"""Conversation-scoped todos served through the authenticated Octomate session."""
+"""Inkling's conversation-scoped task list."""
 
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterable
 from dataclasses import dataclass, field
+from typing import cast
 
-from fastmcp import FastMCP
-from fastmcp.dependencies import Depends
-from fastmcp.exceptions import ToolError
 from pydantic import UUID7
+from pydantic_ai import AgentStreamEvent, RunContext
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.messages import FunctionToolResultEvent, ToolReturn, ToolReturnPart
+from pydantic_ai.toolsets import FunctionToolset
 
-from octomate.events import (
-    TodoCompletedEvent,
-    TodoCreatedEvent,
-    TodoDeletedEvent,
-    TodoEvent,
-    TodoStatusChangedEvent,
-    TodoUpdatedEvent,
-)
-from octomate.managers.gateway import OctomateSession
+from octomate.events import TodoSnapshotEvent
 from octomate.managers.todos import TodoManager
 from octomate.schemas.todos import Todo, TodoItem, TodoWrite
 from octomate.types.todos import STATUS_MARKERS, TodoStatus
-
-TODO_TOOL_NAMES = frozenset(
-    {
-        "read_todos",
-        "write_todos",
-        "add_todo",
-        "update_todo_status",
-        "remove_todo",
-        "add_subtask",
-        "set_dependency",
-        "get_available_tasks",
-    }
-)
 
 TODO_INSTRUCTION = """\
 ## Task management
@@ -51,10 +32,6 @@ Use them for non-trivial work (3+ steps). Keep exactly one task `in_progress`,
 mark tasks `completed` immediately when done, and pass each task an imperative
 `content` ("Run tests") plus a present-continuous `active_form` ("Running tests").
 """
-
-
-def todo_instructions() -> str:
-    return TODO_INSTRUCTION
 
 
 def by_ref(todos: list[Todo]) -> dict[str, Todo]:
@@ -136,21 +113,58 @@ def render_todos(todos: list[Todo], *, hierarchical: bool) -> str:
     return "\n".join(lines) + summary
 
 
-def update_events(current: Todo, previous: Todo) -> list[TodoEvent]:
-    events: list[TodoEvent] = [TodoUpdatedEvent(todo=current, previous=previous)]
-    if current.status != previous.status:
-        events.append(TodoStatusChangedEvent(todo=current, previous=previous))
-        if current.status == "completed":
-            events.append(TodoCompletedEvent(todo=current))
-    return events
-
-
-@dataclass
-class TodoTools:
-    """Conversation-scoped todo tools and the events their mutations produce."""
+@dataclass(kw_only=True)
+class TodoCapability(AbstractCapability[None]):
+    """Offer deferred todo tools bound to the conversation driving this run."""
 
     conversation_id: UUID7
     manager: TodoManager = field(default_factory=TodoManager)
+    id: str | None = "todos"
+    description: str | None = (
+        "Persisted task list for planning and tracking multi-step work."
+    )
+    defer_loading: bool = True
+
+    def get_instructions(self) -> str:
+        return TODO_INSTRUCTION
+
+    def get_toolset(self) -> FunctionToolset[None]:
+        return FunctionToolset(
+            [
+                self.read_todos,
+                self.write_todos,
+                self.add_todo,
+                self.update_todo_status,
+                self.remove_todo,
+                self.add_subtask,
+                self.set_dependency,
+                self.get_available_tasks,
+            ],
+            id=self.id,
+            sequential=True,
+        )
+
+    async def wrap_run_event_stream(
+        self, ctx: RunContext[None], *, stream: AsyncIterable[AgentStreamEvent]
+    ) -> AsyncIterable[AgentStreamEvent]:
+        async for event in stream:
+            yield event
+            if (
+                isinstance(event, FunctionToolResultEvent)
+                and isinstance(event.part, ToolReturnPart)
+                and isinstance(event.part.metadata, TodoSnapshotEvent)
+            ):
+                yield cast(AgentStreamEvent, event.part.metadata)
+
+    async def changed(
+        self, message: str, todos: list[Todo] | None = None
+    ) -> ToolReturn[str]:
+        if todos is None:
+            todos = await self.manager.list_todos(self.conversation_id)
+        snapshot = TodoSnapshotEvent.model_validate(
+            {"conversation_id": self.conversation_id, "items": todos}
+        )
+        return ToolReturn(return_value=message, metadata=snapshot)
 
     async def read_todos(self, hierarchical: bool = False) -> str:
         """List the current todos with their ids and statuses."""
@@ -159,7 +173,7 @@ class TodoTools:
             return "No todos yet. Use write_todos or add_todo to create some."
         return render_todos(todos, hierarchical=hierarchical)
 
-    async def write_todos(self, todos: list[TodoItem]) -> tuple[str, list[TodoEvent]]:
+    async def write_todos(self, todos: list[TodoItem]) -> ToolReturn[str]:
         """Replace the whole todo list with `todos`."""
         items: list[TodoWrite] = [
             TodoWrite(
@@ -172,30 +186,25 @@ class TodoTools:
             )
             for item in todos
         ]
-        deleted, created = await self.manager.write_todos(self.conversation_id, items)
-        events: list[TodoEvent] = [TodoDeletedEvent(todo=todo) for todo in deleted]
-        events += [TodoCreatedEvent(todo=todo) for todo in created]
-        return (f"Wrote {len(created)} todos.", events)
+        _, created = await self.manager.write_todos(self.conversation_id, items)
+        return await self.changed(f"Wrote {len(created)} todos.", created)
 
-    async def add_todo(
-        self, content: str, active_form: str
-    ) -> tuple[str, list[TodoEvent]]:
+    async def add_todo(self, content: str, active_form: str) -> ToolReturn[str]:
         """Append a single new todo (status pending)."""
         todo = await self.manager.add_todo(
             self.conversation_id, content=content, active_form=active_form
         )
-        return (f"Added '{content}' (id: {todo.ref}).", [TodoCreatedEvent(todo=todo)])
+        return await self.changed(f"Added '{content}' (id: {todo.ref}).")
 
     async def update_todo_status(
         self, todo_id: str, status: TodoStatus
-    ) -> str | tuple[str, list[TodoEvent]]:
+    ) -> str | ToolReturn[str]:
         """Change a todo's status by id."""
         conv = self.conversation_id
-        previous = await self.manager.get_todo(conv, todo_id)
-        if previous is None:
-            return f"No todo with id '{todo_id}'."
         if status == "in_progress":
-            if is_blocked(previous, by_ref(await self.manager.list_todos(conv))):
+            tasks = by_ref(await self.manager.list_todos(conv))
+            previous = tasks.get(todo_id)
+            if previous is not None and is_blocked(previous, tasks):
                 return (
                     f"Cannot start '{previous.content}' — it has incomplete "
                     "dependencies."
@@ -203,21 +212,18 @@ class TodoTools:
         updated = await self.manager.update_todo(conv, todo_id, status=status)
         if updated is None:
             return f"No todo with id '{todo_id}'."
-        return (
-            f"Updated '{updated.content}' → {status}.",
-            update_events(updated, previous),
-        )
+        return await self.changed(f"Updated '{updated.content}' → {status}.")
 
-    async def remove_todo(self, todo_id: str) -> str | tuple[str, list[TodoEvent]]:
+    async def remove_todo(self, todo_id: str) -> str | ToolReturn[str]:
         """Delete a todo by id."""
         removed = await self.manager.remove_todo(self.conversation_id, todo_id)
         if removed is None:
             return f"No todo with id '{todo_id}'."
-        return (f"Removed '{removed.content}'.", [TodoDeletedEvent(todo=removed)])
+        return await self.changed(f"Removed '{removed.content}'.")
 
     async def add_subtask(
         self, parent_id: str, content: str, active_form: str
-    ) -> str | tuple[str, list[TodoEvent]]:
+    ) -> str | ToolReturn[str]:
         """Add a subtask under an existing todo."""
         conv = self.conversation_id
         parent = await self.manager.get_todo(conv, parent_id)
@@ -226,14 +232,13 @@ class TodoTools:
         todo = await self.manager.add_todo(
             conv, content=content, active_form=active_form, parent_ref=parent_id
         )
-        return (
-            f"Added subtask '{content}' (id: {todo.ref}, parent: {parent_id}).",
-            [TodoCreatedEvent(todo=todo)],
+        return await self.changed(
+            f"Added subtask '{content}' (id: {todo.ref}, parent: {parent_id})."
         )
 
     async def set_dependency(
         self, todo_id: str, depends_on_id: str
-    ) -> str | tuple[str, list[TodoEvent]]:
+    ) -> str | ToolReturn[str]:
         """Make `todo_id` depend on `depends_on_id` (blocks it until that completes)."""
         conv = self.conversation_id
         todos = await self.manager.list_todos(conv)
@@ -267,7 +272,7 @@ class TodoTools:
         message = f"'{todo.content}' now depends on '{dependency.content}'."
         if new_status == "blocked" and todo.status != "blocked":
             message += " Task blocked until the dependency completes."
-        return (message, update_events(updated, todo))
+        return await self.changed(message)
 
     async def get_available_tasks(self) -> str:
         """List tasks with no incomplete dependencies (workable now)."""
@@ -279,99 +284,3 @@ class TodoTools:
             marker = STATUS_MARKERS.get(todo.status, "[ ]")
             lines.append(f"{index}. {marker} [{todo.ref}] {todo.content}")
         return "\n".join(lines)
-
-
-def todos_mcp(
-    resolve_session: Callable[[], Awaitable[OctomateSession]],
-) -> FastMCP:
-    """Derive the todo owner from the verified session, never tool arguments."""
-    mcp = FastMCP("todos")
-
-    def tools(session: OctomateSession) -> TodoTools:
-        if session.conversation_id is None or session.conversation_address is None:
-            raise ToolError("Todo tools require an active conversation.")
-        return TodoTools(session.conversation_id)
-
-    async def publish(
-        session: OctomateSession, result: str | tuple[str, list[TodoEvent]]
-    ) -> str:
-        if isinstance(result, str):
-            return result
-        address = session.conversation_address
-        if address is None:
-            raise RuntimeError("A todo mutation has no conversation address")
-        message, events = result
-        for event in events:
-            await session.publish(address, event)
-        return message
-
-    @mcp.tool(description=TodoTools.read_todos.__doc__)
-    async def read_todos(
-        hierarchical: bool = False,
-        # Depends declares injection; FastMCP resolves it separately for each call.
-        session: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> str:
-        return await tools(session).read_todos(hierarchical)
-
-    @mcp.tool(description=TodoTools.write_todos.__doc__)
-    async def write_todos(
-        todos: list[TodoItem],
-        session: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> str:
-        return await publish(session, await tools(session).write_todos(todos))
-
-    @mcp.tool(description=TodoTools.add_todo.__doc__)
-    async def add_todo(
-        content: str,
-        active_form: str,
-        session: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> str:
-        return await publish(
-            session, await tools(session).add_todo(content, active_form)
-        )
-
-    @mcp.tool(description=TodoTools.update_todo_status.__doc__)
-    async def update_todo_status(
-        todo_id: str,
-        status: TodoStatus,
-        session: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> str:
-        return await publish(
-            session, await tools(session).update_todo_status(todo_id, status)
-        )
-
-    @mcp.tool(description=TodoTools.remove_todo.__doc__)
-    async def remove_todo(
-        todo_id: str,
-        session: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> str:
-        return await publish(session, await tools(session).remove_todo(todo_id))
-
-    @mcp.tool(description=TodoTools.add_subtask.__doc__)
-    async def add_subtask(
-        parent_id: str,
-        content: str,
-        active_form: str,
-        session: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> str:
-        return await publish(
-            session, await tools(session).add_subtask(parent_id, content, active_form)
-        )
-
-    @mcp.tool(description=TodoTools.set_dependency.__doc__)
-    async def set_dependency(
-        todo_id: str,
-        depends_on_id: str,
-        session: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> str:
-        return await publish(
-            session, await tools(session).set_dependency(todo_id, depends_on_id)
-        )
-
-    @mcp.tool(description=TodoTools.get_available_tasks.__doc__)
-    async def get_available_tasks(
-        session: OctomateSession = Depends(resolve_session),  # noqa: B008
-    ) -> str:
-        return await tools(session).get_available_tasks()
-
-    return mcp

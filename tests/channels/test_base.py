@@ -31,7 +31,6 @@ from uuid_utils.compat import uuid7
 from octomate.events import (
     ActionBatchEvent,
     StreamEvents,
-    TodoCompletedEvent,
 )
 from octomate.managers.files import FileManager
 from octomate.schemas.conversation import ChannelAddress, ChatType
@@ -52,7 +51,7 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.schemas.thread import ThreadMessage
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
 from octomate.schemas.user import UserProfile
 from octomate.signals import DrivenAwakeSignal
 from octomate.tentacles.channel import (
@@ -74,6 +73,7 @@ from tests.support.channels import (
 from tests.support.managers import a_loaded_thread
 from tests.support.scenarios import (
     action_batch,
+    checklist,
     message_sent,
     mid_run_notice,
     plain_segments,
@@ -771,8 +771,7 @@ async def test_consume_renders_streamed_segments(
 async def test_consume_appends_todo_checklist_to_final_message(
     channel: FakeChannelTentacle,
 ) -> None:
-    todo = Todo(
-        conversation_id=uuid7(),
+    todo = TodoEntry(
         ref="T1",
         content="Find the docs",
         status="completed",
@@ -781,7 +780,8 @@ async def test_consume_appends_todo_checklist_to_final_message(
     async def events() -> AsyncIterator[
         StreamEvents[ChannelOutput] | AgentRunResultEvent[ChannelOutput]
     ]:
-        yield TodoCompletedEvent(todo=todo)
+        yield checklist(TodoEntry(content="Replaced", status="pending"))
+        yield checklist(todo)
         yield PartStartEvent(index=0, part=TextPart(content="done"))
 
     await drive(channel, _key(), events())
@@ -793,6 +793,7 @@ async def test_consume_appends_todo_checklist_to_final_message(
     assert text.startswith("done")
     assert "Tasks:" in text
     assert "- [x] Find the docs" in text
+    assert "Replaced" not in text
 
 
 async def test_consume_renders_and_marks_action_batch(

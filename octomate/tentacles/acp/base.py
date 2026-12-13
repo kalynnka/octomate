@@ -407,6 +407,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 schema.InitializeRequest(
                     protocol_version=acp.PROTOCOL_VERSION,
                     client_capabilities=schema.ClientCapabilities(
+                        plan=schema.PlanCapabilities(),
                         fs=schema.FileSystemCapabilities(
                             read_text_file=True, write_text_file=True
                         )
@@ -792,7 +793,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         interruption = invocation.interruption
         interruption.check()
         sent = asyncio.Event()
-        history = AcpHistory(request)
+        history = AcpHistory(request, conversation.id)
         run_id = str(uuid7())
 
         def observe(event: StreamEvent) -> None:
@@ -841,9 +842,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 if isinstance(event, ActionBatchEvent | ActionBatchAnsweredEvent):
                     yield event
                     continue
-                for wire in history.feed(
-                    schema.SessionNotification.model_validate(event.message["params"])
-                ):
+                for wire in history.feed(event.message["params"]):
                     yield wire
             for wire in history.end_part():
                 yield wire
@@ -934,9 +933,15 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         while not updates.empty():
             pending = updates.get_nowait()
             if isinstance(pending, StreamEvent):
-                history.feed(
-                    schema.SessionNotification.model_validate(pending.message["params"])
-                )
+                history.feed(pending.message["params"])
+        if history.checklists:
+            history.response.metadata = {
+                **(history.response.metadata or {}),
+                "todo_snapshots": [
+                    snapshot.model_dump(mode="json")
+                    for snapshot in history.checklists.values()
+                ],
+            }
         run = await self.conversations.record_agent_run(
             invocation.conversation,
             run_id,

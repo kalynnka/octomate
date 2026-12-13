@@ -1,4 +1,4 @@
-"""Database-free sandbox and live-reply server for the isolated Firefox suite."""
+"""Database-free sandbox and live-reply server for the isolated browser suite."""
 
 from pydantic import AnyHttpUrl
 from starlette.applications import Starlette

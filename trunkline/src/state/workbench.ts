@@ -1,9 +1,15 @@
 import { create } from 'zustand'
+import type { DocumentSymbol } from '../features/workbench/symbols.ts'
+import type { GitDiff } from '../lib/api/workspace.ts'
+
+export const sidebarTitles = { workspace: 'Workspace', changes: 'Changes', timeline: 'Timeline' } as const
+type Sidebar = keyof typeof sidebarTitles
 
 export type Pane = 'left' | 'right'
+type ActivityDiff = { scope: 'activity'; patch: string; time: string; label: string }
 export type WorkbenchTab = { pane?: Pane } & (
   | { kind: 'thread'; id: string; channelId: string; threadId: string; conversationId?: string }
-  | { kind: 'file'; id: string; threadId: string; path: string; name: string; reference?: boolean; base?: string; line?: number; resourcePath?: string }
+  | { kind: 'file'; id: string; threadId: string; path: string; name: string; reference?: boolean; base?: string; line?: number; resourcePath?: string; diff?: GitDiff | ActivityDiff }
 )
 
 export function tabPane(tab: WorkbenchTab): Pane {
@@ -15,10 +21,11 @@ interface WorkbenchState {
   previewThread: string | null
   previewFile: string | null
   activeFile: string | null
+  outline: { fileId: string; symbols: DocumentSymbol[]; current?: DocumentSymbol; through?: number; jump: (symbol: DocumentSymbol) => void } | null
   shownFile: Record<Pane, string | null>
   split: boolean
   ratio: number
-  sidebar: 'workspace' | 'timeline'
+  sidebar: Sidebar
   folder: { threadId: string; path: string } | null
   drafts: Record<string, string>
   open(tab: WorkbenchTab): void
@@ -28,7 +35,7 @@ interface WorkbenchState {
   close(id: string): void
   setSplit(split: boolean): void
   setRatio(ratio: number): void
-  setSidebar(sidebar: 'workspace' | 'timeline'): void
+  setSidebar(sidebar: Sidebar): void
   revealFolder(threadId: string, path: string): void
   saveDraft(id: string, text: string): void
   reset(): void
@@ -43,6 +50,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   previewThread: null,
   previewFile: null,
   activeFile: null,
+  outline: null,
   shownFile: { left: null, right: null },
   split: false,
   ratio: 50,
@@ -52,13 +60,14 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   open: tab => set(state => {
     if (tab.kind === 'file') {
       const existing = state.tabs.find(item => item.id === tab.id || (item.kind === 'file' && item.threadId === tab.threadId
-        && !tab.reference && (item.resourcePath ?? item.path) === tab.path))
+        && !tab.diff && !item.diff && !tab.reference && (item.resourcePath ?? item.path) === tab.path))
       const pane = tabPane(existing ?? tab)
+      const keep = (item: WorkbenchTab) => item.id !== state.previewFile || tabPane(item) !== pane
       return { tabs: existing ? state.tabs.map(item => item.id === existing.id ? { ...item, line: tab.line } : item)
-        : [...state.tabs.filter(item => tabPane(item) === 'left'), tab, ...state.tabs.filter(item => tabPane(item) === 'right' && item.id !== state.previewFile)],
+        : [...state.tabs.filter(item => tabPane(item) === 'left' && keep(item)), tab, ...state.tabs.filter(item => tabPane(item) === 'right' && keep(item))],
         previewFile: existing ? state.previewFile : tab.id,
         shownFile: { ...state.shownFile, [pane]: existing?.id ?? tab.id },
-        activeFile: existing?.id ?? tab.id, split: pane === 'right' || state.split, sidebar: 'workspace' }
+        activeFile: existing?.id ?? tab.id, split: pane === 'right' || state.split, sidebar: tab.diff ? 'changes' : 'workspace' }
     }
     const existing = state.tabs.find(item => item.id === tab.id)
     const pane = tabPane(existing ?? tab)
@@ -95,7 +104,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     const current = state.tabs.find(tab => tab.id === id)
     if (current?.kind !== 'file') return state
     if (current.resourcePath === path) return state
-    const existing = state.tabs.find(tab => tab.kind === 'file' && tab.id !== id && tab.threadId === current.threadId
+    const existing = state.tabs.find(tab => tab.kind === 'file' && !tab.diff && tab.id !== id && tab.threadId === current.threadId
       && (tab.resourcePath ?? (!tab.reference ? tab.path : null)) === path)
     return existing ? {
       tabs: state.tabs.filter(tab => tab.id !== id).map(tab => tab.id === existing.id ? { ...tab, line: current.line } : tab),
@@ -127,7 +136,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
       activeFile: state.activeFile === id ? neighbor?.id ?? files.at(-1)?.id ?? null : state.activeFile,
       shownFile: state.shownFile[pane] === id ? { ...state.shownFile, [pane]: neighbor?.id ?? null } : state.shownFile,
       split: state.split && tabs.some(tab => tabPane(tab) === 'right'),
-      sidebar: current.kind === 'file' && !files.length ? 'timeline' : state.sidebar,
+      sidebar: current.kind === 'file' && !current.diff && !files.length ? 'timeline' : state.sidebar,
     }
   }),
   setSplit: split => set({ split }),
@@ -135,5 +144,5 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   setSidebar: sidebar => set({ sidebar }),
   revealFolder: (threadId, path) => set({ folder: { threadId, path }, sidebar: 'workspace' }),
   saveDraft: (id, text) => set(state => ({ drafts: { ...state.drafts, [id]: text } })),
-  reset: () => set({ tabs: [], previewThread: null, previewFile: null, activeFile: null, shownFile: { left: null, right: null }, split: false, ratio: 50, sidebar: 'timeline', folder: null, drafts: {} }),
+  reset: () => set({ tabs: [], previewThread: null, previewFile: null, activeFile: null, outline: null, shownFile: { left: null, right: null }, split: false, ratio: 50, sidebar: 'timeline', folder: null, drafts: {} }),
 }))

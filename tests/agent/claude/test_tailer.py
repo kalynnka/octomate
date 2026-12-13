@@ -29,6 +29,7 @@ from octomate.events import (
     SubagentSettledEvent,
     SubagentStartedEvent,
     SystemMessageEvent,
+    TodoSnapshotEvent,
     to_wire,
 )
 from octomate.managers.conversation import ConversationManager
@@ -44,6 +45,7 @@ from octomate.tentacles.claude import tailer as tailer_mod
 from octomate.tentacles.claude.hooks import ClaudeHookInput
 from octomate.tentacles.claude.ingest import ClaudeHookIngest
 from octomate.tentacles.claude.tailer import ClaudeTranscriptTailer, TailState
+from octomate.tentacles.claude.todos import ClaudeChecklist
 from octomate.tentacles.locks import SessionLocks
 from octomate.types.json import JsonObject
 from tests.support.managers import a_loaded_thread
@@ -440,6 +442,71 @@ async def test_mid_turn_prompt_keeps_its_transcript_position_and_ledger_identity
         assert held(live) == []
     thread = await a_loaded_thread(octomate.threads, SESSION_KEY)
     assert len(thread.messages) == 3
+
+
+async def test_partial_task_update_recovers_the_confirmed_list_across_turns() -> None:
+    octomate = Octomate()
+    tailer = ClaudeTranscriptTailer(
+        octomate.conversations, octomate.threads, agent_tentacle_id="claude"
+    )
+    create = assistant_record(
+        "create",
+        2,
+        [
+            {
+                "type": "tool_use",
+                "id": "toolu-1",
+                "name": "TaskCreate",
+                "input": {"subject": "Build", "activeForm": "Building"},
+            }
+        ],
+    )
+    created = tool_result_record("p1", "create", 3)
+    created["toolUseResult"] = {"task": {"id": "42", "subject": "Build"}}
+    update = assistant_record(
+        "update",
+        7,
+        [
+            {
+                "type": "tool_use",
+                "id": "toolu-1",
+                "name": "TaskUpdate",
+                "input": {"taskId": "42", "status": "in_progress"},
+            }
+        ],
+    )
+    updated = tool_result_record("p2", "update", 8)
+    updated["toolUseResult"] = {
+        "success": True,
+        "taskId": "42",
+        "updatedFields": ["status"],
+    }
+    async with octomate.nerves.events.subscribe(ThreadTopic(SESSION_KEY)) as live:
+        state = await stream_in(
+            tailer,
+            octomate.nerves.events,
+            [
+                prompt_record("p1", "go", 1),
+                create,
+                created,
+                prompt_record("p2", "continue", 6),
+                update,
+                updated,
+            ],
+        )
+        snapshots = [
+            i.event for i in held(live) if isinstance(i.event, TodoSnapshotEvent)
+        ]
+    first, second = snapshots
+    assert state.conversation is not None
+    assert first.conversation_id == second.conversation_id == state.conversation.id
+    assert first.items[0].ref == "42"
+    assert first.items[0].active_form == "Building"
+    assert second.items == (
+        first.items[0].model_copy(update={"status": "in_progress"}),
+    )
+    restored = await ClaudeChecklist.load(octomate.conversations, state.conversation.id)
+    assert restored.snapshot == second
 
 
 async def test_streams_live_events_to_a_consumer() -> None:

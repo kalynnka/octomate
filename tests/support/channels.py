@@ -35,7 +35,7 @@ from octomate.events import (
     RunErrorEvent,
     SubagentActivityStatus,
     SubagentStartedEvent,
-    TodoEvent,
+    TodoSnapshotEvent,
     WireEvent,
     to_wire,
 )
@@ -523,7 +523,7 @@ class RecordingTimeline(TimelineState):
     ) -> None:
         self.calls.append(("tool_end", event))
 
-    async def todo(self, event: TodoEvent) -> None:
+    async def todo(self, event: TodoSnapshotEvent) -> None:
         await self.begin_entry()
         self.calls.append(("todo", event))
 

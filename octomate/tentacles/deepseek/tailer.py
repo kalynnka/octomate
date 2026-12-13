@@ -372,7 +372,10 @@ class DeepseekEventTailer:
             permission_mode=state.conversation.permission_mode
             if state.conversation is not None
             else None,
-            accumulator=DeepseekRunAccumulator(context_window=state.context_window),
+            accumulator=DeepseekRunAccumulator(
+                context_window=state.context_window,
+                conversation_id=state.conversation.id if state.conversation else None,
+            ),
         )
         run_key = number if number is not None else turn.start_seq
         turn.native = await NativeRun.open(

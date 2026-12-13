@@ -37,9 +37,9 @@ class ArtifactSandboxPolicy(BaseModel):
     """
 
     parent_origin: AnyHttpUrl = Field(description="The embedding console's origin.")
-    content_kind: Literal["mcp_app", "html"] = Field(
+    content_kind: Literal["mcp_app", "html", "workspace_html"] = Field(
         default="mcp_app",
-        description="Whether the sandbox supplies a plain HTML lifecycle.",
+        description="Selects an MCP app, themed HTML widget, or unstyled workspace document.",
     )
     csp: McpAppResourceCSP = Field(
         default_factory=McpAppResourceCSP, description="Validated resource allowances."

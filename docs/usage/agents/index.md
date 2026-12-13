@@ -43,6 +43,19 @@ ACP harnesses can repeat under independent registry keys. Every
 block accepts `enabled` (default `true`) and `gateway` (default `true`): with
 `gateway: false`, that agent's driven turns get none of the routing spells.
 
+## Task checklists
+
+Ask the agent to track a multi-step request as it works.
+
+> Make a checklist for reviewing this change. Mark each step complete as you go.
+
+[Inkling](inkling.md#what-it-can-do) keeps a list for the conversation. Other
+agents manage their own tasks. Octomate shows the updates they send on
+[channels that render checklists](../channels/index.md#what-each-channel-renders)
+and in [ACP clients](acp.md#task-checklists). The agent decides when to use
+its task tools. Entering plan mode or writing a plan in a reply does not create
+a checklist.
+
 ## Routes and claims
 
 A **route** is one `(agent, model)` pair a channel can reach, and every route carries

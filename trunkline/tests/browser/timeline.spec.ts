@@ -167,7 +167,7 @@ for (const width of [1280, 390]) {
       await timeline.screenshot({ animations: 'disabled', path: `/private/tmp/inky-timeline-brief-${width}-${scheme}.png` })
     }
     if (width === 390) {
-      await page.getByRole('button', { name: 'Close timeline', exact: true }).click()
+      await toggle.click()
       await expect(toggle).toBeFocused()
       await expect(panel).toHaveAttribute('data-folded')
       await page.keyboard.press('Enter')

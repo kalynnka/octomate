@@ -130,6 +130,7 @@ export interface ApiUsage {
  *  was delivered as. */
 interface ApiBound {
   thread_messages: ApiThreadMessage[]
+  meta?: { todo_snapshot?: TodoSnapshotEvent; todo_snapshots?: TodoSnapshotEvent[] } | null
 }
 
 export type ApiModelMessage =
@@ -262,22 +263,17 @@ export interface ResultTextDeltaEvent {
   delta: string
 }
 
-export interface WireTodo {
-  ref: string
-  content: string
-  status: string
-  position: number
-}
-
-export interface TodoEvent {
-  event_kind:
-    | 'todo_created'
-    | 'todo_updated'
-    | 'todo_status_changed'
-    | 'todo_completed'
-    | 'todo_deleted'
-  todo: WireTodo
-  previous?: WireTodo | null
+export interface TodoSnapshotEvent {
+  event_kind: 'todo_snapshot'
+  conversation_id: string
+  checklist_id: string | null
+  items: {
+    ref: string | null
+    content: string
+    status: 'pending' | 'in_progress' | 'completed' | 'blocked'
+    active_form: string
+    parent_ref: string | null
+  }[]
 }
 
 export interface MessageSentEvent {
@@ -523,7 +519,7 @@ export type WireEvent =
   | EnqueuedMessagesEvent
   | ResultSegmentEvent
   | ResultTextDeltaEvent
-  | TodoEvent
+  | TodoSnapshotEvent
   | MessageSentEvent
   | OAuthAuthorizationEvent
   | ActionBatchEvent

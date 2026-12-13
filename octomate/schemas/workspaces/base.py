@@ -88,7 +88,10 @@ class Workspace:
         }
         backend = RemoteFileSystem(await habitat.rpc())
         return WorkspaceFileSystem(
-            backend, roots, max_message_bytes=habitat.config.rpc_max_message_bytes
+            habitat,
+            backend,
+            roots,
+            max_message_bytes=habitat.config.rpc_max_message_bytes,
         )
 
     @asynccontextmanager
