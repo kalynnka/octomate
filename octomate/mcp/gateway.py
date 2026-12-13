@@ -532,30 +532,35 @@ def gateway_mcp(
                 "This session has no conversation of its own to land a send on — "
                 'use a destination with kind="dm" and an explicit connected channel ID.'
             )
-        await session.resolve_attachments(segments)
-        private = False
-        if address is not None:
-            channel = session.channels[target.channel_tentacle_id]
-            dm = await channel.open_dm(target.user_id)
-            if dm is None:
-                raise GatewayRefusal(
-                    f"{channel.name} could not open a direct message with "
-                    f"{target.user_id!r}; nothing was delivered."
-                )
-            target = dm
-            private = True
         channel = session.channels[target.channel_tentacle_id]
-        message = await thread_manager.record_outbound(
-            target,
-            agent_tentacle_id=session.current_agent_id,
-            segments=segments,
-            sender=channel.self_profile,
-            owner_id=session.owner_id,
-        )
-        sent = MessageSentEvent(
-            segments=segments, destination=target, thread_message_id=message.id
-        )
-        await session.publish(target, sent, private=private)
+        platform_id = None
+        async with session.sending:
+            has_files = await session.resolve_attachments(segments)
+            if address is not None:
+                dm = await channel.open_dm(target.user_id)
+                if dm is None:
+                    raise GatewayRefusal(
+                        f"{channel.name} could not open a direct message with "
+                        f"{target.user_id!r}; nothing was delivered."
+                    )
+                target = dm
+            if has_files:
+                platform_id = await session.send_attachments(target, segments)
+            message = await thread_manager.record_outbound(
+                target,
+                agent_tentacle_id=session.current_agent_id,
+                segments=segments,
+                platform_message_id=platform_id,
+                sender=channel.self_profile,
+                owner_id=session.owner_id,
+            )
+            sent = MessageSentEvent(
+                segments=segments,
+                destination=target,
+                thread_message_id=message.id,
+                presented=platform_id is not None,
+            )
+            await session.publish(target, sent, private=address is not None)
         return "sent"
 
     def parent_call(session: OctomateSession) -> str | None:

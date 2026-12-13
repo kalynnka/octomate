@@ -20,6 +20,7 @@ from pydantic import UUID7
 from pydantic_ai.models import Model
 from pydantic_ai.tools import DeferredToolRequests
 
+from octomate.config.channels import TrunklineChannelConfig
 from octomate.events import WireEvent
 from octomate.managers.base import Manager
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
@@ -32,6 +33,7 @@ from octomate.schemas.segments import (
     FileSegment,
     HabitatFileData,
     MessageSegment,
+    ReplySegment,
     StoredFileData,
 )
 from octomate.schemas.thread import ATTRIBUTABLE_KINDS, ThreadKey
@@ -51,7 +53,9 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import DrivenGatewaySignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.feelers.output import split_reply
 from octomate.types.threads import NATIVE_CHANNEL_USER_ID
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
@@ -129,6 +133,8 @@ class OctomateSession:
     # A live turn owns publication and reconciliation. Standalone calls have no reflex.
     reflex: ReflexDeps | None = None
     invocation: Invocation | None = field(default=None, init=False, repr=False)
+    # An external MCP request can still be reading when the agent ends its turn.
+    sending: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     decision: GatewayDecision | None = field(default=None, init=False)
     # Discovery is lazy and reused for this gateway session.
     destination_cache: list[ChannelAddress] | None = field(
@@ -588,13 +594,13 @@ class OctomateSession:
             )
         return route
 
-    async def resolve_attachments(self, segments: list[MessageSegment]) -> None:
+    async def resolve_attachments(self, segments: list[MessageSegment]) -> bool:
         """Authorize stored IDs and replace agent paths before recording a send."""
         attachments = [
             segment for segment in segments if isinstance(segment, FileSegment)
         ]
         if not attachments:
-            return
+            return False
         files = self.threads.files
 
         async def resolve(segment: FileSegment) -> None:
@@ -624,6 +630,56 @@ class OctomateSession:
             raise GatewayRefusal(
                 "Attachment unavailable. Check the workspace file path or owned file_id."
             ) from error
+        return True
+
+    async def send_attachments(
+        self, target: ChannelAddress, segments: list[MessageSegment]
+    ) -> str | None:
+        """Deliver a mixed message in order, opening each file only for its upload."""
+        channel = self.channels[target.channel_tentacle_id]
+        if isinstance(channel.config, TrunklineChannelConfig):
+            # The console receives the file references through its thread socket.
+            return None
+        reply_to, body = split_reply(segments)
+        first_id: str | None = None
+        pending: list[MessageSegment] = []
+
+        async def send_text() -> str:
+            if reply_to:
+                pending.insert(0, ReplySegment(data={"id": reply_to}))
+            message_id = await channel.feelers.segments.present(target, pending)
+            if not message_id:
+                raise GatewayRefusal("The channel did not confirm the message.")
+            return message_id
+
+        for segment in body:
+            if not isinstance(segment, FileSegment):
+                pending.append(segment)
+                continue
+            if pending:
+                message_id = await send_text()
+                first_id = first_id or message_id
+                pending = []
+            if not isinstance(segment.data, StoredFileData | HabitatFileData):
+                raise GatewayRefusal("An attachment must be resolved before delivery.")
+            async with self.threads.files.dematerialize(
+                segment.data, owner_id=self.owner_id, invocation=self.invocation
+            ) as attachment:
+                try:
+                    message_id = await channel.ink.send_file(
+                        target, attachment, reply_to=reply_to
+                    )
+                except NotImplementedError as error:
+                    raise GatewayRefusal(str(error)) from error
+            if not message_id:
+                raise GatewayRefusal("The channel did not confirm the file upload.")
+            first_id = first_id or message_id
+        if pending:
+            message_id = await send_text()
+            first_id = first_id or message_id
+        if first_id is None:
+            raise GatewayRefusal("No attachment to deliver.")
+        return first_id
 
     async def resolve_send(self, destination: SendTarget) -> ChannelAddress | None:
         """The address a send delivers to, or None for this conversation itself.
@@ -1147,11 +1203,16 @@ class GatewayManager(Manager):
         if session is None:
             yield
             return
+
+        async def unbind() -> None:
+            async with session.sending:
+                session.invocation = None
+
         session.invocation = invocation
         try:
             yield
         finally:
-            session.invocation = None
+            await complete_on_cancel(unbind())
 
     def native_session(
         self, agent_id: str, session_id: str, *, owner_id: UUID7

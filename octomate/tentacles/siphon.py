@@ -94,6 +94,11 @@ class Siphon:
                 if impulse.address is None:
                     continue  # The nerve hands a channel only what has an address.
                 self.channel.feelers.status.feed(impulse.address, impulse.event)
+                if (
+                    isinstance(impulse.event, MessageSentEvent)
+                    and impulse.event.presented
+                ):
+                    continue
                 key = ThreadKey.model_validate(impulse.address)
                 lane = self.lanes.get(key)
                 if lane is None:

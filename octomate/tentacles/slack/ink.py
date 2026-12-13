@@ -13,13 +13,14 @@ import aiohttp
 import httpx2
 from fastapi import UploadFile
 from pydantic import SecretStr
-from slack_sdk.errors import SlackApiError
+from slack_sdk.errors import SlackApiError, SlackClientError
 from slack_sdk.models.messages.chunk import Chunk
 from slack_sdk.web.async_chat_stream import AsyncChatStream
 from slack_sdk.web.async_client import AsyncWebClient
 from starlette.datastructures import Headers
 
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.files import OutboundAttachment
 from octomate.schemas.segments import FileData
 from octomate.telemetry import slack_logfire
 from octomate.tentacles.channel import (
@@ -267,6 +268,30 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
                 {"content-type": file.media_type or "application/octet-stream"}
             ),
         )
+
+    async def send_file(
+        self,
+        address: ChannelAddress,
+        attachment: OutboundAttachment,
+        *,
+        reply_to: str | None = None,
+    ) -> IMMessageID | None:
+        thread = address.channel_thread_id if address.chat_type == "thread" else None
+        data = BytesIO()
+        async for chunk in attachment.chunks:
+            data.write(chunk)
+        try:
+            response = await self.client.files_upload_v2(
+                channel=address.chat_id or address.user_id,
+                file=data.getvalue(),
+                filename=attachment.name,
+                thread_ts=reply_to or thread,
+            )
+        except SlackClientError:
+            logger.warning("SlackInk: send_file failed", exc_info=True)
+            return None
+        file_id = response.get("file", {}).get("id")
+        return file_id if isinstance(file_id, str) else None
 
     async def send_message(
         self,
