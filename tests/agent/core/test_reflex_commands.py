@@ -280,9 +280,13 @@ async def test_command_agent_stream_is_recorded_bound_and_delivered_without_anot
     conversation = signal.context.conversation
     assert conversation is not None
     result = AgentRunResult[ChannelOutput]("Command reply")
+    agent.requires_runtime = True
 
     async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
-        assert app.gateway.get(conversation.id) is not None
+        session = app.gateway.get(conversation.id)
+        assert session is not None
+        assert agent.prepared_invocation is not None
+        assert session.invocation is agent.prepared_invocation
         assert isinstance(agent.suspender, ReflexSuspender)
         assert agent.suspender.run_name == "command"
         assert agent.suspender.decision is None
@@ -304,6 +308,8 @@ async def test_command_agent_stream_is_recorded_bound_and_delivered_without_anot
     agent.behavior = "stream_complete"
     monkeypatch.setattr(agent, "events", events)
     await kicked(app, signal)
+    assert agent.session is not None
+    assert agent.session.invocation is None
     await kicked(app, signal)
     assert agent.intents == [signal.intent]
     assert not agent.turns

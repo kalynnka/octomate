@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, cast
 
 import pytest
@@ -16,17 +17,29 @@ from uuid_utils.compat import uuid7
 
 from octomate.config import ChannelConfig
 from octomate.events import MessageSentEvent
-from octomate.managers.gateway import OctomateSession
+from octomate.habitat import NativeHabitat
+from octomate.managers.files import FileManager
+from octomate.managers.gateway import GatewayManager, OctomateSession
+from octomate.managers.habitat import Invocation
 from octomate.managers.user import UserManager
 from octomate.nerve import ChannelTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress, ChatType
-from octomate.schemas.segments import MarkdownSegment
+from octomate.schemas.files import FileVariant
+from octomate.schemas.segments import (
+    FileSegment,
+    HabitatFileData,
+    MarkdownSegment,
+    StoredFileData,
+)
 from octomate.schemas.triage import DIRECT_TARGET, DirectTarget
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelSurfaces
 from octomate.tentacles.inkling.agent import Agent
 from octomate.types.json import JsonObject
+from tests.managers.test_file_materialization import destination as destination
+from tests.managers.test_file_materialization import files as files
+from tests.managers.test_file_materialization import stored as stored
 from tests.support.agents import FakeAgent, ScriptedStream, ScriptedTurn
 from tests.support.channels import FakeChannelTentacle
 from tests.support.managers import FakeThreadManager, a_workspace_manager
@@ -90,6 +103,140 @@ async def test_send_returns_sent_and_announces_event() -> None:
     assert sent.destination == session.conversation_address
     assert len(threads.outbounds) == 1
     assert sent.thread_message_id == threads.outbounds[0].id
+
+
+@pytest.mark.parametrize("kind", ["here", "dm"])
+async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
+    destination: tuple[Invocation, Path],
+    files: FileManager,
+    stored: FileVariant,
+    kind: str,
+) -> None:
+    invocation, attachments = destination
+    project = attachments.parent / "project"
+    project.mkdir()
+    if isinstance(invocation.habitat, NativeHabitat):
+        invocation.habitat.mounts["working"][invocation.volume.id] = PurePosixPath(
+            project
+        )
+    (project / "result.txt").write_text("result")
+    copy = await files.materialize(stored.id, invocation=invocation)
+    assert invocation.attachments is not None
+    path = invocation.attachments.parent / copy.relative_path
+    threads = FakeThreadManager(files=files)
+    session = replace(
+        _gate(),
+        user_profile=UserProfile(
+            channel_tentacle_id="im",
+            channel_user_id="alice",
+            user_id=invocation.owner_id,
+        ),
+        thread_id=invocation.thread_id,
+        conversation_id=invocation.conversation.id,
+        threads=threads,
+    )
+    gateway = GatewayManager()
+    async with (
+        gateway.driving(session),
+        gateway.bind_invocation(invocation),
+        session.nerves.events.subscribe(ChannelTopic("im")) as events,
+        Client(core_tool_server(session, threads=threads)) as client,
+    ):
+        await client.call_tool(
+            "gateway_send",
+            {
+                "destination": {"kind": kind},
+                "segments": [
+                    {"type": "file", "data": {"file": "result.txt"}},
+                    {"type": "markdown", "data": {"text": "report"}},
+                    {"type": "file", "data": {"file": str(path)}},
+                    {"type": "file", "data": {"file_id": str(stored.id)}},
+                ],
+            },
+        )
+        [sent] = [impulse.event for impulse in held(events)]
+    assert session.invocation is None
+    assert isinstance(sent, MessageSentEvent)
+    assert sent.destination is not None
+    assert sent.destination.chat_type == ("dm" if kind == "dm" else "group")
+    [recorded] = threads.outbounds
+    assert recorded.segments == sent.segments
+    assert sent.segments == [
+        FileSegment(
+            data=HabitatFileData(
+                thread_id=invocation.thread_id,
+                volume_id=invocation.volume.id,
+                relative_path=PurePosixPath("result.txt"),
+            )
+        ),
+        MarkdownSegment(data={"text": "report"}),
+        FileSegment(
+            data=HabitatFileData(
+                thread_id=invocation.thread_id,
+                volume_id=copy.volume_id,
+                relative_path=copy.relative_path,
+            )
+        ),
+        FileSegment(data=StoredFileData(file_id=stored.id)),
+    ]
+
+
+async def test_invalid_files_refuse_the_entire_send_before_opening_a_dm(
+    destination: tuple[Invocation, Path], files: FileManager, stored: FileVariant
+) -> None:
+    invocation, attachments = destination
+    copy = await files.materialize(stored.id, invocation=invocation)
+    assert invocation.attachments is not None
+    path = invocation.attachments.parent / copy.relative_path
+    (attachments / "private").write_bytes(b"another thread")
+    (attachments / copy.relative_path.parent / "escape").symlink_to(
+        attachments / "private"
+    )
+    threads = FakeThreadManager(files=files)
+    channel = FakeChannelTentacle()
+    session = replace(_gate(), channels={"im": channel}, threads=threads)
+    async with (
+        session.nerves.events.subscribe(ChannelTopic("im")) as events,
+        Client(core_tool_server(session, threads=threads)) as client,
+    ):
+
+        async def refuse(
+            data: JsonObject, reason: str = "Attachment unavailable"
+        ) -> None:
+            with pytest.raises(ToolError, match=reason):
+                await client.call_tool(
+                    "gateway_send",
+                    {
+                        "destination": {"kind": "dm"},
+                        "segments": [
+                            {"type": "markdown", "data": {"text": "private"}},
+                            {"type": "file", "data": data},
+                        ],
+                    },
+                )
+
+        await refuse({"file_id": str(stored.id)})
+        await refuse({"file": str(path)}, "active workspace")
+        session.invocation = invocation
+        await refuse({"file": str(path)}, "active workspace")
+        assert invocation.owner_id is not None
+        session.owner_id = invocation.owner_id
+        await refuse(
+            {
+                "thread_id": str(copy.thread_id),
+                "volume_id": str(copy.volume_id),
+                "relative_path": str(copy.relative_path),
+            },
+            "Supply a file path or file_id",
+        )
+        await refuse({"file": str(path.parent)})
+        await refuse({"file": str(path.parent / "missing")})
+        await refuse({"file": str(path.parent / "escape")})
+        await refuse({"file": str(path.parent / ".." / path.parent.name / path.name)})
+        await refuse({"file": "/outside"})
+        assert not held(events)
+    assert not threads.outbounds
+    assert not channel.opened_dms
 
 
 async def test_send_tool_exposes_no_channel_fields() -> None:

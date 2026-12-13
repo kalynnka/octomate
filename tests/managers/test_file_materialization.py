@@ -342,6 +342,8 @@ async def test_dematerialize_reads_only_the_selected_checkout(
         volume_id=volume.id,
         relative_path=PurePosixPath(workspace.directory) / "result.bin",
     )
+    path = invocation.habitat.path(volume) / source.relative_path
+    assert await files.habitat_reference(str(path), invocation=invocation) == source
     assert await collect(files, source, invocation=invocation) == b"\x00\xff"
     with pytest.raises(PermissionError):
         await collect(

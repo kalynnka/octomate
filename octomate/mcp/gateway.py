@@ -513,7 +513,9 @@ def gateway_mcp(
         already delivered: do NOT repeat it in your final reply.
 
         Args:
-            segments: What to deliver.
+            segments: What to deliver. A file segment takes an owned `file_id` or a
+                `file` path in the active workspace. Relative paths start at the
+                agent's working directory.
             destination: A target object with `kind="here"` (the default) or
                 `kind="dm"`. A DM target can name a connected `channel` ID; omit
                 it for this channel. With no current conversation, name a channel
@@ -530,6 +532,7 @@ def gateway_mcp(
                 "This session has no conversation of its own to land a send on — "
                 'use a destination with kind="dm" and an explicit connected channel ID.'
             )
+        await session.resolve_attachments(segments)
         private = False
         if address is not None:
             channel = session.channels[target.channel_tentacle_id]

@@ -1933,6 +1933,8 @@ async def test_reception_closes_agent_stream_before_releasing_gateway(
         traceback: TracebackType | None,
     ) -> None:
         closed_with_gateway.append(bool(registry.sessions))
+        session = _recorded_session(agent.turns[0])
+        assert session.invocation is agent.turns[0].invocation
         await stream_exit(stream, exc_type, exc, traceback)
 
     monkeypatch.setattr(Fiber, "send", fail_send)
@@ -1959,6 +1961,7 @@ async def test_reception_closes_agent_stream_before_releasing_gateway(
         )
 
     assert closed_with_gateway == [True]
+    assert _recorded_session(agent.turns[0]).invocation is None
     assert registry.sessions == {}
 
 

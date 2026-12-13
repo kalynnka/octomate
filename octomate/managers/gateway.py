@@ -28,6 +28,12 @@ from octomate.schemas.operations import (
     OperationAvailability,
     ThreadOperations,
 )
+from octomate.schemas.segments import (
+    FileSegment,
+    HabitatFileData,
+    MessageSegment,
+    StoredFileData,
+)
 from octomate.schemas.thread import ATTRIBUTABLE_KINDS, ThreadKey
 from octomate.schemas.triage import (
     DIRECT_TARGET,
@@ -49,6 +55,7 @@ from octomate.types.threads import NATIVE_CHANNEL_USER_ID
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
+    from octomate.managers.habitat import Invocation
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
     from octomate.managers.workspaces import WorkspaceManager
@@ -121,6 +128,7 @@ class OctomateSession:
     native: bool = False
     # A live turn owns publication and reconciliation. Standalone calls have no reflex.
     reflex: ReflexDeps | None = None
+    invocation: Invocation | None = field(default=None, init=False, repr=False)
     decision: GatewayDecision | None = field(default=None, init=False)
     # Discovery is lazy and reused for this gateway session.
     destination_cache: list[ChannelAddress] | None = field(
@@ -579,6 +587,45 @@ class OctomateSession:
                 f"effort."
             )
         return route
+
+    async def resolve_attachments(self, segments: list[MessageSegment]) -> None:
+        """Authorize stored IDs and replace agent paths before recording a send."""
+        attachments = [
+            segment for segment in segments if isinstance(segment, FileSegment)
+        ]
+        if not attachments:
+            return
+        files = self.threads.files
+
+        async def resolve(segment: FileSegment) -> None:
+            data = segment.data
+            if isinstance(data, HabitatFileData):
+                raise GatewayRefusal(
+                    "Supply a file path or file_id. Core determines the source habitat."
+                )
+            if isinstance(data, StoredFileData):
+                await files.get(data.file_id, owner_id=self.owner_id)
+                return
+            invocation = self.invocation
+            if invocation is None or invocation.owner_id != self.owner_id:
+                raise GatewayRefusal(
+                    "File paths require an active workspace. Supply an owned file_id instead."
+                )
+            segment.data = await files.habitat_reference(
+                data.file, invocation=invocation
+            )
+
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                for segment in attachments:
+                    tasks.create_task(resolve(segment))
+        except* (GatewayRefusal, OSError, ValueError) as errors:
+            error = errors.exceptions[0]
+            if isinstance(error, GatewayRefusal):
+                raise error from None
+            raise GatewayRefusal(
+                "Attachment unavailable. Check the workspace file path or owned file_id."
+            ) from error
 
     async def resolve_send(self, destination: SendTarget) -> ChannelAddress | None:
         """The address a send delivers to, or None for this conversation itself.
@@ -1094,6 +1141,19 @@ class GatewayManager(Manager):
 
     def get(self, conversation_id: UUID7) -> OctomateSession | None:
         return self.sessions.get(conversation_id)
+
+    @asynccontextmanager
+    async def bind_invocation(self, invocation: Invocation) -> AsyncGenerator[None]:
+        """A turn can use habitat paths only while its invocation is open."""
+        session = self.get(invocation.conversation.id)
+        if session is None:
+            yield
+            return
+        session.invocation = invocation
+        try:
+            yield
+        finally:
+            session.invocation = None
 
     def native_session(
         self, agent_id: str, session_id: str, *, owner_id: UUID7

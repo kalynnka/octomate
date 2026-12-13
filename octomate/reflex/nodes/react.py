@@ -138,6 +138,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     conversation=conversation,
                     owner_id=state.user_profile.user_id,
                 ) as invocation,
+                deps.gateway.bind_invocation(invocation),
                 agent.run_stream_events(
                     await deps.thread_manager.prepare_prompt(
                         user_prompt,

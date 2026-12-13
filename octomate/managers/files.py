@@ -24,12 +24,12 @@ from octomate.schemas.files import (
     FileVariantAdapter,
     MaterializedFile,
 )
+from octomate.schemas.segments import HabitatFileData
 from octomate.types.files import AsyncFileStream, FileProviderName
 from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.habitat import Interruption, Invocation
-    from octomate.schemas.segments import HabitatFileData
 
 
 async def prefetch(
@@ -439,6 +439,33 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 if isinstance(exc, opendal.exceptions.NotFound):
                     raise FileNotFoundError(stored.key) from exc
                 raise
+
+    async def habitat_reference(
+        self, path: str, *, invocation: Invocation
+    ) -> HabitatFileData:
+        """Bind an agent path to its source volume and check access without reading."""
+        target = PurePosixPath(invocation.cwd) / path
+        workspace = invocation.workspace
+        roots = {
+            volume.id: invocation.habitat.path(volume)
+            for volume in (workspace.volume, *workspace.additional_volumes)
+        }
+        if workspace.attachments is not None and invocation.attachments is not None:
+            roots[workspace.attachments.id] = invocation.attachments.parent
+
+        volume_id = next(
+            (key for key, root in roots.items() if target.is_relative_to(root)), None
+        )
+        if volume_id is None:
+            raise PermissionError("File is outside the selected workspace")
+
+        source = HabitatFileData(
+            thread_id=invocation.thread_id,
+            volume_id=volume_id,
+            relative_path=target.relative_to(roots[volume_id]),
+        )
+        async with self.dematerialize(source, invocation=invocation):
+            return source
 
     @asynccontextmanager
     async def dematerialize(
