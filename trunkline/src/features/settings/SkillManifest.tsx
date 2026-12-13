@@ -16,7 +16,7 @@ function ManifestValue({ value }: { value: SkillMetadataValue }) {
   </dl>
 }
 
-export function SkillManifest({ skill }: { skill: ApiSkill }) {
+export function SkillManifest({ skill, onSelect }: { skill: ApiSkill; onSelect: (path: string) => void }) {
   const files = Object.entries(skill.manifest.files).map(([path, file]) => ({ path, ...file }))
   return <section className="trk-skill-manifest" aria-label="Skill manifest">
     <h3>Package details</h3>
@@ -25,7 +25,7 @@ export function SkillManifest({ skill }: { skill: ApiSkill }) {
     </dl>
     <ManifestValue value={skill.manifest.frontmatter} />
     <h3>Files <span>({files.length})</span></h3>
-    <Table className="trk-skill-manifest-files" dense rows={files} rowKey={file => file.path} columns={[
+    <Table className="trk-skill-manifest-files" dense rows={files} rowKey={file => file.path} onRowClick={file => onSelect(file.path)} columns={[
       { key: 'path', label: 'Path', mono: true, width: '40%', render: file => file.path },
       { key: 'size', label: 'Bytes', mono: true, width: 90, render: file => file.size.toLocaleString() },
       { key: 'digest', label: 'Checksum', render: file => <span className="trk-skill-digest">

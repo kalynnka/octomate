@@ -69,12 +69,16 @@ to the [channel's capabilities](../channels/index.md).
 Every Inkling run carries:
 
 - `ask_questions`, the one way it asks the user something, batched.
-- The todo tools, for planning multi-step work, rendered as checklists on channels.
 - History search over every thread the person it answers has spoken in.
 - The routing spells, plus two of its own: `commission`, which puts another agent to
   work in the background and returns its report, and `whisper`, which follows up
   with that accomplice. See [Moving a conversation](../gateway.md).
 - The person's installed [MCP connectors](../mcp/proxy.md), acting as them.
+
+When your channel profile is linked to an account, Inkling can load its
+[todo tools](../../api/capabilities/tools.md#octomate.tentacles.inkling.capabilities.todos)
+to track tasks, subtasks and dependencies across turns in the same conversation.
+Only Inkling can edit this list. Octomate no longer serves these tools over MCP.
 
 In a thread bound to a [project](../projects.md) it also gets file, shell and
 repository-context tools rooted in the workspace, each behind approval, with the

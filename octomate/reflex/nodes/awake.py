@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pydantic import UUID7
 from pydantic_graph import BaseNode, End, GraphRunContext
 
 from octomate.events import GatewayEvent
@@ -23,6 +24,7 @@ from octomate.reflex.state import (
 from octomate.reflex.suspender import TeleportRequest
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import MarkdownSegment
+from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import SummonDecision, TeleportDecision
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
@@ -30,11 +32,11 @@ from octomate.signals import (
     CommandSignal,
     ContinueSignal,
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     DrivenGatewaySignal,
     GatewaySignal,
     NativeGatewaySignal,
     SummonSignal,
-    UserMessageSignal,
 )
 from octomate.telemetry import reflex_logfire
 
@@ -42,10 +44,42 @@ from octomate.telemetry import reflex_logfire
 @dataclass
 class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
     """The entry node: explicit commands dispatch, batch replies resume, native
-    handoffs land, independent work initializes and enters `React`, and user
+    handoffs land, independent work enters `React`, and user
     messages go to `Route` with their admitted execution thread."""
 
     signal: AwakeSignal
+
+    async def admit(self, deps: ReflexDeps, *, owner_id: UUID7 | None) -> Thread | None:
+        """Resolve the signal's execution thread and apply its admission policy."""
+        thread: Thread | UUID7 | ThreadKey
+        signal = self.signal
+        match signal:
+            case DrivenAwakeSignal():
+                if not signal:
+                    return None
+                return await deps.thread_manager.enter(
+                    signal.address, owner_id=owner_id
+                )
+            case CommandSignal():
+                conversation = signal.context.conversation
+                if conversation is None:
+                    return None
+                thread = conversation.thread_id
+            case ContinueSignal() | DrivenGatewaySignal():
+                thread = signal.thread_id
+            case SummonSignal():
+                thread = await deps.thread_manager.ensure(
+                    signal.destination, owner_id=owner_id
+                )
+            case NativeGatewaySignal(decision=TeleportDecision()):
+                if signal.source is None:
+                    raise ValueError("A native teleport requires its source address")
+                thread = ThreadKey.model_validate(signal.source)
+            case NativeGatewaySignal() | DeferredActionBatchResponse():
+                return None
+            case _:
+                raise ValueError("Unsupported awake signal")
+        return await deps.admit(thread, owner_id=owner_id)
 
     @reflex_logfire.instrument("reflex.awake", extract_args=False)
     async def run(
@@ -173,7 +207,8 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             ctx.state.source_target = source_target
             ctx.state.user_profile = self.signal.user_profile
             ctx.state.handoff = PendingHandoff(
-                source_agent_tentacle_id=self.signal.agent_id
+                source_agent_tentacle_id=self.signal.agent_id,
+                source_conversation_id=self.signal.source_conversation_id,
             )
             return Scheme(
                 request=decision,
@@ -181,7 +216,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 agent_id=self.signal.agent_id,
             )
 
-        if not isinstance(self.signal, UserMessageSignal):
+        if not isinstance(self.signal, DrivenAwakeSignal):
             raise ValueError("Unsupported awake signal")
         if not self.signal:
             reflex_logfire.info("awake short-circuit: empty signal")

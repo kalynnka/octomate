@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useConsole } from '@/state/console'
+import { SidebarToggle } from '@/features/workbench/SidebarToggle'
 import { useNestedSessions, useThreadOperations, useThreadSummary } from '@/lib/api/hooks'
-import { channelMeta } from '@/lib/api/live'
 import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
 import { ellipsis, label, mono } from '@/components/text'
@@ -18,6 +18,8 @@ export function ChatHeader() {
   const selThreadId = useConsole((s) => s.selThreadId)
   const selChannel = useConsole((s) => s.selChannel)
   const detail = useConsole((s) => s.detail)
+  const vscode = detail?.vscode
+  const vsLaunch = useConsole(s => s.vsLaunch)
   const ntOn = useConsole((s) => s.ntOn)
   const ntTitle = useConsole((s) => s.ntTitle)
   const pending = useConsole((s) => s.gatewayPending)
@@ -26,7 +28,7 @@ export function ChatHeader() {
   const theme = useConsole((s) => s.theme)
   const sysDark = useConsole((s) => s.sysDark)
   const gatewayMode = useConsole((s) => s.gatewayMode)
-  const { toggleTheme, toggleTrace, setGatewayMode } = useConsole((s) => s.actions)
+  const { toggleTheme, setGatewayMode, vsOpen } = useConsole((s) => s.actions)
   const eligibility = useThreadOperations(selThreadId, Boolean(selThreadId && detail && !ntOn && !running && !pending && !conversationId))
   // The op the composer is expanded for, when it was opened on this thread.
   const expanded = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
@@ -74,36 +76,12 @@ export function ChatHeader() {
     ? ntTitle || 'untitled — new thread'
     : (conversationId ? selectedConversation?.name || sessionTitle || 'Subagent' : thread?.title) ?? ''
 
-  const iconBtn = (onClick: () => void, title2: string, active: boolean, children: React.ReactNode, expanded?: boolean) => (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title2}
-      aria-label={title2}
-      aria-controls={expanded === undefined ? undefined : 'trk-trace-panel'}
-      aria-expanded={expanded}
-      className="hov-ink-wash trk-head-icon"
-      style={{
-        width: 'var(--trk-btn, 22px)',
-        height: 'var(--trk-btn, 22px)',
-        boxSizing: 'border-box',
-        flexShrink: 0,
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        cursor: 'pointer',
-        color: active ? 'var(--color-accent)' : 'var(--fg-2)',
-        border: '1px solid var(--line-divider)',
-      }}
-    >
-      {children}
-    </button>
-  )
+  const themeLabel = isDark ? 'Switch to light' : 'Switch to dark'
 
   return (
     <div
       id="trk-chathead"
-      className="lt-fade-in"
+      className="trk-header-roll"
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -130,28 +108,30 @@ export function ChatHeader() {
           disabled={ntOn || !detail}
           className="trk-head-key"
           aria-label={copyLabel}
-          title={showingCopied ? 'Copied' : copyLabel}
+          title={showingCopied ? 'Copied' : `${copyLabel}: ${selectedId}`}
           onClick={async () => {
             await navigator.clipboard.writeText(selectedId)
             setCopied((previous) => ({ id: selectedId, version: (previous?.version ?? 0) + 1 }))
           }}
-          style={{ ...mono(8.5, 700), color: 'var(--color-accent)', flexShrink: 0, border: 0, padding: 0, background: 'transparent', position: 'relative', minWidth: '8ch', cursor: ntOn || !detail ? 'default' : 'pointer' }}
+          style={{ ...mono(8.5, 700), color: 'var(--color-accent)', flexShrink: 0, border: 0, padding: 0, background: 'transparent', position: 'relative', minWidth: 0, maxWidth: '45%', overflow: 'hidden', cursor: ntOn || !detail ? 'default' : 'pointer' }}
         >
           <TextSwap style={{ visibility: showingCopied ? 'hidden' : undefined }}>{threadKey}</TextSwap>
           {showingCopied && <span key={copied.version} role="status" className="trk-copy-confirm">✓ Copied</span>}
         </button>
       </span>
-      <span
-        className="trk-head-chip"
-        title="Current surface"
-        style={{
-          ...label(8.5, '.1em'), color: 'var(--fg-2)', border: '1px solid var(--line-divider)', padding: '0 7px',
-          height: 'var(--trk-btn, 22px)', boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center',
-          whiteSpace: 'nowrap', flexShrink: 0,
-        }}
+      {!ntOn && <button
+        type="button"
+        className="trk-head-vscode hov-info-fill"
+        aria-label={vsLaunch ? 'Opening in VS Code' : 'Open in VS Code'}
+        disabled={!detail?.vscode || vsLaunch}
+        onClick={vsOpen}
+        title={vscode
+          ? `Open ${vscode.dir} in VS Code${vscode.session ? ' and reopen this session in its extension' : ''}`
+          : 'No folder is available to open in VS Code'}
       >
-        <TextSwap>{channelMeta(selChannel).label}</TextSwap>
-      </span>
+        <Icon name="code" size={12} />
+        <span>{vsLaunch ? 'Opening…' : 'VS Code'}</span>
+      </button>}
       <span
         onKeyDown={(event) => {
           if (event.key === 'Escape' && openMenu) {
@@ -170,6 +150,7 @@ export function ChatHeader() {
         )}
         <button
           type="button"
+          aria-label={pending?.threadId === selThreadId ? pending.action === 'teleport' ? 'Teleporting' : 'Summoning' : selected.label}
           aria-disabled={Boolean(disabledReason)}
           aria-description={disabledReason}
           aria-pressed={expanded === operation}
@@ -275,10 +256,10 @@ export function ChatHeader() {
           </div>
         )}
       </span>
-      {iconBtn(toggleTheme, isDark ? 'Switch to light' : 'Switch to dark', false, (
+      <button type="button" title={themeLabel} aria-label={themeLabel} onClick={toggleTheme} className="hov-ink-wash trk-head-icon">
         <Icon name={isDark ? 'moon' : 'sun'} size={13} />
-      ))}
-      {iconBtn(toggleTrace, 'Timeline panel', traceOn, <Icon name="panelRight" size={13} />, traceOn)}
+      </button>
+      {!traceOn && <SidebarToggle expanded={false} />}
     </div>
   )
 }

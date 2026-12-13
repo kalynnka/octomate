@@ -728,7 +728,7 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
 }
 
 export function ApiKeysPanel() {
-  const { data: keys, error: loadError } = useApiKeys()
+  const { data: keys, error: loadError, isFetching } = useApiKeys()
   const [issuing, setIssuing] = useState(false)
   const [issued, setIssued] = useState<ApiIssuedKey | null>(null)
 
@@ -770,7 +770,7 @@ export function ApiKeysPanel() {
           </div>
         )}
       </div>
-      {keys && <Table columns={keyColumns} rows={keys} rowKey={(item) => item.id} dense empty="No keys issued yet." />}
+      {(keys || !loadError) && <Table columns={keyColumns} rows={keys ?? []} loading={isFetching} rowKey={(item) => item.id} dense empty="No keys issued yet." />}
     </>
   )
 }

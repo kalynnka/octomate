@@ -5,10 +5,8 @@ and adds Octomate's segment output and non-streaming results. Segments use their
 existing text representation; reply handles are omitted. Output-tool events are
 not rendered: their validated answer arrives through the result events.
 
-Create one translator per prompt and retain it across deferred resumes. Run starts
-reset output tracking; tool IDs remain known across resumes. Other events produce
-no updates here: routing, actions, plans and session lifecycle need their own
-handling before this translator can serve a complete ACP channel.
+Create one translator per session so single-plan clients retain concurrent
+checklists across prompts. Tool IDs remain known across deferred resumes.
 """
 
 from __future__ import annotations
@@ -40,29 +38,39 @@ from pydantic_core import to_json
 from typing_extensions import TypedDict
 
 from octomate.events import (
+    ChecklistKey,
     ResultSegmentEvent,
     ResultTextDeltaEvent,
     RunResultEvent,
     RunStartedEvent,
+    TodoSnapshotEvent,
     WireEvent,
 )
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.segments import MessageSegment, ReplySegment, TextSegment
 from octomate.schemas.thread import ThreadMessage
+from octomate.tentacles.checklist import NativeChecklist
 
 # Leave room for the JSON-RPC envelope in clients with a 64 KiB line buffer.
 TEXT_CHUNK_BYTES = 48 * 1024
 # A JSON preview is escaped again when embedded in its truncation marker.
 RAW_PAYLOAD_BYTES = 16 * 1024
 
+type AcpPlanUpdate = (
+    schema.AgentPlanUpdate
+    | schema.AgentPlanContentUpdate
+    | schema.AgentPlanRemovedUpdate
+)
 type AcpUpdate = (
     schema.AgentMessageChunk
     | schema.AgentThoughtChunk
     | schema.ToolCallStart
     | schema.ToolCallProgress
+    | AcpPlanUpdate
 )
 
 json_value_adapter = TypeAdapter[JsonValue](JsonValue)
+todo_snapshots_adapter = TypeAdapter(list[TodoSnapshotEvent])
 
 
 class SegmentOutput(TypedDict):
@@ -131,7 +139,7 @@ def tool_payload(part: ToolCallPart | ToolReturnPart) -> JsonValue:
 
 @dataclass
 class AcpTranslator:
-    """Present one prompt's run events as typed ACP session-update payloads.
+    """Present a session's run events as typed ACP session-update payloads.
 
     The caller supplies the session ID when sending each update. Text starts carry
     content too; part ends contain accumulated content and must not be replayed.
@@ -139,8 +147,14 @@ class AcpTranslator:
     tools. A repeated call ID after approval is announced only once.
     """
 
+    supports_plans: bool = False
+    checklists: dict[ChecklistKey, list[schema.PlanEntry]] = field(default_factory=dict)
     started_tools: set[str] = field(default_factory=set)  # IDs announced this prompt.
     answered: bool = False  # Whether the current model response has emitted an answer.
+
+    def start_prompt(self) -> None:
+        self.started_tools.clear()
+        self.answered = False
 
     def replay(
         self, message: ModelRequest | ModelResponse | ThreadMessage
@@ -152,7 +166,7 @@ class AcpTranslator:
             ):
                 return []
             case ThreadMessage(direction="inbound", raw=raw) if raw:
-                self.started_tools.clear()
+                self.start_prompt()
                 return [
                     schema.UserMessageChunk(
                         session_update="user_message_chunk", content=block
@@ -161,7 +175,7 @@ class AcpTranslator:
                 ]
             case ThreadMessage():
                 if message.direction == "inbound":
-                    self.started_tools.clear()
+                    self.start_prompt()
                 text = message.message_text or "\n".join(
                     str(segment)
                     for segment in message.segments
@@ -213,6 +227,13 @@ class AcpTranslator:
                     )
                 case ToolReturnPart():
                     updates.extend(self.translate(FunctionToolResultEvent(part=part)))
+                    if isinstance(part.metadata, TodoSnapshotEvent) or (
+                        isinstance(part.metadata, dict)
+                        and part.metadata.get("event_kind") == "todo_snapshot"
+                    ):
+                        updates.append(
+                            self.plan(TodoSnapshotEvent.model_validate(part.metadata))
+                        )
                 case NativeToolReturnPart():
                     updates.extend(
                         self.translate(
@@ -226,7 +247,44 @@ class AcpTranslator:
                             )
                         )
                     )
+        metadata = message.metadata or {}
+        if (snapshot := metadata.get(NativeChecklist.metadata_key)) is not None:
+            updates.append(self.plan(TodoSnapshotEvent.model_validate(snapshot)))
+        if (snapshots := metadata.get("todo_snapshots")) is not None:
+            updates.extend(
+                self.plan(snapshot)
+                for snapshot in todo_snapshots_adapter.validate_python(snapshots)
+            )
         return updates
+
+    def plan(self, snapshot: TodoSnapshotEvent) -> AcpPlanUpdate:
+        entries = [
+            schema.PlanEntry(
+                content=item.content,
+                priority="medium",
+                status="pending" if item.status == "blocked" else item.status,
+            )
+            for item in snapshot.items
+        ]
+        if self.supports_plans:
+            plan_id = str(snapshot.conversation_id)
+            if snapshot.checklist_id is not None:
+                plan_id += f":{snapshot.checklist_id}"
+            if not entries:
+                return schema.AgentPlanRemovedUpdate(
+                    session_update="plan_removed", id=plan_id
+                )
+            return schema.AgentPlanContentUpdate(
+                session_update="plan_update",
+                plan=schema.PlanUpdateItems(type="items", id=plan_id, entries=entries),
+            )
+        if entries:
+            self.checklists[snapshot.key] = entries
+        else:
+            self.checklists.pop(snapshot.key, None)
+        return acp.update_plan(
+            entry for items in self.checklists.values() for entry in items
+        )
 
     def replay_segment_output(self, part: ToolCallPart) -> list[AcpUpdate]:
         """Recover valid partial segments from an interrupted output-tool response."""
@@ -255,6 +313,8 @@ class AcpTranslator:
         match event:
             case RunStartedEvent():
                 self.answered = False
+            case TodoSnapshotEvent():
+                return [self.plan(event)]
             case PartStartEvent(part=TextPart(content=text)):
                 return self.text_updates(text)
             case PartDeltaEvent(delta=TextPartDelta(content_delta=text)):

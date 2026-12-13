@@ -35,7 +35,7 @@ from octomate.nerve import (
     UserTopic,
 )
 from octomate.schemas.conversation import Conversation
-from octomate.schemas.habitat import InvocationScope
+from octomate.schemas.habitat import HabitatScope, InvocationScope
 from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
@@ -174,10 +174,13 @@ class Invocation:
 @dataclass
 class Residence:
     user_id: UUID7
-    habitat: ManagedHabitat
+    habitat: Habitat
     status: HabitatEvent
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     invocations: set[UUID7] = field(default_factory=set)
+    connections: set[UUID7] = field(
+        default_factory=set
+    )  # Open workspace RPC connections.
     # How many of the invocations inside belong to each conversation.
     conversations: Counter[UUID7] = field(default_factory=Counter)
     needs_cleanup: bool = False  # Preparation began and shutdown has not completed.
@@ -232,7 +235,7 @@ class HabitatManager:
                     "A project workspace requires a registered user"
                 )
             habitat: Habitat
-            if isinstance(self.config, NativeHabitatConfig):
+            if isinstance(self.config, NativeHabitatConfig) and owner_id is None:
                 habitat = NativeHabitat(config=self.config)
                 scope = None
             elif owner_id is None:
@@ -284,12 +287,53 @@ class HabitatManager:
         residence = self.residences.get(user_id)
         return residence is not None and conversation_id in residence.conversations
 
-    def residence(self, scope: InvocationScope) -> Residence:
+    @asynccontextmanager
+    async def connect(
+        self, thread: Thread, owner_id: UUID7
+    ) -> AsyncGenerator[tuple[Workspace, Habitat]]:
+        """Hold a thread's workspace and habitat for a complete RPC connection."""
+        if thread.owner_id != owner_id:
+            raise PermissionError("Only the thread owner may connect to its workspace")
+        if thread.kind == "native_thread":
+            raise HabitatError(
+                "External native session files are not available on core"
+            )
+        selected = await self.workspaces.projects_for(thread, owner_id)
+        if thread.project_id is not None and not selected:
+            raise FileNotFoundError("Project not found")
+        async with AsyncExitStack() as resources:
+            workspace = await resources.enter_async_context(
+                self.workspaces.open(
+                    thread.id,
+                    selected[0] if selected else None,
+                    owner_id,
+                    additional_projects=selected[1:],
+                    worktree=thread.worktree,
+                )
+            )
+            residence = await resources.enter_async_context(
+                self.enter(
+                    HabitatScope(user_id=owner_id, thread_id=thread.id),
+                    uuid7(),
+                    *workspace.volumes,
+                )
+            )
+            habitat = residence.habitat
+            async with asyncio.TaskGroup() as tasks:
+                for volume in (
+                    [workspace.volume, *workspace.additional_volumes]
+                    if workspace.worktree
+                    else []
+                ):
+                    tasks.create_task(
+                        self.workspaces.worktree(habitat, volume, thread.id)
+                    )
+            yield workspace, habitat
+
+    def residence(self, scope: HabitatScope) -> Residence:
         """Internal lookup; callers must supply a core-authorized owner."""
         if scope.user_id not in self.residences:
             habitat = self.create_habitat(scope.user_id)
-            if not isinstance(habitat, ManagedHabitat):
-                raise HabitatError("Habitat provider is 'native'; no habitat runs")
             self.residences[scope.user_id] = Residence(
                 user_id=scope.user_id,
                 habitat=habitat,
@@ -305,7 +349,12 @@ class HabitatManager:
 
     def create_habitat(self, owner_id: UUID7 | None) -> Habitat:
         if isinstance(self.config, NativeHabitatConfig):
-            return NativeHabitat(config=self.config)
+            return NativeHabitat(
+                config=self.config,
+                host_path=self.workspaces.root(owner_id)
+                if owner_id is not None
+                else Path.cwd(),
+            )
         if owner_id is None:
             raise HabitatError("Running in a sandbox requires a registered user")
         match self.config:
@@ -337,7 +386,7 @@ class HabitatManager:
             "unknown", "preparing", "starting", "ready", "stopping", "stopped", "failed"
         ],
         *,
-        scope: InvocationScope | None = None,
+        scope: HabitatScope | None = None,
         invocation_id: UUID7 | None = None,
         error: HabitatError | None = None,
     ) -> None:
@@ -375,29 +424,42 @@ class HabitatManager:
                 "phase": phase,
                 "invocation_id": invocation_id,
                 "thread_id": scope.thread_id if scope else None,
-                "conversation_id": scope.conversation_id if scope else None,
+                "conversation_id": scope.conversation_id
+                if isinstance(scope, InvocationScope)
+                else None,
                 "error": str(error) if error is not None else None,
             },
         )
 
     @asynccontextmanager
     async def enter(
-        self, scope: InvocationScope, invocation_id: UUID7, *volumes: Volume
+        self, scope: HabitatScope, use_id: UUID7, *volumes: Volume
     ) -> AsyncGenerator[Residence]:
         residence = self.residence(scope)
+        uses = (
+            residence.invocations
+            if isinstance(scope, InvocationScope)
+            else residence.connections
+        )
         async with residence.lock:
             if self.closed:
                 raise HabitatError("Habitat manager is shutting down")
-            if invocation_id in residence.invocations:
-                raise HabitatError("Invocation is already inside this habitat")
+            if use_id in uses:
+                raise HabitatError("Use is already inside this habitat")
             if residence.idle is not None:
                 residence.idle.cancel()
                 residence.idle = None
             ready = residence.status.phase == "ready"
             if not ready:
-                await self.prepare(residence, scope, invocation_id, *volumes)
-            residence.invocations.add(invocation_id)
-            residence.conversations[scope.conversation_id] += 1
+                await self.prepare(
+                    residence,
+                    scope,
+                    use_id if isinstance(scope, InvocationScope) else None,
+                    *volumes,
+                )
+            uses.add(use_id)
+            if isinstance(scope, InvocationScope):
+                residence.conversations[scope.conversation_id] += 1
         try:
             if ready and volumes:
                 await residence.habitat.prepare(*volumes)
@@ -405,11 +467,17 @@ class HabitatManager:
         finally:
             with anyio.CancelScope(shield=True):
                 async with residence.lock:
-                    residence.invocations.discard(invocation_id)
-                    residence.conversations[scope.conversation_id] -= 1
-                    if not residence.conversations[scope.conversation_id]:
+                    uses.discard(use_id)
+                    if isinstance(scope, InvocationScope):
+                        residence.conversations[scope.conversation_id] -= 1
+                    if (
+                        isinstance(scope, InvocationScope)
+                        and not residence.conversations[scope.conversation_id]
+                    ):
                         del residence.conversations[scope.conversation_id]
-                    if not residence.invocations and not self.closed:
+                    if not (
+                        residence.invocations or residence.connections or self.closed
+                    ):
                         residence.idle = asyncio.get_running_loop().call_later(
                             residence.habitat.idle_timeout, self.idle_out, residence
                         )
@@ -420,8 +488,8 @@ class HabitatManager:
     async def prepare(
         self,
         residence: Residence,
-        scope: InvocationScope,
-        invocation_id: UUID7,
+        scope: HabitatScope,
+        invocation_id: UUID7 | None,
         *volumes: Volume,
     ) -> None:
         if residence.needs_cleanup:
@@ -440,7 +508,9 @@ class HabitatManager:
                 error
                 if isinstance(error, HabitatError)
                 else HabitatError(
-                    "Habitat preparation was interrupted; no agent was dispatched"
+                    "Habitat preparation was cancelled"
+                    if isinstance(error, asyncio.CancelledError)
+                    else "Habitat preparation failed"
                 )
             )
             try:
@@ -481,7 +551,7 @@ class HabitatManager:
 
     async def stop(self, residence: Residence, *, shutdown: bool = False) -> None:
         async with residence.lock:
-            if residence.invocations and not shutdown:
+            if (residence.invocations or residence.connections) and not shutdown:
                 return
             if residence.idle is not None:
                 residence.idle.cancel()

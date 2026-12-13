@@ -7,11 +7,13 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import ClassVar
 
 import anyio
 from anyio.abc import SocketStream
+from anyio.to_thread import run_sync
 from octomate_protocol.config import HabitatType
 from pydantic_ai.workspaces import (
     CommandResult,
@@ -21,16 +23,36 @@ from pydantic_ai.workspaces import (
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import NativeHabitatConfig
-from octomate.habitat.base import Habitat
+from octomate.habitat.base import Habitat, HabitatError, RehPaths
 from octomate.schemas.volumes import Volume
 
 
-@dataclass
+@dataclass(kw_only=True)
 class NativeHabitat(Habitat):
-    """No separate runtime to acquire; adapters own harness policy and clients."""
+    """Native agent execution with an on-demand host REH filesystem service."""
 
     type: ClassVar[HabitatType] = HabitatType.native
     config: NativeHabitatConfig = field(default_factory=NativeHabitatConfig)  # ty: ignore[incompatible-mutable-override]
+
+    host_path: Path = field(default_factory=Path.cwd)
+    runtime: TemporaryDirectory[str] | None = field(
+        default=None, init=False, repr=False
+    )
+
+    @property
+    def reh_directory(self) -> PurePosixPath:
+        if self.config.reh_dir is None:
+            raise HabitatError(
+                "Install VSCodium REH and set reh_dir for native workspace RPC"
+            )
+        return PurePosixPath(self.config.reh_dir.resolve())
+
+    async def prepare_reh(self) -> RehPaths:
+        self.runtime = await run_sync(
+            lambda: TemporaryDirectory(prefix="octomate-native-reh-", dir="/tmp")
+        )
+        root = Path(self.runtime.name)
+        return RehPaths(runtime=PurePosixPath(root), socket=root / "rpc.sock")
 
     @cached_property
     def id(self) -> str:
@@ -39,11 +61,14 @@ class NativeHabitat(Habitat):
     def path(self, volume: Volume) -> Path:
         return Path(super().path(volume))
 
-    async def start(self) -> None:
+    async def start_runtime(self) -> None:
         return
 
     async def stop(self) -> None:
-        return
+        await self.stop_reh()
+        if self.runtime is not None:
+            await run_sync(self.runtime.cleanup)
+            self.runtime = None
 
     @asynccontextmanager
     async def resident(
@@ -75,6 +100,8 @@ class NativeHabitat(Habitat):
                         process.kill()
                         with anyio.CancelScope(shield=True):
                             await process.wait()
+
+    bootstrap = resident
 
     async def run(
         self,

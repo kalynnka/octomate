@@ -246,13 +246,14 @@ export function ProjectsPanel() {
       >
         + Create project
       </button>
-      {rows ? (
+      {rows || !projectsQuery.isError ? (
         <>
           <Table
             key={`${filter}:${query}`}
             className="trk-quiet-scroll trk-project-table"
             columns={columns}
-            rows={rows}
+            rows={rows ?? []}
+            loading={projectsQuery.isFetching}
             rowKey={(project) => project.id}
             dense
             empty={
@@ -276,10 +277,8 @@ export function ProjectsPanel() {
             </div>
           )}
         </>
-      ) : projectsQuery.isError ? (
-        <div role="alert"><Refusal>{refusalText(projectsQuery.error) ?? 'Could not load your projects.'}</Refusal></div>
       ) : (
-        <p className="trk-settings-note" role="status">Loading projects…</p>
+        <div role="alert"><Refusal>{refusalText(projectsQuery.error) ?? 'Could not load your projects.'}</Refusal></div>
       )}
       {creating && (
         <ProjectCreateDialog

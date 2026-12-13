@@ -472,7 +472,7 @@ async def test_core_uses_the_workspace_volume_lifecycle(
         assert not invocation.workspace.path.exists()
 
 
-async def test_core_stops_native_habitat_when_volume_preparation_fails(
+async def test_failed_volume_preparation_does_not_start_native_habitat(
     in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = Octomate()
@@ -495,7 +495,10 @@ async def test_core_stops_native_habitat_when_volume_preparation_fails(
         ):
             pytest.fail("An invocation with failed preparation must not start")
 
-    stop.assert_awaited_once()
+    stop.assert_not_awaited()
+    residence = app.habitats["native"].residences[owner.id]
+    assert not residence.needs_cleanup
+    assert not residence.invocations
     assert not app.workspaces.root(owner.id).exists()
 
 

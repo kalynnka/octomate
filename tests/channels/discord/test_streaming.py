@@ -10,13 +10,11 @@ from pathlib import Path
 
 import discord
 import pytest
-from uuid_utils.compat import uuid7
 
 from octomate.config import DiscordStreamConfig
 from octomate.events import (
     ResultSegmentEvent,
     ResultTextDeltaEvent,
-    TodoCreatedEvent,
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
@@ -24,13 +22,19 @@ from octomate.schemas.segments import (
     FileSegment,
     ReplySegment,
 )
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.discord.chromo import DiscordChromo
 from octomate.tentacles.discord.feelers.output import DiscordTimelineFeeler
 from octomate.tentacles.discord.ink import DiscordInk
 from octomate.tentacles.discord.schema import DiscordOutboundMessage
 from tests.support.channels import FakeChannelTentacle, drive
-from tests.support.scenarios import mid_run_notice, play, streamed_text, subagent_run
+from tests.support.scenarios import (
+    checklist,
+    mid_run_notice,
+    play,
+    streamed_text,
+    subagent_run,
+)
 
 
 @dataclass(frozen=True)
@@ -304,10 +308,10 @@ async def test_todo_and_native_segment_rotate_the_answer_messages(
         ),
     )
     image = tmp_path / "diagram.png"
-    todo = Todo(conversation_id=uuid7(), ref="T1", content="Read the docs")
+    todo = TodoEntry(ref="T1", status="pending", content="Read the docs")
     events = [
         ResultTextDeltaEvent(delta="status"),
-        TodoCreatedEvent(todo=todo),
+        checklist(todo),
         ResultSegmentEvent(segment=FileSegment(data=FileData(file=str(image)))),
         ResultTextDeltaEvent(delta="final"),
     ]

@@ -7,6 +7,9 @@ let input = '';
 let stopping;
 let termination;
 let reaping;
+// Keep one frame in flight while core consumes the other, across both pipes.
+const outputWindow = 2;
+let pendingOutput = 0;
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 const signal = async name => {
   if (!child?.pid) return;
@@ -41,15 +44,18 @@ const stop = async () => {
   await termination;
 };
 const output = (stream, data) => {
-  if (!send({ type: stream, data: data.toString('base64') })) {
+  pendingOutput++;
+  if (!send({ type: stream, data: data.toString('base64') }) || pendingOutput >= outputWindow) {
     child.stdout.pause();
     child.stderr.pause();
   }
 };
-process.stdout.on('drain', () => {
+const resumeOutput = () => {
+  if (pendingOutput >= outputWindow || process.stdout.writableNeedDrain) return;
   child?.stdout.resume();
   child?.stderr.resume();
-});
+};
+process.stdout.on('drain', resumeOutput);
 const fail = error => {
   send({ type: 'error', message: error.message, code: error.code ?? null });
   stop().catch(error => send({ type: 'error', message: error.message, code: error.code ?? null }));
@@ -90,6 +96,10 @@ const receive = message => {
         // Core releases the terminal after draining the child's output.
       });
       break;
+    case 'outputRead':
+      pendingOutput--;
+      resumeOutput();
+      break;
     case 'input':
       child.stdin.write(Buffer.from(message.data, 'base64'), error => {
         send({ type: 'accepted', error: error?.code ?? null });
@@ -115,6 +125,13 @@ process.stdin.on('data', data => {
     fail(error);
   }
 });
-process.stdin.on('end', () => stop().catch(fail));
-for (const name of ['SIGHUP', 'SIGTERM', 'SIGINT']) process.on(name, () => stop().catch(fail));
+const disconnect = () => {
+  // No reader remains to acknowledge output and resume paused pipes.
+  process.stdin.pause();
+  child?.stdout.destroy();
+  child?.stderr.destroy();
+  stop().catch(fail);
+};
+process.stdin.on('end', disconnect);
+for (const name of ['SIGHUP', 'SIGTERM', 'SIGINT']) process.on(name, disconnect);
 send({ type: 'ready' });

@@ -130,6 +130,7 @@ export interface ApiUsage {
  *  was delivered as. */
 interface ApiBound {
   thread_messages: ApiThreadMessage[]
+  meta?: { todo_snapshot?: TodoSnapshotEvent; todo_snapshots?: TodoSnapshotEvent[] } | null
 }
 
 export type ApiModelMessage =
@@ -262,22 +263,17 @@ export interface ResultTextDeltaEvent {
   delta: string
 }
 
-export interface WireTodo {
-  ref: string
-  content: string
-  status: string
-  position: number
-}
-
-export interface TodoEvent {
-  event_kind:
-    | 'todo_created'
-    | 'todo_updated'
-    | 'todo_status_changed'
-    | 'todo_completed'
-    | 'todo_deleted'
-  todo: WireTodo
-  previous?: WireTodo | null
+export interface TodoSnapshotEvent {
+  event_kind: 'todo_snapshot'
+  conversation_id: string
+  checklist_id: string | null
+  items: {
+    ref: string | null
+    content: string
+    status: 'pending' | 'in_progress' | 'completed' | 'blocked'
+    active_form: string
+    parent_ref: string | null
+  }[]
 }
 
 export interface MessageSentEvent {
@@ -387,6 +383,7 @@ export interface RunUsage {
  *  A kick holds one run or several, one after another. */
 export interface RunStartedEvent {
   event_kind: 'run_started'
+  external?: boolean
   address: ChannelAddress
   sender?: ApiUserProfile | null
   agent_tentacle_id?: string | null
@@ -409,6 +406,7 @@ export interface RunActivityChangedEvent {
 }
 
 export interface RunEndedEvent {
+  external?: boolean
   thread_message_id?: string | null
   event_kind: 'run_ended'
   outcome?: 'completed' | 'failed' | 'cancelled' | 'deferred' | null
@@ -521,7 +519,7 @@ export type WireEvent =
   | EnqueuedMessagesEvent
   | ResultSegmentEvent
   | ResultTextDeltaEvent
-  | TodoEvent
+  | TodoSnapshotEvent
   | MessageSentEvent
   | OAuthAuthorizationEvent
   | ActionBatchEvent
@@ -616,6 +614,23 @@ export type ApiMcpAuthorizationResult =
   | { status: 'active' | 'invalid' | null }
   | { status: 'pending_browser' }
   | { status: 'pending_device'; retry_after_seconds: number }
+
+export interface ApiMcpCatalogSummary {
+  mcp_id: string
+  status: 'not_refreshed' | 'incomplete' | 'success' | 'partial_failure' | 'failure'
+  available: boolean
+  profiles: {
+    mode: 'auto' | 'legacy'
+    mcp_app: boolean
+    available: boolean
+    revision: string | null
+    refreshed_at: string | null
+    last_refresh: ({ attempted_at: string; completed_at: string } & (
+      | { status: 'success' }
+      | { status: 'failure'; error: string }
+    )) | null
+  }[]
+}
 
 /** One MCP server this user installed (`GET /api/mcp`). */
 export interface ApiMcp {

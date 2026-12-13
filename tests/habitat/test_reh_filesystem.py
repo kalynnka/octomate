@@ -26,7 +26,9 @@ from tests.habitat.test_reh_process import peer as peer
 
 @pytest.fixture
 def habitat(peer: TerminalPeer, monkeypatch: pytest.MonkeyPatch) -> SbxHabitat:
-    owner = SbxHabitat(SbxHabitatConfig(image=IMAGE), uuid7(), peer.directory)
+    owner = SbxHabitat(
+        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), host_path=peer.directory
+    )
     owner.mounts["home"] = PurePosixPath(peer.directory)
     owner.rpc = AsyncMock(return_value=peer.client)
     monkeypatch.setattr(

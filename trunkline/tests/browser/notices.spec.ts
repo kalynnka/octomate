@@ -1,6 +1,6 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { LedgerItem } from '../../src/lib/api/types'
-import type { ApiThread } from '../../src/lib/api/events'
+import type { ApiThread, WireEvent } from '../../src/lib/api/events'
 
 const timestamp = '2026-11-24T01:00:00Z'
 const thread: ApiThread = {
@@ -14,11 +14,19 @@ const later: LedgerItem = { kind: 'user', uid: 'later', who: 'operator', t: '', 
 const error = 'the answer did not go through — A turn is still running in this thread.'
 
 for (const width of [1280, 390]) {
-  test(`local errors stay where they arrived at ${width}px`, async ({ page }) => {
+  test(`notices stay until the next turn and failures arrive live with a copyable trace at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
-    await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+    let socket: WebSocketRoute
+    await page.routeWebSocket(/\/api\/trunkline\/live/, route => {
+      if (new URL(route.url()).searchParams.has('thread_id')) socket = route
+    })
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        writeText: async (text: string) => document.documentElement.setAttribute('data-copied', text),
+      } })
+    })
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
@@ -81,5 +89,34 @@ for (const width of [1280, 390]) {
     expect(errors).toEqual([])
     expect(await log.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
     await page.screenshot({ path: `/private/tmp/trunkline-notice-order-${width}.png` })
+    const started: WireEvent = { event_kind: 'run_started', address: {
+      channel_tentacle_id: 'trunkline', chat_type: 'thread', chat_id: 'owner', user_id: 'owner', channel_thread_id: 'thread-key', shared: false,
+    } }
+    socket!.send(JSON.stringify({ event_kind: 'reflex_awake' } satisfies WireEvent))
+    socket!.send(JSON.stringify(started))
+    await expect(log.getByText(error)).toHaveCount(0)
+    const failure = 'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.'
+    const trace = '019b082c45a770008ea945361bff0321'
+    const events: WireEvent[] = [
+      { event_kind: 'part_start', index: 0, part: { part_kind: 'text', content: failure } },
+      { event_kind: 'part_end', index: 0, part: { part_kind: 'text', content: failure } },
+      { event_kind: 'run_ended', outcome: 'failed' },
+      { event_kind: 'run_error', message: failure, trace_id: trace },
+    ]
+    for (const event of events) socket!.send(JSON.stringify(event))
+    await expect(log.locator('.trk-md').getByText(failure, { exact: true })).toBeVisible()
+    await expect(log.locator('.trk-notice-trace code')).toHaveText(trace)
+    const copy = log.getByRole('button', { name: 'Copy trace ID' })
+    await copy.press('Enter')
+    await expect(page.locator('html')).toHaveAttribute('data-copied', trace)
+    await expect(copy.getByRole('status')).toHaveText('Copied')
+    expect(await log.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: `/private/tmp/trunkline-live-failure-${width}.png`, animations: 'disabled' })
+    socket!.send(JSON.stringify({ event_kind: 'reflex_asleep' } satisfies WireEvent))
+    await expect(copy).toBeVisible()
+    socket!.send(JSON.stringify({ event_kind: 'reflex_awake' } satisfies WireEvent))
+    socket!.send(JSON.stringify(started))
+    await expect(copy).toHaveCount(0)
+    expect(errors).toEqual([])
   })
 }

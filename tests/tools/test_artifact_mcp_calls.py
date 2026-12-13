@@ -156,20 +156,24 @@ async def test_metadata_cannot_select_an_unlisted_model_only_version(
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
 @pytest.mark.parametrize("oauth", [False, True])
-async def test_protocol_cancellation_reaches_upstream_and_keeps_connection_usable(
+async def test_stateless_cancellation_keeps_connection_usable(
     saved_app: SavedApp, mode: Literal["legacy", "auto"], oauth: bool
 ) -> None:
     case = saved_app
     started, cancelled = asyncio.Event(), asyncio.Event()
+    release, finished = asyncio.Event(), asyncio.Event()
 
     @case.upstream.tool()
     async def wait() -> str:
         started.set()
         try:
-            await asyncio.Event().wait()
-        finally:
+            await release.wait()
+        except asyncio.CancelledError:
             cancelled.set()
-        return "unreachable"
+            raise
+        finally:
+            finished.set()
+        return "completed"
 
     @case.upstream.tool()
     def ready() -> str:
@@ -180,14 +184,25 @@ async def test_protocol_cancellation_reaches_upstream_and_keeps_connection_usabl
         app_connection(case, mode=mode, oauth=oauth) as (client, _),
         asyncio.TaskGroup() as group,
     ):
-        pending = group.create_task(client.call_tool_mcp("wait", {}))
-        await started.wait()
-        pending.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pending
-        await cancelled.wait()
-        result = await client.call_tool_mcp("ready", {})
-        assert not result.is_error
+        assert client.transport.get_session_id() is None
+        try:
+            pending = group.create_task(client.call_tool_mcp("wait", {}))
+            await started.wait()
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            if mode == "auto":
+                await cancelled.wait()
+            result = await client.call_tool_mcp("ready", {})
+            assert not result.is_error
+            if mode == "legacy":
+                # A separate cancellation POST cannot address a stateless request.
+                assert not finished.is_set()
+                release.set()
+                await finished.wait()
+                assert not cancelled.is_set()
+        finally:
+            release.set()
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])

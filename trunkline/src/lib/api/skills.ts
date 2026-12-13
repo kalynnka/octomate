@@ -4,6 +4,7 @@ export type SkillMetadataValue = string | number | boolean | null | SkillMetadat
 
 export interface ApiSkill {
   id: string
+  pack_id: string
   created_at: string
   manifest: {
     frontmatter: Record<string, SkillMetadataValue> & { name: string; description: string; license?: string; compatibility?: string }
@@ -11,19 +12,32 @@ export interface ApiSkill {
   }
 }
 
-export async function fetchSkills(): Promise<ApiSkill[]> {
-  const response = await apiFetch('/api/skills')
+export type SkillInstallSource =
+  | { source: 'github'; url: string }
+  | { source: 'vercel'; command: string }
+
+export interface ApiSkillPack {
+  id: string
+  name: string
+  description: string | null
+  source: SkillInstallSource | { source: 'upload' | 'prepared' } | null
+  created_at: string
+  skills: ApiSkill[]
+}
+
+export async function fetchSkillPacks(): Promise<ApiSkillPack[]> {
+  const response = await apiFetch('/api/skills/packs')
   if (!response.ok) return refuse(response)
   return response.json()
 }
 
-export async function installSkill(url: string): Promise<ApiSkill> {
-  const response = await apiFetch('/api/skills', { method: 'POST', json: { url } })
+export async function installSkill(source: SkillInstallSource): Promise<ApiSkillPack> {
+  const response = await apiFetch('/api/skills', { method: 'POST', json: source })
   if (!response.ok) return refuse(response)
   return response.json()
 }
 
-export async function uploadSkill(packageFile: File): Promise<ApiSkill> {
+export async function uploadSkill(packageFile: File): Promise<ApiSkillPack> {
   const body = new FormData()
   body.append('package', packageFile)
   const response = await apiFetch('/api/skills/upload', { method: 'POST', form: body })
@@ -33,6 +47,11 @@ export async function uploadSkill(packageFile: File): Promise<ApiSkill> {
 
 export async function deleteSkill(id: string): Promise<void> {
   const response = await apiFetch(`/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!response.ok) return refuse(response)
+}
+
+export async function deleteSkillPack(id: string): Promise<void> {
+  const response = await apiFetch(`/api/skills/packs/${encodeURIComponent(id)}`, { method: 'DELETE' })
   if (!response.ok) return refuse(response)
 }
 

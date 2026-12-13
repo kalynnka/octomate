@@ -38,7 +38,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Kick, ThreadKey
 from octomate.schemas.volumes import Volume
-from octomate.signals import AsleepSignal, UserMessageSignal
+from octomate.signals import AsleepSignal, DrivenAwakeSignal
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.codex import CodexTentacle
 from octomate.tentacles.deepseek import DeepseekTentacle
@@ -287,7 +287,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
         task = asyncio.create_task(
             kick_and_wait(
                 host,
-                UserMessageSignal(
+                DrivenAwakeSignal(
                     [message],
                     agent_id=None if harness == "deepseek" else agent.id,
                     trigger_message=inbound,
@@ -346,7 +346,7 @@ async def test_interrupt_then_resume_preserves_files_and_history(
         async with asyncio.timeout(60):
             result = await kick_and_wait(
                 host,
-                UserMessageSignal(
+                DrivenAwakeSignal(
                     [continued],
                     agent_id=None if harness == "deepseek" else agent.id,
                     trigger_message=inbound,

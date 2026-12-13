@@ -56,16 +56,21 @@ async def served(
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
 @pytest.mark.parametrize("stateless", [False, True])
+@pytest.mark.parametrize("ttl", [None, 60])
 async def test_http_frontends_use_fastmcp_isolated_sessions(
-    mode: Literal["auto", "legacy"], stateless: bool
+    mode: Literal["auto", "legacy"], stateless: bool, ttl: int | None
 ) -> None:
     host = Octomate()
     user = await a_user()
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
-    upstream = FastMCP("upstream")
+    upstream = FastMCP("upstream", cache_ttl=ttl)
+    session_headers: list[str | None] = []
 
     @upstream.tool
     def answer() -> str:
+        session_headers.append(
+            get_http_headers(include={"mcp-session-id"}).get("mcp-session-id")
+        )
         return "ready"
 
     async with served(upstream, stateless=stateless) as upstream_url:
@@ -83,10 +88,16 @@ async def test_http_frontends_use_fastmcp_isolated_sessions(
                         result = await client.call_tool("personal_research_answer", {})
                         assert result.data == "ready"
                 assert requests.methods.count("tools/call") == 3
-                assert requests.methods.count("initialize") == 6 * (mode == "legacy")
-                assert requests.methods.count("server/discover") == 6 * (mode == "auto")
-                assert requests.closed == 6
-            assert requests.closed == 6
+                assert requests.methods.count("tools/list") == 1
+                assert requests.methods.count("initialize") == 4 * (mode == "legacy")
+                # Preparation and proxied calls negotiate separate capability profiles.
+                assert requests.methods.count("server/discover") == (
+                    (2 if ttl else 4) if mode == "auto" else 0
+                )
+                if mode == "auto":
+                    assert session_headers == [None] * 3
+                assert requests.closed == 4
+            assert requests.closed == 4
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -130,16 +141,14 @@ async def test_fresh_clients_reuse_tcp_and_application_shutdown_closes_pool(
             warmed_connections = connect.await_count
             assert warmed_connections > 0
             for token in ("first", "second", "first"):
-                result = await client.call_tool(
-                    f"personal_research-{token}_identify", {}
-                )
+                result = await client.call_tool(f"research-{token}_identify", {})
                 assert result.structured_content == {"result": f"Bearer {token}"}
                 close.assert_not_awaited()
             assert connect.await_count == warmed_connections
             async with asyncio.TaskGroup() as tasks:
                 calls = [
                     tasks.create_task(
-                        client.call_tool(f"personal_research-{token}_identify", {})
+                        client.call_tool(f"research-{token}_identify", {})
                     )
                     for token in ("first", "second")
                 ]
@@ -209,8 +218,8 @@ async def test_overlapping_frontends_keep_progress_and_elicitation_separate(
                     await second
                     finish.set()
                 assert progress == {"first": ["first"], "second": ["second"]}
-                assert requests.methods.count("initialize") == 4
-                assert requests.closed == 4
+                assert requests.methods.count("initialize") == 3
+                assert requests.closed == 3
 
 
 async def test_unsupported_get_does_not_prevent_tool_results(

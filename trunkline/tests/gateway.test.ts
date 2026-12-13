@@ -209,7 +209,8 @@ test('a failed or unconfirmed operation reports its reason and arrives nowhere',
   // Another spell's move does not confirm this one.
   fetch.mock.mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? live({ ...gateway, action: 'scheme' }, result) : Response.json([destination]))
   await useConsole.getState().actions.gateway('source', request)
-  assert.equal(useConsole.getState().notices.filter((one) => one.text.includes('without confirming a destination')).length, 2)
+  assert.equal(useConsole.getState().notices.filter((one) => one.text.includes('without confirming a destination')).length, 1)
+  assert.ok(!useConsole.getState().notices.some((one) => one.text.includes('Landing failed')))
   assert.equal(select.mock.callCount(), 0)
   // Each operation's socket closed with its run; only the open thread is watched.
   assert.deepEqual(LiveSocket.opened.filter((socket) => !socket.closed).map((socket) => socket.url), ['ws://console.test/api/trunkline/live?replay=true&thread_id=source'])
@@ -250,12 +251,15 @@ test('a run starting where the move landed opens that thread at once and streams
   assert.equal(state.gatewayPending, null)
 })
 
-test('a run that fails after the move shows its failure where it landed', async () => {
-  const { selected, state } = await followMove(moved, started, refusedRun)
-  assert.deepEqual(selected, [['trunkline', 'landed-id']])
-  assert.ok(state.live.some((item) => item.kind === 'notice' && item.text.includes('The model refused.')))
-  assert.deepEqual(state.notices, [])
-})
+for (const ended of [false, true]) {
+  test(`a moved run shows its failure and trace ${ended ? 'after' : 'before'} run_ended`, async () => {
+    const events: WireEvent[] = ended ? [{ event_kind: 'run_ended', outcome: 'failed' }, refusedRun] : [refusedRun]
+    const { selected, state } = await followMove(moved, started, ...events)
+    assert.deepEqual(selected, [['trunkline', 'landed-id']])
+    assert.ok(state.live.some((item) => item.kind === 'notice' && item.text.includes('The model refused.') && item.traceId === 'abc'))
+    assert.deepEqual(state.notices, [])
+  })
+}
 
 test('successful arrival selects the thread matching the complete channel address', async () => {
   const wrong = { ...destination, id: 'wrong', chat_id: 'other-account' }
@@ -383,7 +387,7 @@ test('the header follows the relay: an in-place summon is open with no suggested
   const header = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ChatHeader)))
   assert.match(header, />Summon(?:<\/span>)+<\/button>/)
   assert.ok(header.includes('aria-pressed="false"'))
-  assert.ok(header.includes('title="Current surface"'))
+  assert.ok(header.includes('aria-label="Open in VS Code"'))
 })
 
 test('the header selects the operation opened through a command', () => {

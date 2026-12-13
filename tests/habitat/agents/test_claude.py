@@ -386,6 +386,8 @@ async def test_native_events_approval_and_controls_share_the_connection(
     options: ClaudeAgentOptions,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    habitat = manager.residence(scope).habitat
+    assert isinstance(habitat, ManagedHabitat)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "must-stay-on-host")
     asked, answer = asyncio.Event(), asyncio.Event()
 
@@ -406,7 +408,7 @@ async def test_native_events_approval_and_controls_share_the_connection(
     try:
         async with (
             manager.enter(scope, uuid7()) as residence,
-            HabitatTransport.client(residence.habitat, options) as client,
+            HabitatTransport.client(habitat, options) as client,
         ):
             assert len(residence.invocations) == 1
             assert await client.get_server_info() == {"commands": [], "models": []}
@@ -442,6 +444,8 @@ async def test_transport_preserves_sdk_environment_and_stderr(
     explicit: bool,
     client_app: str | None,
 ) -> None:
+    habitat = manager.residence(scope).habitat
+    assert isinstance(habitat, ManagedHabitat)
     options.client_app = client_app
     options.enable_file_checkpointing = True
     options.env.update(
@@ -470,8 +474,8 @@ async def test_transport_preserves_sdk_environment_and_stderr(
     try:
         with trace.use_span(span):
             async with (
-                manager.enter(scope, uuid7()) as residence,
-                HabitatTransport.client(residence.habitat, options),
+                manager.enter(scope, uuid7()),
+                HabitatTransport.client(habitat, options),
             ):
                 pass
     finally:
@@ -508,6 +512,8 @@ async def test_nonzero_exit_after_protocol_eof_is_reported(
     caplog: pytest.LogCaptureFixture,
     delay: str,
 ) -> None:
+    habitat = manager.residence(scope).habitat
+    assert isinstance(habitat, ManagedHabitat)
     options.env.update(
         CLAUDE_TEST_EXIT_CODE="7",
         CLAUDE_TEST_EXIT_DELAY=delay,
@@ -516,8 +522,8 @@ async def test_nonzero_exit_after_protocol_eof_is_reported(
     try:
         with pytest.raises(HabitatError, match="exit 7"):
             async with (
-                manager.enter(scope, uuid7()) as residence,
-                HabitatTransport.client(residence.habitat, options),
+                manager.enter(scope, uuid7()),
+                HabitatTransport.client(habitat, options),
             ):
                 pass
     finally:
@@ -550,13 +556,15 @@ async def test_invalid_frames_fail_without_echoing_payloads(
 async def test_initialization_failure_releases_process_and_lease(
     manager: HabitatManager, scope: InvocationScope, options: ClaudeAgentOptions
 ) -> None:
+    habitat = manager.residence(scope).habitat
+    assert isinstance(habitat, ManagedHabitat)
     options.env["CLAUDE_TEST_FAIL_INIT"] = "1"
     try:
         async with asyncio.timeout(5):
             with pytest.raises(FiberError, match="stream closed"):
                 async with (
-                    manager.enter(scope, uuid7()) as residence,
-                    HabitatTransport.client(residence.habitat, options),
+                    manager.enter(scope, uuid7()),
+                    HabitatTransport.client(habitat, options),
                 ):
                     pytest.fail("The CLI exited before initialization")
     finally:
@@ -590,6 +598,8 @@ async def test_client_exit_waits_for_reader_completion_and_remains_cancellable(
     monkeypatch: pytest.MonkeyPatch,
     cancel_task: bool,
 ) -> None:
+    habitat = manager.residence(scope).habitat
+    assert isinstance(habitat, ManagedHabitat)
     at_eof, finish, reader_stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
     cancel_scope = anyio.CancelScope()
     read_messages = HabitatTransport.read_messages
@@ -610,8 +620,8 @@ async def test_client_exit_waits_for_reader_completion_and_remains_cancellable(
     async def run() -> None:
         with cancel_scope:
             async with (
-                manager.enter(scope, uuid7()) as residence,
-                HabitatTransport.client(residence.habitat, options) as client,
+                manager.enter(scope, uuid7()),
+                HabitatTransport.client(habitat, options) as client,
             ):
                 assert await client.get_server_info() == {"commands": [], "models": []}
 
@@ -645,6 +655,8 @@ async def test_interrupt_and_cancellation_release_process_and_lease(
     options: ClaudeAgentOptions,
     cancel_task: bool,
 ) -> None:
+    habitat = manager.residence(scope).habitat
+    assert isinstance(habitat, ManagedHabitat)
     asked = asyncio.Event()
 
     async def approve(
@@ -658,8 +670,8 @@ async def test_interrupt_and_cancellation_release_process_and_lease(
 
     async def run() -> None:
         async with (
-            manager.enter(scope, uuid7()) as residence,
-            HabitatTransport.client(residence.habitat, options) as client,
+            manager.enter(scope, uuid7()),
+            HabitatTransport.client(habitat, options) as client,
         ):
             await client.query("Wait for approval")
             await asked.wait()

@@ -52,7 +52,7 @@ from octomate.schemas.segments import (
 )
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
 from octomate.schemas.user import User, UserProfile
-from octomate.signals import StillAwake, UserMessageSignal
+from octomate.signals import DrivenAwakeSignal, StillAwake
 from octomate.tentacles.channel import (
     ChannelInk,
     ChannelTentacle,
@@ -508,5 +508,5 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
         [thread_message] = await self.octomate.threads.record_inbounds([event])
         self.nerves.signals.dispatch(
             AgentTopic(thread.active_agent_tentacle_id or self.agent_ids[0]),
-            UserMessageSignal([event], trigger_message=thread_message),
+            DrivenAwakeSignal([event], trigger_message=thread_message),
         )

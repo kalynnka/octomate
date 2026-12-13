@@ -37,7 +37,9 @@ async def test_commands_and_files_share_reh(
     owner = uuid7()
     home = tmp_path / "home"
     home.mkdir()
-    habitat = SbxHabitat(SbxHabitatConfig(image=image), owner, tmp_path)
+    habitat = SbxHabitat(
+        config=SbxHabitatConfig(image=image), user_id=owner, host_path=tmp_path
+    )
     sbx_cleanup.push_async_callback(remove_sandbox, habitat)
     sbx_cleanup.push_async_callback(habitat.stop)
     await habitat.prepare(

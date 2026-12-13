@@ -12,11 +12,13 @@ from pydantic import UUID7
 
 from octomate.auth import browser_request, current_user
 from octomate.dependencies import mcp_manager
-from octomate.managers.mcp import McpManager, McpUnavailable
+from octomate.managers.mcp import McpCatalogChanged, McpManager, McpUnavailable
 from octomate.schemas.mcp import (
     Mcp,
     McpAuthorizationResult,
+    McpCatalogSummary,
     McpInstallRequest,
+    McpNamespaceUpdate,
     McpTentacleInfo,
     McpVariant,
 )
@@ -61,6 +63,21 @@ async def install(
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@mcp_router.patch("/{mcp_id}/namespace", response_model=McpVariant)
+async def update_namespace(
+    mcp_id: UUID7,
+    body: McpNamespaceUpdate,
+    user: Annotated[User, Depends(current_user)],
+    manager: Annotated[McpManager, Depends(mcp_manager)],
+) -> Mcp:
+    try:
+        return await manager.update_namespace(user, mcp_id, body)
+    except McpUnavailable as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @mcp_router.get("/{mcp_id}/authorization", response_model=OAuthStartResult | None)
@@ -135,6 +152,32 @@ async def confirm(
         raise HTTPException(
             status_code=400, detail="MCP authorization could not be confirmed"
         ) from error
+
+
+@mcp_router.get("/{mcp_id}/catalog", response_model=McpCatalogSummary)
+async def catalog_status(
+    mcp_id: UUID7,
+    user: Annotated[User, Depends(current_user)],
+    manager: Annotated[McpManager, Depends(mcp_manager)],
+) -> McpCatalogSummary:
+    try:
+        return await manager.catalog_status(user, mcp_id)
+    except McpUnavailable as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@mcp_router.post("/{mcp_id}/catalog/refresh", response_model=McpCatalogSummary)
+async def refresh_catalogs(
+    mcp_id: UUID7,
+    user: Annotated[User, Depends(current_user)],
+    manager: Annotated[McpManager, Depends(mcp_manager)],
+) -> McpCatalogSummary:
+    try:
+        return await manager.refresh_catalogs(user, mcp_id)
+    except McpUnavailable as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except McpCatalogChanged as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @mcp_router.post("/{mcp_id}/enable", response_model=McpVariant)

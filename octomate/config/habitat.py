@@ -68,6 +68,12 @@ class BaseHabitatConfig(BaseModel):
         strict=True,
         description="Maximum bytes per inbound WebSocket message and per IPC payload on core's habitat RPC connections.",
     )
+    idle_timeout: float = Field(
+        default=60,
+        gt=0,
+        allow_inf_nan=False,
+        description="Seconds after the last invocation or workspace connection before releasing the habitat runtime; persistent storage is retained.",
+    )
 
 
 class NativeHabitatConfig(BaseHabitatConfig):
@@ -75,6 +81,10 @@ class NativeHabitatConfig(BaseHabitatConfig):
 
     type: ClassVar[HabitatType] = HabitatType.native
     provider: Literal["native"] = "native"
+    reh_dir: Path | None = Field(
+        default=None,
+        description="Service-installed VSCodium REH directory (version 1.143.17232 or newer). Required for workspace file connections; native agent execution does not need it.",
+    )
 
 
 class SrtHabitatConfig(BaseHabitatConfig):
@@ -90,12 +100,6 @@ class SrtHabitatConfig(BaseHabitatConfig):
     reh_dir: Path | None = Field(
         default=None,
         description="Shared, service-installed VSCodium REH directory (version 1.143.17232 or newer) containing node and product.json, outside owner-writable storage. Required only when core opens an RPC connection; existing executor paths do not use it.",
-    )
-    idle_timeout: float = Field(
-        default=60,
-        gt=0,
-        allow_inf_nan=False,
-        description="Seconds after the last invocation before releasing retained processes; storage persists.",
     )
     read_paths: list[Path] = Field(
         default_factory=list,

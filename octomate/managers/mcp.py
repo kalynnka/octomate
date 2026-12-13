@@ -2,24 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import logging
 from base64 import b64decode
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, overload
 
+from cachetools import LRUCache
 from fastmcp import Client
 from fastmcp.apps.config import UI_EXTENSION_ID, UI_MIME_TYPE
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server.providers.proxy import ProxyClient, ProxyProvider
+from fastmcp.tools import Tool as FastMcpTool
 from mcp.client.extension import advertise
 from mcp.shared._httpx_utils import McpHttpClientFactory
 from mcp.types import CallToolResult, TextResourceContents, Tool
 from pydantic import UUID7, JsonValue
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
@@ -28,6 +33,11 @@ from octomate.managers.base import Locks, Manager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.oauth import NoPendingAuthorization, OAuthLockKey, OAuthManager
 from octomate.managers.user import UserManager
+from octomate.mcp.discovery import (
+    CachedDiscoveryTransport,
+    DiscoveryKey,
+    DiscoveryProfile,
+)
 from octomate.mcp.transport import PublicMcpTransport, mcp_http_client
 from octomate.oauth.base import McpBearerAuth
 from octomate.oauth.flows import DeviceAuthorizationFlow
@@ -43,12 +53,19 @@ from octomate.schemas.mcp import (
     McpAuthorizationResult,
     McpAuthorizationStatus,
     McpBrowserAuthorizationPending,
+    McpCatalog,
+    McpCatalogRefreshFailure,
+    McpCatalogRefreshResult,
+    McpCatalogRefreshSuccess,
+    McpCatalogSnapshot,
+    McpCatalogStatus,
+    McpCatalogSummary,
     McpDeviceAuthorizationPending,
     McpInstallRequest,
+    McpNamespaceUpdate,
     McpOAuthSummary,
     McpServerSummary,
     McpTentacleInfo,
-    McpToolCatalog,
     NoAuth,
     NoAuthMcp,
     OAuth,
@@ -79,6 +96,46 @@ class McpUnavailable(LookupError):
         super().__init__("MCP instance unavailable")
 
 
+class McpCatalogChanged(RuntimeError):
+    """Discovery completed after its installation or catalog state changed."""
+
+    def __init__(self) -> None:
+        super().__init__("MCP catalog changed during refresh; refresh again")
+
+
+class CoalescingProxyProvider(ProxyProvider):
+    """Reuse fresh tool definitions and share overlapping cache refreshes."""
+
+    def __init__(
+        self,
+        client_factory: Callable[[], Awaitable[ProxyClient[StreamableHttpTransport]]],
+        *,
+        key: DiscoveryKey,
+    ) -> None:
+        super().__init__(client_factory)
+        self.key: DiscoveryKey = key
+        self.discovery: asyncio.Task[Sequence[FastMcpTool]] | None = None
+        self.discovery_waiters: int = 0
+
+    async def _list_tools(self) -> Sequence[FastMcpTool]:
+        if self._tools_cache is not None and self._tools_cache.is_fresh(
+            self._cache_ttl
+        ):
+            return self._tools_cache.items
+        if self.discovery is None:
+            self.discovery = asyncio.create_task(super()._list_tools())
+        task = self.discovery
+        self.discovery_waiters += 1
+        try:
+            return await asyncio.shield(task)
+        finally:
+            self.discovery_waiters -= 1
+            if self.discovery_waiters == 0:
+                self.discovery = None
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+
 class McpManager(Manager, Locks[UUID7]):
     """A user's MCP installations: install, enable, authorize and remove them, and
     authorize their upstream operations.
@@ -105,17 +162,22 @@ class McpManager(Manager, Locks[UUID7]):
         self.tentacles: dict[str, McpTentacle] = {}
         self.oauth = oauth
         self.providers: dict[
-            tuple[UUID7, Literal["auto", "legacy"], bool], ProxyProvider
+            tuple[UUID7, Literal["auto", "legacy"], bool], CoalescingProxyProvider
         ] = {}
+        self.profiles: LRUCache[DiscoveryKey, DiscoveryProfile] = LRUCache(maxsize=256)
 
     def available(self) -> builtins.list[McpTentacleInfo]:
         return [
             tentacle.info for tentacle in self.tentacles.values() if tentacle.serving
         ]
 
+    def invalidate_profiles(self, mcp_id: UUID7) -> None:
+        for key in [key for key in self.profiles if key.installation_id == mcp_id]:
+            del self.profiles[key]
+
     async def install(self, user_id: UUID7, request: McpInstallRequest) -> Mcp:
         mcp_id = uuid7()
-        namespace = f"personal/{request.namespace}"
+        namespace = request.namespace
         instance: Mcp
         tentacle_id = request.tentacle_id
         auth = request.auth or NoAuth()
@@ -261,6 +323,50 @@ class McpManager(Manager, Locks[UUID7]):
             summary.oauth = McpOAuthSummary(status=authorization.status, flows=flows)
         return summary
 
+    async def update_namespace(
+        self, user: User, mcp_id: UUID7, request: McpNamespaceUpdate
+    ) -> Mcp:
+        """Change local tool naming while retaining compatible upstream catalogs."""
+        async with async_session() as session:
+            instance = await session.get(Mcp, mcp_id, with_for_update=True)
+            if instance is None or instance.user_id != user.id:
+                raise McpUnavailable
+            if instance.namespace == request.namespace:
+                return instance
+            duplicate = await session.one_or_none(
+                Mcp,
+                expressions=[
+                    Mcp["user_id"] == user.id,
+                    Mcp["namespace"] == request.namespace,
+                ],
+            )
+            if duplicate is not None:
+                raise ValueError("MCP namespace is already installed")
+            try:
+                previous_context = await self.catalog_context(user, instance)
+            except McpUnavailable:
+                previous_context = None
+            catalogs = (
+                await session.list(
+                    McpCatalog,
+                    expressions=[
+                        McpCatalog["mcp_id"] == mcp_id,
+                        McpCatalog["context_key"] == previous_context,
+                    ],
+                    limit=None,
+                )
+                if previous_context is not None
+                else []
+            )
+            instance.namespace = request.namespace
+            instance.updated_at = datetime.now(UTC)
+            if catalogs:
+                context = await self.catalog_context(user, instance)
+                for catalog in catalogs:
+                    catalog.context_key = context
+            await session.commit()
+            return instance
+
     async def enable(self, user_id: UUID7, mcp_id: UUID7) -> Mcp:
         async with self.lock(mcp_id):
             async with async_session() as session:
@@ -306,6 +412,7 @@ class McpManager(Manager, Locks[UUID7]):
                     await session.commit()
             for key in [key for key in self.providers if key[0] == mcp_id]:
                 del self.providers[key]
+            self.invalidate_profiles(mcp_id)
             return instance
 
     async def uninstall(self, user_id: UUID7, mcp_id: UUID7) -> None:
@@ -335,6 +442,7 @@ class McpManager(Manager, Locks[UUID7]):
                     await session.commit()
             for key in [key for key in self.providers if key[0] == mcp_id]:
                 del self.providers[key]
+            self.invalidate_profiles(mcp_id)
 
     async def authorizable(
         self,
@@ -518,20 +626,271 @@ class McpManager(Manager, Locks[UUID7]):
         mcp_id: UUID7 | None = None,
         mode: Literal["auto", "legacy"] = "auto",
         supports_mcp_apps: bool = False,
-    ) -> McpToolCatalog:
-        """Fetch an installation's current instructions and tools after authorization."""
+        refresh: bool = False,
+    ) -> McpCatalogSnapshot:
+        """Read a prepared catalog, discovering only when missing or explicitly refreshed.
+
+        Every read checks current ownership and authorization. Discovery holds no
+        database transaction, and publication rejects obsolete refresh results.
+        """
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
-        async with self.acquire(
-            user, mcp_id=instance.id, mode=mode, supports_mcp_apps=supports_mcp_apps
-        ) as client:
-            return McpToolCatalog(
-                instructions="\n".join(
-                    part
-                    for part in (instance.instructions, client.instructions)
-                    if part
-                ),
-                tools=await client.list_tools(),
+        context_key = await self.catalog_context(user, instance)
+        state = await self.catalog_state(
+            instance.id, context_key, mode=mode, supports_mcp_apps=supports_mcp_apps
+        )
+        if (
+            not refresh
+            and state.context_key == context_key
+            and state.snapshot is not None
+        ):
+            return state.snapshot
+
+        attempted_at = datetime.now(UTC)
+        self.invalidate_profiles(instance.id)
+        failure: Exception | None = None
+        result: McpCatalogRefreshResult
+        try:
+            async with self.acquire(
+                user, mcp_id=instance.id, mode=mode, supports_mcp_apps=supports_mcp_apps
+            ) as client:
+                capabilities = client.server_capabilities
+                if capabilities is None:
+                    raise RuntimeError(
+                        "MCP discovery did not provide server capabilities"
+                    )
+                tools = (
+                    await client.list_tools() if capabilities.tools is not None else []
+                )
+                resources = (
+                    await client.list_resources()
+                    if capabilities.resources is not None
+                    else []
+                )
+                snapshot = McpCatalogSnapshot(
+                    instructions="\n".join(
+                        part
+                        for part in (instance.instructions, client.instructions)
+                        if part
+                    ),
+                    tools=tools,
+                    resources=[
+                        resource
+                        for resource in resources
+                        if resource.uri.startswith("ui://")
+                    ],
+                    refreshed_at=datetime.now(UTC),
+                )
+        except Exception as error:
+            failure = error
+            snapshot = None
+            result = McpCatalogRefreshFailure(
+                attempted_at=attempted_at,
+                completed_at=datetime.now(UTC),
+                error=f"Upstream catalog discovery failed ({type(error).__name__})",
             )
+        else:
+            result = McpCatalogRefreshSuccess(
+                attempted_at=attempted_at, completed_at=snapshot.refreshed_at
+            )
+        published = await self.record_catalog_refresh(
+            user,
+            state,
+            context_key,
+            snapshot=snapshot,
+            result=result,
+        )
+        if failure is not None and (refresh or published.snapshot is None):
+            raise failure
+        if published.snapshot is None:
+            raise McpCatalogChanged
+        return published.snapshot
+
+    async def catalog_status(self, user: User, mcp_id: UUID7) -> McpCatalogSummary:
+        """Read all discovery profiles without preparing them or contacting upstream."""
+        _, instance = await self.resolve(user, mcp_id=mcp_id)
+        try:
+            context_key = await self.catalog_context(user, instance)
+        except McpUnavailable:
+            context_key = None
+        async with async_session() as session:
+            catalogs = await session.list(
+                McpCatalog, expressions=[McpCatalog["mcp_id"] == mcp_id], limit=None
+            )
+        profiles = {(state.mode, state.supports_mcp_apps): state for state in catalogs}
+        keys: set[tuple[Literal["auto", "legacy"], bool]] = {
+            ("auto", False),
+            ("legacy", False),
+        }
+        keys.update(profiles)
+        statuses = []
+        for mode, apps in sorted(keys):
+            state = profiles.get((mode, apps))
+            snapshot = state.snapshot if state is not None else None
+            statuses.append(
+                McpCatalogStatus(
+                    mode=mode,
+                    mcp_app=apps,
+                    available=state is not None
+                    and state.context_key == context_key
+                    and snapshot is not None,
+                    revision=snapshot.revision if snapshot is not None else None,
+                    refreshed_at=snapshot.refreshed_at
+                    if snapshot is not None
+                    else None,
+                    last_refresh=state.last_refresh if state is not None else None,
+                )
+            )
+        return McpCatalogSummary(mcp_id=mcp_id, profiles=statuses)
+
+    async def refresh_catalogs(self, user: User, mcp_id: UUID7) -> McpCatalogSummary:
+        """Refresh default non-App profiles and any capability profiles already in use."""
+        _, instance = await self.resolve(user, mcp_id=mcp_id)
+        await self.catalog_context(user, instance)
+        requested = await self.catalog_status(user, mcp_id)
+        attempted_at = datetime.now(UTC)
+
+        async def refresh_profile(profile: McpCatalogStatus) -> Exception | None:
+            try:
+                await self.catalog(
+                    user,
+                    mcp_id=mcp_id,
+                    mode=profile.mode,
+                    supports_mcp_apps=profile.mcp_app,
+                    refresh=True,
+                )
+            except Exception as error:
+                return error
+            return None
+
+        async with asyncio.TaskGroup() as group:
+            tasks = [
+                group.create_task(refresh_profile(profile))
+                for profile in requested.profiles
+            ]
+        summary = await self.catalog_status(user, mcp_id)
+        outcomes = {
+            (status.mode, status.mcp_app): status for status in summary.profiles
+        }
+        for task, profile in zip(tasks, requested.profiles, strict=True):
+            status = outcomes[(profile.mode, profile.mcp_app)]
+            failure = task.result()
+            recorded = status.last_refresh
+            if failure is not None and (
+                isinstance(failure, McpCatalogChanged)
+                or not isinstance(recorded, McpCatalogRefreshFailure)
+                or recorded.attempted_at < attempted_at
+            ):
+                raise failure
+        return summary
+
+    async def catalog_context(self, user: User, instance: Mcp) -> str:
+        """Fingerprint catalog visibility without coupling it to token renewal."""
+        authorization = ""
+        if isinstance(instance, BearerMcp):
+            if self.cipher is None:
+                raise ValueError("MCP credential encryption is not configured")
+            authorization = sha256(instance.encrypted_token).hexdigest()
+        if isinstance(instance, OAuthMcp):
+            if self.oauth is None:
+                raise McpUnavailable
+            connection = await self.oauth.connection(
+                user, instance.tentacle_id or "mcp", mcp_id=instance.id
+            )
+            if connection is None or connection.status != "active":
+                raise McpUnavailable
+            authorization = repr(
+                (connection.id, connection.subject, sorted(connection.scopes))
+            )
+        tentacle = self.tentacles.get(instance.tentacle_id or "")
+        return sha256(
+            repr(
+                (
+                    instance.id,
+                    instance.updated_at,
+                    instance.url,
+                    instance.instructions,
+                    instance.tentacle_id,
+                    authorization,
+                    tentacle.config.mcp_tools
+                    if isinstance(tentacle, LarkTentacle)
+                    else None,
+                )
+            ).encode()
+        ).hexdigest()
+
+    async def catalog_state(
+        self,
+        mcp_id: UUID7,
+        context_key: str,
+        *,
+        mode: Literal["auto", "legacy"],
+        supports_mcp_apps: bool,
+    ) -> McpCatalog:
+        """Create a profile once, accepting another pod's concurrent first insert."""
+        expressions = [
+            McpCatalog["mcp_id"] == mcp_id,
+            McpCatalog["mode"] == mode,
+            McpCatalog["supports_mcp_apps"] == supports_mcp_apps,
+        ]
+        async with async_session() as session:
+            state = await session.one_or_none(McpCatalog, expressions=expressions)
+            if state is not None:
+                return state
+            state = McpCatalog(
+                mcp_id=mcp_id,
+                mode=mode,
+                supports_mcp_apps=supports_mcp_apps,
+                context_key=context_key,
+            )
+            session.add(state)
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                winner = await session.one_or_none(McpCatalog, expressions=expressions)
+                if winner is None:
+                    raise
+                return winner
+            return state
+
+    async def record_catalog_refresh(
+        self,
+        user: User,
+        previous: McpCatalog,
+        context_key: str,
+        *,
+        snapshot: McpCatalogSnapshot | None,
+        result: McpCatalogRefreshResult,
+    ) -> McpCatalog:
+        """Record an outcome atomically without overwriting a competing refresh."""
+        _, instance = await self.resolve(user, mcp_id=previous.mcp_id)
+        if await self.catalog_context(user, instance) != context_key:
+            raise McpCatalogChanged
+        async with async_session() as session:
+            current = await session.get(McpCatalog, previous.id)
+            if current is None:
+                raise McpUnavailable
+            if current.version != previous.version:
+                if current.context_key != context_key:
+                    raise McpCatalogChanged
+                return current
+            if current.context_key != context_key:
+                current.snapshot = None
+                current.context_key = context_key
+            if snapshot is not None:
+                current.snapshot = snapshot
+            current.last_refresh = result
+            try:
+                await session.commit()
+            except StaleDataError:
+                await session.rollback()
+            else:
+                return current
+        async with async_session() as session:
+            winner = await session.get(McpCatalog, previous.id)
+            if winner is None or winner.context_key != context_key:
+                raise McpCatalogChanged
+            return winner
 
     async def provide(
         self,
@@ -543,17 +902,30 @@ class McpManager(Manager, Locks[UUID7]):
     ) -> ProxyProvider:
         """Reuse native catalog metadata for an authorized installation and protocol.
 
-        FastMCP refreshes explicit listings and expires lookup metadata after its
-        default TTL. Each operation uses a fresh authorized upstream client.
+        FastMCP expires metadata after its default TTL. Listings and lookups share
+        that cache, isolated by installation revision and current authorization.
         """
         user, instance = await self.resolve(scope, mcp_id=instance.id)
-        await self.transport(user, mcp_id=instance.id)
+        transport = await self.transport(
+            user,
+            mcp_id=instance.id,
+            mode=mode,
+            supports_mcp_apps=supports_mcp_apps,
+            proxy=True,
+        )
         key = (instance.id, mode, supports_mcp_apps)
-        if provider := self.providers.get(key):
+        provider = self.providers.get(key)
+        if provider is not None and provider.key == transport.key:
             return provider
 
         async def create_client() -> ProxyClient[StreamableHttpTransport]:
-            transport = await self.transport(user, mcp_id=instance.id)
+            transport = await self.transport(
+                user,
+                mcp_id=instance.id,
+                mode=mode,
+                supports_mcp_apps=supports_mcp_apps,
+                proxy=True,
+            )
             return ProxyClient(
                 transport,
                 mode=mode,
@@ -563,7 +935,7 @@ class McpManager(Manager, Locks[UUID7]):
                 else [],
             )
 
-        provider = ProxyProvider(create_client)
+        provider = CoalescingProxyProvider(create_client, key=transport.key)
         self.providers[key] = provider
         return provider
 
@@ -660,22 +1032,34 @@ class McpManager(Manager, Locks[UUID7]):
         )
 
     async def transport(
-        self, scope: OctomateSession | User, *, mcp_id: UUID7
-    ) -> StreamableHttpTransport:
+        self,
+        scope: OctomateSession | User,
+        *,
+        mcp_id: UUID7,
+        mode: Literal["auto", "legacy"] = "auto",
+        supports_mcp_apps: bool = False,
+        proxy: bool = False,
+    ) -> CachedDiscoveryTransport:
         """Build an authenticated transport for a currently authorized installation.
 
         The caller owns the connection and protocol negotiation. Credentials are
         resolved again for every connection, including retained proxy tools.
         """
         user, instance = await self.resolve(scope, mcp_id=mcp_id)
-        if isinstance(instance, OAuthMcp) and (
-            self.oauth is None
-            or await self.oauth.connection_status(
+        authorization = ""
+        if isinstance(instance, OAuthMcp):
+            if self.oauth is None:
+                raise McpUnavailable
+            connection = await self.oauth.connection(
                 user, instance.tentacle_id or "mcp", mcp_id=instance.id
             )
-            != "active"
-        ):
-            raise McpUnavailable
+            if connection is None or connection.status != "active":
+                raise McpUnavailable
+            if connection.expires_at is not None and self.oauth.expiring(
+                connection.expires_at
+            ):
+                self.invalidate_profiles(instance.id)
+            authorization = f"{connection.id}:{connection.updated_at.isoformat()}"
         headers: dict[str, str] = {}
         tentacle = self.tentacles.get(instance.tentacle_id or "")
         if isinstance(instance, BearerMcp):
@@ -685,6 +1069,7 @@ class McpManager(Manager, Locks[UUID7]):
                 instance.encrypted_token, context=f"mcp:{user.id}:{instance.id}"
             )
             headers["Authorization"] = f"Bearer {token}"
+            authorization = sha256(instance.encrypted_token).hexdigest()
         auth: McpBearerAuth | None = None
         if isinstance(instance, OAuthMcp) and self.oauth is not None:
             if isinstance(tentacle, LarkTentacle):
@@ -696,6 +1081,7 @@ class McpManager(Manager, Locks[UUID7]):
                     url=instance.url,
                     tentacle=tentacle,
                 )
+                authorization += repr(tentacle.config.mcp_tools)
             else:
                 auth = McpBearerAuth(
                     manager=self.oauth,
@@ -704,12 +1090,20 @@ class McpManager(Manager, Locks[UUID7]):
                     connector_id=instance.tentacle_id or "mcp",
                     url=instance.url,
                 )
-        return StreamableHttpTransport(
-            url=instance.url,
+        return CachedDiscoveryTransport(
+            key=DiscoveryKey(
+                installation_id=instance.id,
+                url=instance.url,
+                revision=instance.updated_at,
+                authorization=authorization,
+                mode=mode,
+                supports_mcp_apps=supports_mcp_apps,
+                proxy=proxy,
+            ),
+            profiles=self.profiles,
             headers=headers,
             auth=auth,
             httpx_client_factory=self.httpx_client_factory,
-            max_sse_event_size=16 * 1024 * 1024,
         )
 
     @asynccontextmanager
@@ -724,7 +1118,12 @@ class McpManager(Manager, Locks[UUID7]):
     ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
         """Own a client for one operation; retain no idle upstream sessions."""
         user, instance = await self.resolve(scope, namespace, mcp_id=mcp_id)
-        transport = await self.transport(user, mcp_id=instance.id)
+        transport = await self.transport(
+            user,
+            mcp_id=instance.id,
+            mode=mode,
+            supports_mcp_apps=supports_mcp_apps,
+        )
         async with Client(
             transport,
             mode=mode,

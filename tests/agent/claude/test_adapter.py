@@ -42,7 +42,7 @@ from pydantic_ai.messages import (
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
-from octomate.events import RunActivityChangedEvent
+from octomate.events import RunActivityChangedEvent, TodoSnapshotEvent
 from octomate.managers.conversation import ConversationManager
 from octomate.tentacles.claude.adapter import (
     ClaudeRunAccumulator,
@@ -50,6 +50,7 @@ from octomate.tentacles.claude.adapter import (
     normalize_tool_result_content,
 )
 from octomate.tentacles.feelers.output import render_stream_event_delta
+from octomate.types.json import JsonObject
 from tests.support.managers import a_thread
 
 
@@ -139,6 +140,79 @@ def test_adapter_maps_a_full_turn_to_messages_and_events() -> None:
 
     assert acc.result_text == "found it"
     assert acc.session_id == "sess-1"
+
+
+async def test_only_confirmed_task_changes_replace_the_display(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    manager = ConversationManager()
+    conversation = await manager.ensure(await a_thread(), agent_tentacle_id="claude")
+    acc = ClaudeRunAccumulator()
+
+    async def run_tool(
+        name: str,
+        args: JsonObject,
+        result: JsonObject | None = None,
+        *,
+        failed: bool = False,
+    ) -> list[TodoSnapshotEvent]:
+        call_id = str(uuid7())
+        call = AssistantMessage(
+            model="m", content=[ToolUseBlock(id=call_id, name=name, input=args)]
+        )
+        reply = UserMessage(
+            content=[
+                ToolResultBlock(tool_use_id=call_id, content="ok", is_error=failed)
+            ],
+            tool_use_result=result,
+        )
+        return [
+            event
+            for message in (call, reply)
+            async for event in acc.stream(
+                message, conversation=conversation, conversations=manager
+            )
+            if isinstance(event, TodoSnapshotEvent)
+        ]
+
+    assert not await run_tool("ExitPlanMode", {"plan": "- [ ] Build"})
+    assert not await run_tool("TaskCreate", {"subject": "Failed"}, failed=True)
+    for ref in ("1", "2"):
+        [created] = await run_tool(
+            "TaskCreate", {"subject": "Task"}, {"task": {"id": ref, "subject": "Task"}}
+        )
+        assert created.items[-1].ref == ref
+    patch: JsonObject = {"taskId": "1", "subject": "Changed", "status": "completed"}
+    assert not await run_tool(
+        "TaskUpdate", patch, {"taskId": "1", "success": False, "updatedFields": []}
+    )
+    [renamed] = await run_tool(
+        "TaskUpdate",
+        patch,
+        {"taskId": "1", "success": True, "updatedFields": ["subject"]},
+    )
+    assert [(item.content, item.status) for item in renamed.items] == [
+        ("Changed", "pending"),
+        ("Task", "pending"),
+    ]
+    [removed] = await run_tool(
+        "TaskUpdate",
+        {"taskId": "1", "status": "deleted"},
+        {"taskId": "1", "success": True, "updatedFields": ["deleted"]},
+    )
+    assert removed.items == renamed.items[1:]
+    todos: JsonObject = {
+        "todos": [
+            {"content": "Build", "status": "in_progress", "activeForm": "Building"}
+        ]
+    }
+    [written] = await run_tool("TodoWrite", todos)
+    assert written.items[0].active_form == "Building"
+    assert written.items[0].ref is None
+    assert not await run_tool("TodoWrite", todos)
+    assert not await run_tool("TodoWrite", {"todos": []}, failed=True)
+    [cleared] = await run_tool("TodoWrite", todos, {"newTodos": []})
+    assert cleared.items == ()
 
 
 def test_adapter_error_tool_result_becomes_retried_tool_return() -> None:
@@ -489,7 +563,7 @@ def test_adapter_accumulates_float_typed_usage_from_the_stream() -> None:
     assert run_usage.requests == 1
 
 
-def result_message(usage: dict[str, object] | None) -> ResultMessage:
+def result_message(usage: JsonObject | None) -> ResultMessage:
     return ResultMessage(
         subtype="success",
         duration_ms=1,
@@ -615,7 +689,7 @@ async def test_adapter_usage_survives_persistence(
     conversation = await manager.ensure(thread_id, agent_tentacle_id="claude")
     acc = ClaudeRunAccumulator()
     acc.begin("go")
-    raw = {
+    raw: JsonObject = {
         "input_tokens": 300.0,
         "cache_read_input_tokens": "5000",
         "output_tokens": "50",
@@ -649,7 +723,7 @@ async def test_adapter_usage_survives_persistence(
     ) == (5300, 5000, 50)
 
 
-def stream_event(event: dict[str, object]) -> StreamEvent:
+def stream_event(event: JsonObject) -> StreamEvent:
     return StreamEvent(uuid="u", session_id="s", event=event)
 
 
@@ -831,6 +905,55 @@ def test_adapter_streams_partial_thinking_with_signature() -> None:
     assert isinstance(start, PartStartEvent)
     assert isinstance(start.part, ThinkingPart)
     assert start.part.provider_details == {"reasoning_format": "summary"}
+
+
+@pytest.mark.parametrize("kind", ["text", "thinking"])
+@pytest.mark.parametrize("message_start", [False, True])
+def test_unstreamed_error_after_partials_is_rendered_and_persisted(
+    kind: Literal["text", "thinking"],
+    message_start: bool,
+) -> None:
+    acc = ClaudeRunAccumulator()
+    events = []
+    frames: list[JsonObject] = [
+        {"type": "message_start"},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": kind}},
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": f"{kind}_delta", kind: "Checking auth"},
+        },
+        {"type": "content_block_stop", "index": 0},
+    ]
+    for raw in frames:
+        events.extend(acc.consume(stream_event(raw)))
+    completed = AssistantMessage(
+        content=[TextBlock(text="Checking auth")]
+        if kind == "text"
+        else [ThinkingBlock(thinking="Checking auth", signature="")],
+        model="m",
+    )
+    assert list(acc.consume(completed)) == []
+    assert len(events) == 3
+    if message_start:
+        assert list(acc.consume(stream_event({"type": "message_start"}))) == []
+    error = AssistantMessage(
+        content=[TextBlock(text="Token expired")],
+        model="<synthetic>",
+        error="authentication_failed",
+    )
+    failure_events = list(acc.consume(error))
+    [previous, response] = acc.messages
+    assert isinstance(previous, ModelResponse)
+    assert isinstance(response, ModelResponse)
+    [part] = response.parts
+    assert isinstance(part, TextPart)
+    assert part.content == "Token expired"
+    assert response.provider_details == {"error": "authentication_failed"}
+    assert failure_events == [
+        PartStartEvent(index=1, part=part),
+        PartEndEvent(index=1, part=part),
+    ]
 
 
 def test_adapter_falls_back_to_block_render_without_partial_stream() -> None:

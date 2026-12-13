@@ -1,6 +1,7 @@
 """Teleporting native Codex history through the authenticated console API: the
 import into a thread a driven agent carries on in."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from io import BytesIO
 from pathlib import Path
@@ -9,26 +10,32 @@ from unittest.mock import AsyncMock, Mock
 import httpx2
 import pytest
 from fastapi import UploadFile
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from pydantic_ai import DeferredToolRequests
 from pydantic_ai.messages import ToolCallPart
 
 from octomate.auth import current_user
 from octomate.config.channels import ChannelConfig, TrunklineChannelConfig
 from octomate.database import async_session
-from octomate.nerve import ThreadTopic
+from octomate.events import RunEndedEvent
+from octomate.managers.habitat import Interruption
+from octomate.mcp.dependencies import native_session
+from octomate.mcp.gateway import NATIVE_TELEPORT_STARTED, gateway_mcp
+from octomate.nerve import ChannelTopic, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import Thread, ThreadKey
 from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import User, UserProfile
-from octomate.signals import NativeGatewaySignal
+from octomate.signals import NativeAwakeSignal, NativeGatewaySignal
 from octomate.tentacles.trunkline import TrunklineTentacle
 from tests.agent.codex.test_transcript_fork import ForkCase
 from tests.agent.codex.test_transcript_fork import case as case
 from tests.support.agents import FakeAgent
 from tests.support.channels import FakeChannelTentacle
-from tests.support.managers import a_project
+from tests.support.managers import a_project, fixed_session
 from tests.support.nerve import kick_and_wait, listening, settled
 from tests.support.users import a_user
 
@@ -467,6 +474,83 @@ async def test_a_native_session_that_asks_to_carry_on_runs_where_it_lands(
     [run] = runner.turns
     assert run.model == "test"
     assert "Continuing the conversation here." in str(run.prompt)
+
+
+@pytest.mark.parametrize("by_hook", [False, True])
+async def test_observed_teleport_resumes_at_destination_while_source_stays_live(
+    case: ForkCase,
+    client: httpx2.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    by_hook: bool,
+) -> None:
+    agent = case.tentacle
+    app = agent.octomate
+    agent.models = {"gpt-6-luna": "test"}
+    runner = FakeAgent(id=agent.id)
+    monkeypatch.setattr(agent, "run_stream_events", runner.run_stream_events)
+    options = await client.get(
+        f"/api/trunkline/threads/{case.source.thread_id}/operations"
+    )
+    [destination] = options.json()["teleport"]["destinations"]
+    user = await app.users.get(case.owner_id)
+    assert user is not None
+    owner = await app.users.native_profile(agent.id, user.username)
+    assert owner is not None
+    key = await source_key(case)
+    address = key.address(owner.channel_user_id)
+
+    async def source() -> AsyncGenerator[RunEndedEvent]:
+        session = app.gateway.get(case.source.id)
+        assert session is not None
+        active = app.active_reflexes[key]
+        caller = await native_session(
+            app.tentacles, app.threads, app.workspaces, agent.id, user.username
+        )
+        server = gateway_mcp(
+            fixed_session(caller),
+            app.threads,
+            app.nerves,
+            conversations=app.conversations,
+        )
+        arguments = {
+            "hint": "Continue here",
+            "destination": destination,
+            "resume": True,
+        }
+        async with (
+            Client(server) as tools,
+            app.nerves.events.subscribe(ChannelTopic("trunkline")) as live,
+        ):
+            with pytest.raises(ToolError, match="does not match"):
+                await tools.call_tool(
+                    "gateway_teleport",
+                    {**arguments, "session_id": "other"},
+                    meta={"threadId": key.chat_id},
+                )
+            result = await tools.call_tool(
+                "gateway_teleport",
+                {**arguments, "session_id": key.chat_id} if by_hook else arguments,
+                meta=None if by_hook else {"threadId": key.chat_id},
+            )
+            assert result.data == NATIVE_TELEPORT_STARTED
+            await asyncio.wait_for(settled(live), timeout=5)
+        assert app.active_reflexes[key] is active
+        assert app.gateway.get(case.source.id) is session
+        assert session.decision is None
+        [run] = runner.turns
+        assert run.address.channel_tentacle_id == "trunkline"
+        assert run.thread_id != case.source.thread_id
+        yield RunEndedEvent(external=True, outcome="completed")
+
+    await agent.reflex(
+        NativeAwakeSignal(agent.id, case.source.id, address, owner),
+        origin=address,
+        interruption=Interruption(),
+        source=source(),
+    )
+    case.fork.assert_awaited_once()
+    assert not app.active_reflexes
+    assert not app.gateway.sessions
 
 
 async def test_a_native_session_with_a_prompt_answers_it_where_it_lands(

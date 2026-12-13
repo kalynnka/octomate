@@ -1,15 +1,19 @@
-"""Owned artifact loading, including access through a thread's visible ledger."""
+"""Owned artifact CRUD and loading of saved UI resources."""
 
 from typing import Literal
 from urllib.parse import urlencode
 
+from arcanus import Cursor, Page, Relation
+from arcanus.expression import Expression
 from arcanus.materia.sqlalchemy import noload
+from fastapi import UploadFile
 from fastmcp.server.providers.proxy import ProxyProvider
 from pydantic import UUID7, AnyHttpUrl
+from sqlalchemy import ColumnElement, func, or_, select
 
 from octomate.config.artifacts import ArtifactConfig
 from octomate.database import async_session
-from octomate.managers.base import Manager
+from octomate.managers.base import Locks, Manager
 from octomate.managers.files import FileManager
 from octomate.managers.mcp import McpManager, McpUnavailable
 from octomate.managers.thread import ThreadManager, in_ledger
@@ -17,14 +21,17 @@ from octomate.schemas.artifacts import (
     Artifact,
     ArtifactOverview,
     ArtifactSandboxPolicy,
+    ArtifactVariant,
     CapturedMcpAppSource,
+    FileArtifact,
     HtmlArtifact,
     HtmlView,
     InstalledMcpAppSource,
     McpAppArtifact,
     McpAppView,
 )
-from octomate.schemas.mcp import McpAppResource, McpAppResourceCSP
+from octomate.schemas.files import File, Html
+from octomate.schemas.mcp import McpAppResource
 from octomate.schemas.thread import ThreadArtifact
 from octomate.schemas.user import User
 
@@ -41,7 +48,7 @@ class ArtifactViewerUnavailable(ValueError):
     """An absolute artifact link requires a configured viewer origin."""
 
 
-class ArtifactManager(Manager):
+class ArtifactManager(Manager, Locks[UUID7]):
     """Authorize artifact ownership and hosting before fetching saved UI resources."""
 
     def __init__(
@@ -56,6 +63,187 @@ class ArtifactManager(Manager):
         self.mcp: McpManager = mcp
         self.threads: ThreadManager = threads
         self.files: FileManager = files
+
+    async def get(
+        self, artifact_id: UUID7, user: User
+    ) -> FileArtifact | HtmlArtifact | McpAppArtifact:
+        """Read an owned artifact, rejecting missing and foreign IDs."""
+        async with async_session() as session:
+            artifact = await session.one_or_none(
+                Artifact,
+                expressions=[
+                    Artifact["id"] == artifact_id,
+                    Artifact["owner_id"] == user.id,
+                ],
+            )
+        if not isinstance(artifact, FileArtifact | HtmlArtifact | McpAppArtifact):
+            raise ArtifactUnavailable("Artifact unavailable")
+        return artifact
+
+    async def list(
+        self,
+        user: User,
+        *,
+        cursor: str | None = None,
+        limit: int = 20,
+        query: str | None = None,
+    ) -> Page[ArtifactVariant]:
+        """List owned artifacts in stable ID order, optionally matching metadata.
+
+        Match title, kind, and uploaded file/HTML filename or MIME type using
+        case-insensitive literal substrings. File content and MCP payloads are not searched.
+        """
+        if not 1 <= limit <= 100:
+            raise ValueError("Artifact page size must be between 1 and 100")
+        scope: list[Expression[bool] | ColumnElement[bool]] = [
+            Artifact["owner_id"] == user.id
+        ]
+        if query and (query := query.strip().lower()):
+            files = select(File["id"]).where(
+                File["owner_id"] == user.id,
+                or_(
+                    func.lower(File["name"]).contains(query, autoescape=True),
+                    func.lower(File["media_type"]).contains(query, autoescape=True),
+                ),
+            )
+            scope.append(
+                or_(
+                    func.lower(Artifact["title"]).contains(query, autoescape=True),
+                    func.lower(FileArtifact["kind"]).contains(query, autoescape=True),
+                    FileArtifact["file_id"].in_(files),
+                )
+            )
+        bookmark = None if cursor is None else Cursor[Artifact](cursor).bookmark
+        after = (
+            []
+            if bookmark is None or bookmark.expression is None
+            else [bookmark.expression]
+        )
+        ordering = (Artifact["id"].asc(),)
+        async with async_session() as session:
+            rows = await session.list(
+                Artifact,
+                expressions=[*scope, *after],
+                order_bys=ordering,
+                limit=limit + 1,
+            )
+            total = await session.count(Artifact, expressions=scope)
+        items = tuple(rows[:limit])
+        return Page[ArtifactVariant].model_validate(
+            {
+                "items": items,
+                "total": total,
+                "next_cursor": str(
+                    Cursor[Artifact].from_expressions(
+                        bookmark=Artifact["id"] > items[-1].id if items else None,
+                        order_bys=ordering,
+                        limit=limit,
+                    )
+                ),
+                "has_more": len(rows) > limit,
+            }
+        )
+
+    async def create(
+        self,
+        user: User,
+        *,
+        title: str,
+        file: UploadFile,
+    ) -> FileArtifact | HtmlArtifact:
+        """Create an artifact from the file type resolved by the upload manager."""
+        async with (
+            self.files.upload(file, owner_id=user.id) as stored,
+            async_session() as session,
+        ):
+            match stored:
+                case Html():
+                    await file.seek(0)
+                    if not (await file.read()).decode("utf-8"):
+                        raise ValueError("HTML content must not be empty")
+                    artifact = HtmlArtifact(
+                        owner_id=user.id, title=title, file_id=stored.id
+                    )
+                case _:
+                    artifact = FileArtifact(
+                        owner_id=user.id,
+                        title=title,
+                        file_id=stored.id,
+                        file=Relation(stored),
+                    )
+            session.add(stored)
+            session.add(artifact)
+            await session.commit()
+        return artifact
+
+    async def update(
+        self,
+        artifact_id: UUID7,
+        user: User,
+        *,
+        title: str | None = None,
+        file: UploadFile | None = None,
+    ) -> FileArtifact | HtmlArtifact | McpAppArtifact:
+        """Keep artifact identity while changing title or uploaded content.
+
+        Replacement is limited to file and HTML artifacts. Cleanup runs after the
+        new reference commits; a cleanup failure does not undo that replacement.
+        """
+        async with self.lock(artifact_id):
+            artifact = await self.get(artifact_id, user)
+            if title is not None:
+                if not title:
+                    raise ValueError("Artifact title must not be empty")
+                artifact.title = title
+            if file is None:
+                async with async_session() as session:
+                    session.add(artifact)
+                    await session.commit()
+                return artifact
+            match artifact:
+                case FileArtifact() | HtmlArtifact():
+                    previous = artifact.file_id
+                case _:
+                    raise ValueError("MCP app content cannot be replaced by a file")
+            if isinstance(artifact, HtmlArtifact):
+                await file.seek(0)
+                if not (await file.read()).decode("utf-8"):
+                    raise ValueError("HTML content must not be empty")
+            async with (
+                self.files.upload(file, owner_id=user.id) as stored,
+                async_session() as session,
+            ):
+                match artifact, stored:
+                    case HtmlArtifact(), Html():
+                        pass
+                    case HtmlArtifact(), _:
+                        raise ValueError("HTML artifacts require text/html content")
+                    case FileArtifact(), _:
+                        artifact.file.value = stored
+                session.add(stored)
+                await session.flush()
+                artifact.file_id = stored.id
+                session.add(artifact)
+                await session.commit()
+            await self.files.delete(previous, owner_id=user.id)
+            return artifact
+
+    async def delete(self, artifact_id: UUID7, user: User) -> None:
+        """Delete the owned artifact, then remove its uploaded content."""
+        async with self.lock(artifact_id):
+            artifact = await self.get(artifact_id, user)
+            match artifact:
+                case FileArtifact(file_id=file_id) | HtmlArtifact(file_id=file_id):
+                    pass
+                case McpAppArtifact(source=CapturedMcpAppSource(file_id=file_id)):
+                    pass
+                case _:
+                    file_id = None
+            async with async_session() as session:
+                await session.delete(artifact)
+                await session.commit()
+            if file_id is not None:
+                await self.files.delete(file_id, owner_id=user.id)
 
     async def overview(self, artifact_id: UUID7, user: User) -> ArtifactOverview:
         """Read an owned artifact's card metadata without contacting its provider.
@@ -138,10 +326,14 @@ class ArtifactManager(Manager):
                     raise ArtifactUnavailable(
                         "Artifact installation unavailable"
                     ) from error
-        policy = ArtifactSandboxPolicy(
-            parent_origin=console_origin,
-            content_kind=artifact.kind,
-            csp=(resource.ui.csp if resource else None) or McpAppResourceCSP(),
+        policy = ArtifactSandboxPolicy.model_validate(
+            {
+                "parent_origin": console_origin,
+                "content_kind": artifact.kind,
+                "csp": resource.ui.csp.model_dump(by_alias=True)
+                if resource is not None and resource.ui.csp is not None
+                else {},
+            }
         )
         query = urlencode({"policy": policy.model_dump_json(by_alias=True)})
         if isinstance(artifact, HtmlArtifact):

@@ -57,13 +57,14 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import MessageSegment, Segment, TextSegment
 from octomate.schemas.triage import TELEPORT_DEFER_KIND
-from octomate.signals import UserMessageSignal
+from octomate.signals import DrivenAwakeSignal
 from octomate.tentacles.inkling import (
     InklingTentacle,
 )
 from octomate.tentacles.inkling.agent import Agent
 from octomate.tentacles.inkling.base import InklingDeferrals, InklingOutput
 from octomate.tentacles.inkling.capabilities.ask import AskCapability
+from octomate.tentacles.inkling.capabilities.todos import TodoCapability
 from octomate.tentacles.inkling.deferred import DeclineResolver, PostureResolver
 from octomate.tentacles.inkling.ink import InklingInk
 from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
@@ -616,6 +617,7 @@ async def test_a_teleport_follows_the_approval_posture(
             assert result.output == "Staying here."
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_a_question_batched_with_a_teleport_suspends_whole() -> None:
     """The normal approval flow presents the question and teleport approval together."""
 
@@ -1088,33 +1090,51 @@ async def test_subagent_run_mounts_the_tentacle_capabilities_too() -> None:
     assert "ask_questions" in chosen_tools
 
 
-async def test_inkling_loads_todo_tools_from_mcp() -> None:
-    """The shared MCP todos become visible when the model loads their group."""
-
-    agent = _inkling_agent()
-    seen_tools: list[list[str]] = []
+async def test_inkling_loads_local_todo_tools_without_mcp() -> None:
+    offered: list[AgentInfo] = []
 
     async def respond_stream(
         messages: list[ModelMessage], info: AgentInfo
     ) -> AsyncIterator[str | DeltaToolCalls]:
-        seen_tools.append([tool.name for tool in info.function_tools])
-        if len(seen_tools) == 1:
+        offered.append(info)
+        if len(offered) == 1:
             yield {0: DeltaToolCall(name="load_capability", json_args='{"id":"todos"}')}
             return
+        assert any(
+            isinstance(part, UserPromptPart)
+            and isinstance(part.content, str)
+            and "## Task management" in part.content
+            for message in messages
+            for part in message.parts
+        )
         yield "ok"
 
-    await agent.run(
-        "hi",
-        output_type=STR_OUTPUT,
-        model=FunctionModel(stream_function=respond_stream, model_name="probe"),
+    agent = Agent(
+        FunctionModel(stream_function=respond_stream, model_name="probe"),
+        deps_type=type(None),
+        capabilities=[TodoCapability(conversation_id=uuid7())],
     )
+    await agent.run("hi")
+    initial, loaded = offered
+    assert [tool.name for tool in initial.function_tools] == ["load_capability"]
+    tools = {tool.name: tool for tool in loaded.function_tools}
+    assert set(tools) - {"load_capability"} == {
+        "read_todos",
+        "write_todos",
+        "add_todo",
+        "update_todo_status",
+        "remove_todo",
+        "add_subtask",
+        "set_dependency",
+        "get_available_tasks",
+    }
+    assert set(tools["add_todo"].parameters_json_schema["properties"]) == {
+        "content",
+        "active_form",
+    }
 
-    assert "write_todos" not in seen_tools[0]
-    assert "load_capability" in seen_tools[0]
-    assert "write_todos" in seen_tools[1]
-    assert "read_todos" in seen_tools[1]
 
-
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_inkling_default_output_is_segments() -> None:
     """The real inkling contract: with no output_type override the reply is a
     list of output segments (TestModel auto-generates from the segment schema)."""
@@ -1151,6 +1171,7 @@ async def test_inkling_default_output_is_segments() -> None:
     assert [str(segment) for segment in result.output] == ["hello from the reef"]
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_inkling_applies_its_configured_request_limit() -> None:
     agent = _inkling_agent()
     conversations = FakeConversationManager()
@@ -1294,7 +1315,7 @@ async def test_signal_interrupts_the_model_stream(
         segments=[TextSegment(data={"text": "Work"})],
     )
     await interrupt_and_wait(
-        agent, UserMessageSignal([message], agent_id=agent.id), ready, target=target
+        agent, DrivenAwakeSignal([message], agent_id=agent.id), ready, target=target
     )
     assert closed.is_set()
     async with async_session() as session:
@@ -1302,7 +1323,7 @@ async def test_signal_interrupts_the_model_stream(
     saved = await agent.conversations.get(run.conversation_id)
     assert len(saved.runs) == 1
     assert saved.runs[0].messages
-    address = UserMessageSignal([message]).address
+    address = DrivenAwakeSignal([message]).address
     async with invocation_for(
         agent,
         conversation_address=address,

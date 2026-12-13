@@ -266,7 +266,13 @@ class RehClient:
         match header:
             case [204, int(request_id)]:
                 if queue := self.listeners.get(request_id):
-                    queue.put_nowait(body)
+                    try:
+                        queue.put_nowait(body)
+                    except asyncio.QueueFull:
+                        self.listeners.pop(request_id)
+                        while not queue.empty():
+                            queue.get_nowait()
+                        queue.put_nowait(RehError("RPC event consumer is too slow"))
             case [201 | 202 | 203 as kind, int(request_id)]:
                 future = self.pending.get(request_id)
                 if future is None or future.done():
@@ -295,6 +301,8 @@ class RehClient:
                 if not future.done():
                     future.set_exception(failure)
             for queue in self.listeners.values():
+                if queue.full():
+                    queue.get_nowait()
                 queue.put_nowait(failure)
             await self.socket.close()
 
@@ -323,7 +331,7 @@ class RehClient:
 
     @asynccontextmanager
     async def listen(
-        self, channel: str, event: str, args: RpcValue = None
+        self, channel: str, event: str, args: RpcValue = None, *, capacity: int = 0
     ) -> AsyncGenerator[AsyncIterator[RpcValue]]:
         """Subscribe until context exit; events share the connection with calls."""
         if self.failure is not None:
@@ -332,7 +340,7 @@ class RehClient:
             raise RehError("RPC connection is not initialized")
         self.request_id += 1
         request_id = self.request_id
-        queue: asyncio.Queue[RpcValue | Exception] = asyncio.Queue()
+        queue: asyncio.Queue[RpcValue | Exception] = asyncio.Queue(capacity)
         self.listeners[request_id] = queue
 
         async def events() -> AsyncIterator[RpcValue]:
@@ -348,7 +356,8 @@ class RehClient:
         finally:
             self.listeners.pop(request_id, None)
             if self.failure is None:
-                await self.send(1, encode([103, request_id]) + encode(None))
+                with anyio.CancelScope(shield=True):
+                    await self.send(1, encode([103, request_id]) + encode(None))
 
     async def environment(self) -> RehEnvironment:
         response = await self.call(

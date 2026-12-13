@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextvars import copy_context
 
 import anyio
@@ -11,22 +11,20 @@ import anyio
 logger = logging.getLogger(__name__)
 
 
-async def drain_task[ResultT](task: asyncio.Future[ResultT]) -> bool:
-    """Finish a task despite caller cancellation; report whether it was deferred.
-
-    The caller must re-raise CancelledError after its remaining cleanup. Task
-    failures, including cancellation of the task itself, propagate normally.
-    AnyIO level cancellation is shielded; repeated asyncio cancellation is caught.
-    """
-    cancelled = False
+async def complete_on_cancel[ResultT](operation: Awaitable[ResultT]) -> ResultT:
+    """Finish the operation before propagating caller cancellation or returning its result."""
+    task = asyncio.ensure_future(operation)
+    cancellation: asyncio.CancelledError | None = None
     with anyio.CancelScope(shield=True):
         while not task.done():
             try:
                 await asyncio.shield(task)
-            except asyncio.CancelledError:
-                cancelled = True
-    task.result()
-    return cancelled
+            except asyncio.CancelledError as error:
+                cancellation = error
+    result = task.result()
+    if cancellation is not None:
+        raise cancellation
+    return result
 
 
 async def acquire_in_thread[ResultT](

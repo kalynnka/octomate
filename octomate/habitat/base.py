@@ -43,6 +43,30 @@ class Mounts(TypedDict):
     working: dict[UUID7, PurePosixPath]
 
 
+@dataclass(frozen=True)
+class RehPaths:
+    runtime: PurePosixPath  # Parent of disposable launch files inside the habitat.
+    data: PurePosixPath | None = None  # None keeps data disposable.
+    socket: Path | None = None  # Core Unix endpoint; None uses a published port.
+
+
+@dataclass
+class RehState:
+    """Habitat-owned client and JS process state; lifecycle stays on the habitat."""
+
+    client: RehClient | None = field(default=None, repr=False)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    ready: asyncio.Future[str | Path] | None = field(default=None, repr=False)
+    task: asyncio.Task[None] | None = field(default=None, repr=False)
+    stream: ByteStream | None = field(default=None, repr=False)
+    failure: Exception | None = field(default=None, repr=False)
+    token: SecretStr = field(
+        default_factory=lambda: SecretStr(secrets.token_urlsafe(32)),
+        repr=False,
+    )
+    closed: bool = False  # RPC admission stays closed until the habitat starts again.
+
+
 @dataclass(kw_only=True)
 class Habitat(ABC):
     """The execution environment core prepares for an agent invocation."""
@@ -52,6 +76,8 @@ class Habitat(ABC):
         True  # Whether harnesses should install their own OS sandbox.
     )
     config: BaseHabitatConfig  # This environment's settings, including core access.
+    host_path: Path  # Host storage root, also exported by hosted providers.
+    reh: RehState = field(default_factory=RehState, init=False, repr=False)
 
     mounts: Mounts = field(
         default_factory=lambda: Mounts(
@@ -171,70 +197,6 @@ class Habitat(ABC):
             else:
                 self.mounts["working"][volume.id] = path
 
-    @abstractmethod
-    async def start(self) -> None:
-        """Make provider execution available; native execution needs no runtime.
-
-        prepare supplies shared volume paths before calling this hook, then mounts
-        every requested volume before returning. Reused runtimes remain usable.
-        """
-
-    @abstractmethod
-    async def stop(self) -> None:
-        """Release the environment's runtime resources, preserving persistent data."""
-
-    @abstractmethod
-    async def run(
-        self,
-        command: WorkspaceCommand,
-        *,
-        workdir: str,
-        shell: bool = False,
-        env: Mapping[str, str] | None = None,
-        # Match the upstream command contract; the execution backend enforces it.
-        timeout: float | None = None,  # noqa: ASYNC109
-    ) -> CommandResult:
-        """Run to completion with stdin closed and capture text stdout and stderr.
-
-        Use argv by default, or a string with shell=True. Nonzero exits are results.
-        Timeout and output-limit errors retain partial output; cancellation reaps
-        the foreground process tree. Commands inherit only the backend's minimal
-        environment plus explicit env values. workdir is a path inside this habitat.
-        """
-
-
-@dataclass(frozen=True)
-class RehPaths:
-    runtime: PurePosixPath  # Parent of disposable launch files inside the habitat.
-    data: PurePosixPath | None = None  # None keeps data disposable.
-    socket: Path | None = None  # Core Unix endpoint; None uses a published port.
-
-
-@dataclass
-class RehState:
-    """Habitat-owned client and JS process state; lifecycle stays on the habitat."""
-
-    client: RehClient | None = field(default=None, repr=False)
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    ready: asyncio.Future[str | Path] | None = field(default=None, repr=False)
-    task: asyncio.Task[None] | None = field(default=None, repr=False)
-    stream: ByteStream | None = field(default=None, repr=False)
-    failure: Exception | None = field(default=None, repr=False)
-    token: SecretStr = field(
-        default_factory=lambda: SecretStr(secrets.token_urlsafe(32)),
-        repr=False,
-    )
-    closed: bool = False  # RPC admission stays closed until the habitat starts again.
-
-
-@dataclass(kw_only=True)
-class ManagedHabitat(Habitat):
-    """One registered user's storage and managed execution lifetime."""
-
-    user_id: UUID7  # The registered user whose private runtime this is.
-    host_path: Path  # Owner storage and the remote host startup directory.
-    reh: RehState = field(default_factory=RehState, init=False, repr=False)
-
     async def start(self) -> None:
         async with self.reh.lock:
             await self.start_runtime()
@@ -278,6 +240,7 @@ class ManagedHabitat(Habitat):
 
     @property
     def reh_workdir(self) -> PurePosixPath:
+        """Working directory used to launch the REH server."""
         return PurePosixPath(self.host_path)
 
     @abstractmethod
@@ -391,9 +354,48 @@ class ManagedHabitat(Habitat):
             self.reh.failure = None
 
     @property
-    @abstractmethod
     def idle_timeout(self) -> float:
-        """Seconds to keep the runtime after its last invocation ends."""
+        """Seconds to retain the runtime after its last invocation or connection."""
+        return self.config.idle_timeout
+
+    @abstractmethod
+    def bootstrap(
+        self,
+        *command: str,
+        workdir: str,
+        env: dict[str, str] | None = None,
+    ) -> AbstractAsyncContextManager[ByteStream]:
+        """Start REH through the provider before its RPC service is available."""
+
+    @abstractmethod
+    async def stop(self) -> None:
+        """Release the environment's runtime resources, preserving persistent data."""
+
+    @abstractmethod
+    async def run(
+        self,
+        command: WorkspaceCommand,
+        *,
+        workdir: str,
+        shell: bool = False,
+        env: Mapping[str, str] | None = None,
+        # Match the upstream command contract; the execution backend enforces it.
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> CommandResult:
+        """Run to completion with stdin closed and capture text stdout and stderr.
+
+        Use argv by default, or a string with shell=True. Nonzero exits are results.
+        Timeout and output-limit errors retain partial output; cancellation reaps
+        the foreground process tree. Commands inherit only the backend's minimal
+        environment plus explicit env values. workdir is a path inside this habitat.
+        """
+
+
+@dataclass(kw_only=True)
+class ManagedHabitat(Habitat):
+    """One registered user's storage and managed execution lifetime."""
+
+    user_id: UUID7  # The registered user whose private runtime this is.
 
     @asynccontextmanager
     async def resident(
@@ -417,17 +419,7 @@ class ManagedHabitat(Habitat):
             ) as process:
                 yield process
         except RehError as error:
-            raise HabitatError(str(error)) from error
-
-    @abstractmethod
-    def bootstrap(
-        self,
-        *command: str,
-        workdir: str,
-        env: dict[str, str] | None = None,
-        stderr: Callable[[str], None] | None = None,
-    ) -> AbstractAsyncContextManager[ByteStream]:
-        """Start REH through the provider before its RPC service is available."""
+            raise HabitatError("Habitat process RPC failed") from error
 
     async def run(
         self,

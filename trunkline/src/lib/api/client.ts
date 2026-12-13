@@ -20,6 +20,7 @@ import type {
   ApiMcp,
   ApiMcpAuthorization,
   ApiMcpAuthorizationResult,
+  ApiMcpCatalogSummary,
   ApiMcpTentacle,
   ApiModelMessage,
   ApiPage,
@@ -166,8 +167,24 @@ export function fetchMcpTentacles(): Promise<ApiMcpTentacle[]> {
   return getJson<ApiMcpTentacle[]>('/api/mcp/tentacles')
 }
 
+export function fetchMcpCatalog(id: string): Promise<ApiMcpCatalogSummary> {
+  return getJson<ApiMcpCatalogSummary>(`/api/mcp/${encodeURIComponent(id)}/catalog`)
+}
+
+export async function refreshMcpCatalog(id: string): Promise<ApiMcpCatalogSummary> {
+  const res = await apiFetch(`/api/mcp/${encodeURIComponent(id)}/catalog/refresh`, { method: 'POST' })
+  if (!res.ok) return refuse(res)
+  return (await res.json()) as ApiMcpCatalogSummary
+}
+
 export async function installMcp(body: McpInstallBody): Promise<ApiMcp> {
   const res = await apiFetch('/api/mcp', { method: 'POST', json: body })
+  if (!res.ok) return refuse(res)
+  return (await res.json()) as ApiMcp
+}
+
+export async function renameMcpNamespace(id: string, namespace: string): Promise<ApiMcp> {
+  const res = await apiFetch(`/api/mcp/${encodeURIComponent(id)}/namespace`, { method: 'PATCH', json: { namespace } })
   if (!res.ok) return refuse(res)
   return (await res.json()) as ApiMcp
 }

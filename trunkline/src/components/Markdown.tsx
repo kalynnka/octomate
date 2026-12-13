@@ -1,7 +1,7 @@
 import MarkdownIt from 'markdown-it'
 import { tex } from '@mdit/plugin-tex'
 import type { Mounted } from 'pele'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { CopyButton } from './CopyButton'
 import { FileReference } from './FileReference'
@@ -37,7 +37,7 @@ for (const rule of ['fence', 'code_block']) {
     const name = md.utils.escapeHtml(language || 'Plain text')
     const count = token.content.replace(/\n$/, '').split('\n').length
     const numbers = Array.from({ length: count }, (_, index) => index + 1).join('\n')
-    return `<div class="trk-code-block" data-language="${md.utils.escapeHtml(language)}"><div class="trk-code-header"><span>${name}</span><span>${count} ${count === 1 ? 'line' : 'lines'}</span><span class="trk-code-copy"></span></div><div class="trk-code-scroll" role="region" aria-label="${name} code" tabindex="0"><span class="trk-code-gutter" aria-hidden="true">${numbers}</span>${html}</div></div>\n`
+    return `<div class="trk-code-block" data-language="${md.utils.escapeHtml(language)}"><div class="trk-code-header"><span>${name}</span><span>${count} ${count === 1 ? 'line' : 'lines'}</span><span class="trk-code-controls"></span></div><div class="trk-code-fold lt-fold"><div><div class="trk-code-scroll" role="region" aria-label="${name} code" tabindex="0"><span class="trk-code-gutter" aria-hidden="true">${numbers}</span>${html}</div></div></div></div>\n`
   }
 }
 
@@ -63,19 +63,42 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
 md.renderer.rules.file_reference_label = () => ''
 
 function MarkdownControls({ root, html }: { root: RefObject<HTMLDivElement | null>; html: string }) {
-  const [codeTargets, setCodeTargets] = useState<{ node: HTMLElement; text: string }[]>([])
+  const id = useId()
+  const [collapsed, setCollapsed] = useState<Record<number, boolean>>({})
+  const [codeTargets, setCodeTargets] = useState<{ node: HTMLElement; body: HTMLElement; text: string }[]>([])
   const [fileTargets, setFileTargets] = useState<HTMLElement[]>([])
   useLayoutEffect(() => {
-    setCodeTargets(Array.from(root.current!.querySelectorAll<HTMLElement>('.trk-code-copy'), node => ({
+    setCodeTargets(Array.from(root.current!.querySelectorAll<HTMLElement>('.trk-code-controls'), node => ({
       node,
+      body: node.closest('.trk-code-block')!.querySelector<HTMLElement>('.trk-code-scroll')!,
       text: node.closest('.trk-code-block')!.querySelector('code')!.textContent!,
     })))
     const files = Array.from(root.current!.querySelectorAll<HTMLElement>('.trk-markdown-file'))
     for (const node of files) node.replaceChildren()
     setFileTargets(files)
   }, [root, html])
+  useLayoutEffect(() => {
+    codeTargets.forEach(({ body }, index) => {
+      body.id = `${id}-code-${index}`
+      const fold = body.closest<HTMLElement>('.trk-code-fold')!
+      fold.toggleAttribute('data-folded', Boolean(collapsed[index]))
+      fold.inert = Boolean(collapsed[index])
+      fold.setAttribute('aria-hidden', String(Boolean(collapsed[index])))
+    })
+  }, [codeTargets, collapsed, id])
   return <>
-    {codeTargets.map(({ node, text }, index) => createPortal(<CopyButton text={text} label="Copy code" />, node, `code-${index}`))}
+    {codeTargets.map(({ node, text }, index) => createPortal(<>
+      <button type="button" className="trk-code-toggle"
+        aria-label={collapsed[index] ? 'Expand code' : 'Collapse code'}
+        title={collapsed[index] ? 'Expand code' : 'Collapse code'}
+        aria-expanded={!collapsed[index]} aria-controls={`${id}-code-${index}`}
+        onClick={() => setCollapsed(state => ({ ...state, [index]: !state[index] }))}>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m5 9 7 7 7-7" />
+        </svg>
+      </button>
+      <CopyButton text={text} label="Copy code" />
+    </>, node, `code-${index}`))}
     {fileTargets.map((node, index) => <FileReference key={`${node.dataset.path}:${index}`} path={node.dataset.path!} label={node.dataset.label!} target={node} />)}
   </>
 }

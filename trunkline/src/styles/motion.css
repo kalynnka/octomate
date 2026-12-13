@@ -140,24 +140,22 @@
 .lt-fork-dots > span:nth-child(2) { animation-delay: 120ms; }
 .lt-fork-dots > span:nth-child(3) { animation-delay: 240ms; }
 
-@keyframes lt-thread-lift-out {
-  to { opacity: 0; transform: translateY(-12px) scale(0.99); }
+@keyframes trk-header-roll-out {
+  from { opacity: 1; transform: translateY(0) rotateX(0); }
+  to { opacity: 0; transform: translateY(-60%) rotateX(80deg); }
 }
-@keyframes lt-thread-lift-in {
-  from { opacity: 0; transform: translateY(20px); }
-  to { opacity: 1; transform: none; }
+@keyframes trk-header-roll-in {
+  from { opacity: 0; transform: translateY(60%) rotateX(-80deg); }
+  to { opacity: 1; transform: translateY(0) rotateX(0); }
 }
-@keyframes lt-thread-drop-out {
-  to { opacity: 0; transform: translateY(12px) scale(0.99); }
+.trk-header-roll .lt-text-swap { position: relative; overflow: hidden; perspective: 160px; }
+.trk-header-roll .lt-text-old { position: absolute; inset: 0; animation: trk-header-roll-out var(--motion-base) var(--ease-out) both; }
+.trk-header-roll .lt-text-new { animation: trk-header-roll-in var(--motion-base) var(--ease-out) both; }
+.trk-header-roll[aria-busy='true'] > * { opacity: .55; }
+@media (prefers-reduced-motion: reduce) {
+  .trk-header-roll .lt-text-old { animation: lt-fade-out 80ms var(--ease-out) both; }
+  .trk-header-roll .lt-text-new { animation: lt-fade-in 80ms var(--ease-out) both; }
 }
-@keyframes lt-thread-drop-in {
-  from { opacity: 0; transform: translateY(-20px); }
-  to { opacity: 1; transform: none; }
-}
-::view-transition-old(thread-lift) { animation: lt-thread-lift-out 260ms var(--ease-out) both; }
-::view-transition-new(thread-lift) { animation: lt-thread-lift-in 420ms var(--ease-out) both; }
-::view-transition-old(thread-drop) { animation: lt-thread-drop-out 260ms var(--ease-out) both; }
-::view-transition-new(thread-drop) { animation: lt-thread-drop-in 420ms var(--ease-out) both; }
 
 /* --- Fold / expand: folders, collapsible sections, sidebar rails. --------
    Wrap the collapsible content in exactly ONE child; toggle [data-folded]
@@ -230,9 +228,7 @@ select.trk-input:open::picker(select) { animation: lt-menu-enter var(--motion-fa
   .lt-entry, .lt-fade-in, .lt-fade-out, .lt-skeleton::after, .lt-rec-dot,
   .lt-dots i, .lt-scanbar::after, .lt-spin, .lt-caret, .lt-wave i,
   .lt-error-notice, .lt-error-notice > span, .lt-fork-dots > span,
-  .lt-menu[data-open],
-  ::view-transition-old(thread-drop), ::view-transition-new(thread-drop),
-  ::view-transition-old(thread-lift), ::view-transition-new(thread-lift) { animation: none; }
+  .lt-menu[data-open] { animation: none; }
   .lt-fold, .lt-fold-x, .lt-menu, .lt-disclose { transition: none; }
   select.trk-input:open::picker(select) { animation: none; }
   .lt-fade-out { opacity: 0; }

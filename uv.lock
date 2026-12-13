@@ -282,15 +282,15 @@ wheels = [
 
 [[package]]
 name = "arcanus"
-version = "0.1.7"
+version = "0.1.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/43/3b/9de53b727a93fca688ecbf6d1bb40bb43c31b8924ad9e8fb8771d3477824/arcanus-0.1.7.tar.gz", hash = "sha256:18c4d79c5e03c8ad56354690cc5fa82ebdfffb53ad791c86e2374c5e22db1037", size = 396770, upload-time = "2026-12-05T07:09:55.506Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/eb/ae/80f543ee1eaed226a37308d10834b1e57835658566bfd5fbe12a31513480/arcanus-0.1.8.tar.gz", hash = "sha256:886da0e36b97b401424816cdf1e534e5b5843123eab0f484a9a57f12c71661b0", size = 397124, upload-time = "2026-12-08T17:22:52.893Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/86/0f/c9973fbdb6304bbf79cf005625afba2fccc705892fbf7be4c772e2061325/arcanus-0.1.7-py3-none-any.whl", hash = "sha256:888043ccd546daafcdbc6b694fb56cf47cd6cd6d120b17639ccae12fb5c2aef3", size = 72343, upload-time = "2026-12-05T07:09:54.157Z" },
+    { url = "https://files.pythonhosted.org/packages/de/4e/29dc19f7d29ea5f26743a6670eab7490cf270c63b6dd3c0b4632925efb80/arcanus-0.1.8-py3-none-any.whl", hash = "sha256:f1f697e3f6e2d1caada8af3f71c9dccd67a28a0fc0c67fb45c81d8601962f349", size = 72379, upload-time = "2026-12-08T17:22:51.763Z" },
 ]
 
 [[package]]
@@ -2112,7 +2112,7 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "alembic", specifier = ">=1.15" },
     { name = "anyio", specifier = ">=4.11" },
-    { name = "arcanus", specifier = ">=0.1.7" },
+    { name = "arcanus", specifier = ">=0.1.8" },
     { name = "argon2-cffi", specifier = ">=25.1.0" },
     { name = "cachetools", specifier = ">=7.1.1,<8" },
     { name = "claude-agent-sdk", specifier = ">=0.2.187" },

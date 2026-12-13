@@ -75,11 +75,11 @@ async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
     ):
         await client.list_tools()
         await client.list_tools()
-        assert requests.methods.count("initialize") == 2
-        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("initialize") == 1
+        assert requests.methods.count("tools/list") == 1
         for _ in range(2):
             await client.call_tool("personal_research_answer", {})
-        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("tools/list") == 1
         async with Client(server, mode="legacy") as another:
             result = await another.session.send_request(
                 CallToolRequest(
@@ -88,9 +88,9 @@ async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
                 TOOL_RESULT,
             )
             assert not result.is_error
-        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("tools/list") == 1
         assert requests.methods.count("tools/call") == 3
-        assert requests.closed == 5
+        assert requests.closed == 4
         await host.mcp.disable(user.id, instance.id)
         denied = await client.session.send_request(
             CallToolRequest(
@@ -113,7 +113,7 @@ async def test_fastmcp_reuses_catalogs_across_calls_and_clients() -> None:
             TOOL_RESULT,
         )
         assert result.structured_content == {"result": "new catalog"}
-        assert requests.methods.count("tools/list") == 3
+        assert requests.methods.count("tools/list") == 2
 
 
 async def test_same_namespace_catalogs_stay_owner_bound() -> None:
@@ -161,7 +161,8 @@ async def test_independent_installations_are_discovered_concurrently() -> None:
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
     for name in ("first", "second"):
         await host.mcp.install(
-            user.id, install_request(name).model_copy(update={"namespace": name})
+            user.id,
+            install_request(name).model_copy(update={"namespace": f"personal/{name}"}),
         )
     started: list[str] = []
     both_started = asyncio.Event()
@@ -182,10 +183,14 @@ async def test_independent_installations_are_discovered_concurrently() -> None:
 
     upstream = FastMCP("concurrent-discovery", providers=[ConcurrentTools()])
     server = tentacles_mcp(fixed_session(scope), manager=host.mcp)
-    async with connected(host.mcp, upstream), Client(server, mode="legacy") as client:
+    async with (
+        connected(host.mcp, upstream) as requests,
+        Client(server, mode="legacy") as client,
+    ):
         names = {tool.name for tool in await client.list_tools()}
     assert {"personal_first_answer", "personal_second_answer"} <= names
-    assert sorted(started) == ["Bearer first", "Bearer second"]
+    assert sorted(started[:2]) == ["Bearer first", "Bearer second"]
+    assert requests.methods.count("tools/list") == 2
 
 
 async def test_local_tools_do_not_discover_unrelated_upstreams() -> None:
@@ -219,7 +224,7 @@ async def test_local_tools_do_not_discover_unrelated_upstreams() -> None:
         await client.call_tool("projects_get", {})
         assert requests.methods.count("tools/list") == 1
         await client.list_tools()
-        assert requests.methods.count("tools/list") == 2
+        assert requests.methods.count("tools/list") == 1
 
 
 async def test_tool_lookup_uses_the_installation_namespace() -> None:
@@ -324,7 +329,10 @@ async def test_same_host_installations_keep_distinct_names_and_credentials() -> 
     ]
     for namespace, token in (("work", "first"), ("work_space", "second")):
         await host.mcp.install(
-            alice.id, install_request(token).model_copy(update={"namespace": namespace})
+            alice.id,
+            install_request(token).model_copy(
+                update={"namespace": f"personal/{namespace}"}
+            ),
         )
     upstream, credentials = an_upstream("answer")
 
@@ -358,7 +366,8 @@ async def test_underscore_namespace_collisions_require_app_context() -> None:
     scope = a_turn(UserProfile(user_id=user.id, user=Relation(user)))
     instances = [
         await host.mcp.install(
-            user.id, install_request(name).model_copy(update={"namespace": name})
+            user.id,
+            install_request(name).model_copy(update={"namespace": f"personal/{name}"}),
         )
         for name in ("work", "work_space")
     ]
@@ -495,8 +504,16 @@ async def test_proxy_mirrors_protocol_for_discovery_and_calls(
 
 
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
-async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
-    mode: str,
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"pattern": "personal_.*another"},
+        {"query": "another"},
+        {"query": "another", "pattern": "personal_.*"},
+    ],
+)
+async def test_catalog_and_search_follow_manual_refresh_without_invocation_wrappers(
+    mode: str, arguments: dict[str, str]
 ) -> None:
     host = Octomate()
     user = await a_user()
@@ -530,10 +547,17 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
         def another(query: str) -> dict[str, str]:
             return {"query": query}
 
-        before = await client.list_tools()
-        found = await client.call_tool(
-            SEARCH_MCP_TOOLS, {"pattern": "personal_.*another"}
+        assert "personal_research_another" not in {
+            tool.name for tool in await client.list_tools()
+        }
+        await host.mcp.catalog(
+            user,
+            mcp_id=instance.id,
+            mode="legacy" if mode == "legacy" else "auto",
+            refresh=True,
         )
+        before = await client.list_tools()
+        found = await client.call_tool(SEARCH_MCP_TOOLS, arguments)
         assert isinstance(found.content[0], TextContent)
         [definition] = TOOL_LIST.validate_json(found.content[0].text)
         assert definition == next(
@@ -550,6 +574,13 @@ async def test_catalog_and_search_follow_changes_without_invocation_wrappers(
         assert result.structured_content == {"query": "specific"}
 
         upstream.disable(names={"another"})
+        await host.mcp.catalog(
+            user,
+            mcp_id=instance.id,
+            mode="legacy" if mode == "legacy" else "auto",
+            refresh=True,
+        )
+        assert not (await client.call_tool(SEARCH_MCP_TOOLS, arguments)).content
         assert {tool.name for tool in await client.list_tools()} == {
             *initial,
             "personal_research_answer",

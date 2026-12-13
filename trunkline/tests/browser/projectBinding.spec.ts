@@ -11,13 +11,13 @@ for (const streaming of [false, true]) {
       active_agent_tentacle_id: 'codex',
     }
     const project: ApiProject = {
-      id: 'project', name: 'octomate', root: '/work/octomate', description: null, enabled: true,
+      id: 'project', name: 'octomate', root: '/volumes/tree/host/projects/project', description: null, enabled: true,
     }
     const conversation: ApiConversation = {
       id: 'conversation', external_id: null, thread_id: thread.id, agent_tentacle_id: 'codex', subagent_id: '',
       parent_conversation_id: null, name: null, status: 'active', permission_mode: null, effort: null, allowed_tools: [],
       runs: [{ id: 'run', kind: 'octomate', conversation_id: 'conversation', name: null, model_name: null,
-        permission_mode: null, cwd: '/work/chat/thread-a', parent_run_id: null, parent_tool_call_id: null, started_at: timestamp }],
+        permission_mode: null, cwd: '/volumes/projects/project', parent_run_id: null, parent_tool_call_id: null, started_at: timestamp }],
     }
     const operations: ThreadOperations = {
       source: null, barred: {},
@@ -71,7 +71,7 @@ for (const streaming of [false, true]) {
     const composer = page.getByPlaceholder('directive… or / for commands')
     await expect(composer).toBeVisible()
     await expect(page.locator('#trk-projstrip')).toContainText('no project')
-    await expect(page.locator('#trk-projstrip')).toContainText('/work/chat/thread-a')
+    await expect(page.locator('#trk-projstrip')).toContainText('/volumes/projects/project')
     const log = page.locator('#trk-chatlog')
     let reply: ElementHandle<HTMLElement | SVGElement> | null = null
     if (streaming) {
@@ -88,8 +88,10 @@ for (const streaming of [false, true]) {
     const strip = page.locator('#trk-projstrip')
     await expect(strip).toContainText(`${project.name} +1`)
     await expect(strip.getByTitle(`Projects: ${project.name}, additional — primary: ${project.name}`)).toBeVisible()
-    await expect(strip).toContainText(project.root)
-    await expect(strip.getByTitle(`Open ${project.root} in VS Code`)).toBeVisible()
+    await expect(strip.getByTitle('/volumes/projects/project', { exact: true })).toBeVisible()
+    await expect(strip).not.toContainText(project.root)
+    await expect(strip).not.toContainText('↳')
+    await expect(page.locator('#trk-chathead').getByTitle(`Open ${project.root} in VS Code`)).toBeVisible()
     expect(historyReads).toBe(reads)
     if (streaming) {
       expect(await reply!.evaluate(element => element.isConnected)).toBe(true)

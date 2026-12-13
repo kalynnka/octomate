@@ -5,11 +5,27 @@ from urllib.parse import urlencode
 
 import httpx2
 import pytest
+from fastmcp.apps import ResourceCSP
 from pydantic import AnyHttpUrl, ValidationError
 
 from octomate import Octomate
 from octomate.artifacts import sandbox_csp
 from octomate.schemas.artifacts import ArtifactSandboxPolicy
+from octomate.schemas.mcp import McpAppResourceUI
+
+
+@pytest.mark.parametrize(
+    "field", ["connectDomains", "resourceDomains", "frameDomains", "baseUriDomains"]
+)
+def test_resource_ui_validates_sdk_csp_instances(field: str) -> None:
+    csp = ResourceCSP.model_validate({field: ["https://allowed.example/"]})
+    ui = McpAppResourceUI(csp=csp)
+    assert ui.csp is not None
+    assert ui.csp.model_dump(by_alias=True)[field] == ["https://allowed.example"]
+
+    invalid = ResourceCSP.model_validate({field: ["https://example.com; script-src *"]})
+    with pytest.raises(ValidationError, match="CSP sources must be HTTP"):
+        McpAppResourceUI(csp=invalid)
 
 
 @pytest.mark.parametrize(

@@ -35,9 +35,9 @@ from octomate.schemas.triage import AgentRouteKey
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     QuestionAnswer,
     StillAwake,
-    UserMessageSignal,
 )
 from octomate.tentacles.acp.adapter import (
     AcpTranslator,
@@ -55,6 +55,7 @@ class AcpSession:
     """A public thread's connection and active prompt state."""
 
     thread: Thread
+    translator: AcpTranslator
     settings_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     prompt_scope: CancelScope | None = None
     running: bool = False  # A dispatched prompt has not emitted its asleep event.
@@ -260,11 +261,15 @@ class AcpBroker:
         update: AcpUpdate | schema.UserMessageChunk | schema.ConfigOptionUpdate,
     ) -> None:
         payload = schema.SessionNotification(session_id=session_id, update=update)
+        params = payload.model_dump(mode="json", by_alias=True, exclude_none=True)
+        # The SDK's v1.16 schema uses id for the wire field planId.
+        if isinstance(update, schema.AgentPlanContentUpdate):
+            plan = params["update"]["plan"]
+            plan["planId"] = plan.pop("id")
+        elif isinstance(update, schema.AgentPlanRemovedUpdate):
+            params["update"]["planId"] = params["update"].pop("id")
         await self.connection.send_notification(
-            "session/update",
-            json_value_adapter.validate_python(
-                payload.model_dump(mode="json", by_alias=True, exclude_none=True)
-            ),
+            "session/update", json_value_adapter.validate_python(params)
         )
 
     async def new_session(
@@ -294,7 +299,9 @@ class AcpBroker:
             new=True,
             owner_id=self.sender.user_id,
         )
-        session = AcpSession(thread)
+        session = AcpSession(
+            thread, AcpTranslator(supports_plans=self.capabilities.plan is not None)
+        )
         await self.select(session, selection)
         self.sessions[str(thread.id)] = session
         self.tentacle.clients[thread.id] = self
@@ -433,7 +440,9 @@ class AcpBroker:
             if not owner.disconnected:
                 raise ValueError("Session is already attached to an ACP connection")
             await owner.closed.wait()
-        session = AcpSession(thread)
+        session = AcpSession(
+            thread, AcpTranslator(supports_plans=self.capabilities.plan is not None)
+        )
         if session.selection not in self.routes.values():
             raise ValueError("The session's selected model is unavailable")
         primary, additionals = await self.workspaces(
@@ -457,7 +466,7 @@ class AcpBroker:
             raise
         self.sessions[str(thread.id)] = session
         if isinstance(request, schema.LoadSessionRequest):
-            await self.replay(thread)
+            await self.replay(thread, session.translator)
             return schema.LoadSessionResponse(
                 config_options=await self.config_options(session),
                 modes=await self.modes(session),
@@ -467,7 +476,7 @@ class AcpBroker:
             modes=await self.modes(session),
         )
 
-    async def replay(self, thread: Thread) -> None:
+    async def replay(self, thread: Thread, translator: AcpTranslator) -> None:
         """Project the thread's original run archive and chat ledger into ACP history."""
         messages: list[ModelRequest | ModelResponse] = []
         cursor: str | None = None
@@ -497,7 +506,6 @@ class AcpBroker:
                 ),
             ]
         )
-        translator = AcpTranslator()
         for message in history:
             for update in translator.replay(message):
                 await self.update(str(thread.id), update)
@@ -607,15 +615,15 @@ class AcpBroker:
             segments=prompt_segments(request),
             raw=request.model_dump_json(),
         )
-        translator = AcpTranslator()
+        session.translator.start_prompt()
         try:
             [inbound] = await app.threads.record_inbounds([event])
-            signal: UserMessageSignal | DeferredActionBatchResponse = UserMessageSignal(
+            signal: DrivenAwakeSignal | DeferredActionBatchResponse = DrivenAwakeSignal(
                 [event],
                 trigger_message=inbound,
             )
             while True:
-                response = await self.drive(session, signal, translator)
+                response = await self.drive(session, signal)
                 if not isinstance(response, DeferredActionBatchResponse):
                     return response
                 signal = response
@@ -625,8 +633,7 @@ class AcpBroker:
     async def drive(
         self,
         session: AcpSession,
-        signal: UserMessageSignal | DeferredActionBatchResponse,
-        translator: AcpTranslator,
+        signal: DrivenAwakeSignal | DeferredActionBatchResponse,
     ) -> DeferredActionBatchResponse | schema.StopReason:
         async with self.nerves.events.subscribe(
             ThreadTopic(session.thread.key)
@@ -639,14 +646,13 @@ class AcpBroker:
                 recipient = batch.agent_tentacle_id
             self.nerves.signals.dispatch(AgentTopic(recipient), signal)
             session.running = True
-            response = await self.read_events(session, stream, translator)
+            response = await self.read_events(session, stream)
         return response
 
     async def read_events(
         self,
         session: AcpSession,
         stream: ObjectReceiveStream[Impulse],
-        translator: AcpTranslator,
     ) -> DeferredActionBatchResponse | schema.StopReason:
         """Translate the turn and answer live actions before awaiting its completion."""
         app = self.tentacle.octomate
@@ -676,7 +682,7 @@ class AcpBroker:
                     )
                 else:
                     response = answer
-            for update in translator.translate(event):
+            for update in session.translator.translate(event):
                 await self.update(str(session.thread.id), update)
         raise RuntimeError("The event stream ended before the turn settled")
 

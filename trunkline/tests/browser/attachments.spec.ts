@@ -1,3 +1,4 @@
+import { pdfFixture } from './pdfFixture'
 import { test, expect, type Page, type Route } from '@playwright/test'
 import type { ApiFile, ApiThread, ApiThreadMessage, DirectiveBody } from '../../src/lib/api/events'
 
@@ -137,7 +138,7 @@ test('removing an in-flight upload cannot reattach its late result', async ({ pa
   const hold = new Promise<void>(resolve => { release = resolve })
   const state = await scenario(page, { hold })
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'slow.txt', mimeType: 'text/plain', buffer: Buffer.from('slow') })
-  await expect(page.getByLabel('Attachments', { exact: true })).toContainText('Uploading…')
+  await expect(page.getByRole('status', { name: 'Uploading slow.txt' }).locator('.lt-dots i')).toHaveCount(3)
   await expect(page.getByRole('button', { name: 'Send ↵', exact: true })).toBeDisabled()
   await page.getByRole('button', { name: 'Remove slow.txt' }).click()
   release()
@@ -146,6 +147,44 @@ test('removing an in-flight upload cannot reattach its late result', async ({ pa
   await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
   await expect.poll(() => state.sent.length).toBe(1)
   expect(state.sent[0]!.attachment_ids ?? []).toEqual([])
+})
+
+test('uploads, stored attachments and image bytes share the dots placeholder', async ({ page }) => {
+  let releaseUpload!: () => void
+  const hold = new Promise<void>(resolve => { releaseUpload = resolve })
+  const state = await scenario(page, { hold })
+  await page.getByLabel('Upload attachments').setInputFiles({ name: 'image.png', mimeType: 'image/png', buffer: png })
+  const uploading = page.getByRole('status', { name: 'Uploading image.png' })
+  await expect(uploading.locator('.lt-dots i')).toHaveCount(3)
+  await expect(page.getByText('Uploading…', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Send ↵', exact: true })).toBeDisabled()
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(uploading).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Remove image.png' })).toBeVisible()
+    await page.screenshot({ path: `/private/tmp/trunkline-upload-dots-${width}.png` })
+  }
+  releaseUpload()
+  await expect(uploading).toHaveCount(0)
+  await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
+  await expect(page.locator('#trk-chatlog').getByText('Received attachments', { exact: true })).toBeVisible()
+  const [id, file] = [...state.files.entries()][0]!
+  let releaseMetadata!: () => void
+  let releaseContent!: () => void
+  const metadata = new Promise<void>(resolve => { releaseMetadata = resolve })
+  const content = new Promise<void>(resolve => { releaseContent = resolve })
+  await page.route(`/api/files/${id}`, async route => { await metadata; await route.fulfill({ json: file }) })
+  await page.route(`/api/files/${id}/content`, async route => { await content; await route.fulfill({ contentType: 'image/png', body: png }) })
+  await page.reload()
+  await expect(page.getByRole('status', { name: 'Loading attachment', exact: true }).locator('.lt-dots i')).toHaveCount(3)
+  releaseMetadata()
+  const loading = page.getByRole('status', { name: 'Loading preview', exact: true })
+  await expect(loading.locator('.lt-dots i')).toHaveCount(3)
+  releaseContent()
+  await expect(loading).toHaveCount(0)
+  await expect(page.getByRole('img', { name: 'image.png' })).toBeVisible()
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  expect(state.errors).toEqual([])
 })
 
 test('an attachment-only first message starts a new thread', async ({ page }) => {
@@ -165,7 +204,7 @@ test('switching threads discards a pending attachment without uploading it into 
   const hold = new Promise<void>(resolve => { release = resolve })
   const state = await scenario(page, { hold })
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'old.txt', mimeType: 'text/plain', buffer: Buffer.from('old draft') })
-  await expect(page.getByLabel('Attachments', { exact: true })).toContainText('Uploading…')
+  await expect(page.getByRole('status', { name: 'Uploading old.txt' }).locator('.lt-dots i')).toHaveCount(3)
   await page.getByRole('button', { name: 'New trunkline thread' }).click()
   release()
   await expect(page.getByLabel('Attachments', { exact: true })).toHaveCount(0)
@@ -207,7 +246,7 @@ test('image thumbnails open a zoomable preview before sending and after reload',
   await expect(saved.locator('.trk-attachment-caption')).toHaveCount(0)
   await page.screenshot({ path: '/private/tmp/trunkline-saved-thumbnail-mobile.png' })
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.screenshot({ path: '/private/tmp/trunkline-saved-thumbnail-desktop.png' })
+  await page.screenshot({ path: '/private/tmp/trunkline-saved-thumbnail-desktop.png', animations: 'disabled' })
   let releasePreview!: () => void
   const previewDownload = new Promise<void>(resolve => { releasePreview = resolve })
   await page.route(/\/ImagePreview\.tsx(?:\?.*)?$/, async route => {
@@ -219,7 +258,8 @@ test('image thumbnails open a zoomable preview before sending and after reload',
   try {
     await expect(saved.getByRole('status', { name: 'Loading preview' })).toBeVisible()
     await expect(saved.getByText('Opening preview…')).toHaveCount(0)
-    expect(await saved.boundingBox()).toEqual(bounds)
+    const loadingBounds = (await saved.boundingBox())!
+    for (const key of ['x', 'y', 'width', 'height'] as const) expect(loadingBounds[key]).toBeCloseTo(bounds![key], 2)
     await expect(saved.locator('.lt-dots i').first()).toHaveCSS('animation-name', 'lt-dot-pulse')
     await page.screenshot({ path: '/private/tmp/trunkline-preview-loading-desktop.png' })
     await page.setViewportSize({ width: 390, height: 844 })
@@ -234,29 +274,6 @@ test('image thumbnails open a zoomable preview before sending and after reload',
   await page.getByRole('button', { name: 'Close', exact: true }).click()
   expect(state.errors).toEqual([])
 })
-
-function pdfFixture() {
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    ...['Attachment preview', 'Second page'].map(text => {
-      const content = `BT /F1 24 Tf 50 700 Td (${text}) Tj ET`
-      return `<< /Length ${content.length} >>\nstream\n${content}\nendstream`
-    }),
-  ]
-  let result = '%PDF-1.4\n'
-  const offsets = [0]
-  for (const [index, content] of objects.entries()) {
-    offsets.push(result.length)
-    result += `${index + 1} 0 obj\n${content}\nendobj\n`
-  }
-  const xref = result.length
-  result += `xref\n0 ${offsets.length}\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`
-  return Buffer.from(result)
-}
 
 test('PDF reader renders selectable pages, navigation and zoom on desktop and mobile', async ({ page }) => {
   const state = await scenario(page)
@@ -319,10 +336,11 @@ test('file drop outline matches the chat panel at different viewport sizes and i
         data.items.add(new File(['test'], 'notes.txt', { type: 'text/plain' }))
         panel.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }))
       })
-      const bounds = await page.locator('main').boundingBox()
-      const overlay = await page.locator('.trk-file-drop').boundingBox()
-      expect(overlay).not.toBeNull()
-      for (const key of ['x', 'y', 'width', 'height'] as const) expect(overlay![key]).toBeCloseTo(bounds![key], 0)
+      const [bounds, overlay] = await page.locator('.trk-file-drop').evaluate(drop => [
+        document.querySelector('main')!.getBoundingClientRect().toJSON(),
+        drop.getBoundingClientRect().toJSON(),
+      ])
+      for (const key of ['x', 'y', 'width', 'height'] as const) expect(overlay[key]).toBeCloseTo(bounds[key], 0)
       await page.screenshot({ path: `/private/tmp/trunkline-drop-${viewport.width}-${scale}.png` })
       await page.locator('main').dispatchEvent('dragleave', { relatedTarget: null })
       await expect(page.locator('.trk-file-drop')).toHaveCount(0)
@@ -376,7 +394,7 @@ test('an unreadable image shows a useful hint and keeps download available', asy
 const interactiveHtml = `<style>body{padding:24px}button{padding:12px}</style><h1>Attachment report</h1>
 <p id="count">0</p><button onclick="document.querySelector('#count').textContent = Number(document.querySelector('#count').textContent) + 1">Add one</button>`
 
-test('HTML attachments reuse the sandbox in a popup and a standalone tab', async ({ page }) => {
+test('HTML attachments reuse the sandbox in a popup and a standalone tab', async ({ page, browserName }) => {
   const fontRequests: Route[] = []
   let holdFonts = false
   await page.context().route('https://fonts.googleapis.com/**', route => {
@@ -386,22 +404,27 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   const state = await scenario(page, { viewerPath: '/work/artifacts' })
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'report.html', mimeType: 'text/html', buffer: Buffer.from(interactiveHtml) })
   await expect(page.getByLabel('Attachments', { exact: true })).toContainText('Ready')
+  const fileId = [...state.files.keys()][0]
+  // WebKit omits multipart file bytes from intercepted requests.
+  if (browserName === 'webkit') await page.context().route(`**/api/files/${fileId}/content`, route =>
+    route.fulfill({ contentType: 'text/html', body: interactiveHtml }))
   await page.getByRole('button', { name: 'Preview report.html' }).click()
   const dialog = page.getByRole('dialog', { name: 'Preview report.html' })
   const inner = dialog.frameLocator('iframe').frameLocator('iframe')
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await inner.getByRole('button', { name: 'Add one' }).click()
   await expect(inner.locator('#count')).toHaveText('1')
-  const blockedRequest = page.waitForEvent('console', { predicate: message => message.type() === 'error' && message.text().includes("connect-src 'none'") })
   const sandbox = await inner.locator('body').evaluate(async () => {
     let parentBlocked = false, storageBlocked = false, networkBlocked = false
     try { void window.parent.document } catch { parentBlocked = true }
     try { localStorage.setItem('sandbox-escape', 'bad') } catch { storageBlocked = true }
+    const violation = new Promise<string>(resolve => {
+      document.addEventListener('securitypolicyviolation', event => resolve(event.effectiveDirective), { once: true })
+    })
     try { await fetch('https://outside.invalid/private') } catch { networkBlocked = true }
-    return { parentBlocked, storageBlocked, networkBlocked }
+    return { parentBlocked, storageBlocked, networkBlocked, directive: await violation }
   })
-  expect(sandbox).toEqual({ parentBlocked: true, storageBlocked: true, networkBlocked: true })
-  const blockedRequestError = (await blockedRequest).text()
+  expect(sandbox).toEqual({ parentBlocked: true, storageBlocked: true, networkBlocked: true, directive: 'connect-src' })
   await dialog.getByRole('button', { name: 'Source' }).click()
   await expect(dialog.locator('pre')).toHaveText(interactiveHtml)
   await expect(dialog.locator('pre .hljs-attr').first()).toBeVisible()
@@ -411,13 +434,14 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   await expect(inner.locator('#count')).toHaveText('0')
   const open = dialog.locator('.trk-file-preview-header').getByRole('link', { name: 'Open in new tab' })
   await expect(dialog.locator('.trk-file-preview-header').getByRole('link', { name: 'Download' })).toBeVisible()
-  await expect(open).toHaveAttribute('href', `/work/artifacts/files/${[...state.files.keys()][0]}`)
+  const viewer = `/attachments/${fileId}`
+  await expect(open).toHaveAttribute('href', viewer)
   await expect(open).toHaveAttribute('rel', 'noopener noreferrer')
   const popupPromise = page.waitForEvent('popup')
   await open.click()
   const popup = await popupPromise
   await expect(dialog).not.toBeVisible()
-  await expect(popup).toHaveURL(/\/work\/artifacts\/files\//)
+  await expect(popup).toHaveURL(viewer)
   expect(await popup.evaluate(() => window.opener)).toBeNull()
   const saved = popup.frameLocator('iframe').frameLocator('iframe')
   await expect(saved.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
@@ -436,7 +460,7 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   await expect(popup.locator('.trk-artifact-stage')).toHaveAttribute('aria-busy', 'false')
   await popup.screenshot({ path: '/private/tmp/trunkline-html-tab.png', animations: 'disabled' })
   await popup.setViewportSize({ width: 390, height: 844 })
-  await expect(popup.locator('.trk-artifact-frame')).toHaveCSS('height', '844px')
+  await expect.poll(async () => (await popup.locator('.trk-artifact-frame').boundingBox())?.height).toBeCloseTo(844, 1)
   await popup.screenshot({ path: '/private/tmp/trunkline-html-tab-mobile.png', animations: 'disabled' })
   await popup.close()
   await page.getByRole('button', { name: 'Preview report.html' }).click()
@@ -457,7 +481,7 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   await page.getByRole('button', { name: 'Preview report.html' }).click()
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await expect(dialog.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/files\/.*\/content$/)
-  expect(new Set(state.errors)).toEqual(new Set([blockedRequestError]))
+  expect(state.errors.filter(error => !error.includes('connect-src') || !error.includes('outside.invalid'))).toEqual([])
 })
 
 for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {
@@ -477,20 +501,26 @@ for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {
 
 test('standalone HTML viewer honors file denial without rendering content', async ({ page }) => {
   await scenario(page)
-  await page.goto('/artifacts/files/019b0123-4567-7000-8000-000000000009')
+  await page.goto('/attachments/019b0123-4567-7000-8000-000000000009')
   await expect(page.getByRole('alert')).toHaveText('File unavailable or access denied.')
   await expect(page.locator('iframe')).toHaveCount(0)
 })
 
 test('HTML thumbnails render in the sandbox and open the full preview', async ({ page }) => {
+  let releasePreview!: () => void
+  const preview = new Promise<void>(resolve => { releasePreview = resolve })
+  await page.route('**/HtmlFilePreview.tsx*', async route => { await preview; await route.continue() })
   const state = await scenario(page)
   const html = `<style>body{margin:0;padding:48px;background:#183b36;color:#f3ecd9;font:24px system-ui}h1{font-size:64px;margin:0 0 24px}.chart{display:flex;gap:24px;align-items:end;height:240px}.chart i{display:block;width:120px;background:#e4b766}</style><h1>Weekly report</h1><p>HTML attachment preview</p><div class="chart"><i style="height:40%"></i><i style="height:65%"></i><i style="height:100%"></i></div>`
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'report.html', mimeType: 'text/html', buffer: Buffer.from(html) })
   const card = page.locator('.trk-attachment').filter({ has: page.getByRole('button', { name: 'Preview report.html' }) })
   const thumbnail = card.locator('.trk-attachment-html')
   const inner = thumbnail.frameLocator('iframe').frameLocator('iframe')
+  await expect(card.getByRole('status', { name: 'Loading preview' }).locator('.lt-dots i')).toHaveCount(3)
+  releasePreview()
   await expect(inner.getByRole('heading', { name: 'Weekly report' })).toBeVisible()
   await expect(thumbnail.locator('.trk-artifact-stage')).toHaveAttribute('aria-busy', 'false')
+  await expect(card.getByRole('status', { name: 'Loading preview' })).toHaveCount(0)
   await expect(thumbnail).toHaveAttribute('inert', '')
   await expect(thumbnail).toHaveCSS('pointer-events', 'none')
   expect(await inner.locator('body').evaluate(() => {

@@ -11,14 +11,17 @@ import type {
   CommandStreamEvent,
   ModelResponsePart,
   ModelRequestPart,
+  NativeToolReturnPart,
+  RetryPromptPart,
   ThinkingPart,
   ToolCallPart,
+  ToolReturnPart,
   WireDeferredApproval,
   WireDeferredQuestion,
   WireSegment,
-  WireTodo,
+  TodoSnapshotEvent,
 } from '@/lib/api/events'
-import type { AskAnswer, AskQuestion, CommandActivity, LedgerItem, LedgerItemDraft } from '@/lib/api/types'
+import type { AskAnswer, AskQuestion, CommandActivity, LedgerItem, LedgerItemDraft, RecordedEdit } from '@/lib/api/types'
 
 /**
  * A batch's unanswered actions as feeler cards. Both sources reach this: the
@@ -267,6 +270,25 @@ function contentText(content: unknown): string {
   }
 }
 
+function toolOutcome(part: NativeToolReturnPart | ToolReturnPart | RetryPromptPart) {
+  const failed = part.part_kind === 'retry-prompt' || (part.outcome !== undefined && part.outcome !== 'success')
+  const outcome: { result: string; failed: boolean; edit?: RecordedEdit } = { result: contentText(part.content), failed }
+  if (failed || part.tool_name !== 'codex_file_change') return outcome
+  const data = part.content
+  if (!data || typeof data !== 'object' || !('status' in data) || data.status !== 'completed'
+    || !('completedAtMs' in data) || typeof data.completedAtMs !== 'number' || !Number.isFinite(new Date(data.completedAtMs).getTime())
+    || !('changes' in data) || !Array.isArray(data.changes)) return outcome
+  const files: RecordedEdit['files'] = []
+  for (const change of data.changes) {
+    const kind = change?.kind?.type
+    if ((kind !== 'add' && kind !== 'update' && kind !== 'delete')
+      || typeof change.path !== 'string' || typeof change.diff !== 'string') return outcome
+    files.push({ path: change.path, kind, diff: change.diff })
+  }
+  if (files.length) outcome.edit = { id: part.tool_call_id, time: data.completedAtMs, files }
+  return outcome
+}
+
 const TRUNC = 700
 
 function clip(text: string): string {
@@ -304,7 +326,9 @@ function toolPresentation(name: string, args: ToolCallPart['args']): Pick<Extrac
   } else if (/^(search|web_search|codex_web_search|grep|glob)$/.test(tool)) {
     presentation.action = { kind: 'search', target: query || '' }
   } else if (/^(edit|write|write_file|edit_file|apply_patch|codex_file_change)$/.test(tool)) {
-    presentation.action = { kind: 'edit', target: path?.split(/[\\/]/).at(-1) || 'files' }
+    const paths = Array.isArray(fields.changes) ? fields.changes.flatMap(change =>
+      change && typeof change.path === 'string' ? [change.path] : []) : path ? [path] : []
+    presentation.action = { kind: 'edit', target: paths.map(value => value.split(/[\\/]/).at(-1)).join(', ') || 'files' }
   } else if (/^(toolsearch|tool_search|tool_search_tool_regex|search_tools|list_tools|mcp_list_tools)$/.test(tool)) {
     presentation.action = { kind: 'load', target: query ? `tools: ${query}` : 'tools' }
   }
@@ -352,6 +376,19 @@ export interface ReplayChild {
   report?: string
 }
 
+function planSteps(event: TodoSnapshotEvent) {
+  return event.items.map((todo, index) => ({
+    n: String(index + 1).padStart(2, '0'),
+    text: todo.content,
+    status:
+      todo.status === 'completed'
+        ? ('done' as const)
+        : todo.status === 'in_progress'
+          ? ('active' as const)
+          : ('idle' as const),
+  }))
+}
+
 /** One replayed card with the message that produced it, which is where it sorts:
  * message ids are uuid7 and a run is only appended to, so their order is the
  * order a live stream would have delivered. `id` names the message and part it
@@ -394,21 +431,13 @@ export function replayRun(
   children?: Map<string, ReplayChild>,
   native = false,
 ): ReplayCard[] {
-  const returns = new Map<string, { result: string; failed: boolean }>()
+  const returns = new Map<string, ReturnType<typeof toolOutcome>>()
   for (const message of messages) {
     for (const part of message.parts) {
       // A function tool answers in the next request; a native one answers in the
       // same response it was called from.
-      if (part.part_kind === 'tool-return' || part.part_kind === 'builtin-tool-return') {
-        returns.set(part.tool_call_id, {
-          result: contentText(part.content),
-          failed: part.outcome !== undefined && part.outcome !== 'success',
-        })
-      } else if (part.part_kind === 'retry-prompt') {
-        returns.set(part.tool_call_id, {
-          result: contentText(part.content),
-          failed: true,
-        })
+      if (part.part_kind === 'tool-return' || part.part_kind === 'builtin-tool-return' || part.part_kind === 'retry-prompt') {
+        returns.set(part.tool_call_id, toolOutcome(part))
       }
     }
   }
@@ -436,6 +465,7 @@ export function replayRun(
       name,
       ...toolPresentation(name, args),
       status: 'done',
+      edit: settled.edit,
       badge: settled.failed ? { label: 'failed', tone: 'terra' } : undefined,
       detail: {
         type: 'plain',
@@ -489,8 +519,15 @@ export function replayRun(
   }
 
   const cards: ReplayCard[] = []
+  const checklist = messages.findLast(message => message.meta?.todo_snapshot)
   index = 0
   for (const message of messages) {
+    if (message === checklist && message.meta?.todo_snapshot?.items.length) {
+      cards.push({ id: `${message.id}.plan`, message: message.id, item: { kind: 'plan', steps: planSteps(message.meta.todo_snapshot) } })
+    }
+    for (const snapshot of message.meta?.todo_snapshots ?? []) {
+      cards.push({ id: `${message.id}.plan.${JSON.stringify(snapshot.checklist_id)}`, message: message.id, item: { kind: 'plan', steps: planSteps(snapshot) } })
+    }
     if (message.kind !== 'response') continue
     for (const [n, part] of message.parts.entries()) {
       const push = (item: LedgerItemDraft) => {
@@ -545,8 +582,7 @@ export class TurnFold {
   private thinkIndex: number | null = null
   private thinkParts = new Map<number, { uid: string; text: string; started: number | null }>()
   private toolUids = new Map<string, { uid: string; args: string }>()
-  private planUid: string | null = null
-  private todos = new Map<string, WireTodo>()
+  private planUids = new Map<string, string>()
   private subUids = new Map<string, string>()
   private sawReply = false
   resultEnd: { uid: string; usage: string } | undefined
@@ -629,7 +665,7 @@ export class TurnFold {
         this.openTool(part.tool_call_id, part.tool_name, part.args)
         break
       case 'builtin-tool-return':
-        this.settleTool(part.tool_call_id, contentText(part.content), part.outcome !== undefined && part.outcome !== 'success')
+        this.settleTool(part)
         break
       case 'compaction':
         this.sink.push({ kind: 'divider', label: 'context compacted' })
@@ -661,7 +697,9 @@ export class TurnFold {
     this.toolUids.set(callId, { uid, args: clipped })
   }
 
-  private settleTool(callId: string, result: string, failed = false) {
+  private settleTool(part: NativeToolReturnPart | ToolReturnPart | RetryPromptPart) {
+    const callId = part.tool_call_id
+    const { result, failed, edit } = toolOutcome(part)
     const question = this.questions.get(callId)
     if (question) {
       const answered = { ...nativeQuestionResult(question, result, failed), uid: question.uid }
@@ -674,6 +712,7 @@ export class TurnFold {
     this.toolUids.delete(callId)
     this.sink.patch(open.uid, {
       status: 'done',
+      edit,
       badge: failed ? { label: 'failed', tone: 'terra' } : undefined,
       detail: {
         type: 'plain',
@@ -683,23 +722,14 @@ export class TurnFold {
     })
   }
 
-  private refreshPlan() {
-    const steps = [...this.todos.values()]
-      .sort((a, b) => a.position - b.position)
-      .map((todo, index) => ({
-        n: String(index + 1).padStart(2, '0'),
-        text: todo.content,
-        status:
-          todo.status === 'completed'
-            ? ('done' as const)
-            : todo.status === 'in_progress'
-              ? ('active' as const)
-              : ('idle' as const),
-      }))
-    if (this.planUid === null) {
-      this.planUid = this.sink.push({ kind: 'plan', steps })
-    } else {
-      this.sink.patch(this.planUid, { steps })
+  private refreshPlan(event: TodoSnapshotEvent) {
+    const key = JSON.stringify([event.conversation_id, event.checklist_id])
+    const uid = this.planUids.get(key)
+    const steps = planSteps(event)
+    if (uid !== undefined) {
+      this.sink.patch(uid, { steps })
+    } else if (steps.length) {
+      this.planUids.set(key, this.sink.push({ kind: 'plan', steps }))
     }
   }
 
@@ -792,15 +822,7 @@ export class TurnFold {
         break
       }
       case 'function_tool_result':
-        if (event.part.part_kind === 'retry-prompt') {
-          this.settleTool(event.part.tool_call_id, contentText(event.part.content), true)
-        } else {
-          this.settleTool(
-            event.part.tool_call_id,
-            contentText(event.part.content),
-            event.part.outcome !== undefined && event.part.outcome !== 'success',
-          )
-        }
+        this.settleTool(event.part)
         break
       case 'result_segment':
         this.appendReply(
@@ -810,16 +832,8 @@ export class TurnFold {
       case 'result_text_delta':
         this.appendReply(event.delta)
         break
-      case 'todo_created':
-      case 'todo_updated':
-      case 'todo_status_changed':
-      case 'todo_completed':
-        this.todos.set(event.todo.ref, event.todo)
-        this.refreshPlan()
-        break
-      case 'todo_deleted':
-        this.todos.delete(event.todo.ref)
-        this.refreshPlan()
+      case 'todo_snapshot':
+        this.refreshPlan(event)
         break
       case 'message_sent':
         this.closeStream()
@@ -927,10 +941,10 @@ export class TurnFold {
         break
       }
       case 'run_error':
-        if (this.ended) break
         this.closeThink()
         this.closeStream()
-        this.sink.push({ kind: 'notice', text: `run failed — ${event.message}`, tone: 'error' })
+        this.sink.push({ kind: 'notice', text: `run failed — ${event.message}`, tone: 'error', traceId: event.trace_id })
+        if (this.ended) break
         this.ended = true
         this.sink.done()
         break

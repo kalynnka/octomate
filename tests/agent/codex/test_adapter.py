@@ -986,7 +986,10 @@ def test_adapter_attaches_usage_and_finish_reason_to_last_response() -> None:
     assert response.provider_details == {"turn_status": "completed"}
 
 
-def test_adapter_persists_failed_turn_without_response_items() -> None:
+@pytest.mark.parametrize("completed_error", [True, False])
+def test_adapter_streams_and_persists_failed_turn_without_response_items(
+    completed_error: bool,
+) -> None:
     acc = CodexRunAccumulator()
 
     list(
@@ -1002,7 +1005,7 @@ def test_adapter_persists_failed_turn_without_response_items() -> None:
             )
         )
     )
-    list(
+    events = list(
         acc.consume(
             notification(
                 "turn/completed",
@@ -1010,7 +1013,7 @@ def test_adapter_persists_failed_turn_without_response_items() -> None:
                     thread_id="thread-1",
                     turn=Turn(
                         id="turn-1",
-                        error=TurnError(message="boom"),
+                        error=TurnError(message="boom") if completed_error else None,
                         items=[],
                         items_view=TurnItemsView.full,
                         status=TurnStatus.failed,
@@ -1023,13 +1026,18 @@ def test_adapter_persists_failed_turn_without_response_items() -> None:
     [response] = acc.messages
     assert isinstance(response, ModelResponse)
     assert response.finish_reason == "error"
-    assert response.provider_details == {
-        "turn_status": "failed",
-        "error": "boom",
-    }
+    assert response.provider_details == (
+        {"turn_status": "failed", "error": "boom"}
+        if completed_error
+        else {"turn_status": "failed"}
+    )
     text = response.parts[0]
     assert isinstance(text, TextPart)
     assert text.content == "boom"
+    assert events == [
+        PartStartEvent(index=0, part=text),
+        PartEndEvent(index=0, part=text),
+    ]
 
 
 def test_map_usage_uses_last_usage_snapshot() -> None:

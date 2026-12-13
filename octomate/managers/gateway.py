@@ -15,7 +15,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, overload
 
-from anyio.abc import ObjectSendStream
 from octomate_protocol.gateway import GatewayTool
 from pydantic import UUID7
 from pydantic_ai.models import Model
@@ -53,6 +52,7 @@ if TYPE_CHECKING:
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
     from octomate.managers.workspaces import WorkspaceManager
+    from octomate.reflex.state import ReflexDeps
     from octomate.tentacles.channel import ChannelTentacle
 
 COMMISSION_TIMEOUT = 900.0
@@ -94,10 +94,8 @@ class OctomateSession:
     translation.
     """
 
-    # What each channel can route to, keyed by channel id — not one list, because a
-    # spell that crosses lands on a channel with its own idea of who runs there.
-    # This run's own channel answers `routes`; the rest answer a crossing.
-    channel_routes: dict[str, list[AgentRoute]]
+    # A turn supplies its route snapshot. An unbound native call discovers it on demand.
+    channel_routes: dict[str, list[AgentRoute]] | None
     current_agent_id: str
     users: UserManager
     threads: ThreadManager
@@ -117,23 +115,13 @@ class OctomateSession:
     conversation_address: ChannelAddress | None = None
     # The conversation whose turn this session belongs to — the key an external
     # runtime's tool call presents to `GatewayManager`. None on a gateway built
-    # outside a driven turn, which is then never registered.
+    # outside a turn, which is then never registered.
     conversation_id: UUID7 | None = None
-    # An independent native session — a terminal run authenticated to the served
-    # gateway with a runtime attribution. Policy, never schema: there is no
-    # here or sub-thread to land on, every destination is a crossing, nothing here
-    # can be summoned, and a teleport or scheme is kicked as its own turn instead of
-    # being read after this one.
+    # A terminal session keeps native gateway policy even while observed.
     native: bool = False
-    # The kick's end of the nerve when a kick drives this turn, for a served spell
-    # to publish on the turn's own stream; None for a call no kick drives.
-    impulses: ObjectSendStream[Impulse] | None = None
+    # A live turn owns publication and reconciliation. Standalone calls have no reflex.
+    reflex: ReflexDeps | None = None
     decision: GatewayDecision | None = field(default=None, init=False)
-    # Every route on this run's own channel but the current agent's own — the info
-    # shared with the agent to decide where to go, and what a spell landing here
-    # validates a chosen route against. A crossing validates against its own.
-    other_routes: list[AgentRoute] = field(init=False, repr=False)
-
     # Discovery is lazy and reused for this gateway session.
     destination_cache: list[ChannelAddress] | None = field(
         default=None, init=False, repr=False
@@ -144,14 +132,27 @@ class OctomateSession:
         if owner_id is None:
             raise ValueError("Gateway requires a profile with a registered owner")
         self.owner_id = owner_id
-        address = self.conversation_address
-        here = (
-            self.channel_routes.get(address.channel_tentacle_id, [])
-            if address is not None
-            else []
+
+    @property
+    def routes(self) -> dict[str, list[AgentRoute]]:
+        if self.channel_routes is not None:
+            return self.channel_routes
+        if self.agents is None:
+            raise RuntimeError("Gateway route discovery requires connected agents")
+        self.channel_routes = GatewayManager.available_routes(
+            self.channels, self.agents
         )
-        self.other_routes = [
-            route for route in here if route.agent_id != self.current_agent_id
+        return self.channel_routes
+
+    @property
+    def other_routes(self) -> list[AgentRoute]:
+        address = self.conversation_address
+        if address is None:
+            return []
+        return [
+            route
+            for route in self.routes.get(address.channel_tentacle_id, [])
+            if route.agent_id != self.current_agent_id
         ]
 
     def commission_deps(
@@ -261,8 +262,8 @@ class OctomateSession:
         the kick was asked on hears it too unless it is `private`, else on that
         thread alone."""
         impulse = Impulse(event, address, private=private)
-        if self.impulses is not None:
-            await self.impulses.send(impulse)
+        if self.reflex is not None:
+            await self.reflex.impulses.send(impulse)
             return
         self.nerves.events.deliver(ChannelTopic(address.channel_tentacle_id), impulse)
         self.nerves.events.deliver(
@@ -345,7 +346,7 @@ class OctomateSession:
                 )
             ):
                 addresses.append(ChannelAddress(channel.id, "dm", "", user_id))
-            if self.channel_routes.get(channel.id):
+            if self.routes.get(channel.id):
                 addresses.extend(await channel.suggest_addresses(profile, source))
         suggested: list[ChannelAddress] = []
         for address in dict.fromkeys(addresses):
@@ -372,7 +373,7 @@ class OctomateSession:
             raise GatewayRefusal(f"No connected channel {channel_id!r}.")
         if reason := channel.landing_unavailable:
             raise GatewayRefusal(reason)
-        if not self.channel_routes.get(channel.id):
+        if not self.routes.get(channel.id):
             raise GatewayRefusal("No connected agent serves the destination channel.")
         profile = await self.channel_profile(channel)
         try:
@@ -408,7 +409,7 @@ class OctomateSession:
             channel: [
                 route for route in offered if self.is_compatible_agent(route.agent_id)
             ]
-            for channel, offered in self.channel_routes.items()
+            for channel, offered in self.routes.items()
         }
         teleport = [
             one
@@ -595,6 +596,16 @@ class OctomateSession:
             return None
         return await self.direct_destination(destination)
 
+    def native_turn(self, session_id: str) -> OctomateSession:
+        """Use the matching observation for this move, or keep the unbound caller."""
+        if self.agents is None:
+            return self
+        agent = self.agents[self.current_agent_id]
+        observed = agent.octomate.gateway.native_session(
+            agent.id, session_id, owner_id=self.owner_id
+        )
+        return observed or self
+
     async def attach_native_thread(self, session_id: str) -> None:
         """Bind a native call to the thread its own session is filed under, as
         Trunkline's thread operations bind theirs, so a spell it casts acts on that
@@ -602,22 +613,25 @@ class OctomateSession:
         profile = self.user_profile
         if not self.native:
             raise RuntimeError("only a native session with a sender binds a thread")
-        thread = await self.threads.get(
-            ThreadKey(
-                channel_tentacle_id=self.current_agent_id,
-                chat_type="thread",
-                chat_id=session_id,
-            ),
-            with_messages=False,
-            user_id=self.owner_id,
+        key = self.thread_id or ThreadKey(
+            channel_tentacle_id=self.current_agent_id,
+            chat_type="thread",
+            chat_id=session_id,
         )
+        thread = await self.threads.get(key, with_messages=False, user_id=self.owner_id)
         if thread is None or thread.kind != "native_thread":
             raise GatewayRefusal(
                 "Octomate holds no uploaded history for this session yet. Finish a "
                 "turn with Octomate's hooks installed, then teleport again."
             )
-        if thread.owner_id is None or thread.owner_id != self.owner_id:
+        if thread.owner_id != self.owner_id:
             raise PermissionError("Only the thread owner may control this task")
+        if thread.key.chat_id != session_id:
+            raise GatewayRefusal(
+                "The teleport session does not match the calling thread."
+            )
+        if self.conversation_id is not None:
+            return
         self.thread_id = thread.id
         if thread.active_agent_tentacle_id is not None:
             self.current_agent_id = thread.active_agent_tentacle_id
@@ -643,23 +657,23 @@ class OctomateSession:
         )
 
     def native_handoff(self) -> NativeGatewaySignal:
-        """This native session's recorded decision, packaged to be kicked as its
-        own turn. Only a native spell leaves one, so anything else asking is a
-        wiring bug, not a refusal a model could correct from."""
+        """Consume a native decision immediately so turn completion cannot repeat it."""
         decision = self.decision
-        if not self.native or not isinstance(
-            decision, SchemeDecision | TeleportDecision
-        ):
-            raise RuntimeError("a native handoff requires its caller and decision")
+        if not self.native:
+            raise RuntimeError("A native handoff requires a native session")
+        if not isinstance(decision, SchemeDecision | TeleportDecision):
+            raise RuntimeError(
+                "A native handoff requires a scheme or teleport decision"
+            )
+        self.decision = None
         return NativeGatewaySignal(
             decision=decision,
             agent_id=self.current_agent_id,
             user_profile=self.user_profile,
             owner_id=self.owner_id,
-            # A teleport carries the thread it attached; the rest come from nowhere.
+            source_conversation_id=self.conversation_id,
             source=self.conversation_address
-            if isinstance(decision, TeleportDecision)
-            else ChannelAddress(
+            or ChannelAddress(
                 channel_tentacle_id=self.current_agent_id,
                 chat_type="dm",
                 chat_id="",
@@ -714,7 +728,7 @@ class OctomateSession:
             await self.channel_profile(target)
             return [
                 route
-                for route in self.channel_routes.get(channel, [])
+                for route in self.routes.get(channel, [])
                 if route.agent_id != self.current_agent_id
             ]
         match reveal:
@@ -893,9 +907,7 @@ class OctomateSession:
             route = next(
                 (
                     route
-                    for route in self.channel_routes.get(
-                        destination.channel_tentacle_id, []
-                    )
+                    for route in self.routes.get(destination.channel_tentacle_id, [])
                     if self.is_compatible_agent(route.agent_id)
                 ),
                 None,
@@ -1042,7 +1054,7 @@ class OctomateSession:
 
 
 class GatewayManager(Manager):
-    """The live Octomate sessions, one per driven turn, keyed by conversation id.
+    """The live Octomate sessions, one per turn, keyed by conversation id.
 
     In-process on purpose: a session is only meaningful while its turn is in
     flight, so a restart rightly forgets them all. An external runtime's tool call
@@ -1083,8 +1095,33 @@ class GatewayManager(Manager):
     def get(self, conversation_id: UUID7) -> OctomateSession | None:
         return self.sessions.get(conversation_id)
 
+    def native_session(
+        self, agent_id: str, session_id: str, *, owner_id: UUID7
+    ) -> OctomateSession | None:
+        """Match the runtime's thread id only within the authenticated agent and owner."""
+        matched = None
+        for session in self.sessions.values():
+            match session:
+                case OctomateSession(
+                    native=True,
+                    current_agent_id=agent,
+                    conversation_address=ChannelAddress(
+                        channel_tentacle_id=channel, chat_id=chat
+                    ),
+                ) if agent == channel == agent_id and chat == session_id:
+                    if session.owner_id != owner_id:
+                        raise GatewayRefusal(
+                            "Only the thread owner may control this task"
+                        )
+                    if matched is not None:
+                        raise GatewayRefusal(
+                            "More than one turn matches this native session."
+                        )
+                    matched = session
+        return matched
+
+    @staticmethod
     def available_routes(
-        self,
         channels: dict[str, ChannelTentacle[Any, Any]],
         agents: dict[str, AgentTentacle[Any, Any]],
     ) -> dict[str, list[AgentRoute]]:

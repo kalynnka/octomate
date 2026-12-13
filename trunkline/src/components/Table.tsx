@@ -26,6 +26,7 @@ function Row<R>({
   entering,
   exiting,
   onSettled,
+  onClick,
 }: {
   row: R
   columns: TableColumn<R>[]
@@ -33,6 +34,7 @@ function Row<R>({
   entering: boolean
   exiting: boolean
   onSettled: () => void
+  onClick?: (row: R) => void
 }) {
   const [hover, setHover] = useState(false)
   return (
@@ -40,6 +42,8 @@ function Row<R>({
       className="trk-table-row"
       data-entering={entering ? '' : undefined}
       data-exiting={exiting ? '' : undefined}
+      data-clickable={onClick ? '' : undefined}
+      tabIndex={onClick ? 0 : undefined}
       inert={exiting}
       aria-hidden={exiting || undefined}
       onAnimationEnd={(event) => {
@@ -47,6 +51,15 @@ function Row<R>({
       }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
+      onClick={onClick ? event => {
+        if (event.target instanceof Element && event.target.closest('button, a, input, select, textarea')) return
+        onClick(row)
+      } : undefined}
+      onKeyDown={onClick ? event => {
+        if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
+        event.preventDefault()
+        onClick(row)
+      } : undefined}
       style={{
         background: hover ? 'var(--card-bg-hover)' : 'transparent',
         transition: 'background .15s',
@@ -81,7 +94,9 @@ export function Table<R>({
   dense = false,
   className,
   empty,
+  loading = false,
   rowKey,
+  onRowClick,
 }: {
   columns: TableColumn<R>[]
   rows: R[]
@@ -89,7 +104,10 @@ export function Table<R>({
   className?: string
   /** Shown in place of the body when there is nothing to list. */
   empty?: string
+  /** Keeps headers and existing rows visible while data is being fetched. */
+  loading?: boolean
   rowKey: (row: R) => string
+  onRowClick?: (row: R) => void
 }) {
   const pad = dense ? '7px 8px' : '11px 14px'
   const [display, setDisplay] = useState(() => ({
@@ -111,8 +129,8 @@ export function Table<R>({
   }
   return (
     <div className={`trk-table-scroll ${className ?? ''}`} tabIndex={0}>
-      <table style={{ borderCollapse: 'separate', borderSpacing: 0, width: '100%' }}>
-        <thead>
+      <table aria-busy={loading} style={{ borderCollapse: 'separate', borderSpacing: 0, width: '100%' }}>
+        <thead style={{ position: 'sticky', top: 0, zIndex: 1 }}>
           <tr>
             {columns.map((column) => (
               <th
@@ -120,15 +138,11 @@ export function Table<R>({
                 scope="col"
                 aria-label={column.ariaLabel}
                 style={{
-                  position: 'sticky',
-                  top: 0,
-                  zIndex: 1,
                   background: 'var(--card-bg-hover)',
                   ...label(10, '.15em'),
                   color: 'var(--fg-2)',
                   textAlign: 'left',
                   padding: pad,
-                  borderBottom: '2px solid var(--color-ink)',
                   width: column.width,
                   whiteSpace: 'nowrap',
                 }}
@@ -137,11 +151,22 @@ export function Table<R>({
               </th>
             ))}
           </tr>
+          <tr>
+            <td colSpan={columns.length} style={{ padding: 0 }}>
+              <div
+                className={loading ? 'lt-scanbar' : undefined}
+                role={loading ? 'progressbar' : undefined}
+                aria-label={loading ? 'Loading table' : undefined}
+                style={{ height: 2, background: 'var(--color-ink)' }}
+              />
+            </td>
+          </tr>
         </thead>
         <tbody>
           {display.entries.map((entry) => (
             <Row key={entry.key} row={entry.row} columns={columns} pad={pad}
               entering={entry.entering} exiting={entry.exiting}
+              onClick={onRowClick}
               onSettled={() => setDisplay(current => ({
                 ...current,
                 entries: current.entries.flatMap(item => item.key !== entry.key ? [item]
@@ -149,7 +174,7 @@ export function Table<R>({
               }))}
             />
           ))}
-          {display.entries.length === 0 && (
+          {!loading && display.entries.length === 0 && (
             <tr>
               <td
                 colSpan={columns.length}

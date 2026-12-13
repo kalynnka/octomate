@@ -185,7 +185,7 @@ for (const viewing of ['open', 'cached', 'switched away', 'uncached']) {
     resolve(Response.json([project]))
     await tick()
     const cached = queryClient.getQueryData<ThreadDetail>(['thread-detail', thread.id])!
-    assert.deepEqual(cached.project, { name: project.name, path: project.root, cwd: undefined })
+    assert.deepEqual(cached.project, { name: project.name, path: project.root })
     assert.equal(cached.vscode?.dir, project.root)
     assert.equal(cached.reads?.projects[0]?.id, project.id)
     assert.equal(cached.reads?.thread.project_id, project.id)

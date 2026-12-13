@@ -10,6 +10,7 @@ from arcanus import Relation
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from mcp.client.auth.exceptions import OAuthFlowError
+from mcp.server.caching import CacheHint
 from mcp.shared.auth import InvalidRedirectUriError, OAuthClientMetadata
 from pydantic import AnyHttpUrl, SecretStr, TypeAdapter
 from sqlalchemy.exc import IntegrityError
@@ -516,7 +517,7 @@ async def test_fresh_clients_refresh_tokens_and_keep_grants(
     ]
 
 
-async def test_cached_provider_refreshes_credentials_and_rechecks_revocation(
+async def test_cached_catalog_refreshes_credentials_and_rechecks_revocation(
     host: Octomate,
 ) -> None:
     user = await a_user()
@@ -529,17 +530,54 @@ async def test_cached_provider_refreshes_credentials_and_rechecks_revocation(
         connected(host.mcp, upstream) as requests,
         Client(frontend, mode="legacy", cache=False) as client,
     ):
-        await client.call_tool("personal_research_answer", {})
+        await client.call_tool("research_answer", {})
         await expire(instance)
-        await client.call_tool("personal_research_answer", {})
+        await client.call_tool("research_answer", {})
         assert calls == ["Bearer owner-access", "Bearer owner-renewed-access"]
-        assert requests.methods.count("initialize") == 4
-        assert requests.closed == 4
+        assert requests.methods.count("initialize") == 3
+        assert requests.methods.count("tools/list") == 1
+        assert requests.closed == 3
         await host.oauth.invalidate(user, "mcp", mcp_id=instance.id)
         with pytest.raises(ToolError):
-            await client.call_tool("personal_research_answer", {})
+            await client.call_tool("research_answer", {})
         assert requests.methods.count("tools/call") == 2
-    assert requests.closed == 4
+    assert requests.closed == 3
+
+
+async def test_catalog_survives_token_renewal_but_changes_after_reauthorization(
+    host: Octomate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = await a_user()
+    instance = await install(host, user, "research")
+    await authorize(host, user, instance, "owner")
+    original_expiry = (await connection(instance)).expires_at
+    expiring = False
+    monkeypatch.setattr(
+        host.oauth,
+        "expiring",
+        lambda expires_at: expiring and expires_at == original_expiry,
+    )
+    upstream, _ = an_upstream("answer")
+    upstream.instructions = "before refresh"
+    upstream._mcp_server.cache_hints["server/discover"] = CacheHint(ttl_ms=60_000)
+    async with connected(host.mcp, upstream) as requests:
+        first = await host.mcp.catalog(user, mcp_id=instance.id)
+        assert first.instructions == "before refresh"
+        expiring = True
+        upstream.instructions = "after refresh"
+        assert await host.oauth.refresh(user, "mcp", mcp_id=instance.id) is not None
+        cached = await host.mcp.catalog(user, mcp_id=instance.id)
+        assert cached == first
+        assert requests.methods.count("server/discover") == 1
+        refreshed = await host.mcp.catalog(user, mcp_id=instance.id, refresh=True)
+        assert refreshed.instructions == "after refresh"
+        assert requests.methods.count("server/discover") == 2
+        await authorize(host, user, instance, "owner")
+        upstream.instructions = "after reauthorization"
+        reauthorized = await host.mcp.catalog(user, mcp_id=instance.id)
+        assert reauthorized.instructions == "after reauthorization"
+        assert reauthorized.revision != refreshed.revision
+        assert requests.methods.count("server/discover") == 3
 
 
 @pytest.mark.parametrize("reauthorize", [False, True])
@@ -832,10 +870,14 @@ async def test_management_api_authorizes_only_the_logged_in_users_mcp(
             "status": "pending_device",
             "retry_after_seconds": 7,
         }
+        _, pending_instance = await host.mcp.resolve(user, mcp_id=device.id)
+        assert pending_instance.updated_at == device.updated_at
         flow.completion = OAuthGrant(access_token=SecretStr("github-token"))
         assert (await client.post(f"{base}/{device.id}/confirm")).json() == {
             "status": "active"
         }
+        _, authorized_instance = await host.mcp.resolve(user, mcp_id=device.id)
+        assert authorized_instance.updated_at > device.updated_at
         await host.oauth.invalidate(user, "github", mcp_id=device.id)
         assert (await client.post(f"{base}/{device.id}/confirm")).json() == {
             "status": "pending_browser"

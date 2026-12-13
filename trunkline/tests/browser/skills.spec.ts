@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { ApiSkill } from '../../src/lib/api/skills'
+import type { ApiSkill, ApiSkillPack } from '../../src/lib/api/skills'
 
 for (const theme of ['dark', 'light'] as const) {
   test(`install and manage standard skills (${theme})`, async ({ page }) => {
@@ -16,8 +16,13 @@ for (const theme of ['dark', 'light'] as const) {
     })
     const user = { id: 'owner', username: 'owner', name: 'Owner', nickname: null }
     const skills: ApiSkill[] = []
+    const packs: ApiSkillPack[] = []
     const fileReads: string[] = []
     let deleteAttempts = 0
+    let packDeleteAttempts = 0
+    let nextSkill = 0
+    let installResponse: Promise<void> | undefined
+    let releaseInstall!: () => void
     const description = 'Review changes to application code, configuration, database schemas, and tests. Check ownership, validation, compatibility, and error handling. Explain the concrete impact of each finding, include reproduction steps where possible, and distinguish verified failures from assumptions that still need investigation. Use this skill whenever the user asks to inspect a patch or prepare changes for review.'
     const files = {
       'SKILL.md': `---\nname: review\ndescription: ${description}\n---\n# Review checklist\n\nCheck **ownership** before changing code.\n\n- Read references/check.md.\n- Run focused tests.\n\n\`\`\`python\nprint("review")\n\`\`\`\n\n${'Verify that each change preserves ownership and has focused validation.\n\n'.repeat(24)}## End of checklist`,
@@ -33,26 +38,59 @@ for (const theme of ['dark', 'light'] as const) {
       if (path === '/api/auth/me') return route.fulfill({ json: user })
       if (path === '/api/trunkline/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
+      if (path === '/api/skills/packs') return route.fulfill({ json: packs })
       if (path === '/api/skills' && request.method() === 'GET') return route.fulfill({ json: skills })
       if (path === '/api/skills' || path === '/api/skills/upload') {
+        await installResponse
         expect(request.headers()['x-octomate-request']).toBe('1')
-        if (path === '/api/skills' && request.postDataJSON().url.includes('missing')) {
-          return route.fulfill({ status: 400, json: { detail: 'Choose one skill directory containing SKILL.md' } })
+        const source: ApiSkillPack['source'] = path.endsWith('/upload') ? { source: 'upload' } : request.postDataJSON()
+        if (path === '/api/skills') {
+          if (source?.source === 'vercel') {
+            expect(source).toEqual({ source: 'vercel', command: 'npx skills@latest add example/skills' })
+          } else if (source?.source === 'github') {
+            expect(source.source).toBe('github')
+            expect(Object.keys(source).sort()).toEqual(['source', 'url'])
+            if (source.url.includes('missing')) {
+              return route.fulfill({ status: 400, json: { detail: 'Choose one skill directory containing SKILL.md' } })
+            }
+          }
         }
         if (path.endsWith('/upload')) expect(request.headers()['content-type']).toContain('multipart/form-data')
+        const index = nextSkill++
         const installed: ApiSkill = {
-          id: `skill-${skills.length}`, created_at: '2026-11-29T02:00:00Z',
+          id: `skill-${index}`, pack_id: `pack-${index}`, created_at: '2026-11-29T02:00:00Z',
           manifest: { frontmatter: { name: 'review', description, license: 'MIT', 'allowed-tools': ['Read', 'Bash'], metadata: { author: 'Example', review: { required: true } } },
             files: Object.fromEntries(Object.entries(files).map(([name, data]) => [name, { size: Buffer.byteLength(data), digest: `sha256:${'a'.repeat(64)}` }])) },
         }
-        skills.push(installed)
-        return route.fulfill({ status: 201, json: installed })
+        const members = source?.source === 'vercel' ? [installed, {
+          ...installed, id: `${installed.id}-second`,
+          manifest: { ...installed.manifest, frontmatter: { ...installed.manifest.frontmatter, name: 'ship' } },
+        }] : [installed]
+        const pack: ApiSkillPack = {
+          id: installed.pack_id, name: members.length === 1 ? 'review' : 'Review pack',
+          description: members.length === 1 ? null : 'Skills for reviewing and shipping code.',
+          source, created_at: installed.created_at, skills: members,
+        }
+        skills.push(...members)
+        packs.push(pack)
+        return route.fulfill({ status: 201, json: pack })
+      }
+      if (path.startsWith('/api/skills/packs/') && request.method() === 'DELETE') {
+        expect(request.headers()['x-octomate-request']).toBe('1')
+        packDeleteAttempts++
+        if (packDeleteAttempts === 1) return route.fulfill({ status: 409, json: { detail: 'Pack is in use. Try again.' } })
+        const [removed] = packs.splice(packs.findIndex(pack => path.endsWith(`/${pack.id}`)), 1)
+        for (const member of removed.skills) skills.splice(skills.findIndex(skill => skill.id === member.id), 1)
+        return route.fulfill({ status: 204 })
       }
       if (path.startsWith('/api/skills/') && request.method() === 'DELETE') {
         expect(request.headers()['x-octomate-request']).toBe('1')
         deleteAttempts++
         if (deleteAttempts === 1) return route.fulfill({ status: 409, json: { detail: 'Skill is in use. Try again.' } })
-        skills.splice(skills.findIndex(skill => path.endsWith(`/${skill.id}`)), 1)
+        const [removed] = skills.splice(skills.findIndex(skill => path.endsWith(`/${skill.id}`)), 1)
+        const index = packs.findIndex(pack => pack.id === removed.pack_id)
+        packs[index].skills = packs[index].skills.filter(skill => skill.id !== removed.id)
+        if (!packs[index].skills.length) packs.splice(index, 1)
         return route.fulfill({ status: 204 })
       }
       if (path.startsWith('/api/skills/')) {
@@ -74,12 +112,26 @@ for (const theme of ['dark', 'light'] as const) {
     await page.getByRole('button', { name: '+ Install skill', exact: true }).click()
     const installDialog = page.getByRole('dialog', { name: 'Install skill', exact: true })
     await expect(installDialog).toBeVisible()
+    await expect(installDialog.getByLabel('Install from', { exact: true })).toHaveValue('vercel')
+    await expect(installDialog.getByRole('textbox', { name: 'Install command', exact: true })).toBeVisible()
+    await installDialog.getByLabel('Install from', { exact: true }).selectOption('github')
     await installDialog.getByLabel('GitHub skill URL').fill('https://github.com/example/skills/tree/main/missing')
+    const progress = installDialog.getByRole('progressbar', { name: 'Installing skill' })
+    await expect(progress).toHaveCount(0)
+    installResponse = new Promise(resolve => { releaseInstall = resolve })
     await installDialog.getByRole('button', { name: 'Install skill', exact: true }).click()
+    await expect(progress).toBeVisible()
+    expect(await progress.getAttribute('aria-valuenow')).toBeNull()
+    expect(await progress.evaluate(element => getComputedStyle(element, '::after').animationName)).toBe('none')
+    releaseInstall()
     await expect(page.getByRole('alert')).toHaveText('Choose one skill directory containing SKILL.md')
+    await expect(progress).toHaveCount(0)
     await installDialog.getByLabel('GitHub skill URL').fill('https://github.com/example/skills/tree/main/skills/review')
     await installDialog.getByRole('button', { name: 'Install skill', exact: true }).click()
     await expect(installDialog).not.toBeVisible()
+    const details = page.getByRole('dialog', { name: 'review', exact: true })
+    await expect(details).toBeVisible()
+    await details.getByRole('button', { name: 'Close skill manager' }).click()
     await expect(page.getByRole('status').filter({ hasText: 'Installed review.' })).toBeVisible()
     await expect(page.locator('.trk-settings-header')).toContainText('1 Installed')
     expect(fileReads).toEqual([])
@@ -90,7 +142,6 @@ for (const theme of ['dark', 'light'] as const) {
     const inspectBounds = await inspect.boundingBox()
     expect(inspectBounds!.width).toBeGreaterThan(inspectBounds!.height)
     await inspect.press('Enter')
-    const details = page.getByRole('dialog', { name: 'review', exact: true })
     const tree = details.getByRole('navigation', { name: 'Skill files' })
     await expect(details.getByRole('heading', { name: 'Package details' })).toBeVisible()
     await expect(tree.locator('details[open]')).toHaveCount(0)
@@ -170,7 +221,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.locator('.trk-skill-table tbody tr')).toHaveCount(2)
     await expect(page.locator('.trk-settings-header')).toContainText('2 Installed')
     await expect(page.locator('.trk-settings-footer')).toContainText('2 records')
-    await page.getByRole('button', { name: 'Manage', exact: true }).last().click()
+    await expect(details).toBeVisible()
     const manifest = details.getByRole('region', { name: 'Skill manifest' })
     await expect(manifest.getByRole('heading', { name: 'Package details' })).toBeVisible()
     await expect(manifest.getByText('MIT', { exact: true })).toBeVisible()
@@ -178,6 +229,8 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(manifest.getByText('Yes', { exact: true })).toBeVisible()
     await expect(manifest.locator('pre')).toHaveCount(0)
     await expect(manifest.getByRole('button', { name: 'Copy checksum for SKILL.md', exact: true })).toBeVisible()
+    const manifestRow = manifest.getByRole('row').filter({ has: page.getByRole('cell', { name: 'SKILL.md', exact: true }) })
+    await expect(manifestRow.getByRole('cell', { name: 'SKILL.md', exact: true })).toHaveCSS('text-decoration-line', 'none')
     await details.screenshot({ path: `/private/tmp/octomate-skill-manifest-${theme}.png` })
     await manifest.getByRole('columnheader', { name: 'Checksum', exact: true }).scrollIntoViewIfNeeded()
     await details.screenshot({ path: `/private/tmp/octomate-skill-manifest-files-${theme}.png` })
@@ -186,6 +239,18 @@ for (const theme of ['dark', 'light'] as const) {
     await page.mouse.wheel(0, -1600)
     await expect.poll(() => manifest.evaluate(element => element.scrollTop)).toBe(0)
     await expect(manifest.getByRole('heading', { name: 'Package details' })).toBeInViewport()
+    await manifest.getByRole('button', { name: 'Copy checksum for SKILL.md', exact: true }).click()
+    await expect(manifest).toBeVisible()
+    await manifest.getByRole('button', { name: 'Copy checksum for SKILL.md', exact: true }).press('Enter')
+    await expect(manifest).toBeVisible()
+    await manifestRow.getByRole('cell').nth(1).click()
+    await expect(details.getByRole('heading', { name: 'Review checklist', level: 1 })).toBeVisible()
+    await expect(tree.getByRole('button', { name: 'SKILL.md', exact: true })).toHaveAttribute('aria-current', 'page')
+    await tree.getByRole('button', { name: 'Manifest', exact: true }).click()
+    await manifest.getByRole('row').filter({ has: page.getByRole('cell', { name: 'scripts/check.py', exact: true }) }).press('Enter')
+    await expect(details.locator('.trk-skill-current-file')).toHaveText('scripts/check.py')
+    await expect(details.getByRole('region', { name: 'Python code' })).toBeVisible()
+    await details.screenshot({ path: `/private/tmp/octomate-skill-manifest-file-open-${theme}.png` })
     await details.getByRole('button', { name: 'Close skill manager' }).click()
     await expect(details).not.toBeVisible()
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
@@ -224,7 +289,7 @@ for (const theme of ['dark', 'light'] as const) {
     await page.mouse.wheel(-1000, 0)
     await expect.poll(() => manifest.evaluate(element => element.scrollLeft)).toBe(0)
     await details.screenshot({ path: `/private/tmp/octomate-skill-manifest-mobile-${theme}.png` })
-    await tree.getByRole('button', { name: 'SKILL.md', exact: true }).click()
+    await manifestRow.click()
     await expect(details.getByRole('heading', { name: 'Review checklist', level: 1 })).toBeVisible()
     const mobileBounds = (await details.boundingBox())!
     expect(mobileBounds.x).toBeGreaterThanOrEqual(0)
@@ -248,6 +313,154 @@ for (const theme of ['dark', 'light'] as const) {
     await page.getByRole('button', { name: 'Confirm delete', exact: true }).press('Enter')
     await expect(page.getByText('No skills installed yet.')).toBeVisible()
     await expect(page.locator('.trk-settings-header')).toContainText('0 Installed')
+    await page.getByRole('button', { name: '+ Install skill', exact: true }).click()
+    await installDialog.getByLabel('Install from', { exact: true }).selectOption('vercel')
+    await expect(installDialog.getByLabel('GitHub skill URL')).toHaveCount(0)
+    const submit = installDialog.getByRole('button', { name: 'Install skill', exact: true })
+    await expect(submit).toBeDisabled()
+    await installDialog.getByRole('textbox', { name: 'Install command', exact: true }).fill('npx skills@latest add example/skills')
+    await expect(submit).toBeEnabled()
+    await installDialog.getByLabel('Install from', { exact: true }).selectOption('github')
+    await expect(installDialog.getByLabel('GitHub skill URL')).toBeVisible()
+    await expect(installDialog.getByRole('textbox', { name: 'Install command', exact: true })).toHaveCount(0)
+    await installDialog.getByLabel('Install from', { exact: true }).selectOption('vercel')
+    await expect(installDialog.getByRole('textbox', { name: 'Install command', exact: true })).toHaveValue('npx skills@latest add example/skills')
+    await page.screenshot({ path: `/private/tmp/octomate-vercel-install-mobile-${theme}.png` })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await installDialog.screenshot({ path: `/private/tmp/octomate-vercel-install-desktop-${theme}.png` })
+    installResponse = new Promise(resolve => { releaseInstall = resolve })
+    await submit.click()
+    await expect(progress).toBeVisible()
+    await expect(installDialog.getByRole('button', { name: 'Installing…', exact: true })).toBeDisabled()
+    const modalBox = (await installDialog.boundingBox())!
+    const progressBox = (await progress.boundingBox())!
+    expect(progressBox.width).toBeGreaterThan(modalBox.width - 3)
+    expect(Math.abs(progressBox.y + progressBox.height - modalBox.y - modalBox.height)).toBeLessThan(2)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    const initialTransform = await progress.evaluate(element => getComputedStyle(element, '::after').transform)
+    await expect.poll(() => progress.evaluate(element => getComputedStyle(element, '::after').transform)).not.toBe(initialTransform)
+    await installDialog.screenshot({ path: `/private/tmp/octomate-skill-install-loading-desktop-${theme}.png` })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(progress).toBeInViewport()
+    await installDialog.screenshot({ path: `/private/tmp/octomate-skill-install-loading-mobile-${theme}.png` })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    releaseInstall()
+    await expect(installDialog).not.toBeVisible()
+    await expect(progress).toHaveCount(0)
+    await expect(details).not.toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: 'Installed Review pack.' })).toBeVisible()
+    await expect(page.locator('.trk-settings-header')).toContainText('2 Installed')
+    await expect(page.locator('.trk-skill-table tbody tr')).toHaveCount(1)
+    await expect(page.getByRole('row', { name: /Review pack/ })).toContainText('2 skills')
+    await expect(page.getByRole('row', { name: /Review pack/ })).toContainText('Skills for reviewing and shipping code.')
+    await expect(page.locator('.trk-settings-footer')).toContainText('1 records')
+    await page.getByRole('row', { name: /Review pack/ }).press('Enter')
+    await expect(page.getByRole('button', { name: 'Back to all skills' })).toBeVisible()
+    await page.getByRole('button', { name: '+ Install skill', exact: true }).click()
+    await installDialog.getByLabel('Install from', { exact: true }).selectOption('github')
+    await installDialog.getByLabel('GitHub skill URL').fill('https://github.com/example/skills/tree/main/skills/review')
+    await installDialog.getByRole('button', { name: 'Install skill', exact: true }).click()
+    await expect(details).toBeVisible()
+    await details.getByRole('button', { name: 'Close skill manager' }).click()
+    await expect(page.getByRole('button', { name: 'Back to all skills' })).toHaveCount(0)
+    await page.reload()
+    await expect(page.locator('.trk-skill-table tbody tr')).toHaveCount(2)
+    await expect(page.locator('.trk-settings-header')).toContainText('3 Installed')
+    await expect(page.locator('.trk-settings-footer')).toContainText('2 records')
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const deleteButton = page.getByRole('button', { name: 'Delete Review pack', exact: true })
+    expect(await deleteButton.evaluate(element => {
+      const button = element.getBoundingClientRect()
+      const cell = element.closest('td')!
+      const bounds = cell.getBoundingClientRect()
+      return (bounds.right - button.right) / (bounds.width / cell.offsetWidth)
+    })).toBeCloseTo(16, 0)
+    await page.locator('#trk-page').screenshot({ path: `/private/tmp/octomate-skill-packs-root-${theme}.png` })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.getByRole('row', { name: /Review pack/ }).getByRole('button', { name: 'Manage', exact: true }).click()
+    const level = page.getByRole('region', { name: 'Review pack skills', exact: true })
+    await expect(level).toBeFocused()
+    expect(await level.evaluate(element => getComputedStyle(element).animationName)).toBe('trk-skill-forward')
+    await expect(level.getByRole('button', { name: 'Manage', exact: true })).toHaveCount(2)
+    await expect(page.locator('.trk-settings-footer')).toContainText('2 records')
+    await page.locator('#trk-page').screenshot({ path: `/private/tmp/octomate-skill-pack-members-${theme}.png`, animations: 'disabled' })
+    await level.getByRole('button', { name: 'Manage', exact: true }).last().click()
+    const shipDetails = page.getByRole('dialog', { name: 'ship', exact: true })
+    await expect(shipDetails).toBeVisible()
+    await shipDetails.getByRole('button', { name: 'Close skill manager' }).click()
+    await expect(level).toBeVisible()
+    await level.getByRole('button', { name: 'Back to all skills' }).click()
+    const root = page.getByRole('region', { name: 'Installed skills', exact: true })
+    await expect(root).toBeFocused()
+    expect(await root.evaluate(element => getComputedStyle(element).animationName)).toBe('trk-skill-back')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByRole('row', { name: /Review pack/ }).press('Enter')
+    await expect(level).toBeFocused()
+    const backButton = level.getByRole('button', { name: 'Back to all skills' })
+    await expect(backButton).toHaveText('←')
+    expect(await backButton.getByRole('img').evaluate(element => getComputedStyle(element).fontSize)).toBe('20px')
+    expect(await backButton.getByRole('img').evaluate(element => getComputedStyle(element).fontWeight)).toBe('400')
+    expect(await backButton.evaluate(element => getComputedStyle(element).borderTopColor)).toBe('rgba(0, 0, 0, 0)')
+    expect((await backButton.boundingBox())!.width).toBeLessThan(50)
+    expect(await level.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
+    const touch = (type: 'touchstart' | 'touchend' | 'touchcancel', clientX = 0, clientY = 0) => level.evaluate((element, point) => {
+      const event = Object.assign(new Event(point.type, { bubbles: true }), {
+        touches: point.type === 'touchstart' ? [point] : [],
+        changedTouches: [point],
+      })
+      element.dispatchEvent(event)
+    }, { type, clientX, clientY })
+    await touch('touchstart', 30, 100)
+    await touch('touchend', 40, 240)
+    await expect(level).toBeVisible()
+    await touch('touchstart', 30, 100)
+    await touch('touchcancel')
+    await touch('touchend', 160, 105)
+    await expect(level).toBeVisible()
+    await touch('touchstart', 30, 100)
+    await touch('touchend', 160, 105)
+    await expect(root).toBeFocused()
+    await page.getByRole('row', { name: /Review pack/ }).press('Enter')
+    const tableScroll = level.locator('.trk-table-scroll')
+    await tableScroll.evaluate(element => { element.scrollLeft = 100 })
+    await tableScroll.dispatchEvent('wheel', { deltaX: -90, deltaY: 0 })
+    await expect(level).toBeVisible()
+    await tableScroll.evaluate(element => { element.scrollLeft = 0 })
+    await tableScroll.dispatchEvent('wheel', { deltaX: 0, deltaY: 90 })
+    await expect(level).toBeVisible()
+    await tableScroll.dispatchEvent('wheel', { deltaX: -90, deltaY: 0 })
+    await expect(root).toBeFocused()
+    await page.getByRole('row', { name: /Review pack/ }).press('Enter')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.locator('#trk-page').screenshot({ path: `/private/tmp/octomate-skill-pack-members-mobile-${theme}.png` })
+    await level.getByRole('button', { name: 'Delete review', exact: true }).click()
+    await level.getByRole('button', { name: 'Confirm delete', exact: true }).click()
+    await expect(level.getByRole('button', { name: 'Manage', exact: true })).toHaveCount(1)
+    await expect(page.locator('.trk-settings-footer')).toContainText('1 records')
+    await level.getByRole('button', { name: 'Back to all skills' }).click()
+    await expect(root.getByRole('button', { name: 'Manage', exact: true })).toHaveCount(2)
+    await expect(root.getByRole('button', { name: 'Open →', exact: true })).toHaveCount(0)
+    await page.reload()
+    await expect(root.getByRole('button', { name: 'Manage', exact: true })).toHaveCount(2)
+    await page.getByRole('button', { name: '+ Install skill', exact: true }).click()
+    await installDialog.getByRole('textbox', { name: 'Install command', exact: true }).fill('npx skills@latest add example/skills')
+    await installDialog.getByRole('button', { name: 'Install skill', exact: true }).click()
+    await expect(installDialog).not.toBeVisible()
+    const packRow = root.getByRole('row', { name: /Review pack/ })
+    await expect(packRow.getByRole('button', { name: 'Manage', exact: true })).toBeVisible()
+    await packRow.getByRole('button', { name: 'Delete Review pack', exact: true }).click()
+    expect(packDeleteAttempts).toBe(0)
+    await packRow.getByRole('button', { name: 'Confirm delete', exact: true }).click()
+    await expect(packRow.getByRole('alert')).toHaveText('Pack is in use. Try again.')
+    await packRow.getByRole('button', { name: 'Delete Review pack', exact: true }).click()
+    await packRow.getByRole('button', { name: 'Confirm delete', exact: true }).click()
+    await expect(packRow).toHaveCount(0)
+    await expect(root.getByRole('button', { name: 'Manage', exact: true })).toHaveCount(2)
+    await expect(page.locator('.trk-settings-header')).toContainText('2 Installed')
+    await page.reload()
+    await expect(root.getByRole('button', { name: 'Manage', exact: true })).toHaveCount(2)
     expect(errors).toEqual([])
   })
 }

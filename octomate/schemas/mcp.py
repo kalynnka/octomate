@@ -9,7 +9,7 @@ from typing import Annotated, Literal, Self
 
 from arcanus import BaseTransmuter, Identity
 from fastmcp.apps import AppConfig, ResourceCSP
-from mcp.types import CallToolResult, Tool
+from mcp.types import CallToolResult, Resource, Tool
 from pydantic import (
     UUID7,
     AliasChoices,
@@ -22,13 +22,16 @@ from pydantic import (
     JsonValue,
     SecretStr,
     UrlConstraints,
+    ValidateAs,
     ValidationInfo,
+    computed_field,
     field_validator,
     model_validator,
 )
 from uuid_utils.compat import uuid7
 
 from octomate.models import mcp as mcp_models
+from octomate.models.mcp_catalog import McpCatalog as McpCatalogModel
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.types.oauth import HttpsUrl, OAuthConnectionStatus, OAuthFlowKind
 
@@ -96,6 +99,8 @@ class McpAppResourceCSP(ResourceCSP):
     fragments, and directive separators are refused before header construction.
     """
 
+    model_config = ConfigDict(from_attributes=True)
+
     @field_validator(
         "connect_domains", "resource_domains", "frame_domains", "base_uri_domains"
     )
@@ -131,7 +136,9 @@ class McpAppResourceCSP(ResourceCSP):
 class McpAppResourceUI(AppConfig):
     """Resource UI metadata; requested permissions and domains are not grants."""
 
-    csp: McpAppResourceCSP | None = Field(
+    csp: (
+        Annotated[ResourceCSP, ValidateAs(McpAppResourceCSP, lambda csp: csp)] | None
+    ) = Field(
         default=None, description="Validated declared origins for sandbox policy."
     )
 
@@ -210,12 +217,25 @@ type McpAuthorizationResult = Annotated[
 ]
 
 
+type McpNamespace = Annotated[
+    str,
+    Field(
+        pattern=r"^(?:[a-z][a-z0-9_-]{0,63}/)?[a-z][a-z0-9_-]{0,63}$",
+        description="Unique installation name, optionally prefixed by a user-chosen domain, such as work/slack. No domain is added automatically.",
+    ),
+]
+
+
+class McpNamespaceUpdate(BaseModel):
+    namespace: McpNamespace
+
+
 class McpInstallRequest(BaseModel):
     """What installing an MCP takes: a name, a namespace, an HTTPS endpoint, and
     either an auth choice or the tentacle that supplies it."""
 
     name: str = Field(min_length=1, max_length=100)
-    namespace: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    namespace: McpNamespace
     url: Annotated[HttpsUrl, UrlConstraints(max_length=2083)]
     auth: Annotated[NoAuth | BearerAuth | OAuth, Field(discriminator="kind")] | None = (
         None
@@ -251,7 +271,7 @@ class Mcp(BaseTransmuter):
     id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
     user_id: UUID7 = Field(frozen=True, exclude=True)
     name: str
-    namespace: str = Field(frozen=True)
+    namespace: str
     url: str = Field(frozen=True)
     instructions: str = ""
     tentacle_id: str | None = None
@@ -338,6 +358,136 @@ class McpToolCatalog(BaseModel):
     def tools_by_name(self) -> dict[str, Tool]:
         """Index this discovery snapshot once; refresh creates a new catalog."""
         return {tool.name: tool for tool in self.tools}
+
+
+class McpCatalogSnapshot(McpToolCatalog):
+    """A complete successful discovery, retained until explicitly replaced."""
+
+    revision: UUID7 = Field(
+        default_factory=uuid7, description="Identity of this published snapshot."
+    )
+    refreshed_at: AwareDatetime = Field(
+        description="When this complete catalog was successfully retrieved."
+    )
+    resources: list[Resource] = Field(
+        description="Supported upstream resource descriptors, without resource contents."
+    )
+
+
+class McpCatalogRefreshSuccess(BaseModel):
+    """A refresh that retrieved a complete catalog, including an empty one."""
+
+    status: Literal["success"] = "success"
+    attempted_at: AwareDatetime = Field(description="When discovery began.")
+    completed_at: AwareDatetime = Field(description="When discovery succeeded.")
+
+
+class McpCatalogRefreshFailure(BaseModel):
+    """A failed refresh; an existing snapshot can remain available."""
+
+    status: Literal["failure"] = "failure"
+    attempted_at: AwareDatetime = Field(description="When discovery began.")
+    completed_at: AwareDatetime = Field(description="When discovery failed.")
+    error: str = Field(
+        min_length=1,
+        description="User-visible failure reason with credentials removed.",
+    )
+
+
+type McpCatalogRefreshResult = Annotated[
+    McpCatalogRefreshSuccess | McpCatalogRefreshFailure,
+    Field(discriminator="status"),
+]
+
+
+class McpCatalogStatus(BaseModel):
+    """Availability and refresh history for one discovery profile."""
+
+    mode: Literal["auto", "legacy"] = Field(
+        description="Protocol mode for this profile."
+    )
+    mcp_app: bool = Field(description="Whether discovery advertises MCP Apps support.")
+    available: bool = Field(
+        description="A complete snapshot matches the current installation and authorization."
+    )
+    revision: UUID7 | None = Field(description="Last stored snapshot's identity.")
+    refreshed_at: AwareDatetime | None = Field(
+        description="When the last stored snapshot was successfully retrieved."
+    )
+    last_refresh: McpCatalogRefreshResult | None = Field(
+        description="Latest recorded refresh outcome; None means no completed attempt."
+    )
+
+
+class McpCatalogSummary(BaseModel):
+    """One installation's catalog availability and recorded refresh outcomes."""
+
+    mcp_id: UUID7 = Field(description="Installation owning these catalogs.")
+    profiles: list[McpCatalogStatus] = Field(
+        min_length=1,
+        description="Default discovery profiles and any additional profiles already in use.",
+    )
+
+    @computed_field(description="Whether every reported profile has a usable snapshot.")
+    @property
+    def available(self) -> bool:
+        return all(profile.available for profile in self.profiles)
+
+    @computed_field(
+        description="Overall recorded refresh outcome, independent of snapshot availability."
+    )
+    @property
+    def status(
+        self,
+    ) -> Literal[
+        "not_refreshed", "incomplete", "success", "partial_failure", "failure"
+    ]:
+        outcomes = {
+            profile.last_refresh.status if profile.last_refresh is not None else None
+            for profile in self.profiles
+        }
+        match "success" in outcomes, "failure" in outcomes, None in outcomes:
+            case False, False, True:
+                return "not_refreshed"
+            case False, True, False:
+                return "failure"
+            case _, True, _:
+                return "partial_failure"
+            case _, _, True:
+                return "incomplete"
+            case _:
+                return "success"
+
+
+@sqlalchemy_materia.bless(McpCatalogModel)
+class McpCatalog(BaseTransmuter):
+    """Stored discovery state for one installation and client capability profile."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: Annotated[UUID7, Identity] = Field(default_factory=uuid7, frozen=True)
+    mcp_id: UUID7 = Field(frozen=True, description="Installation owning this catalog.")
+    mode: Literal["auto", "legacy"] = Field(
+        frozen=True, description="Protocol mode used for discovery."
+    )
+    supports_mcp_apps: bool = Field(
+        frozen=True, description="Whether discovery advertised MCP Apps support."
+    )
+    context_key: str = Field(
+        min_length=1,
+        description="Secret-free installation and authorization fingerprint; changing it requires clearing the snapshot and refresh outcome.",
+    )
+    snapshot: McpCatalogSnapshot | None = Field(
+        default=None,
+        description="Last complete successful discovery; None is distinct from an empty catalog.",
+    )
+    last_refresh: McpCatalogRefreshResult | None = Field(
+        default=None,
+        description="Latest completed attempt, independent of snapshot availability.",
+    )
+    version: int = Field(
+        default=1, ge=1, description="Database-managed optimistic concurrency version."
+    )
 
 
 type McpVariant = NoAuthMcp | BearerMcp | OAuthMcp

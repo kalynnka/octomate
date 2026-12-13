@@ -123,7 +123,7 @@ export function ChatLog() {
     <div
       id="trk-chatlog"
       ref={logRef}
-      className="lt-fade-in"
+      className="lt-entry"
       onClickCapture={(event) => {
         const toggle = event.target instanceof Element ? event.target.closest<HTMLElement>('button[aria-expanded], summary') : null
         if (!toggle) return

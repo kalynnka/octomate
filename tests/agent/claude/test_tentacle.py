@@ -969,6 +969,8 @@ async def test_run_tags_sdk_session_as_cli_entrypoint(
     options = FakeClaudeClient.last_options
     assert isinstance(options, ClaudeAgentOptions)
     assert options.env["CLAUDE_CODE_ENTRYPOINT"] == "cli"
+    assert options.env["CLAUDE_CODE_ENABLE_TASKS"] == "true"
+    assert options.env["CLAUDE_CODE_ENABLE_TODO_TOOLS"] == "true"
     assert options.env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
     assert options.env["OCTOMATE_AUDIT_CANARY"] == ""
 
@@ -1198,6 +1200,7 @@ async def test_completed_run_releases_its_client(
     assert len(tentacle.ink.live_clients) == 0
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_a_registered_gateway_mounts_the_in_process_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1330,6 +1333,7 @@ class BindingClaudeClient(FakeClaudeClient):
         )
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_a_teleport_mid_run_interrupts_the_turn_and_ends_it_as_a_deferral(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

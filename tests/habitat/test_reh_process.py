@@ -246,7 +246,9 @@ async def test_binary_stdio_stderr_and_eof(peer: TerminalPeer, size: int) -> Non
 async def test_resident_launches_through_rpc(
     peer: TerminalPeer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    habitat = SbxHabitat(SbxHabitatConfig(image=IMAGE), uuid7(), peer.directory)
+    habitat = SbxHabitat(
+        config=SbxHabitatConfig(image=IMAGE), user_id=uuid7(), host_path=peer.directory
+    )
     habitat.rpc = AsyncMock(return_value=peer.client)
     monkeypatch.setattr(
         SbxHabitat,
@@ -268,11 +270,13 @@ async def test_resident_launches_through_rpc(
             "present",
         ]
     habitat.rpc.assert_awaited_once()
-    with pytest.raises(HabitatError, match="exit 7"):
+    with pytest.raises(HabitatError, match="Habitat process RPC failed") as caught:
         async with habitat.resident(
             sys.executable, "-c", "raise SystemExit(7)", workdir=str(peer.directory)
         ) as process:
             await process.send_eof()
+    assert isinstance(caught.value.__cause__, RehError)
+    assert "exit 7" in str(caught.value.__cause__)
 
 
 async def test_unsuccessful_exit_preserves_stderr(peer: TerminalPeer) -> None:
@@ -366,6 +370,27 @@ async def test_cancelled_creation_releases_the_allocated_terminal(
     with pytest.raises(asyncio.CancelledError):
         await task
     client.call.assert_awaited_with("remoteterminal", "$shutdown", [31, True])
+
+
+async def test_failed_output_consumer_releases_paused_adapter(
+    peer: TerminalPeer,
+) -> None:
+    def reject_output(data: bytes) -> None:
+        raise ValueError("consumer stopped")
+
+    source = "import sys\nwhile True: sys.stderr.buffer.write(b'x' * 65536)"
+    with pytest.raises(ValueError, match="consumer stopped"):
+        async with peer.client.connect(
+            peer.node,
+            (sys.executable, "-c", source),
+            workdir=str(peer.directory),
+            env=None,
+            stderr=None,
+            stderr_bytes=reject_output,
+        ) as process:
+            await process.receive()
+    assert peer.process is not None
+    assert peer.process.returncode == 0
 
 
 async def test_cancellation_drains_backpressure_before_reaping(

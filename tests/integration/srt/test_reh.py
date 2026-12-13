@@ -28,9 +28,9 @@ async def test_commands_and_files_share_reh(tmp_path: Path) -> None:
     peer = tmp_path / "peer.txt"
     peer.write_text("outside this owner")
     habitat = SrtHabitat(
-        SrtHabitatConfig(executable=executable, reh_dir=Path(directory)),
-        uuid7(),
-        tmp_path / "owner",
+        config=SrtHabitatConfig(executable=executable, reh_dir=Path(directory)),
+        user_id=uuid7(),
+        host_path=tmp_path / "owner",
     )
     try:
         client = await habitat.rpc()

@@ -168,6 +168,7 @@ async def test_a_run_in_a_project_can_act_in_it(tmp_path: Path) -> None:
     await inkling_run(octomate, await a_thread(octomate, "chat", "inky"), scripted)
 
     assert set(scripted.tools[-1]) == {
+        "load_capability",
         "write_memory",
         "read_memory",
         "delete_memory",
@@ -364,6 +365,7 @@ async def test_a_chat_run_keeps_project_tools_unavailable(
     await inkling_run(octomate, await a_thread(octomate, "chat"), scripted)
 
     assert set(scripted.tools[-1]) == {
+        "load_capability",
         "write_memory",
         "read_memory",
         "delete_memory",

@@ -17,7 +17,6 @@ from openai_codex.generated.v2_all import (
     CommandExecutionOutputDeltaNotification,
     CommandExecutionStatus,
     CommandExecutionThreadItem,
-    ConfigWarningNotification,
     ContextCompactionThreadItem,
     DynamicToolCallStatus,
     DynamicToolCallThreadItem,
@@ -41,13 +40,14 @@ from openai_codex.generated.v2_all import (
     ThreadTokenUsage,
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
+    TurnPlanStepStatus,
     TurnPlanUpdatedNotification,
     TurnStatus,
     UserMessageThreadItem,
     WebSearchThreadItem,
 )
 from openai_codex.models import Notification, UnknownNotification
-from pydantic import BaseModel, TypeAdapter
+from pydantic import UUID7, BaseModel, TypeAdapter
 from pydantic_ai import AgentRunResult
 
 # GraphAgentState is private pydantic-ai internals. A Codex run produces no real
@@ -80,15 +80,23 @@ from pydantic_ai.tools import DeferredToolRequests
 from pydantic_ai.usage import RequestUsage, RunUsage
 
 from octomate.events import RunActivityChangedEvent, StreamEvents
+from octomate.schemas.todos import TodoEntry
+from octomate.tentacles.checklist import NativeChecklist
 from octomate.tentacles.codex.content import answer_part, prompt_content
 from octomate.tentacles.codex.html import visualization_text
 from octomate.types.json import JsonObject, JsonValue
+from octomate.types.todos import TodoStatus
 
 type ToolOutcome = Literal["success", "failed", "denied"]
 StructuredOutputT = TypeVar("StructuredOutputT")
 
 CODEX_PROVIDER_NAME = "openai_codex"
 CODEX_METADATA_SOURCE = "codex"
+PLAN_STATUS: dict[TurnPlanStepStatus, TodoStatus] = {
+    TurnPlanStepStatus.pending: "pending",
+    TurnPlanStepStatus.in_progress: "in_progress",
+    TurnPlanStepStatus.completed: "completed",
+}
 CODEX_FINISH_REASON_MAP: dict[TurnStatus, FinishReason] = {
     TurnStatus.completed: "stop",
     TurnStatus.interrupted: "stop",
@@ -248,7 +256,8 @@ def tool_name_for_item(item: BaseModel) -> str:
 class CodexRunAccumulator:
     """Translate a Codex SDK notification stream into Octomate run projections."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, conversation_id: UUID7 | None = None) -> None:
+        self.checklist = NativeChecklist(conversation_id) if conversation_id else None
         self.messages: list[ModelMessage] = []
         self.usage = RunUsage()
         self.result_text = ""
@@ -304,10 +313,15 @@ class CodexRunAccumulator:
             yield from self.consume_item_completed(payload, event)
         elif isinstance(payload, ErrorNotification):
             self.consume_error(payload, event)
-        elif isinstance(
-            payload, TurnPlanUpdatedNotification | ConfigWarningNotification
-        ):
+        elif isinstance(payload, TurnPlanUpdatedNotification):
             self.pending_events.append(event)
+            if self.checklist is not None:
+                yield from self.checklist.replace(
+                    tuple(
+                        TodoEntry(content=item.step, status=PLAN_STATUS[item.status])
+                        for item in payload.plan
+                    )
+                )
         elif isinstance(payload, ThreadTokenUsageUpdatedNotification):
             self.thread_id = payload.thread_id
             self.turn_id = payload.turn_id
@@ -316,7 +330,7 @@ class CodexRunAccumulator:
             self.context_window = payload.token_usage.model_context_window or None
             self.pending_events.append(event)
         elif isinstance(payload, TurnCompletedNotification):
-            self.consume_turn_completed(payload, event)
+            yield from self.consume_turn_completed(payload, event)
         else:
             self.pending_events.append(event)
 
@@ -843,7 +857,7 @@ class CodexRunAccumulator:
 
     def consume_turn_completed(
         self, payload: TurnCompletedNotification, event: JsonObject
-    ) -> None:
+    ) -> Iterator[StreamEvents[str]]:
         self.thread_id = payload.thread_id
         self.turn_id = payload.turn.id
         self.turn_status = payload.turn.status
@@ -874,16 +888,13 @@ class CodexRunAccumulator:
                 }
                 if payload.turn.error is not None:
                     provider_details["error"] = payload.turn.error.message
+                part = TextPart(
+                    content=self.turn_error or "Codex turn failed",
+                    provider_name=CODEX_PROVIDER_NAME,
+                )
                 self.messages.append(
                     ModelResponse(
-                        parts=[
-                            TextPart(
-                                content=payload.turn.error.message
-                                if payload.turn.error is not None
-                                else "Codex turn failed",
-                                provider_name=CODEX_PROVIDER_NAME,
-                            )
-                        ],
+                        parts=[part],
                         provider_name=CODEX_PROVIDER_NAME,
                         provider_response_id=payload.turn.id,
                         usage=self.request_usage or RequestUsage(),
@@ -892,6 +903,9 @@ class CodexRunAccumulator:
                         metadata=codex_metadata(self.take_message_events([])),
                     )
                 )
+                index = self.take_part_index()
+                yield PartStartEvent(index=index, part=part)
+                yield PartEndEvent(index=index, part=part)
 
         if self.messages and self.pending_events:
             message = self.messages[-1]
@@ -903,6 +917,9 @@ class CodexRunAccumulator:
                 **metadata,
                 **codex_metadata([*events, *self.take_message_events([])]),
             }
+
+        if self.messages and self.checklist is not None:
+            self.checklist.record(self.messages[-1])
 
     def take_message_events(self, events: list[JsonValue]) -> list[JsonValue]:
         message_events = [*self.pending_events, *events]

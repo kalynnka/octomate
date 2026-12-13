@@ -24,7 +24,6 @@ from octomate.events import MessageSentEvent
 from octomate.managers.files import FileManager
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.mcp import McpManager
-from octomate.managers.skills import SkillManager
 from octomate.managers.user import UserManager
 from octomate.mcp.gateway import (
     NATIVE_TELEPORT_STARTED,
@@ -63,6 +62,9 @@ from tests.support.managers import (
 from tests.support.mcp import core_tool_server
 from tests.support.nerve import drawing, held
 from tests.support.users import a_user, an_owned_profile
+
+pytestmark = pytest.mark.usefixtures("in_memory_engine")
+
 
 CLAUDE_ROUTE = AgentRoute(
     agent_id="claude",
@@ -105,13 +107,15 @@ def a_turn(
         threads=threads,
         workspaces=a_workspace_manager(),
     )
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(session),
         threads,
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
     return server, session, channel, threads
 
@@ -148,13 +152,15 @@ async def a_native_call(
         workspaces=a_workspace_manager(),
     )
 
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(session),
         threads,
         nerves=Nerves(signals=RecordingSignals(kicks)),
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
     return server, session, channel, threads, kicks
 
@@ -512,13 +518,15 @@ async def test_send_here_reaches_the_console_watching_a_trunkline_thread() -> No
         threads=octomate.threads,
         workspaces=octomate.workspaces,
     )
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(session),
         threads,
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
     async with octomate.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(address))
@@ -819,13 +827,15 @@ async def a_turn_of_alices(in_memory_engine: AsyncEngine) -> FastMCP:
         threads=threads,
         workspaces=a_workspace_manager(),
     )
+    services = Octomate()
     return octomate_mcp(
         fixed_session(session),
         threads,
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
 
 
@@ -892,13 +902,15 @@ async def test_a_native_session_reads_its_users_history(
         threads=threads,
         workspaces=a_workspace_manager(),
     )
+    services = Octomate()
     server = octomate_mcp(
         fixed_session(session),
         threads,
         nerves=session.nerves,
         manager=McpManager(users=threads.users, cipher=None),
         conversations=FakeConversationManager(),
-        skills=SkillManager(files=FileManager()),
+        skills=services.skills,
+        artifacts=services.artifacts,
     )
 
     async with Client(server) as client:

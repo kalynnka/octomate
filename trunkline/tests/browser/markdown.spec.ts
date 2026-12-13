@@ -100,6 +100,117 @@ for (const width of [1280, 390]) {
     }
   })
 
+  test(`code blocks collapse independently and stay collapsed during streaming at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        writeText: async (text: string) => { document.documentElement.dataset.copied = text },
+      } })
+    })
+    await page.goto('/tests/browser/markdown.html')
+    await expect(page).toHaveTitle('Message rendering test')
+    const block = page.locator('.trk-code-block').first()
+    const body = block.locator('.trk-code-scroll')
+    const collapse = block.getByRole('button', { name: 'Collapse code', exact: true })
+    const expand = block.getByRole('button', { name: 'Expand code', exact: true })
+    await expect(body).toBeVisible()
+    const original = await block.locator('code').textContent()
+    const expandedHeight = (await block.boundingBox())!.height
+    await collapse.focus()
+    await collapse.press('Enter')
+    await expect(body).toBeHidden()
+    await expect(expand).toHaveAttribute('aria-expanded', 'false')
+    expect(await expand.getAttribute('aria-controls')).toBe(await body.getAttribute('id'))
+    expect((await block.boundingBox())!.height).toBeLessThan(expandedHeight)
+    await expect(block.locator('.trk-code-header')).toHaveText('Python8 lines')
+    await block.getByRole('button', { name: 'Copy code', exact: true }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-copied', original!)
+    await expand.press('Space')
+    await expect(body).toBeVisible()
+    await expect(collapse).toHaveAttribute('aria-expanded', 'true')
+    await page.getByRole('button', { name: 'Escaped code', exact: true }).click()
+    await expect(page.locator('.trk-code-block')).toHaveCount(2)
+    await collapse.click()
+    await expect(body).toBeHidden()
+    await expect(page.locator('.trk-code-scroll').nth(1)).toBeVisible()
+    await page.getByRole('button', { name: 'Stream code', exact: true }).click()
+    await expect(body).toBeHidden()
+    await expect(block.locator('code')).toContainText('print(')
+    await page.getByRole('button', { name: 'Finish code', exact: true }).click()
+    await expect(body).toBeHidden()
+    await block.getByRole('button', { name: 'Copy code', exact: true }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-copied', 'import json\nprint("continued")\n')
+    for (const theme of ['Light', 'Dark']) {
+      await page.getByRole('button', { name: theme, exact: true }).click()
+      await expect(body).toBeHidden()
+      await block.screenshot({ path: `/private/tmp/inky-code-collapsed-${width}-${theme.toLowerCase()}.png` })
+    }
+    await expand.click()
+    await expect(body).toBeVisible()
+    await expect(block.locator('.hljs-keyword')).toHaveText('import')
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(errors).toEqual([])
+  })
+
+  test(`code folding moves following messages without changing width at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.goto('/tests/browser/markdown.html')
+    await page.getByRole('button', { name: 'Code motion', exact: true }).click()
+    const section = page.getByRole('region', { name: 'Code motion', exact: true })
+    const block = section.locator('.trk-code-block')
+    const header = block.locator('.trk-code-header')
+    const toggle = block.locator('.trk-code-toggle')
+    const chevron = (await toggle.locator('svg').boundingBox())!
+    const language = (await header.locator(':scope > span').first().boundingBox())!
+    expect(chevron.x + chevron.width).toBeLessThan(language.x)
+    for (const opening of [false, true]) {
+      const frames = await section.evaluate(async element => {
+        const block = element.querySelector<HTMLElement>('.trk-code-block')!
+        const next = element.querySelector<HTMLElement>('[data-testid="following-message"]')!
+        const measure = () => ({
+          height: block.getBoundingClientRect().height,
+          width: block.getBoundingClientRect().width,
+          next: next.getBoundingClientRect().top,
+          scrollHeight: element.scrollHeight,
+        })
+        const frames = [measure()]
+        block.querySelector<HTMLButtonElement>('.trk-code-toggle')!.click()
+        const start = performance.now()
+        await new Promise<void>(resolve => {
+          const sample = () => {
+            frames.push(measure())
+            if (performance.now() - start < 400) requestAnimationFrame(sample)
+            else resolve()
+          }
+          requestAnimationFrame(sample)
+        })
+        return frames
+      })
+      const first = frames[0]
+      const last = frames.at(-1)!
+      expect(opening ? last.height - first.height : first.height - last.height).toBeGreaterThan(100)
+      const middle = frames.filter(frame => frame.height > Math.min(first.height, last.height) + 1 && frame.height < Math.max(first.height, last.height) - 1)
+      expect(middle.length).toBeGreaterThan(2)
+      for (const frame of frames) {
+        expect(Math.abs(frame.width - first.width)).toBeLessThan(1)
+        expect(Math.abs((frame.next - first.next) - (frame.height - first.height))).toBeLessThan(1)
+      }
+      expect(new Set(frames.map(frame => frame.scrollHeight)).size).toBeGreaterThan(3)
+    }
+    await header.click({ position: { x: 60, y: 12 } })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(block.locator('.trk-code-scroll')).toBeHidden()
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await header.click({ position: { x: 60, y: 12 } })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(block.locator('.trk-code-scroll')).toBeVisible()
+    expect(await block.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)
+  })
+
   test(`long code stays selectable and scrollable with aligned line numbers at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     const errors: string[] = []

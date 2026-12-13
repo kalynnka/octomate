@@ -33,7 +33,7 @@ from octomate.types.json import JsonObject
 class CommandTransport(NamedTuple):
     ink: CodexInk
     incoming: Queue[JsonObject | None]
-    outgoing: Queue[JsonObject]
+    outgoing: asyncio.Queue[JsonObject]
 
 
 @pytest.mark.parametrize(
@@ -57,7 +57,7 @@ async def test_compaction_content_is_read_from_the_runtime_and_matched_exactly(
     reading = asyncio.create_task(
         ink.compaction_messages("thread-a", "turn-a", "item-a")
     )
-    request = await asyncio.to_thread(outgoing.get, True, 1)
+    request = await outgoing.get()
     assert request["method"] == "thread/read"
     incoming.put(
         {
@@ -87,7 +87,7 @@ async def test_compaction_content_is_read_from_the_runtime_and_matched_exactly(
         assert not await reading
         assert outgoing.empty()
         return
-    request = await asyncio.to_thread(outgoing.get, True, 1)
+    request = await outgoing.get()
     assert request["method"] == "fs/readFile"
     assert request["params"] == {"path": "/remote/codex/rollout.jsonl"}
     if case == "unsupported":
@@ -212,17 +212,20 @@ async def command_transport(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[CommandTransport]:
     incoming: Queue[JsonObject | None] = Queue()
-    outgoing: Queue[JsonObject] = Queue()
+    outgoing: asyncio.Queue[JsonObject] = asyncio.Queue()
+    loop = asyncio.get_running_loop()
 
     def read(client: CodexClient) -> JsonObject:
-        message = incoming.get(timeout=5)
+        message = incoming.get()
         if message is None:
             raise TransportClosedError("closed")
         return message
 
     monkeypatch.setattr(CodexClient, "_read_message", read)
     monkeypatch.setattr(
-        CodexClient, "_write_message", lambda client, message: outgoing.put(message)
+        CodexClient,
+        "_write_message",
+        lambda client, message: loop.call_soon_threadsafe(outgoing.put_nowait, message),
     )
     monkeypatch.setattr(AsyncCodexClient, "start", AsyncMock())
     monkeypatch.setattr(
@@ -290,7 +293,7 @@ async def test_app_resource_reads_advertised_ui_with_original_scope(
         item.app_context.resource_uri = None
     uri = f"ui://chart/{source}.html"
     reading = asyncio.create_task(ink.app_resource("thread-a", item))
-    request = await asyncio.to_thread(outgoing.get, True, 5)
+    request = await outgoing.get()
     assert request["method"] == "mcpServer/resource/read"
     expected: JsonObject = {
         "threadId": "thread-a",
@@ -335,7 +338,7 @@ async def test_app_resource_distinguishes_local_server_and_no_auth_target(
     ink, incoming, outgoing = command_transport
     item = McpToolCallThreadItem.model_validate({**mcp_app_call, "appContext": context})
     reading = asyncio.create_task(ink.app_resource("thread-a", item))
-    request = await asyncio.to_thread(outgoing.get, True, 1)
+    request = await outgoing.get()
     expected: JsonObject = {
         "threadId": "thread-a",
         "server": "apps",
@@ -416,7 +419,7 @@ async def test_app_resource_rejects_invalid_content(
     ink, incoming, outgoing = command_transport
     item = McpToolCallThreadItem.model_validate(mcp_app_call)
     reading = asyncio.create_task(ink.app_resource("thread-a", item))
-    request = await asyncio.to_thread(outgoing.get, True, 1)
+    request = await outgoing.get()
     content: JsonObject = {
         "uri": "ui://chart/current.html",
         "mimeType": "text/html;profile=mcp-app",
@@ -450,7 +453,7 @@ async def test_app_resource_rejects_mismatched_response(
     ink, incoming, outgoing = command_transport
     item = McpToolCallThreadItem.model_validate(mcp_app_call)
     reading = asyncio.create_task(ink.app_resource("thread-a", item))
-    request = await asyncio.to_thread(outgoing.get, True, 1)
+    request = await outgoing.get()
     incoming.put({"id": request["id"], "result": result})
     with pytest.raises(ValueError, match=message):
         await asyncio.wait_for(reading, 1)
@@ -468,7 +471,7 @@ async def test_command_turn_retains_events_before_and_after_ack(
         else None
     )
     starting = asyncio.create_task(ink.start_command("alice", target))
-    request = await asyncio.to_thread(outgoing.get, True, 1)
+    request = await outgoing.get()
     assert request["method"] == ("review/start" if review else "thread/compact/start")
     turn: JsonObject = {
         "id": "turn-a",
@@ -506,7 +509,7 @@ async def test_compaction_does_not_return_at_ack_or_take_another_threads_turn(
 ) -> None:
     ink, incoming, outgoing = command_transport
     starting = asyncio.create_task(ink.start_command("alice"))
-    request = await asyncio.to_thread(outgoing.get, True, 1)
+    request = await outgoing.get()
     incoming.put({"id": request["id"], "result": {}})
     turn: JsonObject = {
         "id": "turn-b",
@@ -532,7 +535,7 @@ async def test_review_rejects_another_thread_in_the_response(
     ink, incoming, outgoing = command_transport
     target = ReviewTarget(UncommittedChangesReviewTarget(type="uncommittedChanges"))
     starting = asyncio.create_task(ink.start_command("alice", target))
-    request = await asyncio.to_thread(outgoing.get, True, 1)
+    request = await outgoing.get()
     incoming.put(
         {
             "id": request["id"],
@@ -565,7 +568,7 @@ async def test_canceled_command_start_releases_late_subscription(
 
     monkeypatch.setattr(_TurnSubscription, "close", release)
     starting = asyncio.create_task(ink.start_command("alice"))
-    request = await asyncio.to_thread(outgoing.get, True, 1)
+    request = await outgoing.get()
     starting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await starting

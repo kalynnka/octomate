@@ -49,7 +49,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.signals import DeferredActionBatchResponse, UserMessageSignal
+from octomate.signals import DeferredActionBatchResponse, DrivenAwakeSignal
 from octomate.tentacles.deepseek import DeepseekTentacle
 from octomate.tentacles.deepseek import base as deepseek_base
 from octomate.tentacles.deepseek import ink as deepseek_ink
@@ -1221,17 +1221,29 @@ async def test_an_error_turn_raises_dshs_own_message(
     )
     conversations = FakeConversationManager()
     tentacle = _tentacle(conversations)
+    replies: list[str] = []
 
-    async with tentacle:
-        with pytest.raises(AgentRunError, match="rate limited"):
-            async with invocation_for(
+    async def consume() -> None:
+        async with (
+            tentacle,
+            invocation_for(
                 tentacle, conversation_address=KEY, thread_id=_THREAD
-            ) as invocation:
-                await tentacle.run(
-                    "go", conversation_address=KEY, invocation=invocation
-                )
+            ) as invocation,
+            tentacle.run_stream_events(
+                "go", conversation_address=KEY, invocation=invocation
+            ) as stream,
+        ):
+            async for event in stream:
+                if isinstance(event, PartStartEvent) and isinstance(
+                    event.part, TextPart
+                ):
+                    replies.append(event.part.content)
+
+    with pytest.raises(AgentRunError, match="rate limited"):
+        await consume()
 
     assert conversations.runs
+    assert replies == ["rate limited"]
     assert not calls_of("session/cancel")
 
 
@@ -2121,7 +2133,7 @@ async def test_signal_interrupts_the_native_turn(
     )
     async with agent:
         await interrupt_and_wait(
-            agent, UserMessageSignal([message], agent_id=agent.id), ready, target=target
+            agent, DrivenAwakeSignal([message], agent_id=agent.id), ready, target=target
         )
         assert calls_of("session/cancel") == [{"sessionId": "sess-1"}]
         assert not agent.run_tasks

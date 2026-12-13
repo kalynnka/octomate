@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { BracketTabs } from '@/components/BracketTabs'
-import { fetchArtifactConfig } from '@/features/artifacts/api'
 import { Icon } from '@/components/Icon'
 import type { AttachmentSource } from './AttachmentCard'
 
@@ -18,17 +17,24 @@ function TextReader({ url }: { url: string }) {
   return <pre className="trk-file-text" tabIndex={0}>{data}</pre>
 }
 
+export function MediaReader({ url, video }: { url: string; video: boolean }) {
+  const [failed, setFailed] = useState(false)
+  return <div className="trk-media-reader">
+    {video ? <video src={url} controls playsInline onError={() => setFailed(true)} />
+      : <audio src={url} controls onError={() => setFailed(true)} />}
+    {failed && <p role="alert">This browser cannot play this file. Download it to open in your media player.</p>}
+  </div>
+}
+
 export default function FilePreview({ name, mediaType, url, fileId, onClose }: AttachmentSource & { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [source, setSource] = useState(false)
-  const [mediaFailed, setMediaFailed] = useState(false)
   useEffect(() => {
     const element = dialog.current!
     element.showModal()
     return () => element.close()
   }, [])
   const html = mediaType === 'text/html' || mediaType === 'application/xhtml+xml' || /\.x?html?$/i.test(name)
-  const config = useQuery({ queryKey: ['artifact-config'], queryFn: fetchArtifactConfig, staleTime: Infinity, retry: false, enabled: html && Boolean(fileId) })
   const pdf = mediaType === 'application/pdf' || /\.pdf$/i.test(name)
   const video = mediaType.startsWith('video/')
   const audio = mediaType.startsWith('audio/')
@@ -38,7 +44,7 @@ export default function FilePreview({ name, mediaType, url, fileId, onClose }: A
     onClick={event => { if (event.target === event.currentTarget) dialog.current?.close() }}>
     <header className="trk-file-preview-header">
       <strong title={name}>{name}</strong>
-      {html && fileId && config.data && <a href={`${config.data.path}/files/${encodeURIComponent(fileId)}`} target="_blank" rel="noopener noreferrer" onClick={() => dialog.current?.close()}><span aria-hidden="true"><Icon name="externalLink" /></span>Open in new tab</a>}
+      {html && fileId && <a href={`/attachments/${encodeURIComponent(fileId)}`} target="_blank" rel="noopener noreferrer" onClick={() => dialog.current?.close()}><span aria-hidden="true"><Icon name="externalLink" /></span>Open in new tab</a>}
       <a href={url} download={name}><span aria-hidden="true"><Icon name="download" /></span>Download</a>
       <button type="button" className="trk-dialog-close" aria-label="Close preview" onClick={() => dialog.current?.close()}><Icon name="close" size={18} /></button>
     </header>
@@ -48,11 +54,7 @@ export default function FilePreview({ name, mediaType, url, fileId, onClose }: A
     <div className="trk-file-preview-body">
       {html ? <Suspense fallback={<p role="status">Loading HTML viewer…</p>}><HtmlFilePreview name={name} url={url} source={source} /></Suspense>
         : pdf ? <Suspense fallback={<p role="status">Loading PDF reader…</p>}><PdfReader url={url} /></Suspense>
-        : video || audio ? <div className="trk-media-reader">
-          {video ? <video src={url} controls playsInline onError={() => setMediaFailed(true)} />
-            : <audio src={url} controls onError={() => setMediaFailed(true)} />}
-          {mediaFailed && <p role="alert">This browser cannot play this file. Download it to open in your media player.</p>}
-        </div>
+        : video || audio ? <MediaReader video={video} url={url} />
           : text ? <TextReader url={url} /> : <p>Preview is not available for this file type. Download it to open in another app.</p>}
     </div>
   </dialog>

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate import Octomate
 from octomate.database import async_session
+from octomate.events import to_wire
 from octomate.managers.conversation import ConversationManager
 from octomate.nerve import Impulse, Nerve
 from octomate.schemas.compactions import Compaction, ExternalCompaction
@@ -247,10 +249,10 @@ def wired(octomate: Octomate) -> tuple[CodexHookIngest, CodexTranscriptTailer]:
     ), tailer
 
 
-async def feed_records(
+async def feed_records[RecordT](
     tailer: CodexTranscriptTailer,
     state: TailState,
-    records: list[dict[str, object]],
+    records: list[RecordT],
     *,
     key: str | None = None,
     start: int = 0,
@@ -261,7 +263,13 @@ async def feed_records(
     for record in records:
         raw = json.dumps(record)
         end = offset + len(raw.encode()) + 1
-        await tailer.feed_remote(state, key, raw, offset, end)
+        async with aclosing(tailer.feed_remote(state, key, raw, offset, end)) as events:
+            async for decoded in events:
+                wire = to_wire(decoded)
+                if wire is not None:
+                    await state.impulses.send(
+                        Impulse(wire, state.address, replay=state.replay)
+                    )
         offset = end
     return offset
 
@@ -282,7 +290,15 @@ async def stream_rollout(
         offset = 0
         for raw in (await anyio.Path(rollout).read_bytes()).split(b"\n")[:-1]:
             end = offset + len(raw) + 1
-            await tailer.feed_remote(state, None, raw.decode(), offset, end)
+            async with aclosing(
+                tailer.feed_remote(state, None, raw.decode(), offset, end)
+            ) as events:
+                async for decoded in events:
+                    wire = to_wire(decoded)
+                    if wire is not None:
+                        await state.impulses.send(
+                            Impulse(wire, state.address, replay=state.replay)
+                        )
             offset = end
         tailer.detach_remote(state)
 
@@ -704,8 +720,8 @@ def subagent_activity(
     }
 
 
-async def streamed_runs(
-    impulses: ObjectSendStream[Impulse], records: list[dict[str, object]]
+async def streamed_runs[RecordT](
+    impulses: ObjectSendStream[Impulse], records: list[RecordT]
 ):
     octomate = Octomate()
     _, tailer = wired(octomate)

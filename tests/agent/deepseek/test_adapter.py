@@ -465,10 +465,10 @@ def test_an_aborted_turn_commits_its_streamed_tail() -> None:
     assert response.provider_details["turn_end"] == "aborted"
 
 
-def test_an_error_turn_records_the_failure() -> None:
+def test_an_error_turn_streams_and_records_the_failure() -> None:
     accumulator = DeepseekRunAccumulator()
 
-    consume_all(
+    events = consume_all(
         accumulator,
         [
             frame("turn/start", {"turn": 1}),
@@ -484,6 +484,13 @@ def test_an_error_turn_records_the_failure() -> None:
     assert response.finish_reason == "error"
     assert response.provider_details is not None
     assert response.provider_details["error"] == "rate limited"
+    [part] = response.parts
+    assert isinstance(part, TextPart)
+    assert part.content == "rate limited"
+    assert events == [
+        PartStartEvent(index=0, part=part),
+        PartEndEvent(index=0, part=part),
+    ]
 
 
 def test_max_tokens_maps_to_the_length_finish_reason() -> None:

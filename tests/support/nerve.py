@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from typing import Any, Literal
 
 import anyio
@@ -19,6 +19,7 @@ from octomate.events import (
     ReflexAsleepEvent,
     ReflexAwakeEvent,
     RunErrorEvent,
+    to_wire,
     wire_event_adapter,
 )
 from octomate.fibers import Fiber, MemoryFiber, ReplayFiber
@@ -33,15 +34,29 @@ from octomate.signals import (
     CommandSignal,
     ContinueSignal,
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     DrivenGatewaySignal,
     NativeGatewaySignal,
     Signal,
     SummonSignal,
-    UserMessageSignal,
 )
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelTentacle
+from octomate.tentacles.stream import ReactStreamEvent
+from octomate.tentacles.tailer import TranscriptState
 from octomate.types.json import JsonObject
+
+
+async def publish_transcript(
+    state: TranscriptState, events: AsyncGenerator[ReactStreamEvent[str], None]
+) -> None:
+    """Read the decoded line on the test nerve without launching a reflex."""
+    async with aclosing(events):
+        async for event in events:
+            if (wire := to_wire(event)) is not None:
+                await state.impulses.send(
+                    Impulse(wire, state.address, replay=state.replay)
+                )
 
 
 async def settled(live: ObjectReceiveStream[Impulse]) -> list[JsonObject]:
@@ -168,7 +183,7 @@ async def publish_signal(octomate: Octomate, signal: Signal) -> None:
             for agent_id in octomate.agents:
                 octomate.nerves.signals.deliver(AgentTopic(agent_id), signal)
             return
-        case UserMessageSignal():
+        case DrivenAwakeSignal():
             thread = await octomate.threads.get(
                 ThreadKey.model_validate(signal.address), with_messages=False
             )
@@ -193,14 +208,14 @@ async def publish_signal(octomate: Octomate, signal: Signal) -> None:
 
 async def interrupt_and_wait(
     agent: AgentTentacle[Any, Any],
-    signal: UserMessageSignal | CommandSignal,
+    signal: DrivenAwakeSignal | CommandSignal,
     ready: asyncio.Event,
     *,
     target: Literal["thread", "invocation"],
 ) -> None:
     address = (
         signal.address
-        if isinstance(signal, UserMessageSignal)
+        if isinstance(signal, DrivenAwakeSignal)
         else signal.context.address
     )
     thread = ThreadKey.model_validate(address)
@@ -256,7 +271,7 @@ async def kick_and_wait(
                 assert isinstance(error, RunErrorEvent)
                 raise RuntimeError(error.message)
         match signal:
-            case UserMessageSignal():
+            case DrivenAwakeSignal():
                 origin = signal.address
             case CommandSignal():
                 origin = signal.context.address

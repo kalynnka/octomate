@@ -9,7 +9,7 @@ import { ThreadsSidebar } from '@/features/threads/ThreadsSidebar'
 import { SettingsRail } from '@/features/settings/SettingsRail'
 import { ReviewPanel } from '@/features/review/ReviewPanel'
 import { ChatMain } from '@/features/chat/ChatMain'
-import { TimelinePanel } from '@/features/timeline/TimelinePanel'
+import { WorkbenchSidebar } from '@/features/workbench/WorkbenchSidebar'
 import { StatusBar } from './StatusBar'
 
 export function ConsoleShell() {
@@ -134,7 +134,7 @@ export function ConsoleShell() {
         <SettingsRail />
         <ReviewPanel />
         <ChatMain />
-        <TimelinePanel />
+        <WorkbenchSidebar />
       </div>
       <StatusBar />
       {/* Covers the status bar as well as the row: a touch anywhere outside

@@ -11,9 +11,8 @@ One stream, with these event families:
   as `ResultTextDeltaEvent`s instead. Rendering (typing text, sending segments,
   or handling any other structured value) is a *consumer* concern; the event
   just carries the typed value.
-- **Display events** (`DisplayEvent`) — fire-and-forget, e.g. the granular todo
-  events (`TodoCreatedEvent`/`TodoUpdatedEvent`/`TodoStatusChangedEvent`/
-  `TodoCompletedEvent`/`TodoDeletedEvent`), each carrying the affected `Todo`.
+- **Display events** (`DisplayEvent`) — fire-and-forget, e.g. a complete
+  checklist (`TodoSnapshotEvent`) after a task change.
 - **Action batch** (`ActionBatchEvent`) — a persisted batch of deferred actions
   (questions + approvals). Its response mode and blocking flag distinguish a live
   wait, a deferred continuation, and an asynchronous request.
@@ -36,9 +35,8 @@ octomate/tentacles/inkling/agent.py).
 The reflex graph also reports outside any run (`GatewayEvent`, `RunErrorEvent`),
 handing each to a channel's `Feelers.present`, and brackets what a kick does on
 the nerve: `ReflexAwakeEvent` and `ReflexAsleepEvent` around the kick,
-`RunStartedEvent` and `RunEndedEvent` around each agent run in it. Channels
-present every event and build none; the one consumer-made form is
-`RunResultEvent`, the wire shape of a run result.
+`RunStartedEvent` and `RunEndedEvent` around each agent run in it.
+Driven and native results become `RunResultEvent` on the wire.
 
 The run-stream union itself stays generic (`FinalResult[OutputT]`), so it has
 no single serialized form — but the wire family is concrete, so `WireEvent` and
@@ -51,7 +49,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 
 from pydantic import (
     UUID7,
@@ -61,6 +59,7 @@ from pydantic import (
     Field,
     JsonValue,
     TypeAdapter,
+    field_validator,
 )
 from pydantic_ai import AgentRunResultEvent, AgentStreamEvent
 from pydantic_ai.result import FinalResult
@@ -78,7 +77,7 @@ from octomate.schemas.deferred import (
 )
 from octomate.schemas.segments import MessageSegment
 from octomate.schemas.thread import Handoff
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
 from octomate.schemas.triage import GatewayAction
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse, QuestionAnswer
@@ -272,6 +271,10 @@ class RunStartedEvent(BaseModel):
     A kick holds one run or several, one after another."""
 
     event_kind: Literal["run_started"] = "run_started"
+    external: bool = Field(
+        default=False,
+        description="Whether this run was started outside Octomate.",
+    )
     address: ChannelAddress
     sender: UserProfile | None = Field(
         default=None,
@@ -322,6 +325,10 @@ class RunEndedEvent(BaseModel):
     counterpart of `RunStartedEvent`."""
 
     event_kind: Literal["run_ended"] = "run_ended"
+    external: bool = Field(
+        default=False,
+        description="Whether this run was started outside Octomate.",
+    )
     thread_message_id: UUID7 | None = Field(
         default=None,
         description="The ledger row of the run's reply, for the channel to mark "
@@ -337,11 +344,10 @@ class RunEndedEvent(BaseModel):
 
 
 class RunResultEvent(BaseModel):
-    """The serializable projection of `AgentRunResultEvent`, whose payload
-    drags the run's private graph state and cannot go on a wire. Carries the
-    output value so a reply that never streamed (a plain non-streaming model,
-    a segment-less structured output) still reaches the consumer, and the
-    usage a session display renders."""
+    """Output and usage from a driven run or a committed external transcript.
+
+    The output lets a reply that never streamed reach the consumer.
+    """
 
     event_kind: Literal["run_result"] = "run_result"
     output: str | list[MessageSegment] | None = None
@@ -425,51 +431,32 @@ class ArtifactAvailableEvent(DisplayEvent):
     artifact_id: UUID7 = Field(description="The artifact's independent identity.")
 
 
-class TodoCreatedEvent(DisplayEvent):
-    """A todo was created."""
-
-    event_kind: Literal["todo_created"] = "todo_created"
-    todo: Todo
+class ChecklistKey(NamedTuple):
+    conversation_id: UUID7
+    checklist_id: str | None = None
 
 
-class TodoUpdatedEvent(DisplayEvent):
-    """A todo's content or placement changed."""
+class TodoSnapshotEvent(DisplayEvent, frozen=True):
+    """Replace one checklist in a conversation. An empty tuple clears it."""
 
-    event_kind: Literal["todo_updated"] = "todo_updated"
-    todo: Todo
-    previous: Todo | None = None
+    event_kind: Literal["todo_snapshot"] = "todo_snapshot"
+    conversation_id: UUID7
+    checklist_id: str | None = Field(
+        default=None, min_length=1, description="Provider checklist ID, if supplied."
+    )
+    items: tuple[TodoEntry, ...]
 
+    @field_validator("items")
+    @classmethod
+    def unique_refs(cls, items: tuple[TodoEntry, ...]) -> tuple[TodoEntry, ...]:
+        refs = [item.ref for item in items if item.ref is not None]
+        if len(refs) != len(set(refs)):
+            raise ValueError("Task IDs must be unique within a checklist")
+        return items
 
-class TodoStatusChangedEvent(DisplayEvent):
-    """A todo moved to another status."""
-
-    event_kind: Literal["todo_status_changed"] = "todo_status_changed"
-    todo: Todo
-    previous: Todo | None = None
-
-
-class TodoCompletedEvent(DisplayEvent):
-    """A todo was completed."""
-
-    event_kind: Literal["todo_completed"] = "todo_completed"
-    todo: Todo
-
-
-class TodoDeletedEvent(DisplayEvent):
-    """A todo was deleted."""
-
-    event_kind: Literal["todo_deleted"] = "todo_deleted"
-    todo: Todo
-
-
-# The granular todo events a capability emits as the agent mutates its todo list.
-type TodoEvent = (
-    TodoCreatedEvent
-    | TodoUpdatedEvent
-    | TodoStatusChangedEvent
-    | TodoCompletedEvent
-    | TodoDeletedEvent
-)
+    @property
+    def key(self) -> ChecklistKey:
+        return ChecklistKey(self.conversation_id, self.checklist_id)
 
 
 class MessageSentEvent(DisplayEvent):
@@ -620,7 +607,7 @@ type StreamEvents[OutputT] = (
     | ResultSegmentEvent
     | ResultTextDeltaEvent
     | FinalResult[OutputT]
-    | TodoEvent
+    | TodoSnapshotEvent
     | MessageSentEvent
     | ArtifactAvailableEvent
     | OAuthAuthorizationEvent
@@ -632,6 +619,10 @@ type StreamEvents[OutputT] = (
     | HabitatPreparationEvent
     | RunReadyEvent
     | RunActivityChangedEvent
+    | RunStartedEvent
+    | RunEndedEvent
+    | AgentMessageEvent
+    | SystemMessageEvent
 )
 
 
@@ -655,7 +646,7 @@ type WireEvent = (
     ]
     | ResultSegmentEvent
     | ResultTextDeltaEvent
-    | TodoEvent
+    | TodoSnapshotEvent
     | MessageSentEvent
     | ArtifactAvailableEvent
     | OAuthDeviceAuthorizationEvent

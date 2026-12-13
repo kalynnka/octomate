@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from 'react'
 /** Lucide-style outline icons — the exact paths the design comp uses. */
 const PATHS: Record<string, ReactNode> = {
   externalLink: <><path d="M15 3h6v6m0-6L10 14" /><path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" /></>,
+  refresh: <path d="M21 3v6h-6M3 21v-6h6M21 9a9.5 9.5 0 0 0-16.7-2M3 15a9.5 9.5 0 0 0 16.7 2" />,
   download: <><path d="M12 3v12m-5-5 5 5 5-5" /><path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4" /></>,
   expand: <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />,
   collapse: <path d="M3 8h5V3m8 0v5h5M8 21v-5H3m18 0h-5v5" />,
@@ -226,15 +227,18 @@ export function Icon({
   name,
   size = 14,
   strokeWidth = 2,
+  className,
   style,
 }: {
   name: IconName
   size?: number
   strokeWidth?: number
+  className?: string
   style?: CSSProperties
 }) {
   return (
     <svg
+      className={className}
       width={size}
       height={size}
       viewBox="0 0 24 24"

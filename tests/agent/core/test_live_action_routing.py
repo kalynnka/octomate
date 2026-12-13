@@ -15,7 +15,7 @@ from octomate import Octomate
 from octomate.config.agents import ClaudeCodeConfig, CodexConfig, DeepseekConfig
 from octomate.events import ActionBatchEvent, RunErrorEvent
 from octomate.nerve import ChannelTopic, ThreadTopic
-from octomate.reflex.graph import reflex_graph
+from octomate.reflex.graph import driven_reflex_graph
 from octomate.reflex.suspender import ReflexSuspender
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.thread import ThreadKey
@@ -169,7 +169,7 @@ async def test_a_reply_reaches_the_live_request(
     agent, conversation = live_agent
     app = agent.octomate
     run = AsyncMock(side_effect=AssertionError("A live reply must not start a run"))
-    monkeypatch.setattr(reflex_graph, "run", run)
+    monkeypatch.setattr(driven_reflex_graph, "run", run)
 
     async with asyncio.TaskGroup() as tasks:
         asking = tasks.create_task(ask(agent, conversation))
@@ -201,7 +201,7 @@ async def test_pending_batches_accept_replies_in_reverse_order(
     agent, conversation = live_agent
     app = agent.octomate
     run = AsyncMock(side_effect=AssertionError("A live reply must not start a run"))
-    monkeypatch.setattr(reflex_graph, "run", run)
+    monkeypatch.setattr(driven_reflex_graph, "run", run)
 
     async with asyncio.TaskGroup() as tasks:
         calls = [tasks.create_task(ask(agent, conversation)) for _ in range(2)]
@@ -281,7 +281,7 @@ async def test_missing_waiter_does_not_determine_response_routing(
         requests=DeferredToolRequests(),
     )
     run = AsyncMock()
-    monkeypatch.setattr(reflex_graph, "run", run)
+    monkeypatch.setattr(driven_reflex_graph, "run", run)
     response = DeferredActionBatchResponse(batch_id=batch.id)
     if response_mode == "live":
         async with (
@@ -337,7 +337,7 @@ async def test_an_answer_that_finds_its_thread_busy_waits_out_the_turn(
         requests=DeferredToolRequests(),
     )
     run = AsyncMock()
-    monkeypatch.setattr(reflex_graph, "run", run)
+    monkeypatch.setattr(driven_reflex_graph, "run", run)
     delivered = asyncio.Event()
     get_batch = app.deferred_actions.get_batch
 

@@ -23,9 +23,10 @@ from octomate.mcp.server import (
     INSTALL_MCP,
     LIST_MCP_TENTACLES,
     LIST_MCPS,
+    REFRESH_MCP_CATALOG,
     UNINSTALL_MCP,
 )
-from octomate.schemas.mcp import McpServerSummary
+from octomate.schemas.mcp import McpCatalogSummary, McpServerSummary
 from octomate.schemas.oauth import OAuthConnection
 from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.mcp import BareMcpTentacle, build_mcp
@@ -34,6 +35,7 @@ from tests.support.managers import fixed_session
 from tests.support.mcp import tentacles_mcp
 from tests.support.users import a_user
 from tests.tools.test_mcp import ENCRYPTION_KEY, a_turn
+from tests.tools.test_mcp_manager import connected, install_request
 
 
 @pytest.fixture
@@ -56,6 +58,48 @@ async def deployment(in_memory_engine: AsyncEngine) -> tuple[Octomate, User, Fas
         fixed_session(a_turn(UserProfile(user_id=user.id))), manager=host.mcp
     )
     return host, user, server
+
+
+async def test_manual_refresh_tool_reports_profile_outcomes(
+    deployment: tuple[Octomate, User, FastMCP],
+) -> None:
+    host, user, server = deployment
+    instance = await host.mcp.install(user.id, install_request())
+    async with connected(host.mcp, FastMCP("empty")) as requests:
+        result = await server.call_tool(
+            REFRESH_MCP_CATALOG, {"namespace": instance.namespace}
+        )
+        assert result.structured_content is not None
+        summary = McpCatalogSummary.model_validate(result.structured_content)
+        assert summary.mcp_id == instance.id
+        assert summary.status == "success"
+        assert summary.available
+        statuses = summary.profiles
+        assert len(statuses) == 2
+        assert all(status.available for status in statuses)
+        requests.upstream = httpx2.MockTransport(
+            lambda request: httpx2.Response(503, request=request)
+        )
+        failed = await server.call_tool(
+            REFRESH_MCP_CATALOG, {"namespace": instance.namespace}
+        )
+        assert not failed.is_error
+        assert failed.structured_content is not None
+        summary = McpCatalogSummary.model_validate(failed.structured_content)
+        assert summary.status == "failure"
+        assert summary.available
+        failures = summary.profiles
+        assert all(
+            status.last_refresh is not None and status.last_refresh.status == "failure"
+            for status in failures
+        )
+        request_count = len(requests.methods)
+        await host.mcp.disable(user.id, instance.id)
+        with pytest.raises(ToolError, match="unavailable"):
+            await server.call_tool(
+                REFRESH_MCP_CATALOG, {"namespace": instance.namespace}
+            )
+        assert len(requests.methods) == request_count
 
 
 @pytest.mark.parametrize("tool_name", [ENABLE_MCP, DISABLE_MCP, UNINSTALL_MCP])
@@ -103,7 +147,7 @@ async def test_catalog_and_multiple_installs_keep_secrets_and_owners_separate(
             },
         )
         summary = McpServerSummary.model_validate(result.structured_content)
-        assert summary.namespace == f"personal/{namespace}"
+        assert summary.namespace == namespace
         assert summary.auth_kind == "bearer"
         assert summary.enabled
         assert summary.oauth is None
@@ -246,7 +290,7 @@ async def test_remote_install_needs_no_tentacle_or_provider_request(
         {"auth": "bearer"},
         {"url": "http://mcp.example/mcp"},
         {"url": "https://mcp.example/mcp?token=secret"},
-        {"namespace": "personal/remote"},
+        {"namespace": "work/team/remote"},
         {"tentacle_id": "missing"},
         {"tentacle_id": "research", "auth": "none"},
         {"tentacle_id": "research", "url": "https://different.example/mcp"},
