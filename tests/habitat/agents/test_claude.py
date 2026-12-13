@@ -106,12 +106,7 @@ def executable(
 
     monkeypatch.setattr(SbxHabitat, "realpath", realpath)
 
-    def filesystem(_habitat: ManagedHabitat, cwd: str) -> LocalWorkspaceBackend:
-        return LocalWorkspaceBackend(cwd)
-
-    monkeypatch.setattr(
-        "octomate.tentacles.inkling.workspace.WorkspaceFileSystem", filesystem
-    )
+    monkeypatch.setattr(SbxHabitat, "workspace_backend", LocalWorkspaceBackend)
     executable = tmp_path / "sbx"
     executable.write_text(
         f"#!{sys.executable}\n"

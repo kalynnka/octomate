@@ -10,7 +10,8 @@ an external runtime's tool call resolves its driving turn's session from.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Iterable
+import logging
+from collections.abc import AsyncGenerator, Iterable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -20,18 +21,29 @@ from pydantic import UUID7
 from pydantic_ai.models import Model
 from pydantic_ai.tools import DeferredToolRequests
 
+from octomate.config.channels import TrunklineChannelConfig
 from octomate.events import WireEvent
 from octomate.managers.base import Manager
+from octomate.managers.habitat import RunInterrupted
 from octomate.nerve import AgentTopic, ChannelTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.operations import (
     OperationAvailability,
     ThreadOperations,
 )
+from octomate.schemas.segments import (
+    FileSegment,
+    HabitatFileData,
+    MessageSegment,
+    ReplySegment,
+    StoredFileData,
+)
 from octomate.schemas.thread import ATTRIBUTABLE_KINDS, ThreadKey
 from octomate.schemas.triage import (
     DIRECT_TARGET,
     AgentRoute,
+    Delivery,
+    DeliveryResult,
     DirectTarget,
     GatewayDecision,
     HereTarget,
@@ -45,15 +57,20 @@ from octomate.schemas.triage import (
 from octomate.schemas.user import User, UserProfile
 from octomate.signals import DrivenGatewaySignal, NativeGatewaySignal, SummonSignal
 from octomate.tentacles.agent import AgentTentacle
+from octomate.tentacles.feelers.output import split_reply
 from octomate.types.threads import NATIVE_CHANNEL_USER_ID
+from octomate.utils import complete_on_cancel
 
 if TYPE_CHECKING:
     from octomate.managers.conversation import ConversationManager
+    from octomate.managers.habitat import Invocation
     from octomate.managers.thread import ThreadManager
     from octomate.managers.user import UserManager
     from octomate.managers.workspaces import WorkspaceManager
     from octomate.reflex.state import ReflexDeps
     from octomate.tentacles.channel import ChannelTentacle
+
+logger = logging.getLogger(__name__)
 
 COMMISSION_TIMEOUT = 900.0
 
@@ -81,6 +98,29 @@ class GatewayRefusal(Exception):
     """A spell that cannot proceed as named, with the sentence that teaches the
     caller what to name instead. MCP returns it as a tool error the model can
     correct from — one refusal, worded once, for every runtime."""
+
+
+def delivery_groups(
+    segments: list[MessageSegment],
+) -> Iterator[tuple[int, FileSegment | list[MessageSegment]]]:
+    """Keep each file separate and group adjacent message segments by their first input index."""
+    pending: list[MessageSegment] = []
+    start = 0
+    for index, segment in enumerate(segments):
+        match segment:
+            case ReplySegment():
+                continue
+            case FileSegment():
+                if pending:
+                    yield start, pending
+                    pending = []
+                yield index, segment
+            case _:
+                if not pending:
+                    start = index
+                pending.append(segment)
+    if pending:
+        yield start, pending
 
 
 @dataclass
@@ -121,6 +161,9 @@ class OctomateSession:
     native: bool = False
     # A live turn owns publication and reconciliation. Standalone calls have no reflex.
     reflex: ReflexDeps | None = None
+    invocation: Invocation | None = field(default=None, init=False, repr=False)
+    # An external MCP request can still be reading when the agent ends its turn.
+    sending: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     decision: GatewayDecision | None = field(default=None, init=False)
     # Discovery is lazy and reused for this gateway session.
     destination_cache: list[ChannelAddress] | None = field(
@@ -579,6 +622,110 @@ class OctomateSession:
                 f"effort."
             )
         return route
+
+    async def resolve_attachments(self, segments: list[MessageSegment]) -> bool:
+        """Authorize stored IDs and replace agent paths before recording a send."""
+        attachments = [
+            segment for segment in segments if isinstance(segment, FileSegment)
+        ]
+        if not attachments:
+            return False
+        files = self.threads.files
+
+        async def resolve(segment: FileSegment) -> None:
+            data = segment.data
+            if isinstance(data, HabitatFileData):
+                raise GatewayRefusal(
+                    "Supply a file path or file_id. Core determines the source habitat."
+                )
+            if isinstance(data, StoredFileData):
+                async with files.dematerialize(data, owner_id=self.owner_id):
+                    return
+            invocation = self.invocation
+            if invocation is None or invocation.owner_id != self.owner_id:
+                raise GatewayRefusal(
+                    "File paths require an active workspace. Supply an owned file_id instead."
+                )
+            segment.data = await files.reference(data.file, invocation=invocation)
+
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                for segment in attachments:
+                    tasks.create_task(resolve(segment))
+        except* (GatewayRefusal, OSError, ValueError) as errors:
+            error = errors.exceptions[0]
+            if isinstance(error, GatewayRefusal):
+                raise error from None
+            raise GatewayRefusal(
+                "Attachment unavailable. Check the workspace file path or owned file_id."
+            ) from error
+        return True
+
+    async def send_group(
+        self,
+        target: ChannelAddress,
+        index: int,
+        group: FileSegment | list[MessageSegment],
+        reply_to: str | None,
+    ) -> Delivery:
+        channel = self.channels[target.channel_tentacle_id]
+        match group:
+            case FileSegment(data=StoredFileData() | HabitatFileData() as source):
+                async with self.threads.files.dematerialize(
+                    source, owner_id=self.owner_id, invocation=self.invocation
+                ) as attachment:
+                    message_id = await channel.ink.send_file(
+                        target, attachment, reply_to=reply_to
+                    )
+                if not message_id:
+                    raise GatewayRefusal("The channel did not confirm the file upload.")
+                return {
+                    "kind": "file",
+                    "segment_index": index,
+                    "filename": attachment.name,
+                    "platform_id": message_id,
+                }
+            case FileSegment():
+                raise GatewayRefusal("An attachment must be resolved before delivery.")
+            case list():
+                if reply_to:
+                    group.insert(0, ReplySegment(data={"id": reply_to}))
+                message_id = await channel.feelers.segments.present(target, group)
+                if not message_id:
+                    raise GatewayRefusal("The channel did not confirm the message.")
+                return {
+                    "kind": "message",
+                    "segment_index": index,
+                    "platform_id": message_id,
+                }
+
+    async def send_attachments(
+        self, target: ChannelAddress, segments: list[MessageSegment]
+    ) -> DeliveryResult:
+        """Deliver a mixed message in order, opening each file only for its upload."""
+        channel = self.channels[target.channel_tentacle_id]
+        result = DeliveryResult()
+        if isinstance(channel.config, TrunklineChannelConfig):
+            # The console receives the file references through its thread socket.
+            return result
+        reply_to, _ = split_reply(segments)
+        for index, group in delivery_groups(segments):
+            try:
+                delivery = await self.send_group(target, index, group, reply_to)
+            except RunInterrupted:
+                raise
+            except Exception as error:
+                if isinstance(error, GatewayRefusal | NotImplementedError):
+                    reason = str(error)
+                else:
+                    logger.exception("Channel delivery failed at segment %d", index)
+                    reason = "Delivery could not be confirmed. Check the destination before retrying."
+                if not result.deliveries:
+                    raise GatewayRefusal(reason) from error
+                result.failure = {"segment_index": index, "reason": reason}
+                break
+            result.deliveries.append(delivery)
+        return result
 
     async def resolve_send(self, destination: SendTarget) -> ChannelAddress | None:
         """The address a send delivers to, or None for this conversation itself.
@@ -1094,6 +1241,24 @@ class GatewayManager(Manager):
 
     def get(self, conversation_id: UUID7) -> OctomateSession | None:
         return self.sessions.get(conversation_id)
+
+    @asynccontextmanager
+    async def bind_invocation(self, invocation: Invocation) -> AsyncGenerator[None]:
+        """A turn can use habitat paths only while its invocation is open."""
+        session = self.get(invocation.conversation.id)
+        if session is None:
+            yield
+            return
+
+        async def unbind() -> None:
+            async with session.sending:
+                session.invocation = None
+
+        session.invocation = invocation
+        try:
+            yield
+        finally:
+            await complete_on_cancel(unbind())
 
     def native_session(
         self, agent_id: str, session_id: str, *, owner_id: UUID7

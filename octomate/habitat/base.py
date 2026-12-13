@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, TypedDict
 
@@ -24,9 +25,11 @@ from pydantic_core import to_json
 from yarl import URL
 
 from octomate.config.habitat import BaseHabitatConfig
+from octomate.habitat.local import LocalWorkspaceBackend
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.reh.commands import RemoteCommands
-from octomate.habitat.reh.filesystem import RemoteFileSystem
+from octomate.habitat.reh.filesystem import FileType, RemoteFileSystem
+from octomate.habitat.reh.workspace import RehWorkspaceBackend
 from octomate.schemas.volumes import Volume
 
 
@@ -146,6 +149,21 @@ class Habitat(ABC):
     @abstractmethod
     def id(self) -> str:
         """Stable runtime identifier used for process routing and lifecycle operations."""
+
+    @cached_property
+    def filesystem(self) -> LocalWorkspaceBackend | RehWorkspaceBackend:
+        """Shared backend for absolute paths in this habitat."""
+        return self.workspace_backend(str(self.reh_workdir))
+
+    @abstractmethod
+    def workspace_backend(
+        self, cwd: str
+    ) -> LocalWorkspaceBackend | RehWorkspaceBackend:
+        """Bind workspace operations and removal guards to one working directory."""
+
+    @abstractmethod
+    async def mkdir(self, path: PurePosixPath, *, exist_ok: bool = False) -> None:
+        """Create one directory. Only an existing non-symlink directory may be reused."""
 
     def path(self, volume: Volume) -> Path | PurePosixPath:
         """The volume location visible to the harness in this environment."""
@@ -396,6 +414,17 @@ class ManagedHabitat(Habitat):
     """One registered user's storage and managed execution lifetime."""
 
     user_id: UUID7  # The registered user whose private runtime this is.
+
+    def workspace_backend(self, cwd: str) -> RehWorkspaceBackend:
+        return RehWorkspaceBackend(self, cwd)
+
+    async def mkdir(self, path: PurePosixPath, *, exist_ok: bool = False) -> None:
+        files = RemoteFileSystem(await self.rpc())
+        try:
+            await files.mkdir(str(path))
+        except FileExistsError:
+            if not exist_ok or (await files.stat(str(path))).type != FileType.DIRECTORY:
+                raise
 
     @asynccontextmanager
     async def resident(

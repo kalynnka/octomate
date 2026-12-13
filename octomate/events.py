@@ -460,13 +460,16 @@ class TodoSnapshotEvent(DisplayEvent, frozen=True):
 
 
 class MessageSentEvent(DisplayEvent):
-    """The gate's `send` emitted `segments` to be delivered mid-run, without ending
-    the turn. Emit-only: the tool touches no channel. Where it goes is settled by
-    the time this is emitted — `destination` is None for the run's own conversation,
-    and otherwise a surface the gate resolved from the identity registry."""
+    """A mid-turn send. Uploads finish while the source invocation is still open,
+    so their events report a delivery the channel has already made."""
 
     event_kind: Literal["message_sent"] = "message_sent"
     segments: list[MessageSegment]
+    presented: bool = Field(
+        default=False,
+        exclude=True,
+        description="The channel already delivered these segments before publication.",
+    )
     destination: ChannelAddress | None = Field(
         default=None,
         description="None for this conversation. Otherwise the address the gate "

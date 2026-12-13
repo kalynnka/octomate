@@ -72,6 +72,10 @@ class LarkImageContent(BaseModel):
     image_key: str
 
 
+class LarkFileContent(BaseModel):
+    file_key: str
+
+
 class LarkPostText(BaseModel):
     tag: Literal["text"] = "text"
     text: str = ""

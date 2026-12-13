@@ -499,6 +499,10 @@ class CommandManager(Manager):
                         interruption=interruption,
                     )
                 )
+                if invocation is not None:
+                    await resources.enter_async_context(
+                        self.gateway.bind_invocation(invocation)
+                    )
                 stream = agent.execute_command(
                     context,
                     intent,

@@ -18,7 +18,7 @@ from octomate.habitat.base import Habitat, HabitatError, ManagedHabitat
 from octomate.habitat.native import NativeHabitat
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.reh.filesystem import RemoteFileSystem
-from octomate.habitat.reh.workspace import WorkspaceFileSystem
+from octomate.habitat.reh.workspace import RehWorkspaceBackend
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from tests.habitat.test_contracts import IMAGE
@@ -259,7 +259,7 @@ async def check_shared_rpc(habitat: ManagedHabitat, root: PurePosixPath) -> RehC
     assert habitat.reh.client is client
     node = str(habitat.reh_directory / "node")
     await RemoteFileSystem(client).mkdir(str(root))
-    files = WorkspaceFileSystem(habitat, str(root))
+    files = RehWorkspaceBackend(habitat, str(root))
     started = asyncio.Event()
 
     async def idle_process() -> None:

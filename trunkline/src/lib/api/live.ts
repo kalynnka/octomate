@@ -15,7 +15,7 @@ import type {
   ApiThreadMessage,
   ApiUsage,
 } from './events'
-import { batchFeelers, botLabel, nativeQuestionAnswered, nativeQuestionReplies, promptText, promptContent, replayRun, segmentText, spawnTitle, type NativeQuestionReply, type ReplayChild } from './fold'
+import { batchFeelers, botLabel, nativeQuestionAnswered, nativeQuestionReplies, promptText, promptContent, replayRun, segmentText, sentBlocks, spawnTitle, type NativeQuestionReply, type ReplayChild } from './fold'
 import type {
   ChannelMeta,
   LedgerItem,
@@ -474,7 +474,8 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
           uid: message.id,
           agentId: message.agent_tentacle_id ?? undefined,
           label: botLabel(message.agent_tentacle_id),
-          blocks: [{ type: 'p', text }],
+          blocks: message.direction === 'outbound' && message.segments.some(segment => segment.type === 'file')
+            ? sentBlocks(message.segments, message.id) : [{ type: 'p', text }],
           ...(reply && { reply }),
         },
       })
