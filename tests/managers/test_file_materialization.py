@@ -32,7 +32,7 @@ from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import FileVariant
-from octomate.schemas.segments import FileSegment, HabitatFileData
+from octomate.schemas.segments import FileSegment, HabitatFileData, StoredFileData
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.schemas.volumes import Volume
@@ -199,7 +199,7 @@ async def stored(
 async def collect(
     files: FileManager, source: HabitatFileData, *, invocation: Invocation
 ) -> bytes:
-    async with files.dematerialize(source, invocation=invocation) as chunks:
+    async with files.live(source, invocation=invocation) as chunks:
         return b"".join([chunk async for chunk in chunks])
 
 
@@ -240,18 +240,18 @@ async def test_stream_round_trip(
     )
     copy = await files.materialize(stored.id, invocation=invocation)
     assert (attachments / copy.relative_path).read_bytes() == data
-    async with files.dematerialize(copy, invocation=invocation) as chunks:
+    async with files.live(copy, invocation=invocation) as chunks:
         parts = [chunk async for chunk in chunks]
     assert all(0 < len(part) <= 512 * 1024 for part in parts)
     assert b"".join(parts) == data
 
 
-async def test_dematerialize_stops_between_chunks(
+async def test_live_stops_between_chunks(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
     invocation, _ = destination
     copy = await files.materialize(stored.id, invocation=invocation)
-    async with files.dematerialize(copy, invocation=invocation) as chunks:
+    async with files.live(copy, invocation=invocation) as chunks:
         assert await anext(chunks)
         await invocation.interruption.request()
         with pytest.raises(RunInterrupted):
@@ -289,6 +289,96 @@ async def test_materialize_is_on_demand_and_retained_for_the_thread(
     assert not invocation.workspace.attachments.path.exists()
 
 
+async def test_dematerialize_streams_the_selected_version(
+    files: FileManager, destination: tuple[Invocation, Path], tmp_path: Path
+) -> None:
+    invocation, attachments = destination
+    owner_id = invocation.owner_id
+    assert owner_id is not None
+    data = os.urandom(1024 * 1024 + 17)
+    stored = await files.write(
+        UploadFile(
+            BytesIO(data),
+            filename="result.png",
+            headers=Headers({"content-type": "application/octet-stream"}),
+        ),
+        owner_id=owner_id,
+    )
+    original = StoredFileData(file_id=stored.id)
+    live = await files.materialize(stored.id, invocation=invocation)
+    (attachments / live.relative_path).write_bytes(b"edited")
+
+    async with files.dematerialize(original, owner_id=owner_id) as upload:
+        assert upload.name == "result.png"
+        assert upload.media_type == "application/octet-stream"
+        parts = [part async for part in upload.chunks]
+        assert len(parts) > 1
+        assert b"".join(parts) == data
+
+    async with files.dematerialize(
+        live, owner_id=owner_id, invocation=invocation
+    ) as upload:
+        assert upload.name == "result.png"
+        assert upload.media_type == "image/png"
+        assert b"".join([part async for part in upload.chunks]) == b"edited"
+    storage = tmp_path / "stored"
+    assert [p for p in storage.rglob("*") if p.is_file()] == [storage / stored.key]
+
+
+async def test_dematerialize_requires_the_source_owner_and_live_invocation(
+    files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, attachments = destination
+    owner_id = invocation.owner_id
+    assert owner_id is not None
+    live = await files.materialize(stored.id, invocation=invocation)
+    with pytest.raises(PermissionError):
+        async with files.dematerialize(live, owner_id=owner_id):
+            pytest.fail("A live file needs an invocation")
+    with pytest.raises(PermissionError):
+        async with files.dematerialize(live, owner_id=uuid7(), invocation=invocation):
+            pytest.fail("A different owner cannot borrow the source invocation")
+    with pytest.raises(FileNotFoundError):
+        async with files.dematerialize(
+            StoredFileData(file_id=stored.id), owner_id=uuid7()
+        ):
+            pytest.fail("A different owner cannot read the stored file")
+    (attachments / live.relative_path).unlink()
+    with pytest.raises(FileNotFoundError):
+        async with files.dematerialize(live, owner_id=owner_id, invocation=invocation):
+            pytest.fail("A missing live file must not deliver the original")
+
+
+async def test_abandoned_upload_closes_the_stream_and_releases_the_file(
+    files: FileManager, stored: FileVariant
+) -> None:
+    assert stored.owner_id is not None
+    source = StoredFileData(file_id=stored.id)
+    async with files.dematerialize(source, owner_id=stored.owner_id) as upload:
+        assert files.lock(stored.id).locked()
+        assert await anext(upload.chunks)
+    assert not files.lock(stored.id).locked()
+    assert await anext(upload.chunks, None) is None
+
+
+@pytest.mark.parametrize("size_delta", [-1, 1])
+async def test_attachment_rejects_a_changed_stream_after_the_size_check(
+    files: FileManager, stored: FileVariant, size_delta: int
+) -> None:
+    assert stored.owner_id is not None
+    reader = AsyncMock()
+    reader.read.side_effect = [bytes(stored.size + size_delta), b""]
+    storage = Mock(wraps=files.storage)
+    storage.open = AsyncMock(return_value=reader)
+    manager = FileManager(storage=storage)
+    source = StoredFileData(file_id=stored.id)
+    async with manager.dematerialize(source, owner_id=stored.owner_id) as upload:
+        with pytest.raises(ValueError, match="differs from file metadata"):
+            _ = [chunk async for chunk in upload.chunks]
+    reader.close.assert_awaited_once()
+    assert not manager.lock(stored.id).locked()
+
+
 async def test_outbound_ledger_keeps_only_the_source_reference_for_a_materialized_file(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
@@ -318,7 +408,7 @@ async def test_outbound_ledger_keeps_only_the_source_reference_for_a_materialize
 
 
 @pytest.mark.parametrize("additional", [False, True])
-async def test_dematerialize_reads_only_the_selected_checkout(
+async def test_live_reads_only_the_selected_checkout(
     files: FileManager, destination: tuple[Invocation, Path], additional: bool
 ) -> None:
     invocation, attachments = destination
@@ -343,7 +433,7 @@ async def test_dematerialize_reads_only_the_selected_checkout(
         relative_path=PurePosixPath(workspace.directory) / "result.bin",
     )
     path = invocation.habitat.path(volume) / source.relative_path
-    assert await files.habitat_reference(str(path), invocation=invocation) == source
+    assert await files.reference(str(path), invocation=invocation) == source
     assert await collect(files, source, invocation=invocation) == b"\x00\xff"
     with pytest.raises(PermissionError):
         await collect(
@@ -353,7 +443,7 @@ async def test_dematerialize_reads_only_the_selected_checkout(
         )
 
 
-async def test_dematerialize_rejects_foreign_references_and_attachment_escapes(
+async def test_live_rejects_foreign_references_and_attachment_escapes(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
     invocation, attachments = destination
@@ -377,7 +467,7 @@ async def test_dematerialize_rejects_foreign_references_and_attachment_escapes(
         await collect(files, copy, invocation=invocation)
 
 
-async def test_dematerialize_does_not_fall_back_to_the_stored_original(
+async def test_live_does_not_fall_back_to_the_stored_original(
     files: FileManager, stored: FileVariant, destination: tuple[Invocation, Path]
 ) -> None:
     invocation, attachments = destination
@@ -387,7 +477,7 @@ async def test_dematerialize_does_not_fall_back_to_the_stored_original(
         await collect(files, copy, invocation=invocation)
 
 
-async def test_dematerialize_checks_interruption_before_reading(
+async def test_live_checks_interruption_before_reading(
     files: FileManager, destination: tuple[Invocation, Path]
 ) -> None:
     invocation, _ = destination

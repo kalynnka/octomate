@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath, PureWindowsPath
@@ -155,3 +156,12 @@ class MaterializedFile(HabitatFileData):
     """An attachment copy retained for a thread, independently of its invocations."""
 
     file: FileVariant  # Stored metadata; the copy never replaces the stored content.
+
+
+@dataclass(frozen=True, kw_only=True)
+class OutboundAttachment:
+    """An open attachment for one upload, valid inside its reader's context."""
+
+    name: str
+    media_type: str
+    chunks: AsyncIterator[bytes]

@@ -9,7 +9,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, BinaryIO
+from typing import BinaryIO
 
 import opendal
 from anyio import CancelScope, to_thread
@@ -18,34 +18,42 @@ from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.managers.base import Locks, Manager
+from octomate.managers.habitat import Interruption, Invocation
 from octomate.schemas.files import (
     File,
     FileVariant,
     FileVariantAdapter,
     MaterializedFile,
+    OutboundAttachment,
 )
-from octomate.schemas.segments import HabitatFileData
+from octomate.schemas.segments import HabitatFileData, StoredFileData
 from octomate.types.files import AsyncFileStream, FileProviderName
 from octomate.utils import complete_on_cancel
 
-if TYPE_CHECKING:
-    from octomate.managers.habitat import Interruption, Invocation
-
 
 async def prefetch(
-    stream: AsyncFileStream, interruption: Interruption
+    stream: AsyncFileStream,
+    interruption: Interruption,
+    *,
+    expected_size: int | None = None,
 ) -> AsyncGenerator[bytes]:
     """Read one chunk ahead while the consumer sends the current chunk."""
     size = 512 * 1024
+    received = 0
     interruption.check()
     pending = asyncio.ensure_future(stream.read(size))
     try:
         while chunk := await pending:
             interruption.check()
+            received += len(chunk)
+            if expected_size is not None and received > expected_size:
+                raise ValueError("Stored content size differs from file metadata")
             pending = asyncio.ensure_future(stream.read(size))
             yield chunk
             interruption.check()
         interruption.check()
+        if expected_size is not None and received != expected_size:
+            raise ValueError("Stored content size differs from file metadata")
     finally:
         pending.cancel()
         with CancelScope(shield=True):
@@ -351,6 +359,61 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 raise ValueError("Stored content size differs from file metadata")
             return data
 
+    @asynccontextmanager
+    async def stored(
+        self, file_id: uuid.UUID, *, owner_id: uuid.UUID, interruption: Interruption
+    ) -> AsyncGenerator[tuple[FileVariant, AsyncIterator[bytes]]]:
+        """Hold the file lock from the owner lookup through the last read."""
+        async with self.lock(file_id):
+            stored = await self.get(file_id, owner_id=owner_id)
+            try:
+                metadata = await self.storage.stat(stored.key)
+                if metadata.content_length != stored.size:
+                    raise ValueError("Stored content size differs from file metadata")
+                reader = await self.storage.open(stored.key, "rb")
+            except opendal.exceptions.NotFound as exc:
+                raise FileNotFoundError(stored.key) from exc
+            try:
+                async with aclosing(
+                    prefetch(reader, interruption, expected_size=stored.size)
+                ) as chunks:
+                    yield stored, chunks
+            except opendal.exceptions.NotFound as exc:
+                raise FileNotFoundError(stored.key) from exc
+            finally:
+                await complete_on_cancel(reader.close())
+
+    @asynccontextmanager
+    async def dematerialize(
+        self,
+        source: StoredFileData | HabitatFileData,
+        *,
+        owner_id: uuid.UUID,
+        invocation: Invocation | None = None,
+    ) -> AsyncGenerator[OutboundAttachment]:
+        """Open an authorized outbound reference without copying it to core."""
+        if isinstance(source, HabitatFileData):
+            if invocation is None or invocation.owner_id != owner_id:
+                raise PermissionError("A habitat file requires its owner's invocation")
+            name = source.relative_path.name
+            async with self.live(source, invocation=invocation) as chunks:
+                yield OutboundAttachment(
+                    name=name,
+                    media_type=mimetypes.guess_type(name)[0]
+                    or "application/octet-stream",
+                    chunks=chunks,
+                )
+            return
+
+        async with self.stored(
+            source.file_id,
+            owner_id=owner_id,
+            interruption=invocation.interruption if invocation else Interruption(),
+        ) as (stored, chunks):
+            yield OutboundAttachment(
+                name=stored.name, media_type=stored.media_type, chunks=chunks
+            )
+
     async def materialize(
         self, file_id: uuid.UUID, *, invocation: Invocation
     ) -> MaterializedFile:
@@ -381,68 +444,53 @@ class FileManager(Manager, Locks[uuid.UUID]):
         invocation.interruption.check()
         filesystem = invocation.habitat.filesystem
 
-        async def transfer(stored: FileVariant, path: PurePosixPath) -> None:
-            reader = await self.storage.open(stored.key, "rb")
-            try:
-                copied = 0
-                async with (
-                    filesystem.open(str(path), "xb") as writer,
-                    aclosing(prefetch(reader, invocation.interruption)) as chunks,
-                ):
-                    async for chunk in chunks:
-                        copied += await writer.write(chunk)
-                if copied != stored.size:
-                    raise ValueError(
-                        "Stored file changed while preparing materialization"
-                    )
-            finally:
-                await complete_on_cancel(reader.close())
+        async def transfer(chunks: AsyncIterator[bytes], path: PurePosixPath) -> None:
+            async with filesystem.open(str(path), "xb") as writer:
+                async for chunk in chunks:
+                    if await writer.write(chunk) != len(chunk):
+                        raise OSError("Incomplete attachment write")
 
-        async with self.lock(file_id):
-            stored = await self.get(file_id, owner_id=invocation.owner_id)
-            try:
-                metadata = await self.storage.stat(stored.key)
-            except opendal.exceptions.NotFound as exc:
-                raise FileNotFoundError(stored.key) from exc
-            if metadata.content_length != stored.size:
-                raise ValueError("Stored content size differs from file metadata")
-            invocation.interruption.check()
-            if not (await filesystem.stat(str(thread_directory.parent))).is_dir:
-                raise NotADirectoryError(str(thread_directory.parent))
-            if await filesystem.realpath(str(thread_directory)) != str(
-                thread_directory
-            ):
-                raise PermissionError(
-                    "Attachment directory resolves outside its allocation"
+        allocated: PurePosixPath | None = None
+        try:
+            async with self.stored(
+                file_id,
+                owner_id=invocation.owner_id,
+                interruption=invocation.interruption,
+            ) as (stored, chunks):
+                invocation.interruption.check()
+                if not (await filesystem.stat(str(thread_directory.parent))).is_dir:
+                    raise NotADirectoryError(str(thread_directory.parent))
+                if await filesystem.realpath(str(thread_directory)) != str(
+                    thread_directory
+                ):
+                    raise PermissionError(
+                        "Attachment directory resolves outside its allocation"
+                    )
+                await invocation.habitat.mkdir(thread_directory, exist_ok=True)
+                directory = thread_directory / str(uuid7())
+                path = directory / stored.name
+                materialized = MaterializedFile(
+                    file=stored,
+                    thread_id=invocation.thread_id,
+                    volume_id=attachments.id,
+                    relative_path=path.relative_to(thread_directory.parent),
                 )
-            await invocation.habitat.mkdir(thread_directory, exist_ok=True)
-            directory = thread_directory / str(uuid7())
-            path = directory / stored.name
-            materialized = MaterializedFile(
-                file=stored,
-                thread_id=invocation.thread_id,
-                volume_id=attachments.id,
-                relative_path=path.relative_to(thread_directory.parent),
-            )
-            await invocation.habitat.mkdir(directory)
-            try:
+                await invocation.habitat.mkdir(directory)
+                allocated = directory
                 if await filesystem.realpath(str(directory)) != str(directory):
                     raise PermissionError(
                         "Attachment directory resolves outside its allocation"
                     )
                 invocation.interruption.check()
-                await transfer(stored, path)
+                await transfer(chunks, path)
                 return materialized
-            except BaseException as exc:
+        except BaseException:
+            if allocated is not None:
                 with CancelScope(shield=True):
-                    await filesystem.remove(str(directory))
-                if isinstance(exc, opendal.exceptions.NotFound):
-                    raise FileNotFoundError(stored.key) from exc
-                raise
+                    await filesystem.remove(str(allocated))
+            raise
 
-    async def habitat_reference(
-        self, path: str, *, invocation: Invocation
-    ) -> HabitatFileData:
+    async def reference(self, path: str, *, invocation: Invocation) -> HabitatFileData:
         """Bind an agent path to its source volume and check access without reading."""
         target = PurePosixPath(invocation.cwd) / path
         workspace = invocation.workspace
@@ -464,11 +512,11 @@ class FileManager(Manager, Locks[uuid.UUID]):
             volume_id=volume_id,
             relative_path=target.relative_to(roots[volume_id]),
         )
-        async with self.dematerialize(source, invocation=invocation):
+        async with self.live(source, invocation=invocation):
             return source
 
     @asynccontextmanager
-    async def dematerialize(
+    async def live(
         self, source: HabitatFileData, *, invocation: Invocation
     ) -> AsyncGenerator[AsyncIterator[bytes]]:
         """Stream a live file through its source invocation, leaving the file in place.

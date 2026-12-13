@@ -604,16 +604,14 @@ class OctomateSession:
                     "Supply a file path or file_id. Core determines the source habitat."
                 )
             if isinstance(data, StoredFileData):
-                await files.get(data.file_id, owner_id=self.owner_id)
-                return
+                async with files.dematerialize(data, owner_id=self.owner_id):
+                    return
             invocation = self.invocation
             if invocation is None or invocation.owner_id != self.owner_id:
                 raise GatewayRefusal(
                     "File paths require an active workspace. Supply an owned file_id instead."
                 )
-            segment.data = await files.habitat_reference(
-                data.file, invocation=invocation
-            )
+            segment.data = await files.reference(data.file, invocation=invocation)
 
         try:
             async with asyncio.TaskGroup() as tasks:

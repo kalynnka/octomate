@@ -234,6 +234,8 @@ async def test_invalid_files_refuse_the_entire_send_before_opening_a_dm(
         await refuse({"file": str(path.parent / "escape")})
         await refuse({"file": str(path.parent / ".." / path.parent.name / path.name)})
         await refuse({"file": "/outside"})
+        await files.storage.delete(stored.key)
+        await refuse({"file_id": str(stored.id)})
         assert not held(events)
     assert not threads.outbounds
     assert not channel.opened_dms
