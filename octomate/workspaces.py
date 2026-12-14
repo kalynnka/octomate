@@ -40,7 +40,6 @@ from octomate.schemas.thread import Thread
 from octomate.schemas.user import User
 from octomate.schemas.workspaces import Workspace
 from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
-from octomate.schemas.workspaces.git import git_call
 
 workspace_router = APIRouter(
     prefix="/api/threads/{thread_id}/workspace", tags=["workspace"]
@@ -195,9 +194,7 @@ async def connect_workspace(
                     resource = await filesystem.reference(args)
                     result = resource.model_dump(mode="json")
                 case "git", _, _:
-                    result = await git_call(
-                        filesystem, command, args, worktree=workspace.worktree
-                    )
+                    result = await filesystem.git_call(command, args)
                 case "remoteFilesystem", _, _:
                     result = await filesystem.call(command, args)
                 case _:
