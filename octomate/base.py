@@ -12,7 +12,6 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache, partial
 from itertools import count
-from pathlib import PurePosixPath
 from typing import Any, TypeVar
 
 import httpx2
@@ -216,7 +215,10 @@ class Octomate(FastAPI):
             cipher=self.oauth.cipher,
             oauth=self.oauth,
         )
-        volumes = VolumeManager(host_storage=HostStorageManager())
+        volumes = VolumeManager(
+            host_storage=HostStorageManager(),
+            tentacles=self.tentacles,
+        )
         self.workspaces = WorkspaceManager(
             projects=ProjectManager(volumes=volumes),
             volumes=volumes,
@@ -234,12 +236,6 @@ class Octomate(FastAPI):
                 self.nerves.events,
                 self.workspaces,
                 name=name,
-                protected_paths=lambda: frozenset(
-                    PurePosixPath(path)
-                    for agent in self.agents.values()
-                    if agent.config is not None
-                    for path in agent.config.protected_paths
-                ),
             )
             for name, config in self.config.habitats.items()
         }

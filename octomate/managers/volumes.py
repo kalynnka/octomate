@@ -10,14 +10,21 @@ from octomate.managers.base import Locks, Manager
 from octomate.managers.storages import HostStorageManager
 from octomate.schemas.project import Project
 from octomate.schemas.volumes import Volume
+from octomate.tentacles.base import Tentacle
 from octomate.types.volumes import VolumeUsage
 
 
 class VolumeManager(Manager, Locks[UUID7]):
     """Resolve volume records and shared storage handles without creating contents."""
 
-    def __init__(self, *, host_storage: HostStorageManager) -> None:
+    def __init__(
+        self,
+        *,
+        host_storage: HostStorageManager,
+        tentacles: dict[str, Tentacle] | None = None,
+    ) -> None:
         self.host_storage: HostStorageManager = host_storage
+        self.tentacles: dict[str, Tentacle] = tentacles if tentacles is not None else {}
 
     async def resolve[VolumeT: Volume](self, volume: VolumeT) -> VolumeT:
         """Reuse this location's runtime coordination across separately loaded rows."""
@@ -108,6 +115,17 @@ class VolumeManager(Manager, Locks[UUID7]):
                 )
             else:
                 volume.touch()
+            if usage == "home":
+                # AgentTentacle imports the habitat and workspace managers.
+                from octomate.tentacles.agent import AgentTentacle
+
+                paths = {
+                    path
+                    for agent in self.tentacles.values()
+                    if isinstance(agent, AgentTentacle) and agent.config is not None
+                    for path in agent.config.protected_paths
+                }
+                volume.protected_paths = sorted(paths.union(volume.protected_paths))
             session.add(volume)
             await session.commit()
             return await self.resolve(volume)

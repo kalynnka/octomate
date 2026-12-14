@@ -4,6 +4,7 @@ import asyncio
 import importlib
 import json
 import signal
+from contextlib import AsyncExitStack
 from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -12,19 +13,21 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 from pydantic import ValidationError
 from pydantic_ai.workspaces import CommandResult
+from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import AcpAgentConfig, AgentConfig, CodexConfig, OctomateConfig
+from octomate.config import AcpAgentConfig, CodexConfig, OctomateConfig
 from octomate.config.acp import AcpProvider
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat import HabitatError, WorkspaceHabitat
 from octomate.habitat.reh.client import RehClient
 from octomate.habitat.srt import SrtHabitat
+from octomate.schemas.habitat import HabitatScope, InvocationScope
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
 from octomate.tentacles.claude.transport import workspace as claude_workspace
-from tests.support.agents import FakeAgent
+from tests.support.users import a_user
 
 
 @pytest.mark.parametrize("gone", [False, True])
@@ -469,22 +472,60 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
     assert environments.is_dir()
 
 
-async def test_srt_collects_only_connected_agents_when_creating_each_habitat(
-    habitat: SrtHabitat,
+@pytest.mark.parametrize("connection", [False, True])
+async def test_srt_reloads_retained_paths_only_when_idle(
+    habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch, connection: bool
 ) -> None:
+    monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
     app = Octomate(config=OctomateConfig(habitats={"native": habitat.config}))
-    async with app.http_client:
-        manager = app.habitats["native"]
-        app.connect(FakeAgent(octomate=app))
-        first = manager.create_habitat(uuid7())
-        extra = FakeAgent(id="extra", octomate=app)
-        extra.config = AgentConfig(type="extra", protected_paths=(".extra/token",))
-        app.connect(extra)
-        second = manager.create_habitat(uuid7())
-        assert isinstance(first, SrtHabitat)
-        assert not first.protected_paths
-        assert isinstance(second, SrtHabitat)
-        assert second.protected_paths == {PurePosixPath(".extra/token")}
+    app.volumes.host_storage.root = habitat.host_path
+    manager = app.habitats["native"]
+    scope = (
+        HabitatScope(user_id=habitat.user_id)
+        if connection
+        else InvocationScope(user_id=habitat.user_id, conversation_id=uuid7())
+    )
+    owner = manager.residence(scope).habitat
+    assert isinstance(owner, SrtHabitat)
+    home = Volume(
+        owner_id=scope.user_id,
+        usage="home",
+        storage=HostDirectory(owner.host_path / "home"),
+        protected_paths=[".old/token"],
+    )
+    monkeypatch.setattr(
+        owner,
+        "run",
+        AsyncMock(
+            return_value=CommandResult(stdout=str(home.path), stderr="", exit_code=0)
+        ),
+    )
+    try:
+        async with manager.enter(scope, uuid7(), home):
+            settings = owner.settings
+            assert settings is not None
+            assert owner.protected_paths == {PurePosixPath(".old/token")}
+            home.protected_paths = [".old/token", ".new/token"]
+            with pytest.raises(HabitatError, match="protections changed"):
+                async with manager.enter(scope, uuid7(), home):
+                    pytest.fail("Admitted with stale protections")
+            assert owner.settings is settings
+        async with manager.enter(scope, uuid7(), home):
+            assert owner.settings is not settings
+            settings = owner.settings
+            assert settings is not None
+            policy = json.loads((Path(settings.name) / "settings.json").read_text())
+            for rule in ("denyRead", "denyWrite"):
+                assert {
+                    entry["path"]
+                    for entry in policy["filesystem"][rule]
+                    if isinstance(entry, dict)
+                } == {str(home.path / path) for path in home.protected_paths}
+        async with manager.enter(scope, uuid7(), home):
+            assert owner.settings is settings
+    finally:
+        await manager.close()
+        await app.http_client.aclose()
 
 
 @pytest.mark.parametrize("path", ["", ".", "/outside", "../token", "dir/../token"])
@@ -505,7 +546,7 @@ def test_acp_does_not_infer_protected_paths_from_the_command(command: str) -> No
 
 
 async def test_agent_protected_paths_cover_shared_home_across_scopes(
-    habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch
+    habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch, in_memory_engine: AsyncEngine
 ) -> None:
     application = importlib.import_module("octomate.app")
     config = OctomateConfig.model_validate(
@@ -533,12 +574,16 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
         app = application.create_app()
     monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
     app.volumes.host_storage.root = habitat.host_path
-    owner = app.habitats["native"].create_habitat(uuid7())
+    manager = app.habitats["native"]
+    scope = HabitatScope(user_id=(await a_user()).id)
+    owner = manager.residence(scope).habitat
     assert isinstance(owner, SrtHabitat)
-    home = owner.host_path / "home"
+    volume = await app.volumes.slot(scope.user_id, "home")
+    home = volume.path
     work = owner.host_path / "work"
     work.mkdir(parents=True)
-    owner.mounts["home"] = PurePosixPath(home)
+    result = CommandResult(stdout=str(home), stderr="", exit_code=0)
+    monkeypatch.setattr(owner, "run", AsyncMock(return_value=result))
     claude = home / ".claude/.credentials.json"
     paths = {
         home / name
@@ -562,8 +607,9 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
                 if isinstance(entry, dict) and entry["literal"]
             } == expected
 
-    try:
-        await owner.prepare()
+    async with app.http_client, AsyncExitStack() as stack:
+        stack.push_async_callback(manager.close)
+        await stack.enter_async_context(manager.enter(scope, uuid7(), volume))
         check_policy(owner, paths | {claude})
         options = ClaudeAgentOptions(
             cwd=work,
@@ -575,9 +621,6 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
         async with owner.scope(work, read_only=True) as peer:
             check_policy(peer, paths | {claude})
         check_policy(owner, paths | {claude})
-    finally:
-        await owner.stop()
-        await app.http_client.aclose()
 
 
 @pytest.mark.parametrize("escape", ["workspace", "state", "additional"])

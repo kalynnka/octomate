@@ -6,12 +6,15 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from octomate import Octomate
+from octomate.config import AgentConfig
 from octomate.database import async_session
 from octomate.managers.project import ProjectManager
 from octomate.managers.storages import HostStorageManager
 from octomate.managers.volumes import VolumeManager
 from octomate.schemas.volumes import Volume
 from octomate.types.volumes import VolumeUsage
+from tests.support.agents import FakeAgent
 from tests.support.managers import a_thread
 from tests.support.users import a_user
 
@@ -48,6 +51,38 @@ async def test_shared_slots_survive_new_manager_instances(
     resumed = await fresh.slot(owner.id, usage)
     assert resumed.id == volume.id
     assert (resumed.path / "history").read_text() == "retained"
+
+
+async def test_home_retains_removed_agent_paths_across_restarts(
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
+) -> None:
+    owner = await a_user()
+    other = await a_user("other")
+    app = Octomate()
+    app.volumes.host_storage.root = tmp_path
+    async with app.http_client:
+        app.connect(FakeAgent(octomate=app))
+        first = FakeAgent(id="first", octomate=app)
+        first.config = AgentConfig(type="first", protected_paths=(".first/token",))
+        app.connect(first)
+        home = await app.volumes.slot(owner.id, "home")
+        assert home.protected_paths == [".first/token"]
+        assert not (await app.volumes.slot(owner.id, "environments")).protected_paths
+
+        del app.tentacles[first.id]
+        second = FakeAgent(id="second", octomate=app)
+        second.config = AgentConfig(type="second", protected_paths=(".second/token",))
+        app.connect(second)
+        updated = await app.volumes.slot(owner.id, "home")
+        assert updated.protected_paths == [".first/token", ".second/token"]
+        other_home = await app.volumes.slot(other.id, "home")
+        assert other_home.protected_paths == [".second/token"]
+
+    fresh = VolumeManager(host_storage=HostStorageManager(tmp_path))
+    resumed = await fresh.slot(owner.id, "home")
+    assert resumed.id == home.id
+    assert resumed.protected_paths == [".first/token", ".second/token"]
 
 
 async def test_project_lookup_is_shared_read_only_and_owner_scoped(

@@ -194,7 +194,6 @@ class HabitatManager:
     nerve: Nerve
     workspaces: WorkspaceManager
     name: str = "default"  # Separates named habitats for the same user.
-    protected_paths: Callable[[], frozenset[PurePosixPath]] = frozenset
     residences: dict[UUID7, Residence] = field(default_factory=dict, init=False)
     closed: bool = field(default=False, init=False)
 
@@ -365,7 +364,6 @@ class HabitatManager:
                     user_id=owner_id,
                     host_path=self.workspaces.root(owner_id),
                     name=self.name,
-                    protected_paths=self.protected_paths(),
                 )
             case SbxHabitatConfig() as config:
                 return SbxHabitat(
@@ -433,6 +431,28 @@ class HabitatManager:
             },
         )
 
+    async def protect_home(self, residence: Residence, *volumes: Volume) -> None:
+        """Apply retained paths under the residence lock before admitting a new use."""
+        habitat = residence.habitat
+        if not isinstance(habitat, SrtHabitat):
+            return
+        paths = frozenset(
+            PurePosixPath(path)
+            for volume in volumes
+            if volume.usage == "home"
+            for path in volume.protected_paths
+        )
+        if paths.issubset(habitat.protected_paths):
+            return
+        if residence.invocations or residence.connections:
+            raise HabitatError(
+                "SRT home protections changed. Retry after active runs and workspace connections finish."
+            )
+        if residence.status.phase == "ready":
+            with anyio.CancelScope(shield=True):
+                await self.stop_runtime(residence)
+        habitat.protected_paths |= paths
+
     @asynccontextmanager
     async def enter(
         self, scope: HabitatScope, use_id: UUID7, *volumes: Volume
@@ -451,6 +471,7 @@ class HabitatManager:
             if residence.idle is not None:
                 residence.idle.cancel()
                 residence.idle = None
+            await self.protect_home(residence, *volumes)
             ready = residence.status.phase == "ready"
             if not ready:
                 await self.prepare(
@@ -560,13 +581,16 @@ class HabitatManager:
                 residence.idle = None
             if not residence.needs_cleanup:
                 return
-            self.report(residence, "stopping")
-            try:
-                await self.halt(residence)
-            except HabitatError as error:
-                self.report(residence, "failed", error=error)
-                raise
-            self.report(residence, "stopped")
+            await self.stop_runtime(residence)
+
+    async def stop_runtime(self, residence: Residence) -> None:
+        self.report(residence, "stopping")
+        try:
+            await self.halt(residence)
+        except HabitatError as error:
+            self.report(residence, "failed", error=error)
+            raise
+        self.report(residence, "stopped")
 
     async def close(self) -> None:
         self.closed = True
