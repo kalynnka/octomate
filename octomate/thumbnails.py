@@ -1,14 +1,22 @@
 """Small, static WebP previews for chat attachments."""
 
+from collections.abc import Awaitable, Callable
 from contextlib import closing
 from io import BytesIO
+from pathlib import PurePosixPath
 from threading import Lock
+from uuid import UUID
 
 import av
 import pypdfium2 as pdfium
 from anyio import CapacityLimiter, to_thread
+from fastapi import UploadFile
 from PIL import Image, ImageOps
 from PIL.WebPImagePlugin import WebPImageFile
+from starlette.datastructures import Headers
+
+from octomate.managers.files import FileManager, upload_media_type
+from octomate.schemas.files import FileVariant
 
 MAX_EDGE = 360
 THUMBNAIL_LIMITER = CapacityLimiter(8)
@@ -100,3 +108,34 @@ async def thumbnail(
     return await to_thread.run_sync(
         render_thumbnail, data, media_type, preview, limiter=THUMBNAIL_LIMITER
     )
+
+
+async def store_attachment(
+    manager: FileManager,
+    file: UploadFile,
+    *,
+    owner_id: UUID | None,
+    read_preview: Callable[[], Awaitable[bytes | None]] | None = None,
+) -> FileVariant:
+    """Read a supplied preview only for media that supports thumbnails."""
+    media_type = upload_media_type(file)
+    if not file.filename or not (
+        media_type.startswith(("image/", "video/")) or media_type == "application/pdf"
+    ):
+        return await manager.write(file, owner_id=owner_id)
+    await file.seek(0)
+    data = await file.read()
+    image = await thumbnail(
+        data, media_type, preview=await read_preview() if read_preview else None
+    )
+    with BytesIO(data) as source:
+        original = UploadFile(source, filename=file.filename, headers=file.headers)
+        if image is None:
+            return await manager.write(original, owner_id=owner_id)
+        with BytesIO(image) as preview:
+            prepared = UploadFile(
+                preview,
+                filename=f"{PurePosixPath(file.filename).stem}.webp",
+                headers=Headers({"content-type": "image/webp"}),
+            )
+            return await manager.write(original, owner_id=owner_id, thumbnail=prepared)

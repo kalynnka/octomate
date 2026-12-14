@@ -12,6 +12,7 @@ from abc import ABC, abstractmethod
 from asyncio import TaskGroup
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -62,6 +63,7 @@ from octomate.tentacles.feelers.output import (
 )
 from octomate.tentacles.feelers.status import PlainTextStatusFeeler
 from octomate.tentacles.siphon import Siphon
+from octomate.thumbnails import store_attachment
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
@@ -153,6 +155,10 @@ class ChannelInk[MessageT](ABC):
     async def download_file(self, file: FileData, message_id: str) -> UploadFile:
         """Download a platform resource with its filename and MIME type."""
         raise NotImplementedError("This channel does not support file downloads")
+
+    async def download_thumbnail(self, file: FileData) -> bytes | None:
+        """Return the platform's preview when available."""
+        return None
 
     async def send_file(
         self,
@@ -649,11 +655,14 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         sender = await self.octomate.users.ensure_profile(self.id, event.sender)
         event.sender = sender
 
-        async def store_attachment(segment: FileSegment, resource: FileData) -> None:
+        async def store_segment(segment: FileSegment, resource: FileData) -> None:
             upload = await self.ink.download_file(resource, str(event.message_id))
             try:
-                stored = await self.octomate.files.write(
-                    upload, owner_id=sender.user_id
+                stored = await store_attachment(
+                    self.octomate.files,
+                    upload,
+                    owner_id=sender.user_id,
+                    read_preview=partial(self.ink.download_thumbnail, resource),
                 )
             finally:
                 await upload.close()
@@ -661,7 +670,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
 
         async with TaskGroup() as tasks:
             for segment, resource in pending:
-                tasks.create_task(store_attachment(segment, resource))
+                tasks.create_task(store_segment(segment, resource))
 
 
 def build_channel(
