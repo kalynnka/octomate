@@ -50,6 +50,7 @@ from octomate.models.files import (
     Markdown,
     Png,
     Text,
+    Webp,
 )
 from octomate.models.mcp import (
     BearerMcp,
@@ -160,4 +161,5 @@ __all__ = [
     "UserProfile",
     "UserSession",
     "Volume",
+    "Webp",
 ]

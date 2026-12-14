@@ -29,6 +29,7 @@ from octomate.tentacles.channel import (
 from octomate.tentacles.feelers.output import IMMessageID, MarkdownChunker
 from octomate.tentacles.slack.schema import (
     SlackBlock,
+    SlackFileResource,
     SlackOutboundMessage,
     SlackPostMessageKwargs,
     SlackUpdateMessageKwargs,
@@ -268,6 +269,16 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
                 {"content-type": file.media_type or "application/octet-stream"}
             ),
         )
+
+    async def download_thumbnail(self, file: FileData) -> bytes | None:
+        if not isinstance(file, SlackFileResource) or not file.thumbnail_url:
+            return None
+        if not file.thumbnail_url.startswith(
+            ("https://files.slack.com/", "https://files.slack-gov.com/")
+        ):
+            return None
+        result = await self.download_media(file.thumbnail_url)
+        return result[0] if result else None
 
     async def send_file(
         self,

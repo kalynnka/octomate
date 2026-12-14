@@ -273,7 +273,7 @@ function AgentRow({ item, cardMax, showAgentLabel, children }: { item: Extract<L
             const extension = b.name.split('.').at(-1)?.toLowerCase() ?? ''
             const mediaType = Object.hasOwn(mediaTypes, extension) ? mediaTypes[extension] : 'application/octet-stream'
             return <div key={i} className="trk-message-attachments">
-              <AttachmentCard name={b.name} mediaType={mediaType} note="Live workspace file"
+              <AttachmentCard name={b.name} mediaType={mediaType}
                 url={`/api/files/messages/${encodeURIComponent(b.messageId)}/${b.index}/content`} />
             </div>
           }
