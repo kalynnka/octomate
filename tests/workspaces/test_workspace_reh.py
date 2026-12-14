@@ -14,7 +14,10 @@ from octomate.dependencies import agent_habitat_managers
 from octomate.habitat.native import NativeHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import InvocationScope
-from tests.support.workspace_rpc import check_workspace_rpc_protocol
+from tests.support.workspace_rpc import (
+    check_workspace_rpc_protocol,
+    check_workspace_search,
+)
 from tests.workspaces.test_workspace_files import WorkspaceClient, receive, send
 from tests.workspaces.test_workspace_files import workspace_client as workspace_client
 
@@ -69,6 +72,7 @@ async def test_host_reh_lifecycle(workspace_client: WorkspaceClient) -> None:
             c.principal.scopes = ["api:read"]
             with c.http.websocket_connect(c.url) as second:
                 assert receive(second) == ([200], None)
+                check_workspace_search(second, c.resource())
                 assert len(residence.connections) == 2
                 assert habitat.reh.client is client
                 assert portal.call(client.environment).pid == process.pid

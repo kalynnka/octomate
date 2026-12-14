@@ -148,3 +148,26 @@ def check_workspace_rpc_protocol(
     send(socket, 1103, "unwatch", [session, request])
     assert receive(socket) == ([201, 1103], None)
     socket.send_bytes(encode([103, 1100]) + encode(None))
+
+
+def check_workspace_search(
+    socket: WebSocketTestSession, root: dict[str, JsonValue]
+) -> None:
+    socket.send_bytes(
+        encode([102, 1203, "workspace", "search"]) + encode({"query": "SECOND"})
+    )
+    header, match = receive(socket)
+    assert header == [204, 1203]
+    assert isinstance(match, dict)
+    assert match["type"] == "match"
+    assert isinstance(match["resource"], dict)
+    assert match["resource"]["path"] == str(root["path"]).rstrip("/") + "/small.txt"
+    assert match["line"] == 1
+    assert (match["start"], match["end"]) == (5, 11)
+    assert match["preview"] == "firstsecond"
+    header, summary = receive(socket)
+    assert header == [204, 1203]
+    assert isinstance(summary, dict)
+    assert summary["type"] == "complete"
+    assert summary["matches"] == summary["files"] == summary["oversized"] == 1
+    assert summary["truncated"] is False

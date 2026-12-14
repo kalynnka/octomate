@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import UUID7, BaseModel, ConfigDict, Field, TypeAdapter
 
+from octomate.habitat.reh.client import RpcModel
 from octomate.habitat.reh.filesystem import OpenOptions, ReadStreamOptions, WriteOptions
 
 
@@ -125,7 +126,7 @@ class SearchRequest(BaseModel):
     exclude: list[Glob] = Field(default_factory=list, max_length=32)
 
 
-class SearchMatch(BaseModel):
+class SearchMatch(RpcModel):
     type: Literal["match"]
     resource: WorkspaceResource
     line: int = Field(ge=1)
@@ -137,7 +138,7 @@ class SearchMatch(BaseModel):
     )
 
 
-class SearchComplete(BaseModel):
+class SearchComplete(RpcModel):
     type: Literal["complete"]
     matches: int = Field(ge=0)
     files: int = Field(ge=0)

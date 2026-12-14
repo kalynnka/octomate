@@ -26,6 +26,7 @@ from octomate.habitat.base import HabitatError
 from octomate.habitat.reh.client import (
     RehCallError,
     RehError,
+    RpcPayload,
     RpcValue,
     decode,
     encode,
@@ -40,6 +41,7 @@ from octomate.schemas.thread import Thread
 from octomate.schemas.user import User
 from octomate.schemas.workspaces import Workspace
 from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
+from octomate.schemas.workspaces.schema import SearchRequest
 
 workspace_router = APIRouter(
     prefix="/api/threads/{thread_id}/workspace", tags=["workspace"]
@@ -65,7 +67,7 @@ async def receive_workspace_frames(
 
 
 async def send_workspace_frame(
-    websocket: WebSocket, sending: asyncio.Lock, header: list[int], body: RpcValue
+    websocket: WebSocket, sending: asyncio.Lock, header: list[int], body: RpcPayload
 ) -> None:
     async with sending:
         await websocket.send_bytes(encode([*header]) + encode(body))
@@ -101,7 +103,7 @@ def workspace_failure(error: Exception) -> dict[str, JsonValue]:
     return {"name": f"{code} (FileSystemError)", "code": code, "message": code}
 
 
-def workspace_event(event: str, value: RpcValue) -> RpcValue:
+def workspace_event(event: str, value: RpcPayload) -> RpcPayload:
     if event != "readFileStream" or not isinstance(value, dict):
         return value
     name, code = value.get("name"), value.get("code")
@@ -228,9 +230,14 @@ async def connect_workspace(
         filesystem: WorkspaceFileSystem,
     ) -> None:
         try:
-            if channel != "remoteFilesystem":
-                raise ValueError("Unsupported workspace channel")
-            async with aclosing(filesystem.listen(event, args)) as events:
+            match channel, event:
+                case "workspace", "search":
+                    stream = filesystem.search(SearchRequest.model_validate(args))
+                case "remoteFilesystem", _:
+                    stream = filesystem.listen(event, args)
+                case _:
+                    raise ValueError("Unsupported workspace channel")
+            async with aclosing(stream) as events:
                 async for value in events:
                     await send_workspace_frame(
                         websocket,
@@ -247,7 +254,7 @@ async def connect_workspace(
         ) as error:
             failure: RpcValue = (
                 workspace_failure(error)
-                if event == "readFileStream"
+                if event in {"readFileStream", "search"}
                 else "Workspace watcher failed"
             )
             await send_workspace_frame(websocket, sending, [204, request_id], failure)

@@ -1,16 +1,92 @@
 """REH channel shapes, native behavior, and connection-owned resources."""
 
+from collections.abc import AsyncGenerator
+from threading import Event
 from unittest.mock import AsyncMock
 
+import anyio
 import pytest
 from pydantic_ai.workspaces import WorkspaceUnavailableError
 
 from octomate.habitat.base import HabitatError
-from octomate.habitat.reh.client import RehCallError, RehError, RehFailure
+from octomate.habitat.reh.client import RehCallError, RehError, RehFailure, encode
 from octomate.habitat.reh.filesystem import OpenOptions, RemoteFileSystem
+from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
+from octomate.schemas.workspaces.schema import (
+    SearchEvent,
+    SearchMatch,
+    SearchRequest,
+    WorkspaceResource,
+)
 from octomate.workspaces import workspace_failure
 from tests.workspaces.test_workspace_files import WorkspaceClient, receive, send
 from tests.workspaces.test_workspace_files import workspace_client as workspace_client
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+@pytest.mark.parametrize("workspace_client", ["remote"], indirect=True)
+async def test_search_lifetime_and_permissions(
+    workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    c = workspace_client
+    c.principal.scopes = ["api:read"]
+    closed = Event()
+
+    async def search(
+        self: WorkspaceFileSystem, request: SearchRequest
+    ) -> AsyncGenerator[SearchEvent]:
+        assert self.roots == {c.project.volume_id: "/volumes/project"}
+        assert not self.writable
+        if request.query == "denied":
+            raise PermissionError("/volumes/private")
+        try:
+            yield SearchMatch(
+                type="match",
+                resource=WorkspaceResource.model_validate(c.resource("result.txt")),
+                line=1,
+                start=0,
+                end=4,
+                preview="text",
+                preview_start=0,
+            )
+            await anyio.sleep_forever()
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(WorkspaceFileSystem, "search", search)
+    with c.http.websocket_connect(c.url) as socket:
+        assert receive(socket) == ([200], None)
+        socket.send_bytes(
+            encode([102, 1, "workspace", "search"])
+            + encode({"query": "text", "roots": ["/volumes/private"]})
+        )
+        header, error = receive(socket)
+        assert header == [204, 1]
+        assert isinstance(error, dict)
+        assert "code" in error
+        assert "/volumes/private" not in str(error)
+        socket.send_bytes(
+            encode([102, 2, "workspace", "search"]) + encode({"query": "text"})
+        )
+        header, match = receive(socket)
+        assert header == [204, 2]
+        assert isinstance(match, dict)
+        assert match["type"] == "match"
+        socket.send_bytes(
+            encode([102, 3, "workspace", "search"]) + encode({"query": "denied"})
+        )
+        header, error = receive(socket)
+        assert header == [204, 3]
+        assert isinstance(error, dict)
+        assert error["code"] == "NoPermissions"
+        assert "/volumes/private" not in str(error)
+        assert not closed.is_set()
+        if cancel:
+            socket.send_bytes(encode([103, 2]) + encode(None))
+            assert closed.wait(2)
+            send(socket, 4, "roots", channel="workspace")
+            assert receive(socket)[0] == [201, 4]
+    assert closed.is_set()
 
 
 @pytest.mark.parametrize("workspace_client", ["native"], indirect=True)
