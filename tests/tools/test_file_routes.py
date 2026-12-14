@@ -10,6 +10,7 @@ import httpx2
 import opendal
 import pytest
 from fastapi import UploadFile
+from PIL import Image
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -117,6 +118,93 @@ async def test_upload_and_metadata_preserve_bytes_without_exposing_storage(
     assert unquote(disposition.split("''", 1)[1]) == name
 
 
+@pytest.mark.parametrize("format", ["WEBP", "PNG"])
+async def test_upload_uses_supplied_preview_and_reuses_stored_webp(
+    browser: tuple[Octomate, User, httpx2.AsyncClient], format: str
+) -> None:
+    _, _, client = browser
+    preview = BytesIO()
+    Image.new("RGB", (120, 80), "blue").save(preview, format)
+    uploaded = await client.post(
+        "/api/files",
+        files={
+            "file": ("clip.mp4", b"original video", "video/mp4"),
+            "thumbnail": ("preview", preview.getvalue(), "application/octet-stream"),
+        },
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    original = uploaded.json()
+    assert original["thumbnail_id"] is not None
+    url = f"/api/files/{original['id']}"
+    assert (await client.get(url)).json() == original
+    assert (await client.get(f"{url}/content")).content == b"original video"
+    thumbnail = f"/api/files/{original['thumbnail_id']}"
+    metadata = (await client.get(thumbnail)).json()
+    assert metadata["name"] == "clip.webp"
+    assert metadata["media_type"] == "image/webp"
+    assert metadata["thumbnail_id"] is None
+    content = await client.get(f"{thumbnail}/content")
+    assert content.status_code == 200
+    assert content.headers["content-type"] == "image/webp"
+    assert (await client.get(f"{thumbnail}/content")).content == content.content
+    if format == "WEBP":
+        assert content.content == preview.getvalue()
+    with Image.open(BytesIO(content.content)) as image:
+        assert image.format == "WEBP"
+        assert image.size == (120, 80)
+
+
+async def test_generated_image_thumbnail_is_readable_without_the_original_object(
+    browser: tuple[Octomate, User, httpx2.AsyncClient],
+) -> None:
+    app, user, client = browser
+    source = BytesIO()
+    Image.new("RGB", (720, 480), "green").save(source, "PNG")
+    response = await client.post(
+        "/api/files",
+        files={"file": ("picture.png", source.getvalue(), "Image/PNG; charset=binary")},
+    )
+    assert response.status_code == 201, response.text
+    original = await app.files.get(UUID(response.json()["id"]), owner_id=user.id)
+    assert original.thumbnail_id is not None
+    assert await app.files.read(original.id, owner_id=user.id) == source.getvalue()
+    await app.files.storage.delete(original.key)
+
+    metadata = await client.get(f"/api/files/{original.id}")
+    assert metadata.json()["thumbnail_id"] == str(original.thumbnail_id)
+    content = await client.get(f"/api/files/{original.thumbnail_id}/content")
+    assert content.status_code == 200
+    with Image.open(BytesIO(content.content)) as image:
+        assert image.format == "WEBP"
+        assert image.size == (360, 240)
+
+
+@pytest.mark.parametrize("invalid_preview", [False, True])
+async def test_upload_generates_first_page_when_preview_is_missing_or_invalid(
+    browser: tuple[Octomate, User, httpx2.AsyncClient], invalid_preview: bool
+) -> None:
+    _, _, client = browser
+    pdf = BytesIO()
+    Image.new("RGB", (600, 800), "red").save(
+        pdf, "PDF", save_all=True, append_images=[Image.new("RGB", (800, 600), "blue")]
+    )
+    files = {"file": ("report.pdf", pdf.getvalue(), "application/pdf")}
+    if invalid_preview:
+        files["thumbnail"] = ("bad.webp", b"invalid", "image/webp")
+    uploaded = await client.post("/api/files", files=files)
+    assert uploaded.status_code == 201, uploaded.text
+    info = uploaded.json()
+    assert info["thumbnail_id"] is not None
+    result = await client.get(f"/api/files/{info['thumbnail_id']}/content")
+    with Image.open(BytesIO(result.content)) as image:
+        assert image.format == "WEBP"
+        assert image.size == (270, 360)
+        assert min(image.getchannel("R").tobytes()) > 240
+    assert (
+        await client.get(f"/api/files/{info['id']}/content")
+    ).content == pdf.getvalue()
+
+
 @pytest.mark.parametrize("suffix", ["", "/content"])
 async def test_file_routes_hide_foreign_unowned_and_missing_files(
     browser: tuple[Octomate, User, httpx2.AsyncClient],
@@ -127,9 +215,12 @@ async def test_file_routes_hide_foreign_unowned_and_missing_files(
     ids = [uuid7()]
     for owner_id in (other.id, None):
         stored = await app.files.write(
-            UploadFile(BytesIO(b"private"), filename="secret.txt"), owner_id=owner_id
+            UploadFile(BytesIO(b"private"), filename="secret.pdf"),
+            owner_id=owner_id,
+            thumbnail=UploadFile(BytesIO(b"preview"), filename="secret.webp"),
         )
-        ids.append(stored.id)
+        assert stored.thumbnail_id is not None
+        ids.extend((stored.id, stored.thumbnail_id))
     for file_id in ids:
         response = await client.get(f"/api/files/{file_id}{suffix}")
         assert response.status_code == 404

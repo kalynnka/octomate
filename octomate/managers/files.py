@@ -35,6 +35,16 @@ from octomate.types.files import AsyncFileStream, FileProviderName
 from octomate.utils import complete_on_cancel
 
 
+def upload_media_type(file: UploadFile) -> str:
+    """Prefer the supplied MIME type and infer it from the name only when absent."""
+    media_type = (
+        file.content_type
+        or mimetypes.guess_type(file.filename or "")[0]
+        or "application/octet-stream"
+    )
+    return media_type.partition(";")[0].strip().lower()
+
+
 async def prefetch(
     stream: AsyncFileStream,
     *,
@@ -155,18 +165,13 @@ class FileManager(Manager, Locks[uuid.UUID]):
         """
         await file.seek(0)
         data = await file.read()
-        media_type = (
-            file.content_type
-            or mimetypes.guess_type(file.filename or "")[0]
-            or "application/octet-stream"
-        ).split(";", 1)[0]
         file_id = uuid7()
         stored = FileVariantAdapter.validate_python(
             {
                 "id": file_id,
                 "owner_id": owner_id,
                 "name": file.filename,
-                "media_type": media_type.strip().lower(),
+                "media_type": upload_media_type(file),
                 "size": len(data),
                 "provider": self.provider,
                 "key": (

@@ -2,24 +2,28 @@
 
 import mimetypes
 from collections.abc import AsyncIterator
+from io import BytesIO
+from pathlib import PurePosixPath
 from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Response, Security, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import UUID7, NonNegativeInt, ValidationError
+from starlette.datastructures import Headers
 
 from octomate.auth import current_user
 from octomate.database import async_session
 from octomate.dependencies import agent_habitat_managers, file_manager, thread_manager
 from octomate.habitat.base import HabitatError
-from octomate.managers.files import FileManager
+from octomate.managers.files import FileManager, upload_media_type
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.thread import ThreadManager
 from octomate.schemas.files import File, FileVariant, OutboundAttachment
 from octomate.schemas.segments import FileSegment, HabitatFileData
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import User
+from octomate.thumbnails import thumbnail as prepare_thumbnail
 
 file_router = APIRouter(prefix="/api/files", tags=["files"])
 
@@ -91,10 +95,33 @@ async def upload_file(
     file: UploadFile,
     user: Annotated[User, Security(current_user, scopes=["api:write"])],
     manager: Annotated[FileManager, Depends(file_manager)],
+    thumbnail: UploadFile | None = None,
 ) -> FileVariant:
-    """Store an attachment for the caller; the returned ID does not grant access."""
+    """Store an owned attachment with a supplied or generated WebP thumbnail."""
+    media_type = upload_media_type(file)
     try:
-        return await manager.write(file, owner_id=user.id)
+        if not file.filename or not (
+            media_type.startswith(("image/", "video/"))
+            or media_type == "application/pdf"
+        ):
+            return await manager.write(file, owner_id=user.id)
+        data = await file.read()
+        image = await prepare_thumbnail(
+            data, media_type, preview=await thumbnail.read() if thumbnail else None
+        )
+        with BytesIO(data) as source:
+            original = UploadFile(source, filename=file.filename, headers=file.headers)
+            if image is None:
+                return await manager.write(original, owner_id=user.id)
+            with BytesIO(image) as preview:
+                prepared = UploadFile(
+                    preview,
+                    filename=f"{PurePosixPath(file.filename).stem}.webp",
+                    headers=Headers({"content-type": "image/webp"}),
+                )
+                return await manager.write(
+                    original, owner_id=user.id, thumbnail=prepared
+                )
     except ValidationError as error:
         raise HTTPException(422, str(error)) from error
 
