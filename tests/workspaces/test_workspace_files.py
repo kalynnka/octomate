@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import httpx2
@@ -29,7 +29,7 @@ from octomate.config import OctomateConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.database import async_session
 from octomate.dependencies import agent_habitat_managers
-from octomate.habitat.base import ManagedHabitat
+from octomate.habitat.base import HabitatError, ManagedHabitat
 from octomate.habitat.reh.client import RehClient, RpcValue, decode, encode
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.auth import UserSession
@@ -665,6 +665,52 @@ async def test_cold_connection_reuses_habitat_and_balances_uses(
         assert residence.status.phase == "stopped"
         async with c.manager.connect(c.thread, c.user.id):
             assert residence.status.phase == "ready"
+
+
+@pytest.mark.parametrize("workspace_client", ["remote"], indirect=True)
+async def test_stdio_holds_the_owners_guest_worktree(
+    workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = workspace_client
+    thread = await c.app.threads.ensure(
+        c.thread.key.model_copy(update={"chat_id": "worktree"}),
+        owner_id=c.user.id,
+        project=c.project,
+        worktree=True,
+    )
+    residence = c.manager.residences[c.user.id]
+    process = AsyncMock()
+    launch = Mock(return_value=process)
+    monkeypatch.setattr(residence.habitat, "bootstrap", launch)
+    monkeypatch.setattr(c.manager.workspaces, "worktree", AsyncMock())
+    with pytest.raises(PermissionError, match="owner"):
+        async with c.manager.connect_stdio(thread, uuid7(), "cat"):
+            pytest.fail("Another user opened the workspace")
+    launch.assert_not_called()
+    with anyio.CancelScope() as scope:
+        async with c.manager.connect_stdio(thread, c.user.id, "cat") as stream:
+            launch.assert_called_once_with(
+                "cat",
+                workdir=f"/volumes/project/.worktrees/{thread.id}",
+                env={"HOME": "/volumes/home"},
+            )
+            assert stream is process.__aenter__.return_value
+            assert len(residence.connections) == 1
+            scope.cancel()
+            await anyio.sleep_forever()
+    assert scope.cancelled_caught
+    process.__aexit__.assert_awaited_once()
+    assert not residence.connections
+
+
+@pytest.mark.parametrize("workspace_client", ["native"], indirect=True)
+async def test_stdio_refuses_native_execution(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    with pytest.raises(HabitatError, match="managed habitat"):
+        async with c.manager.connect_stdio(c.thread, c.user.id, "cat"):
+            pytest.fail("Native execution was allowed")
 
 
 async def test_agent_and_connection_keep_each_other_warm(

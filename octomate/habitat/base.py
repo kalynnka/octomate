@@ -383,7 +383,7 @@ class Habitat(ABC):
         workdir: str,
         env: dict[str, str] | None = None,
     ) -> AbstractAsyncContextManager[ByteStream]:
-        """Start REH through the provider before its RPC service is available."""
+        """Attach directly to a provider process over duplex stdio, including REH startup."""
 
     @abstractmethod
     async def stop(self) -> None:

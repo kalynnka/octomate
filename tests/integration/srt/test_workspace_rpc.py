@@ -6,12 +6,13 @@ from pathlib import Path
 
 import anyio
 import pytest
+from anyio.streams.buffered import BufferedByteReceiveStream
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.dependencies import agent_habitat_managers
 from octomate.managers.habitat import HabitatManager
-from octomate.schemas.habitat import InvocationScope
+from octomate.schemas.habitat import HabitatScope, InvocationScope
 from tests.support.workspace_rpc import check_workspace_rpc_protocol
 from tests.workspaces.test_workspace_files import (
     WorkspaceClient,
@@ -19,6 +20,42 @@ from tests.workspaces.test_workspace_files import (
     send,
 )
 from tests.workspaces.test_workspace_files import workspace_client as workspace_client
+
+
+@pytest.mark.parametrize("workspace_client", ["native"], indirect=True, ids=["srt"])
+async def test_workspace_stdio_round_trip(
+    workspace_client: WorkspaceClient, tmp_path: Path
+) -> None:
+    c = workspace_client
+    manager = HabitatManager(
+        SrtHabitatConfig(
+            executable=os.environ["SRT_TEST_EXECUTABLE"],
+            reh_dir=Path(os.environ["SRT_TEST_REH"]),
+        ),
+        c.app.nerves.events,
+        c.app.workspaces,
+    )
+    residence = manager.residence(
+        HabitatScope(user_id=c.user.id, thread_id=c.thread.id)
+    )
+    residence.habitat.host_path = tmp_path
+    payload = bytes(range(256)) * 128
+    try:
+        async with manager.connect_stdio(
+            c.thread, c.user.id, "/bin/sh", "-c", "pwd; cat"
+        ) as stream:
+            reader = BufferedByteReceiveStream(stream)
+            assert await reader.receive_until(b"\n", 4096) == os.fsencode(
+                c.root.resolve()
+            )
+            await stream.send(payload)
+            assert await reader.receive_exactly(len(payload)) == payload
+            await stream.send_eof()
+            with pytest.raises(anyio.EndOfStream):
+                await reader.receive()
+        assert not residence.connections
+    finally:
+        await manager.close()
 
 
 @pytest.mark.parametrize("workspace_client", ["native"], indirect=True, ids=["srt"])
