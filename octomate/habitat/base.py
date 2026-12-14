@@ -502,6 +502,7 @@ class WorkspaceHabitat(ManagedHabitat):
         read_only: bool = False,
         read_paths: tuple[Path, ...] = (),
         state_paths: tuple[Path, ...] = (),
+        required_credentials: frozenset[PurePosixPath] = frozenset(),
     ) -> AbstractAsyncContextManager["WorkspaceHabitat"]:
         """Prepare a workspace boundary and release its processes on context exit."""
 

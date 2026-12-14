@@ -1,6 +1,7 @@
 """Authenticated core RPC, confinement and cleanup against a real SRT remote host."""
 
 import os
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 
 import anyio
@@ -12,12 +13,62 @@ from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.srt import SrtHabitat
+from octomate.tentacles.claude import ClaudeTentacle
+from octomate.tentacles.codex import CodexTentacle
+from octomate.tentacles.deepseek import DeepseekTentacle
 from tests.habitat.test_reh_commands import check_remote_commands
 from tests.habitat.test_reh_connections import check_shared_rpc
 from tests.habitat.test_reh_filesystem import (
     check_workspace_filesystem,
     check_workspace_realpaths,
 )
+
+
+@pytest.mark.parametrize("scope", ["owner", "workspace", "read-only"])
+async def test_shared_home_protects_credentials_but_keeps_memory_writable(
+    habitat: SrtHabitat, scope: str
+) -> None:
+    await habitat.stop()
+    home = habitat.host_path / "home"
+    work = habitat.host_path / "work"
+    work.mkdir()
+    habitat.mounts["home"] = PurePosixPath(home)
+    habitat.protected_paths = (
+        CodexTentacle.protected_paths
+        | ClaudeTentacle.protected_paths
+        | DeepseekTentacle.protected_paths
+    )
+    await habitat.prepare()
+    for path in habitat.protected_paths:
+        (home / path).parent.mkdir(parents=True, exist_ok=True)
+        (home / path).write_text("synthetic")
+    async with (
+        nullcontext(habitat)
+        if scope == "owner"
+        else habitat.scope(work, read_only=scope == "read-only")
+    ) as scoped:
+        for path in habitat.protected_paths:
+            credential = str(home / path)
+            memory = home / path.parent / "memory"
+            read = await scoped.run(["/bin/cat", credential], workdir=str(work))
+            assert read.exit_code != 0
+            write = await scoped.run(
+                ["/bin/sh", "-c", 'echo changed > "$1"', "check", credential],
+                workdir=str(work),
+            )
+            assert write.exit_code != 0
+            assert (home / path).read_text() == "synthetic"
+            saved = await scoped.run(
+                [
+                    "/bin/sh",
+                    "-c",
+                    'echo saved > "$1" && cat "$1"',
+                    "check",
+                    str(memory),
+                ],
+                workdir=str(work),
+            )
+            assert saved.stdout.strip() == "saved"
 
 
 async def test_commands_and_files_share_reh(tmp_path: Path) -> None:

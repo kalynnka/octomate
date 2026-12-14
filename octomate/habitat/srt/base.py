@@ -15,7 +15,7 @@ import sys
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import ClassVar
@@ -45,8 +45,10 @@ class SrtHabitat(WorkspaceHabitat):
 
     # Disposable runtime storage for workspace-scoped runs.
     scratch: Path | None = None
+    read_paths: tuple[Path, ...] = ()  # Trusted runtimes for this scope.
     # Writable harness state outside the workspace.
     state_paths: tuple[Path, ...] = ()
+    protected_paths: frozenset[PurePosixPath] = frozenset()
 
     settings: TemporaryDirectory[str] | None = field(default=None, init=False)
     executable: str | None = field(default=None, init=False)
@@ -63,15 +65,19 @@ class SrtHabitat(WorkspaceHabitat):
         read_only: bool = False,
         read_paths: tuple[Path, ...] = (),
         state_paths: tuple[Path, ...] = (),
+        required_credentials: frozenset[PurePosixPath] = frozenset(),
     ) -> AsyncGenerator[SrtHabitat]:
+        # Other invocations can mount volumes while we resolve these paths.
+        mounts = self.mounts.copy()
+        mounts["working"] = mounts["working"].copy()
         root = Path(await anyio.Path(cwd).resolve())
         states = tuple(
             [
                 Path(await anyio.Path(path).resolve())
                 for path in (
                     *state_paths,
-                    self.mounts["home"],
-                    self.mounts["environments"],
+                    mounts["home"],
+                    mounts["environments"],
                 )
                 if path is not None
             ]
@@ -81,7 +87,7 @@ class SrtHabitat(WorkspaceHabitat):
         )
         mounted = [
             Path(await anyio.Path(path).resolve())
-            for path in self.mounts["working"].values()
+            for path in mounts["working"].values()
         ]
         additional += tuple(
             path
@@ -97,19 +103,19 @@ class SrtHabitat(WorkspaceHabitat):
                 "Workspace and session storage must belong to the habitat owner"
             )
         with TemporaryDirectory(prefix="octo-", dir="/tmp") as scratch:
-            habitat = SrtHabitat(
-                config=self.config.model_copy(
-                    update={"read_paths": [*self.config.read_paths, *read_paths]}
-                ),
-                user_id=self.user_id,
+            # replace() gives each scope fresh init=False runtime state.
+            habitat = replace(
+                self,
                 host_path=root,
                 additional_dirs=additional,
-                name=self.name,
                 read_only=read_only,
+                read_paths=self.read_paths + read_paths,
                 scratch=Path(await anyio.Path(scratch).resolve()),
                 state_paths=states,
-                mounts={**self.mounts, "working": self.mounts["working"].copy()},
+                mounts=mounts,
             )
+            if required_credentials:
+                habitat.protected_paths -= required_credentials
             try:
                 await habitat.prepare()
                 yield habitat
@@ -281,7 +287,7 @@ class SrtHabitat(WorkspaceHabitat):
             )
         ]
         readable.extend([self.host_path, *self.additional_dirs, *runtimes])
-        for path in self.config.read_paths:
+        for path in (*self.config.read_paths, *self.read_paths):
             readable.extend((path.absolute(), path.resolve()))
         if self.scratch is not None:
             readable.append(self.scratch)
@@ -307,18 +313,23 @@ class SrtHabitat(WorkspaceHabitat):
             writable.append(str(state))
             network["allowUnixSockets"] = [str(state)]
             network["allowMachLookup"] = ["com.apple.FSEvents"]
+        home = Path(self.environment["HOME"]).resolve()
+        protected = [
+            {"path": str(home / path), "literal": True}
+            for path in sorted(self.protected_paths)
+        ]
         policy = {
             "network": network,
             "allowPty": reh_directory is not None,
             "filesystem": {
-                "denyRead": ["/"],
+                "denyRead": ["/", *protected],
                 "allowRead": [
                     {"path": str(path), "literal": True}
                     for path in dict.fromkeys(readable)
                 ],
                 "allowWrite": [{"path": path, "literal": True} for path in writable],
                 # SRT adds this shared temp directory even with an allowlist.
-                "denyWrite": ["/tmp/claude", "/private/tmp/claude"],
+                "denyWrite": ["/tmp/claude", "/private/tmp/claude", *protected],
             },
         }
         (Path(self.settings.name) / "settings.json").write_text(json.dumps(policy))

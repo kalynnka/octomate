@@ -228,7 +228,17 @@ class Octomate(FastAPI):
         )
         self.skills = SkillManager(files=self.files, http_client=self.http_client)
         self.habitats = {
-            name: HabitatManager(config, self.nerves.events, self.workspaces, name=name)
+            name: HabitatManager(
+                config,
+                self.nerves.events,
+                self.workspaces,
+                name=name,
+                protected_paths=lambda: frozenset(
+                    path
+                    for agent in self.agents.values()
+                    for path in agent.protected_paths
+                ),
+            )
             for name, config in self.config.habitats.items()
         }
         self.deferred_actions = DeferredActionManager(nerve=self.nerves.events)

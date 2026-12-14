@@ -145,6 +145,7 @@ from octomate.tentacles.claude.transcript import (
     CompactBoundary,
     retained_compaction_summaries,
 )
+from octomate.tentacles.claude.transport import CLAUDE_CREDENTIALS
 from octomate.tentacles.deferred import DeferredSuspender, Interjections
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
@@ -206,6 +207,9 @@ class ClaudeTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "claude"
+    protected_paths: ClassVar[frozenset[PurePosixPath]] = frozenset(
+        {CLAUDE_CREDENTIALS}
+    )
     id: str = field(default=type, init=False)
     config: ClaudeCodeConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     ink: ClaudeInk = field(init=False, repr=False)  # ty: ignore[incompatible-mutable-override]

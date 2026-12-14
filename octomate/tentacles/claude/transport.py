@@ -6,7 +6,7 @@ import shutil
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import anyio
 from anyio import to_thread
@@ -24,6 +24,7 @@ from octomate.habitat import HabitatError
 from octomate.habitat.base import ManagedHabitat, WorkspaceHabitat
 from octomate.types.json import JsonObject
 
+CLAUDE_CREDENTIALS = PurePosixPath(".claude/.credentials.json")
 message_adapter = TypeAdapter(JsonObject)
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,8 @@ async def workspace(
         additional_dirs=tuple(Path(path) for path in options.add_dirs),
         read_paths=(executable.parent,),
         state_paths=(state,),
+        # Claude authenticates inside the same boundary as its native tools.
+        required_credentials=frozenset({CLAUDE_CREDENTIALS}),
     ) as habitat:
         runtime = habitat.environment
         scoped = replace(
