@@ -90,9 +90,10 @@ export const attachmentTextQuery = (url: string | undefined) => queryOptions({
   },
 })
 
-export async function uploadFile(file: File, signal: AbortSignal): Promise<ApiFile> {
+export async function uploadFile(file: File, signal: AbortSignal, thumbnail: Blob | null): Promise<ApiFile> {
   const form = new FormData()
   form.append('file', file)
+  if (thumbnail) form.append('thumbnail', thumbnail, 'thumbnail.webp')
   const response = await apiFetch('/api/files', { method: 'POST', form, signal })
   if (!response.ok) return refuse(response)
   const stored = await response.json() as ApiFile

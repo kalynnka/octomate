@@ -6,7 +6,7 @@ import socket
 from contextlib import AsyncExitStack
 
 import uvicorn
-from uvicorn.supervisors import ChangeReload, Multiprocess
+from uvicorn.supervisors import ChangeReload
 
 from octomate.base import Octomate
 
@@ -34,16 +34,23 @@ class Server(uvicorn.Server):
 
 def run(config: uvicorn.Config) -> None:
     """Serve Octomate, including the same lifecycle in reload subprocesses."""
+    # Octomate currently supports one instance with a single worker.
+    # TODO: Support replicas by coordinating active runs and tentacle ownership
+    # across instances.
+    if config.workers > 1 and not config.should_reload:
+        raise SystemExit(
+            "Octomate requires a single worker for its active runs and tentacles. "
+            "Set WEB_CONCURRENCY=1."
+        )
     server = Server(config)
     try:
-        if config.should_reload or config.workers > 1:
-            supervisor = ChangeReload if config.should_reload else Multiprocess
+        if config.should_reload:
             with config.bind_socket() as sock:
-                supervisor(config, target=server.run, sockets=[sock]).run()
+                ChangeReload(config, target=server.run, sockets=[sock]).run()
         else:
             server.run()
     except KeyboardInterrupt:
         # Match uvicorn.run: captured SIGINT is re-raised after shutdown.
         pass
-    if not server.started and not config.should_reload and config.workers == 1:
+    if not server.started and not config.should_reload:
         raise SystemExit(3)
