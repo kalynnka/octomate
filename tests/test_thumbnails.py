@@ -23,7 +23,7 @@ def decode(data: bytes | None) -> Image.Image:
         return image.copy()
 
 
-async def test_fifth_thumbnail_waits_for_a_worker(
+async def test_thumbnail_waits_when_all_workers_are_busy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     started = asyncio.Queue[bytes]()
@@ -35,15 +35,17 @@ async def test_fifth_thumbnail_waits_for_a_worker(
         return data
 
     monkeypatch.setattr("octomate.thumbnails.image_thumbnail", hold_worker)
+    limit = int(THUMBNAIL_LIMITER.total_tokens)
+    inputs = [bytes([i]) for i in range(limit + 1)]
     async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
-        jobs = [tasks.create_task(thumbnail(bytes([i]), "image/png")) for i in range(5)]
+        jobs = [tasks.create_task(thumbnail(data, "image/png")) for data in inputs]
         try:
-            for _ in range(4):
+            for _ in range(limit):
                 await started.get()
             assert THUMBNAIL_LIMITER.statistics().tasks_waiting == 1
         finally:
             release.set()
-    assert [job.result() for job in jobs] == [bytes([i]) for i in range(5)]
+    assert [job.result() for job in jobs] == inputs
 
 
 @pytest.mark.parametrize("format", ["JPEG", "PNG", "WEBP", "AVIF", "BMP", "TIFF"])

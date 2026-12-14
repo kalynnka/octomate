@@ -441,6 +441,79 @@ async def test_file_thumbnail_round_trip_and_removal(
     assert await files.read(original.id) == b"original"
 
 
+async def test_write_links_prepared_thumbnail_and_delete_removes_both_files(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
+) -> None:
+    owner = await a_user()
+    other = await a_user("other")
+    files = FileManager(storage=storage, provider="s3")
+    stored = await files.write(
+        UploadFile(BytesIO(b"original"), filename="photo.png"),
+        owner_id=owner.id,
+        thumbnail=UploadFile(BytesIO(b"prepared"), filename="small.webp"),
+    )
+    assert stored.thumbnail_id is not None
+
+    reloaded = await files.get(stored.id, owner_id=owner.id)
+    assert reloaded.thumbnail_id == stored.thumbnail_id
+    preview = await files.get(stored.thumbnail_id, owner_id=owner.id)
+    assert isinstance(preview, Webp)
+    assert preview.name == "small.webp"
+    assert preview.thumbnail_id is None
+    assert preview.owner_id == owner.id
+    assert preview.provider == "s3"
+    assert preview.key == f"users/{owner.id.hex}/{preview.id.hex}"
+    assert await files.read(preview.id, owner_id=owner.id) == b"prepared"
+    with pytest.raises(FileNotFoundError):
+        await files.read(preview.id, owner_id=other.id)
+    with pytest.raises(FileNotFoundError):
+        await files.delete(stored.id, owner_id=other.id)
+    assert await files.read(stored.id, owner_id=owner.id) == b"original"
+
+    await files.delete(stored.id, owner_id=owner.id)
+    for item in (stored, preview):
+        with pytest.raises(FileNotFoundError):
+            await files.get(item.id, owner_id=owner.id)
+        assert not await storage.exists(item.key)
+
+
+async def test_attachment_delete_refuses_another_owners_thumbnail(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
+) -> None:
+    owner = await a_user()
+    other = await a_user("other")
+    files = FileManager(storage=storage)
+    preview = await files.write(
+        UploadFile(BytesIO(b"private"), filename="preview.webp"), owner_id=other.id
+    )
+    async with (
+        files.upload(
+            UploadFile(BytesIO(b"original"), filename="report.pdf"), owner_id=owner.id
+        ) as original,
+        async_session() as session,
+    ):
+        original.thumbnail_id = preview.id
+        session.add(original)
+        await session.commit()
+    with pytest.raises(FileNotFoundError):
+        await files.delete(original.id, owner_id=owner.id)
+    assert await files.read(preview.id, owner_id=other.id) == b"private"
+    assert await files.read(original.id, owner_id=owner.id) == b"original"
+
+
+async def test_write_rejects_incompatible_thumbnail_metadata(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
+) -> None:
+    files = FileManager(storage=storage)
+    with pytest.raises(ValueError, match="WebP"):
+        await files.write(
+            UploadFile(BytesIO(b"original"), filename="report.pdf"),
+            thumbnail=UploadFile(BytesIO(b"preview"), filename="preview.png"),
+        )
+    async with async_session() as session:
+        assert not await session.list(File)
+
+
 async def test_image_parent_query_selects_only_image_subtypes(
     in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
 ) -> None:
@@ -591,6 +664,39 @@ async def test_failed_metadata_commit_removes_content(
 
     with pytest.raises(opendal.exceptions.NotFound):
         await storage.read(file_id.hex)
+    async with async_session() as session:
+        assert not await session.list(File)
+
+
+@pytest.mark.parametrize("failure", ["thumbnail", "commit"])
+async def test_failed_write_with_thumbnail_cleans_up_new_objects(
+    in_memory_engine: AsyncEngine,
+    storage: opendal.AsyncOperator,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    owner = await a_user()
+    original_id, thumbnail_id = uuid7(), uuid7()
+    ids = iter((original_id, thumbnail_id))
+    monkeypatch.setattr("octomate.managers.files.uuid7", ids.__next__)
+    key = f"users/{owner.id.hex}/{thumbnail_id.hex}"
+    if failure == "thumbnail":
+        await storage.write(key, b"existing")
+    else:
+        monkeypatch.setattr(
+            AsyncSession, "commit", AsyncMock(side_effect=RuntimeError("commit failed"))
+        )
+    with pytest.raises(FileExistsError if failure == "thumbnail" else RuntimeError):
+        await FileManager(storage=storage).write(
+            UploadFile(BytesIO(b"original"), filename="photo.png"),
+            owner_id=owner.id,
+            thumbnail=UploadFile(BytesIO(b"preview"), filename="preview.webp"),
+        )
+    assert not await storage.exists(f"users/{owner.id.hex}/{original_id.hex}")
+    if failure == "thumbnail":
+        assert await storage.read(key) == b"existing"
+    else:
+        assert not await storage.exists(key)
     async with async_session() as session:
         assert not await session.list(File)
 
