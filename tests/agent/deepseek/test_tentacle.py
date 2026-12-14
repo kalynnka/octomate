@@ -206,7 +206,7 @@ class FakeDeepseekApi:
             "settings/describe": OkResult(
                 value={"provider": "deepseek-official", "model": "deepseek-v4-pro"}
             ),
-            "session/modelCatalog": OkResult(
+            "models/catalog": OkResult(
                 value={
                     "default": {
                         "provider": "deepseek-official",
