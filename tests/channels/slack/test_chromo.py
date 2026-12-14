@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import AtSegment, FileData, FileSegment, TextSegment
+from octomate.schemas.segments import AtSegment, FileSegment, TextSegment
 from octomate.tentacles.slack import SlackChromo
-from octomate.tentacles.slack.schema import SlackMessageEvent
+from octomate.tentacles.slack.schema import SlackFileResource, SlackMessageEvent
 from octomate.types.conversations import ChatType
 from tests.channels.slack.fakes import FakeSlackInk, slack_channel
 
@@ -28,8 +28,15 @@ async def test_slack_chromo_decodes_mentions_and_images() -> None:
                     "name": "image.png",
                 },
                 {
+                    "mimetype": "video/mp4",
+                    "url_private": "https://files/clip",
+                    "thumb_video": "https://files.slack.com/clip.jpg",
+                    "name": "clip.mp4",
+                },
+                {
                     "mimetype": "application/pdf",
                     "url_private": "https://files/report",
+                    "thumb_pdf": "https://files.slack.com/report.png",
                     "name": "report.pdf",
                 },
             ],
@@ -43,10 +50,16 @@ async def test_slack_chromo_decodes_mentions_and_images() -> None:
         AtSegment,
         FileSegment,
         FileSegment,
+        FileSegment,
     ]
+    video = event.segments[-2]
+    assert isinstance(video, FileSegment)
+    assert isinstance(video.data, SlackFileResource)
+    assert video.data.thumbnail_url == "https://files.slack.com/clip.jpg"
     document = event.segments[-1]
     assert isinstance(document, FileSegment)
-    assert isinstance(document.data, FileData)
+    assert isinstance(document.data, SlackFileResource)
+    assert document.data.thumbnail_url == "https://files.slack.com/report.png"
     assert document.data.name == "report.pdf"
     assert document.data.media_type == "application/pdf"
 

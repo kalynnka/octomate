@@ -79,7 +79,7 @@ export function SessionBar() {
         boxSizing: 'border-box',
         margin: 0,
         padding: '0 17px',
-        background: 'color-mix(in srgb, var(--color-ink) 5%, transparent)',
+        background: 'var(--trk-footer-bg)',
         ...mono(7.5, 700),
         letterSpacing: '.1em',
         textTransform: 'uppercase',

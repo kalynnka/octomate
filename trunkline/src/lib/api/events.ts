@@ -3,6 +3,7 @@
 // `event_kind` discriminator; the pydantic-ai members serialize with their own
 // native field names, so these types follow the Python schema exactly.
 import type { ApiUser } from './auth'
+import type { CommentNote } from './comments'
 import type { AskAnswer, EffortStep } from './types'
 
 export interface FileReference {
@@ -896,6 +897,7 @@ export interface ApiAgentPostures {
 export type ApiPermissionModes = Record<string, ApiAgentPostures>
 
 export interface DirectiveBody {
+  reviews?: CommentNote[]
   attachment_ids?: string[]
   reply?: { id: string; content: string }
   text: string
@@ -914,6 +916,7 @@ export interface DirectiveBody {
 
 export interface ApiFile {
   id: string
+  thumbnail_id: string | null
   name: string
   media_type: string
   size: number

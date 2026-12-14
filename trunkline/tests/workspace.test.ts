@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, afterEach, test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import { WorkspaceSearch, type SearchSnapshot } from '../src/features/workbench/search.ts'
 import { WorkspaceClient, WorkspaceError, type WorkspaceChange, type WorkspaceResource } from '../src/lib/api/workspace.ts'
 import { decodeWorkspaceFrame, encodeWorkspaceFrame, type WorkspaceRpcValue } from '../src/lib/api/workspaceProtocol.ts'
 
@@ -40,7 +42,8 @@ afterEach(() => {
   else Reflect.deleteProperty(globalThis, 'location')
 })
 
-test('connect waits for workspace initialization and scopes the same-origin socket to the thread', async () => {
+test('a prepared thread stays warm for 30 idle seconds and expires after its last user', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   Socket.autoReady = false
   const connecting = WorkspaceClient.connect('thread/child')
   await Promise.resolve()
@@ -54,7 +57,89 @@ test('connect waits for workspace initialization and scopes the same-origin sock
   socket.deliver([200], null)
   const client = await connecting
   client.close()
+  t.mock.timers.tick(29_999)
+  const again = await WorkspaceClient.connect('thread/child')
+  t.mock.timers.tick(30_000)
+  assert.equal(Socket.sockets.length, 1)
+  assert.equal(socket.closed, false)
+  again.close()
+  t.mock.timers.tick(30_000)
   assert.equal(socket.closed, true)
+})
+
+test('concurrent clients share setup, route out-of-order replies and cancel only their own requests', async () => {
+  const [first, second] = await Promise.all([WorkspaceClient.connect('a'), WorkspaceClient.connect('a')])
+  const socket = Socket.sockets[0]
+  const opening = WorkspaceClient.connect('b')
+  await Promise.resolve()
+  assert.equal(Socket.sockets.length, 1)
+  assert.deepEqual(socket.sent, [{ header: [104, 1], body: 'b' }])
+  socket.deliver([200, 1], null)
+  const other = await opening
+  const closed = assert.rejects(first.roots(), { code: 'Closed' })
+  const a = second.roots()
+  const b = other.roots()
+  first.close()
+  assert.deepEqual(socket.sent.slice(1).map(message => message.header), [
+    [100, 1, 'workspace', 'roots'], [100, 2, 'workspace', 'roots'], [100, 3, 'workspace', 'roots', 1], [101, 1],
+  ])
+  socket.deliver([201, 3], [{ ...root, name: 'b' }])
+  socket.deliver([201, 2], [{ ...root, name: 'a' }])
+  await closed
+  assert.equal((await a)[0].name, 'a')
+  assert.equal((await b)[0].name, 'b')
+  WorkspaceClient.reset('a')
+  assert.deepEqual(socket.sent.at(-1)?.header, [105, 0])
+  const reading = assert.rejects(other.roots(), { code: 'Closed' })
+  WorkspaceClient.reset()
+  await reading
+  assert.equal(socket.closed, true)
+})
+
+test('only a different habitat routes the thread to another socket', async () => {
+  await WorkspaceClient.connect('a')
+  const socket = Socket.sockets[0]
+  const denied = assert.rejects(WorkspaceClient.connect('b'), { code: 'NoPermissions' })
+  await Promise.resolve()
+  socket.deliver([205, 1], { code: 'NoPermissions', message: 'Denied' })
+  await denied
+  assert.equal(Socket.sockets.length, 1)
+  const other = Promise.all([WorkspaceClient.connect('c'), WorkspaceClient.connect('c')])
+  await Promise.resolve()
+  socket.deliver([205, 2], { code: 'DifferentHabitat', message: 'Other' })
+  await other
+  assert.equal(Socket.sockets.length, 2)
+  assert.match(Socket.sockets[1].url, /threads\/c\/workspace/)
+  assert.equal(socket.closed, false)
+})
+
+test('aborting the first caller leaves the queued thread and its socket alive', async () => {
+  Socket.autoReady = false
+  const controller = new AbortController()
+  const aborted = assert.rejects(WorkspaceClient.connect('a', controller.signal), { name: 'AbortError' })
+  const opening = WorkspaceClient.connect('b')
+  await Promise.resolve()
+  controller.abort()
+  await aborted
+  const socket = Socket.sockets[0]
+  socket.deliver([200], null)
+  assert.deepEqual(socket.sent.map(frame => frame.header), [[105, 0], [104, 1]])
+  socket.deliver([200, 1], null)
+  await opening
+  assert.equal(Socket.sockets.length, 1)
+})
+
+test('a failed first workspace cannot reject a second thread waiting for routing', async () => {
+  Socket.autoReady = false
+  const failed = assert.rejects(WorkspaceClient.connect('a'), { code: 'ConnectionFailed' })
+  const waiting = WorkspaceClient.connect('b')
+  await Promise.resolve()
+  Socket.autoReady = true
+  Socket.sockets[0].onerror?.()
+  await failed
+  await waiting
+  assert.equal(Socket.sockets.length, 2)
+  assert.match(Socket.sockets[1].url, /threads\/b\/workspace/)
 })
 
 test('roots, directory and metadata replies resolve by ID, including symlink flags', async () => {
@@ -74,6 +159,97 @@ test('roots, directory and metadata replies resolve by ID, including symlink fla
   assert.deepEqual(await roots, [{ ...root, name: 'kraken' }])
   assert.deepEqual(await directory, [{ name: '目录', type: 2 }, { name: 'file.txt', type: 65 }])
   assert.deepEqual(await stat, { workspacePath: '/volumes/project/link', type: 65, size: 12, ctime: 1, mtime: 2, permissions: 6 })
+})
+
+const hit = {
+  resource: { ...root, path: `${root.path}/src/file.ts` },
+  line: 51, start: 102, end: 105, preview: '😀map map', preview_start: 100,
+}
+const summary = { matches: 0, files: 0, oversized: 0, max_file_bytes: 5242880, truncated: false }
+
+test('search streams UTF-16 ranges grouped by volume and file and reports limits', async () => {
+  const states: SearchSnapshot[] = []
+  const search = new WorkspaceSearch(state => states.push(state))
+  const request = { query: 'map', case_sensitive: true, include: ['*.ts'], exclude: ['build/**'] }
+  const done = search.start('thread', request)
+  await setImmediate()
+  const socket = Socket.sockets[0]
+  assert.deepEqual(socket.sent, [{ header: [102, 1, 'workspace', 'search'], body: request }])
+  const other = { ...hit, resource: { ...root, path: '/01a188dd-9bd4-7252-ab06-dfc69e7263aa/src/file.ts' } }
+  const second = { ...hit, start: 106, end: 109 }
+  socket.deliver([204, 1], { type: 'match', ...hit })
+  socket.deliver([204, 1], { type: 'match', ...other })
+  socket.deliver([204, 1], { type: 'match', ...second })
+  assert.deepEqual(states[1], { status: 'searching', groups: new Map([[hit.resource.path, [hit]]]) })
+  const groups = new Map([[hit.resource.path, [hit, second]], [other.resource.path, [other]]])
+  assert.deepEqual(states.at(-1), { status: 'searching', groups })
+  const limits = { ...summary, matches: 3, files: 2, oversized: 1, truncated: true }
+  socket.deliver([204, 1], { type: 'complete', ...limits })
+  await done
+  assert.deepEqual(states.at(-1), { status: 'complete', groups, summary: limits })
+  assert.deepEqual(socket.sent.at(-1)?.header, [103, 1])
+})
+
+test('new queries and threads clear old hits and ignore late matches and queued completions', async () => {
+  const states: SearchSnapshot[] = []
+  const search = new WorkspaceSearch(state => states.push(state))
+  const first = search.start('a', { query: 'map' })
+  await setImmediate()
+  const socket = Socket.sockets[0]
+  socket.deliver([204, 1], { type: 'match', ...hit })
+  const second = search.start('a', { query: 'next' })
+  assert.deepEqual(socket.sent.at(-1)?.header, [103, 1])
+  assert.deepEqual(states.at(-1), { status: 'searching', groups: new Map() })
+  await first
+  await setImmediate()
+  const current = states.at(-1)
+  socket.deliver([204, 1], { type: 'match', ...hit })
+  assert.equal(states.at(-1), current)
+  socket.deliver([204, 2], { type: 'complete', ...summary })
+  const third = search.start('b', { query: 'next' })
+  await second
+  assert.deepEqual(states.at(-1), { status: 'searching', groups: new Map() })
+  assert.deepEqual(socket.sent.at(-1), { header: [104, 1], body: 'b' })
+  socket.deliver([200, 1], null)
+  await setImmediate()
+  assert.deepEqual(socket.sent.at(-1)?.header, [102, 3, 'workspace', 'search', 1])
+  socket.deliver([204, 3], { type: 'complete', ...summary })
+  await third
+  assert.deepEqual(states.at(-1), { status: 'complete', groups: new Map(), summary })
+})
+
+test('cancelling setup or clearing a running query leaves search idle', async () => {
+  const states: SearchSnapshot[] = []
+  const search = new WorkspaceSearch(state => states.push(state))
+  const opening = search.start('a', { query: 'map' })
+  search.cancel()
+  await opening
+  assert.equal(Socket.sockets.length, 0)
+  const running = search.start('a', { query: 'map' })
+  await setImmediate()
+  await search.start('a', { query: '' })
+  await running
+  assert.deepEqual(Socket.sockets[0].sent.at(-1)?.header, [103, 1])
+  assert.deepEqual(states.at(-1), { status: 'idle' })
+})
+
+test('search rejects invalid ranges, malformed summaries and access errors without closing the shared socket', async () => {
+  const client = await WorkspaceClient.connect('thread')
+  const socket = Socket.sockets[0]
+  const invalid = assert.rejects(client.search({ query: 'map' }, () => assert.fail()), /Invalid workspace search match/)
+  socket.deliver([204, 1], { type: 'match', ...hit, end: 110 })
+  await invalid
+  const malformed = assert.rejects(client.search({ query: 'map' }, () => assert.fail()), /Invalid workspace search summary/)
+  socket.deliver([204, 2], { type: 'complete', ...summary, oversized: -1 })
+  await malformed
+  const states: SearchSnapshot[] = []
+  const denied = new WorkspaceSearch(state => states.push(state)).start('thread', { query: 'map' })
+  await setImmediate()
+  socket.deliver([204, 3], { code: 'NoPermissions', message: 'Access denied.' })
+  await denied
+  assert.deepEqual(states.at(-1), { status: 'error', message: 'Access denied.' })
+  assert.deepEqual(socket.sent.filter(frame => frame.body === null).map(frame => frame.header), [[103, 1], [103, 2], [103, 3]])
+  assert.equal(socket.closed, false)
 })
 
 test('Git changes keep both comparisons and request only the selected patch', async () => {
@@ -211,8 +387,8 @@ test('connection lifetime abort rejects pending operations and releases watches'
   lifetime.abort()
   await Promise.all([pending, stream])
   assert.equal(errors[0]?.name, 'AbortError')
-  assert.equal(socket.closed, true)
-  assert.equal(socket.onmessage, null)
+  assert.equal(socket.closed, false)
+  assert.deepEqual(socket.sent.slice(-3).map(frame => frame.header), [[103, 1], [101, 3], [103, 4]])
   const sent = socket.sent.length
   dispose()
   client.close()

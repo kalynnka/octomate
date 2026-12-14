@@ -20,6 +20,7 @@ import { CopyButton } from '@/components/CopyButton'
 import { toolHeader, toolSummary, type TraceGroup } from './trace'
 import { messageText, messageQuote, type ChatMessage } from './ledger'
 import { pathOf } from '@/state/url'
+import { CommentNotes } from '@/features/workbench/changes/CommentNotes'
 import { mediaTypes } from '@/features/workbench/contents'
 import { AttachmentCard } from './AttachmentCard'
 import { MessageReferences } from './MessageReferences'
@@ -196,6 +197,7 @@ function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' 
       >
         {item.reply && <ReplyPreview reply={item.reply} />}
         {item.attachmentIds?.length ? <div className="trk-message-attachments">{item.attachmentIds.map(id => <StoredAttachment key={id} id={id} />)}</div> : null}
+        {item.reviews && <CommentNotes notes={item.reviews} />}
         {item.text && <Markdown text={item.text} />}
       </div>
       <MessageReferences annotations={item.annotations} workspace={item.workspace} position="after" />
@@ -271,7 +273,7 @@ function AgentRow({ item, cardMax, showAgentLabel, children }: { item: Extract<L
             const extension = b.name.split('.').at(-1)?.toLowerCase() ?? ''
             const mediaType = Object.hasOwn(mediaTypes, extension) ? mediaTypes[extension] : 'application/octet-stream'
             return <div key={i} className="trk-message-attachments">
-              <AttachmentCard name={b.name} mediaType={mediaType} note="Live workspace file"
+              <AttachmentCard name={b.name} mediaType={mediaType}
                 url={`/api/files/messages/${encodeURIComponent(b.messageId)}/${b.index}/content`} />
             </div>
           }

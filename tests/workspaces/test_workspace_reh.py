@@ -6,6 +6,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from pydantic import JsonValue
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import NativeHabitatConfig
@@ -13,7 +14,10 @@ from octomate.dependencies import agent_habitat_managers
 from octomate.habitat.native import NativeHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import InvocationScope
-from tests.support.workspace_rpc import check_workspace_rpc_protocol
+from tests.support.workspace_rpc import (
+    check_workspace_rpc_protocol,
+    check_workspace_search,
+)
 from tests.workspaces.test_workspace_files import WorkspaceClient, receive, send
 from tests.workspaces.test_workspace_files import workspace_client as workspace_client
 
@@ -51,6 +55,15 @@ async def test_host_reh_lifecycle(workspace_client: WorkspaceClient) -> None:
         with c.http.websocket_connect(c.url) as first:
             assert receive(first) == ([200], None)
             check_workspace_rpc_protocol(first, c.resource())
+            send(first, 1200, "mkdir", [c.resource("drafts")])
+            assert receive(first) == ([201, 1200], None)
+            entry = c.resource("drafts/empty.txt")
+            options: dict[str, JsonValue] = {"create": True, "overwrite": False}
+            send(first, 1201, "writeFile", [entry, b"", options])
+            assert receive(first) == ([201, 1201], None)
+            send(first, 1202, "writeFile", [entry, b"duplicate", options])
+            assert receive(first)[0] == [202, 1202]
+            assert (c.root / "drafts/empty.txt").read_bytes() == b""
             client = habitat.reh.client
             assert client is not None
             process = portal.call(client.environment)
@@ -59,11 +72,15 @@ async def test_host_reh_lifecycle(workspace_client: WorkspaceClient) -> None:
             c.principal.scopes = ["api:read"]
             with c.http.websocket_connect(c.url) as second:
                 assert receive(second) == ([200], None)
+                check_workspace_search(second, c.resource())
                 assert len(residence.connections) == 2
                 assert habitat.reh.client is client
                 assert portal.call(client.environment).pid == process.pid
                 send(second, 1, "open", [c.resource("denied"), {"create": True}])
                 assert receive(second)[0] == [202, 1]
+                assert not (c.root / "denied").exists()
+                send(second, 2, "mkdir", [c.resource("denied")])
+                assert receive(second)[0] == [202, 2]
                 assert not (c.root / "denied").exists()
             assert len(residence.connections) == 1
         portal.call(anyio.sleep, 0.4)

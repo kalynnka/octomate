@@ -39,10 +39,12 @@ from octomate.events import (
     wire_event_adapter,
 )
 from octomate.nerve import AgentTopic, EventTopic
+from octomate.schemas.comments import CommentData
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.project import Project
 from octomate.schemas.segments import (
+    CommentSegment,
     FileSegment,
     MessageSegment,
     ReplyData,
@@ -78,6 +80,7 @@ class TrunklineDirective(BaseModel):
     thread_id: str = Field(min_length=1)
     user: User
     text: str
+    reviews: list[CommentData] = Field(default_factory=list)
     attachment_ids: list[UUID7] = Field(
         default_factory=list, description="Stored attachment IDs owned by the sender."
     )
@@ -160,11 +163,13 @@ class TrunklineChromo(Chromo[TrunklineDirective, WireEvent]):
     """Inbound translation only; outbound encoding is unused."""
 
     async def sip(self, raw: TrunklineDirective) -> MessageEvent | None:
-        if not raw.text.strip() and not raw.attachment_ids:
+        if not raw.text.strip() and not raw.attachment_ids and not raw.reviews:
             return None
-        segments: list[MessageSegment] = (
-            [TextSegment(data={"text": raw.text})] if raw.text.strip() else []
-        )
+        segments: list[MessageSegment] = [
+            CommentSegment(data=note) for note in raw.reviews
+        ]
+        if raw.text.strip():
+            segments.append(TextSegment(data={"text": raw.text}))
         segments.extend(
             FileSegment(data=StoredFileData(file_id=file_id))
             for file_id in dict.fromkeys(raw.attachment_ids)
@@ -454,7 +459,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
     async def handle_directive(self, directive: TrunklineDirective) -> None:
         event = await self.chromo.sip(directive)
         if event is None:
-            raise ValueError("directive carried no text or attachments")
+            raise ValueError("directive carried no text, reviews or attachments")
         for file_id in dict.fromkeys(directive.attachment_ids):
             try:
                 await self.octomate.files.get(file_id, owner_id=directive.user.id)

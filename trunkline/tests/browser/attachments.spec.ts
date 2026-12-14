@@ -14,6 +14,8 @@ async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<vo
   const sent: DirectiveBody[] = []
   const uploaded: string[] = []
   const files = new Map<string, ApiFile>()
+  const thumbnails = new Map<string, File>()
+  const downloads: string[] = []
   const contents = new Map<string, Uint8Array>()
   const messages: ApiThreadMessage[] = []
   const errors: string[] = []
@@ -33,13 +35,19 @@ async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<vo
       const file = form.get('file') as File
       const name = file.name
       const id = `019b0123-4567-7000-8000-${String(files.size + 1).padStart(12, '0')}`
-      const stored: ApiFile = { id, name, media_type: file.type, size: file.size, created_at: timestamp }
+      const thumbnail = form.get('thumbnail') as File | null
+      const thumbnail_id = thumbnail ? `thumb-${id}` : null
+      if (thumbnail && thumbnail_id) thumbnails.set(thumbnail_id, thumbnail)
+      const stored: ApiFile = { id, name, media_type: file.type, size: file.size, created_at: timestamp, thumbnail_id }
       files.set(id, stored)
       contents.set(id, new Uint8Array(await file.arrayBuffer()))
       return route.fulfill({ status: 201, json: stored })
     }
     if (path.startsWith('/api/files/')) {
       const id = path.split('/')[3]!
+      if (path.endsWith('/content')) downloads.push(id)
+      const thumbnail = thumbnails.get(id)
+      if (thumbnail) return route.fulfill({ body: Buffer.from(await thumbnail.arrayBuffer()), contentType: thumbnail.type })
       if (!files.has(id)) return route.fulfill({ status: 404, json: { detail: 'File not found' } })
       if (path.endsWith('/content')) return route.fulfill({ body: Buffer.from(contents.get(id)!), contentType: files.get(id)!.media_type })
       return route.fulfill({ json: files.get(path.split('/')[3]!) })
@@ -68,7 +76,7 @@ async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<vo
   await page.goto('/threads/thread-a')
   await expect(page).toHaveTitle('Trunkline · Octomate')
   await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toBeEnabled()
-  return { sent, uploaded, files, errors }
+  return { sent, uploaded, files, thumbnails, downloads, errors, messages }
 }
 
 test('selection sends multiple references and reload preserves attachment cards', async ({ page }) => {
@@ -77,12 +85,13 @@ test('selection sends multiple references and reload preserves attachment cards'
   await page.getByRole('button', { name: 'Attach files', exact: true }).click()
   await (await chooser).setFiles([{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('exact notes') }, { name: 'image.png', mimeType: 'image/png', buffer: png }])
   await expect(page.getByRole('button', { name: 'Send ↵', exact: true })).toBeEnabled()
-  await expect(page.getByLabel('Attachments', { exact: true }).getByText('Ready', { exact: true })).toHaveCount(1)
+  await expect(page.getByLabel('Attachments', { exact: true }).getByText('notes.txt', { exact: true })).toBeHidden()
   await page.getByPlaceholder('directive… or / for commands').fill('Inspect these')
   await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
   await expect.poll(() => state.sent.length).toBe(1)
   expect(state.sent[0]!.attachment_ids).toEqual([...state.files.keys()])
   expect(state.uploaded[0]).toContain('exact notes')
+  expect(state.uploaded[0]).not.toContain('name="thumbnail"')
   await page.reload()
   await expect(page.locator('#trk-chatlog').getByRole('button', { name: 'Preview notes.txt' })).toBeVisible()
   await expect(page.locator('#trk-chatlog').getByRole('img', { name: 'image.png' })).toBeVisible()
@@ -117,6 +126,7 @@ for (const source of ['paste', 'drop'] as const) {
     expect(state.sent[0]!.text).toBe('')
     expect(state.sent[0]!.attachment_ids).toEqual([...state.files.keys()])
     expect(state.uploaded).toHaveLength(1)
+    expect(state.thumbnails.size).toBe(0)
     expect(state.errors).toEqual([])
   })
 }
@@ -174,7 +184,7 @@ test('uploads, stored attachments and image bytes share the dots placeholder', a
   const metadata = new Promise<void>(resolve => { releaseMetadata = resolve })
   const content = new Promise<void>(resolve => { releaseContent = resolve })
   await page.route(`/api/files/${id}`, async route => { await metadata; await route.fulfill({ json: file }) })
-  await page.route(`/api/files/${id}/content`, async route => { await content; await route.fulfill({ contentType: 'image/png', body: png }) })
+  await page.route(`/api/files/${file.thumbnail_id ?? id}/content`, async route => { await content; await route.fulfill({ contentType: 'image/png', body: png }) })
   await page.reload()
   await expect(page.getByRole('status', { name: 'Loading attachment', exact: true }).locator('.lt-dots i')).toHaveCount(3)
   releaseMetadata()
@@ -213,13 +223,252 @@ test('switching threads discards a pending attachment without uploading it into 
 
 const picture = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800"><rect width="1200" height="800" fill="#c9d5c7"/><circle cx="830" cy="280" r="150" fill="#f4dfb2"/><path d="M0 800L450 200L1000 800Z" fill="#476052"/><path d="M400 800L950 350L1200 650V800Z" fill="#778f75"/></svg>')
 
-test('image thumbnails open a zoomable preview before sending and after reload', async ({ page }) => {
+test('attachment tabs are read-only, replaceable and close when the draft is removed', async ({ page }) => {
+  const state = await scenario(page)
+  await page.getByLabel('Upload attachments').setInputFiles([
+    { name: 'one.txt', mimeType: 'text/plain', buffer: Buffer.from('First draft') },
+    { name: 'two.txt', mimeType: 'text/plain', buffer: Buffer.from('Second draft') },
+  ])
+  await page.getByRole('button', { name: 'Preview one.txt' }).click()
+  const panel = page.getByRole('tabpanel', { name: 'one.txt' })
+  await expect(panel.getByText('Read only')).toBeVisible()
+  await expect(panel.locator('pre code')).toHaveText('First draft')
+  await expect(panel.getByRole('textbox')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Save' })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'one.txt' }).dblclick()
+  await page.getByRole('button', { name: 'Preview two.txt' }).click()
+  await expect(page.getByRole('tab', { name: 'one.txt' })).toHaveCount(0)
+  await expect(page.getByRole('tabpanel', { name: 'two.txt' }).locator('pre code')).toHaveText('Second draft')
+  await page.getByRole('button', { name: 'Remove two.txt' }).click()
+  await expect(page.getByRole('region', { name: 'File pane' })).toHaveCount(0)
+  await expect(page).toHaveURL(/\/threads\/thread-a$/)
+  expect(state.errors).toEqual([])
+})
+
+test('an agent file opens from the message in a temporary Markdown tab', async ({ page }) => {
+  const state = await scenario(page)
+  state.messages.push({
+    kind: 'message', id: 'report', thread_id: thread.id, platform_message_id: null, reply_id: '',
+    happened_at: timestamp, created_at: timestamp, direction: 'outbound', actor_kind: 'agent',
+    agent_tentacle_id: 'codex', sender: null, message_text: '',
+    segments: [{ type: 'file', data: { thread_id: thread.id, volume_id: 'volume', relative_path: 'docs/README.md' } }],
+  })
+  let release!: () => void
+  const ready = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/files/messages/report/0/content', async route => {
+    await ready
+    await route.fulfill({ contentType: 'text/markdown', body: '# Report' })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: 'Preview README.md' }).click()
+  const panel = page.getByRole('tabpanel', { name: 'README.md' })
+  await expect(panel.getByRole('status', { name: 'Loading file' })).toBeVisible()
+  const footer = panel.locator('.trk-workbench-file-footer')
+  const loading = (await footer.boundingBox())!
+  const pane = (await panel.boundingBox())!
+  release()
+  expect(loading.y + loading.height).toBeCloseTo(pane.y + pane.height, 0)
+  await expect(panel.getByRole('heading', { name: 'Report' })).toBeVisible()
+  expect(await footer.boundingBox()).toMatchObject({ y: loading.y, height: loading.height })
+  await panel.getByRole('button', { name: 'Source' }).click()
+  await expect(panel.locator('pre code')).toHaveText('# Report')
+  await expect(panel.getByRole('button', { name: /Comment|Save/ })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'README.md' }).press('Delete')
+  await expect(panel).toHaveCount(0)
+  expect(state.errors).toEqual([])
+})
+
+test('live cards show names on hover and focus without fetching workspace files', async ({ page }) => {
+  const state = await scenario(page)
+  state.messages.push({
+    kind: 'message', id: 'site', thread_id: thread.id, platform_message_id: null, reply_id: '',
+    happened_at: timestamp, created_at: timestamp, direction: 'outbound', actor_kind: 'agent',
+    agent_tentacle_id: 'codex', sender: null, message_text: '',
+    segments: ['photo.png', 'clip.mp4', 'site/index.html'].map(relative_path => ({
+      type: 'file', data: { thread_id: thread.id, volume_id: 'volume', relative_path },
+    })),
+  })
+  const requests: string[] = []
+  await page.route('**/api/files/messages/site/*/content', route => {
+    requests.push(new URL(route.request().url()).pathname)
+    if (route.request().url().endsWith('/0/content')) return route.fulfill({ contentType: 'image/png', body: png })
+    return route.fulfill({ contentType: 'text/html', body: '<h1>Project overview</h1>' })
+  })
+  await page.reload()
+  const cards = page.locator('#trk-chatlog .trk-attachment')
+  const button = cards.getByRole('button', { name: 'Preview index.html' })
+  const name = button.getByText('index.html', { exact: true })
+  await expect(cards).toHaveCount(3)
+  await expect(cards.locator('iframe, img, video')).toHaveCount(0)
+  await expect(button.locator('[data-file-icon="html"]')).toBeVisible()
+  await expect(button).toHaveCSS('width', '120px')
+  await expect(button).toHaveCSS('height', '80px')
+  await expect(name).toBeHidden()
+  const { width, height } = (await button.boundingBox())!
+  await button.hover()
+  await expect(name).toBeVisible()
+  expect(await button.boundingBox()).toMatchObject({ width, height })
+  await page.mouse.move(0, 0)
+  await expect(name).toBeHidden()
+  await button.press('ArrowRight')
+  await expect(button).toBeFocused()
+  await expect(name).toBeVisible()
+  expect(requests).toEqual([])
+  await page.keyboard.press('Enter')
+  const panel = page.getByRole('tabpanel', { name: 'index.html' })
+  await expect(panel.frameLocator('iframe').frameLocator('iframe').getByRole('heading', { name: 'Project overview' })).toBeVisible()
+  expect(requests).toEqual(['/api/files/messages/site/2/content'])
+  await cards.getByRole('button', { name: 'Preview photo.png' }).click()
+  await expect(page.locator('.yarl__portal').getByRole('img', { name: 'photo.png' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeVisible()
+  expect(requests).toEqual(['/api/files/messages/site/2/content', '/api/files/messages/site/0/content'])
+  expect(state.errors).toEqual([])
+})
+
+test('an image without a thumbnail downloads only when opened', async ({ page }) => {
+  const state = await scenario(page)
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob
+    HTMLCanvasElement.prototype.toBlob = function (callback) { encode.call(this, callback, 'image/png') }
+  })
+  await page.getByLabel('Upload attachments').setInputFiles({ name: 'image.png', mimeType: 'image/png', buffer: png })
+  await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
+  await expect.poll(() => state.sent.length).toBe(1)
+  expect(state.thumbnails.size).toBe(0)
+  const [id] = state.files.keys()
+  const button = page.locator('#trk-chatlog').getByRole('button', { name: 'Preview image.png' })
+  await button.hover()
+  await expect(button.locator('img')).toHaveCount(0)
+  expect(state.downloads).toEqual([])
+  await button.click()
+  await expect(page.locator('.yarl__portal').getByRole('img', { name: 'image.png' })).toBeVisible()
+  await expect.poll(() => state.downloads).toEqual([id])
+  expect(state.errors).toEqual([])
+})
+
+test('offscreen attachments wait for scrolling and never substitute an original for a broken thumbnail', async ({ page }) => {
+  const state = await scenario(page)
+  const segments = Array.from({ length: 40 }, (_, index) => {
+    const id = `image-${index}`
+    const thumbnail_id = `thumb-${id}`
+    state.files.set(id, { id, name: `${id}.png`, media_type: 'image/png', size: png.length, created_at: timestamp, thumbnail_id })
+    state.thumbnails.set(thumbnail_id, new File([index === 19 ? 'invalid' : new Uint8Array(png)], 'preview.png', { type: 'image/png' }))
+    return { type: 'file', data: { file_id: id } }
+  })
+  state.messages.push({
+    kind: 'message', id: 'gallery', thread_id: thread.id, platform_message_id: null, reply_id: '',
+    happened_at: timestamp, created_at: timestamp, direction: 'outbound', actor_kind: 'agent',
+    agent_tentacle_id: 'codex', sender: null, message_text: '', segments,
+  })
+  await page.reload()
+  const cards = page.locator('#trk-chatlog')
+  const middle = cards.getByRole('button', { name: 'Preview image-20.png' })
+  await expect(middle).toBeAttached()
+  await expect(middle).not.toBeInViewport()
+  await expect.poll(() => state.downloads.length).toBeGreaterThan(0)
+  expect(state.downloads).not.toContain('thumb-image-20')
+  await middle.scrollIntoViewIfNeeded()
+  await expect(middle.locator('img')).toHaveJSProperty('naturalWidth', 1)
+  const broken = cards.getByRole('button', { name: 'Preview image-19.png' })
+  await broken.hover()
+  await expect.poll(() => state.downloads).toContain('thumb-image-19')
+  await expect(broken.locator('[data-file-icon="image"]')).toBeVisible()
+  expect(state.downloads.every(id => state.thumbnails.has(id))).toBe(true)
+  expect(state.errors).toEqual([])
+})
+
+test('stored cards load only the uploaded WebP until the original is opened', async ({ page }) => {
+  const state = await scenario(page)
+  const clip = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 160
+    canvas.height = 90
+    const stream = canvas.captureStream()
+    const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' })
+    const recorded = new Promise<Blob>(resolve => { recorder.ondataavailable = event => resolve(event.data) })
+    recorder.start()
+    const context = canvas.getContext('2d')!
+    context.fillStyle = '#477784'
+    context.fillRect(0, 0, 160, 90)
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    recorder.stop()
+    stream.getTracks().forEach(track => track.stop())
+    return Array.from(new Uint8Array(await (await recorded).arrayBuffer()))
+  })
+  await page.getByLabel('Upload attachments').setInputFiles([
+    { name: 'landscape.svg', mimeType: 'image/svg+xml', buffer: picture },
+    { name: 'clip.webm', mimeType: 'video/webm', buffer: Buffer.from(clip) },
+    { name: 'brief.pdf', mimeType: 'application/pdf', buffer: pdfFixture() },
+  ])
+  await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
+  await expect.poll(() => state.sent.length).toBe(1)
+  expect(state.thumbnails.size).toBe(3)
+  await page.reload()
+  const cards = page.locator('#trk-chatlog')
+  const sizes = new Map([['landscape.svg', [360, 240]], ['clip.webm', [160, 90]], ['brief.pdf', [270, 360]]])
+  for (const file of state.files.values()) {
+    expect(state.thumbnails.get(file.thumbnail_id!)?.type).toBe('image/webp')
+    const image = cards.getByRole('img', { name: file.name })
+    await expect(image).toHaveAttribute('src', `/api/files/${file.thumbnail_id}/content`)
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight])).toEqual(sizes.get(file.name))
+  }
+  await expect(cards.locator('video')).toHaveCount(0)
+  await expect(cards.locator('.trk-attachment-play')).toBeVisible()
+  expect(new Set(state.downloads)).toEqual(new Set(state.thumbnails.keys()))
+  const original = [...state.files.values()].find(file => file.name === 'landscape.svg')!
+  await cards.getByRole('button', { name: 'Preview landscape.svg' }).click()
+  const viewer = page.locator('.yarl__portal')
+  const download = viewer.getByRole('link', { name: 'Download' })
+  const expand = viewer.getByRole('button', { name: 'Expand preview' })
+  const restore = viewer.getByRole('button', { name: 'Collapse preview' })
+  const container = viewer.locator('.yarl__container')
+  const viewport = { x: 0, y: 0, ...page.viewportSize() }
+  await expect(download).toHaveAttribute('href', `/api/files/${original.id}/content`)
+  await expect.poll(() => state.downloads.includes(original.id)).toBe(true)
+  await expand.click()
+  await expect.poll(() => container.boundingBox()).toEqual(viewport)
+  expect(await page.evaluate(() => document.fullscreenElement === null)).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(expand).toBeVisible()
+  expect(state.downloads.filter(id => id === original.id)).toHaveLength(1)
+  const saved = page.waitForEvent('download')
+  await download.click()
+  expect((await saved).suggestedFilename()).toBe('landscape.svg')
+  await page.keyboard.press('Escape')
+  await expect(viewer).toHaveCount(0)
+  const video = [...state.files.values()].find(file => file.name === 'clip.webm')!
+  expect(state.downloads).not.toContain(video.id)
+  await cards.getByRole('button', { name: 'Preview clip.webm' }).click()
+  await expect(viewer.locator('video')).toHaveAttribute('controls', '')
+  await expect(viewer.locator('video')).toHaveJSProperty('videoWidth', 160)
+  await expect(download).toHaveAttribute('href', `/api/files/${video.id}/content`)
+  await viewer.locator('video').evaluate((node: HTMLVideoElement) => node.play())
+  const panel = await container.boundingBox()
+  expect(panel!.width).toBeGreaterThan(920)
+  expect(panel!.x).toBeGreaterThan(0)
+  expect(panel!.y).toBeGreaterThan(0)
+  await page.screenshot({ path: '/private/tmp/trunkline-video-preview.png', animations: 'disabled' })
+  const requests = state.downloads.filter(id => id === video.id)
+  await expand.click()
+  await expect.poll(() => container.boundingBox()).toEqual(viewport)
+  expect(await page.evaluate(() => document.fullscreenElement === null)).toBe(true)
+  await restore.click()
+  await expect.poll(() => container.boundingBox()).toEqual(panel)
+  expect(state.downloads.filter(id => id === video.id)).toEqual(requests)
+  await viewer.click({ position: { x: 5, y: 5 } })
+  await expect(viewer).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: /landscape\.svg|clip\.webm/ })).toHaveCount(0)
+  expect(state.errors).toEqual([])
+})
+
+test('image thumbnails open a zoomable preview before sending and after reload', async ({ page, browserName }) => {
   const state = await scenario(page)
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'landscape.svg', mimeType: 'image/svg+xml', buffer: picture })
   const draft = page.getByLabel('Attachments', { exact: true })
   await expect(draft.getByRole('img', { name: 'landscape.svg' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Send ↵', exact: true })).toBeEnabled()
-  await expect(draft.locator('.trk-attachment-caption')).toHaveCount(0)
+  await expect(draft.locator('.trk-attachment-name')).toBeHidden()
   await expect(draft.getByRole('img', { name: 'landscape.svg' })).toHaveCSS('object-fit', 'cover')
   const remove = draft.getByRole('button', { name: 'Remove landscape.svg' })
   await remove.hover()
@@ -234,74 +483,57 @@ test('image thumbnails open a zoomable preview before sending and after reload',
   await expect(page.getByRole('button', { name: 'Zoom out', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: 'Zoom out', exact: true }).click()
   await expect(page.locator('.yarl__portal')).toHaveCSS('opacity', '1')
+  const panel = await page.locator('.yarl__container').boundingBox()
+  expect(panel!.width).toBeLessThan(390)
+  expect(panel!.height).toBeLessThan(844)
   await page.screenshot({ path: '/private/tmp/trunkline-image-preview.png' })
   await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: 'Close', exact: true })).toHaveCount(0)
-  await expect(draft.getByRole('button', { name: 'Preview landscape.svg' })).toBeFocused()
+  await expect(page.getByRole('tab', { name: 'landscape.svg' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
   await expect.poll(() => state.sent.length).toBe(1)
+  if (browserName === 'webkit') await page.route('**/api/files/*/content', route => route.fulfill({ contentType: 'image/svg+xml', body: picture }))
   await page.reload()
   const saved = page.locator('#trk-chatlog .trk-attachment')
   await expect(saved.getByRole('img', { name: 'landscape.svg' })).toBeVisible()
-  await expect(saved.locator('.trk-attachment-caption')).toHaveCount(0)
+  await expect(saved.locator('.trk-attachment-name')).toBeHidden()
   await page.screenshot({ path: '/private/tmp/trunkline-saved-thumbnail-mobile.png' })
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.screenshot({ path: '/private/tmp/trunkline-saved-thumbnail-desktop.png', animations: 'disabled' })
-  let releasePreview!: () => void
-  const previewDownload = new Promise<void>(resolve => { releasePreview = resolve })
-  await page.route(/\/ImagePreview\.tsx(?:\?.*)?$/, async route => {
-    await previewDownload
-    await route.continue()
-  })
-  const bounds = await saved.boundingBox()
+  await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: 'Preview landscape.svg' }).click()
-  try {
-    await expect(saved.getByRole('status', { name: 'Loading preview' })).toBeVisible()
-    await expect(saved.getByText('Opening preview…')).toHaveCount(0)
-    const loadingBounds = (await saved.boundingBox())!
-    for (const key of ['x', 'y', 'width', 'height'] as const) expect(loadingBounds[key]).toBeCloseTo(bounds![key], 2)
-    await expect(saved.locator('.lt-dots i').first()).toHaveCSS('animation-name', 'lt-dot-pulse')
-    await page.screenshot({ path: '/private/tmp/trunkline-preview-loading-desktop.png' })
-    await page.setViewportSize({ width: 390, height: 844 })
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    await expect(saved.locator('.lt-dots i').first()).toHaveCSS('animation-name', 'none')
-    await page.screenshot({ path: '/private/tmp/trunkline-preview-loading-mobile.png' })
-  } finally {
-    releasePreview()
-  }
   await expect(page.getByRole('button', { name: 'Zoom in', exact: true })).toBeEnabled()
-  await expect(saved.getByRole('status', { name: 'Loading preview' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Close', exact: true }).click()
   expect(state.errors).toEqual([])
 })
 
-test('PDF reader renders selectable pages, navigation and zoom on desktop and mobile', async ({ page }) => {
+test('PDF reader renders selectable pages, navigation and zoom on desktop and mobile', async ({ page, browserName }) => {
   const state = await scenario(page)
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'brief.pdf', mimeType: 'application/pdf', buffer: pdfFixture() })
   await page.getByRole('button', { name: 'Preview brief.pdf' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Preview brief.pdf' })
-  await expect(dialog.getByText('Page 1 of 2')).toBeVisible()
-  await expect(dialog.getByText('Attachment preview', { exact: true })).toBeVisible()
-  await expect(dialog.locator('canvas')).toBeVisible()
-  await dialog.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(dialog.getByText('Second page', { exact: true })).toBeVisible()
-  await dialog.getByRole('button', { name: 'Zoom in', exact: true }).click()
-  await expect(dialog.getByRole('button', { name: 'Fit page width' })).toHaveText('125%')
-  await dialog.getByRole('button', { name: 'Fit page width' }).click()
+  const panel = page.getByRole('tabpanel', { name: 'brief.pdf' })
+  await expect(panel.getByText('Page 1 of 2')).toBeVisible()
+  await expect(panel.getByText('Attachment preview', { exact: true })).toBeVisible()
+  await expect(panel.locator('canvas')).toBeVisible()
+  await panel.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(panel.getByText('Second page', { exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  await expect(panel.getByRole('button', { name: 'Fit page width' })).toHaveText('125%')
+  await panel.getByRole('button', { name: 'Fit page width' }).click()
   await page.screenshot({ path: '/private/tmp/trunkline-pdf-preview.png' })
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(dialog.getByText('Second page', { exact: true })).toBeVisible()
-  await expect.poll(async () => dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+  await expect(panel.getByText('Second page', { exact: true })).toBeVisible()
+  await expect.poll(async () => panel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
   await page.screenshot({ path: '/private/tmp/trunkline-pdf-preview-mobile.png' })
-  await page.keyboard.press('Escape')
-  await expect(dialog).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Preview brief.pdf' })).toBeFocused()
+  await page.getByRole('button', { name: 'Close brief.pdf' }).click()
+  await expect(panel).toHaveCount(0)
   await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
   await expect.poll(() => state.sent.length).toBe(1)
+  if (browserName === 'webkit') await page.route('**/api/files/*/content', route => route.fulfill({ contentType: 'application/pdf', body: pdfFixture() }))
   await page.reload()
   await page.getByRole('button', { name: 'Preview brief.pdf' }).click()
-  await expect(dialog.getByText('Attachment preview', { exact: true })).toBeVisible()
-  await dialog.getByRole('button', { name: 'Close preview' }).click()
+  await expect(panel.getByText('Attachment preview', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Close brief.pdf' }).click()
   expect(state.errors).toEqual([])
 })
 
@@ -312,16 +544,16 @@ test('HTML source displays markup as text and unknown formats retain download', 
     { name: 'archive.zip', mimeType: 'application/zip', buffer: Buffer.from('archive') },
   ])
   await page.getByRole('button', { name: 'Preview notes.html' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Preview notes.html' })
-  await dialog.getByRole('button', { name: 'Source' }).click()
-  await expect(dialog.locator('pre')).toHaveText('<script>window.previewExecuted = true</script>')
+  const panel = page.getByRole('tabpanel', { name: 'notes.html' })
+  await panel.getByRole('button', { name: 'Source' }).click()
+  await expect(panel.locator('pre code')).toHaveText('<script>window.previewExecuted = true</script>')
   expect(await page.evaluate(() => 'previewExecuted' in window)).toBe(false)
-  await dialog.getByRole('button', { name: 'Close preview' }).click()
+  await page.getByRole('button', { name: 'Close notes.html' }).click()
   await page.getByRole('button', { name: 'Preview archive.zip' }).click()
-  const archiveDialog = page.getByRole('dialog', { name: 'Preview archive.zip' })
-  await expect(archiveDialog).toContainText('Preview is not available')
-  await expect(archiveDialog.getByRole('link', { name: 'Download' })).toHaveAttribute('download', 'archive.zip')
-  await archiveDialog.getByRole('button', { name: 'Close preview' }).click()
+  const archivePanel = page.getByRole('tabpanel', { name: 'archive.zip' })
+  await expect(archivePanel).toContainText('Preview is not available')
+  await expect(archivePanel.getByRole('link', { name: 'Download' })).toHaveAttribute('download', 'archive.zip')
+  await page.getByRole('button', { name: 'Close archive.zip' }).click()
   expect(state.errors).toEqual([])
 })
 
@@ -362,16 +594,16 @@ test('audio plays in the reader and unsupported video retains a download', async
     { name: 'clip.mov', mimeType: 'video/quicktime', buffer: Buffer.from('unsupported codec fixture') },
   ])
   await page.getByRole('button', { name: 'Preview audio.wav' }).click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.locator('audio')).toHaveAttribute('controls', '')
-  await dialog.locator('audio').evaluate(async (audio: HTMLAudioElement) => { await audio.play() })
-  await expect.poll(() => dialog.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(0)
-  await dialog.getByRole('button', { name: 'Close preview' }).click()
+  const panel = page.getByRole('region', { name: 'File pane' })
+  await expect(panel.locator('audio')).toHaveAttribute('controls', '')
+  await panel.locator('audio').evaluate(async (audio: HTMLAudioElement) => { await audio.play() })
+  await expect.poll(() => panel.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(0)
+  await page.getByRole('button', { name: 'Close audio.wav' }).click()
   await page.getByRole('button', { name: 'Preview clip.mov' }).click()
-  await expect(dialog.locator('video')).toHaveAttribute('controls', '')
-  await expect(dialog.getByRole('alert')).toContainText('This browser cannot play this file')
-  await expect(dialog.getByRole('link', { name: 'Download' })).toHaveAttribute('download', 'clip.mov')
-  await dialog.getByRole('button', { name: 'Close preview' }).click()
+  const viewer = page.locator('.yarl__portal')
+  await expect(viewer.getByRole('alert')).toContainText('This browser cannot play this file')
+  await expect(viewer.getByRole('link', { name: 'Download' })).toHaveAttribute('download', 'clip.mov')
+  await viewer.getByRole('button', { name: 'Close' }).click()
   expect(state.errors).toEqual([])
 })
 
@@ -380,13 +612,11 @@ test('an unreadable image shows a useful hint and keeps download available', asy
   const state = await scenario(page)
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'photo.heic', mimeType: 'image/heic', buffer: Buffer.from('unreadable image fixture') })
   await page.getByRole('button', { name: 'Preview photo.heic' }).click()
-  await expect(page.getByRole('alert')).toContainText('Preview unavailable.')
-  await expect(page.getByRole('alert')).toContainText('Download this image')
-  await expect(page.getByRole('link', { name: 'Download', exact: true })).toHaveAttribute('download', 'photo.heic')
-  await expect(page.locator('.yarl__portal')).toHaveCSS('opacity', '1')
+  const viewer = page.locator('.yarl__portal')
+  await expect(viewer.getByRole('alert')).toContainText('Preview unavailable')
+  await expect(viewer.getByRole('link', { name: 'Download' })).toHaveAttribute('download', 'photo.heic')
   await page.screenshot({ path: '/private/tmp/trunkline-image-unavailable.png' })
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('button', { name: 'Preview photo.heic' })).toBeFocused()
+  await viewer.getByRole('button', { name: 'Close' }).click()
   expect(state.errors).toEqual([])
 })
 
@@ -394,7 +624,7 @@ test('an unreadable image shows a useful hint and keeps download available', asy
 const interactiveHtml = `<style>body{padding:24px}button{padding:12px}</style><h1>Attachment report</h1>
 <p id="count">0</p><button onclick="document.querySelector('#count').textContent = Number(document.querySelector('#count').textContent) + 1">Add one</button>`
 
-test('HTML attachments reuse the sandbox in a popup and a standalone tab', async ({ page, browserName }) => {
+test('HTML attachments reuse the sandbox in a workbench tab and a standalone tab', async ({ page, browserName }) => {
   const fontRequests: Route[] = []
   let holdFonts = false
   await page.context().route('https://fonts.googleapis.com/**', route => {
@@ -403,14 +633,14 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   })
   const state = await scenario(page, { viewerPath: '/work/artifacts' })
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'report.html', mimeType: 'text/html', buffer: Buffer.from(interactiveHtml) })
-  await expect(page.getByLabel('Attachments', { exact: true })).toContainText('Ready')
+  await expect(page.getByRole('button', { name: 'Send ↵', exact: true })).toBeEnabled()
   const fileId = [...state.files.keys()][0]
   // WebKit omits multipart file bytes from intercepted requests.
   if (browserName === 'webkit') await page.context().route(`**/api/files/${fileId}/content`, route =>
     route.fulfill({ contentType: 'text/html', body: interactiveHtml }))
   await page.getByRole('button', { name: 'Preview report.html' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Preview report.html' })
-  const inner = dialog.frameLocator('iframe').frameLocator('iframe')
+  const panel = page.getByRole('tabpanel', { name: 'report.html' })
+  const inner = panel.frameLocator('iframe').frameLocator('iframe')
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await inner.getByRole('button', { name: 'Add one' }).click()
   await expect(inner.locator('#count')).toHaveText('1')
@@ -425,22 +655,22 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
     return { parentBlocked, storageBlocked, networkBlocked, directive: await violation }
   })
   expect(sandbox).toEqual({ parentBlocked: true, storageBlocked: true, networkBlocked: true, directive: 'connect-src' })
-  await dialog.getByRole('button', { name: 'Source' }).click()
-  await expect(dialog.locator('pre')).toHaveText(interactiveHtml)
-  await expect(dialog.locator('pre .hljs-attr').first()).toBeVisible()
+  await panel.getByRole('button', { name: 'Source' }).click()
+  await expect(panel.locator('pre code')).toHaveText(interactiveHtml)
+  await expect(panel.locator('pre .hljs-attr').first()).toBeVisible()
   await page.screenshot({ path: '/private/tmp/trunkline-html-source.png' })
-  await expect(dialog.locator('iframe')).toHaveCount(0)
-  await dialog.getByRole('button', { name: /Preview/ }).click()
+  await expect(panel.locator('iframe')).toHaveCount(0)
+  await panel.getByRole('button', { name: /Preview/ }).click()
   await expect(inner.locator('#count')).toHaveText('0')
-  const open = dialog.locator('.trk-file-preview-header').getByRole('link', { name: 'Open in new tab' })
-  await expect(dialog.locator('.trk-file-preview-header').getByRole('link', { name: 'Download' })).toBeVisible()
+  const open = panel.getByRole('link', { name: 'Open HTML preview in new tab' })
+  await expect(panel.getByRole('link', { name: 'Download' })).toBeVisible()
   const viewer = `/attachments/${fileId}`
   await expect(open).toHaveAttribute('href', viewer)
   await expect(open).toHaveAttribute('rel', 'noopener noreferrer')
   const popupPromise = page.waitForEvent('popup')
   await open.click()
   const popup = await popupPromise
-  await expect(dialog).not.toBeVisible()
+  await expect(panel).toBeVisible()
   await expect(popup).toHaveURL(viewer)
   expect(await popup.evaluate(() => window.opener)).toBeNull()
   const saved = popup.frameLocator('iframe').frameLocator('iframe')
@@ -463,24 +693,24 @@ test('HTML attachments reuse the sandbox in a popup and a standalone tab', async
   await expect.poll(async () => (await popup.locator('.trk-artifact-frame').boundingBox())?.height).toBeCloseTo(844, 1)
   await popup.screenshot({ path: '/private/tmp/trunkline-html-tab-mobile.png', animations: 'disabled' })
   await popup.close()
-  await page.getByRole('button', { name: 'Preview report.html' }).click()
-  await expect(dialog.locator('.trk-artifact-stage')).toHaveAttribute('aria-busy', 'false')
+  await expect(panel.locator('.trk-artifact-stage')).toHaveAttribute('aria-busy', 'false')
   await page.screenshot({ path: '/private/tmp/trunkline-html-preview.png', animations: 'disabled' })
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(dialog.getByRole('link', { name: 'Download' })).toBeVisible()
-  await expect.poll(async () => dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
-  await dialog.getByRole('button', { name: 'Source' }).click()
-  await expect(dialog.locator('pre .hljs-attr').first()).toBeVisible()
-  await expect(dialog.getByRole('button', { name: 'Source' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(panel.getByRole('link', { name: 'Download' })).toBeVisible()
+  await page.screenshot({ path: '/private/tmp/trunkline-html-preview-mobile.png', animations: 'disabled' })
+  await expect.poll(async () => panel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+  await panel.getByRole('button', { name: 'Source' }).click()
+  await expect(panel.locator('pre .hljs-attr').first()).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Preview' })).toBeVisible()
   await page.screenshot({ path: '/private/tmp/trunkline-html-source-mobile.png', animations: 'disabled' })
-  await dialog.getByRole('button', { name: 'Close preview' }).click()
+  await page.getByRole('button', { name: 'Close report.html' }).click()
   await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
   await expect.poll(() => state.sent.length).toBe(1)
   await expect(page.locator('#trk-chatlog').getByText('Received attachments', { exact: true })).toBeVisible()
   await page.reload()
   await page.getByRole('button', { name: 'Preview report.html' }).click()
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
-  await expect(dialog.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/files\/.*\/content$/)
+  await expect(panel.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/files\/.*\/content$/)
   expect(state.errors.filter(error => !error.includes('connect-src') || !error.includes('outside.invalid'))).toEqual([])
 })
 
@@ -488,14 +718,18 @@ for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {
   test(`HTML cannot render without a separate sandbox: ${sandboxOrigin}`, async ({ page }) => {
     await scenario(page, { sandboxOrigin })
     await page.getByLabel('Upload attachments').setInputFiles({ name: 'report.html', mimeType: 'text/html', buffer: Buffer.from(interactiveHtml) })
-    await page.getByRole('button', { name: 'Preview report.html' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Preview report.html' })
-    await expect(dialog.getByRole('alert')).toContainText('separate')
-    await expect(dialog.locator('iframe')).toHaveCount(0)
-    await dialog.getByRole('button', { name: 'Source' }).click()
-    await expect(dialog.locator('pre')).toHaveText(interactiveHtml)
-    await expect(dialog.locator('pre .hljs-attr').first()).toBeVisible()
-    await expect(dialog.getByRole('link', { name: 'Download' })).toBeVisible()
+    const button = page.getByRole('button', { name: 'Preview report.html' })
+    await expect(button.locator('[data-file-icon="html"]')).toBeVisible()
+    await button.hover()
+    await expect(button.getByText('report.html')).toBeVisible()
+    await button.click()
+    const panel = page.getByRole('tabpanel', { name: 'report.html' })
+    await expect(panel.getByRole('alert')).toContainText('separate')
+    await expect(panel.locator('iframe')).toHaveCount(0)
+    await panel.getByRole('button', { name: 'Source' }).click()
+    await expect(panel.locator('pre code')).toHaveText(interactiveHtml)
+    await expect(panel.locator('pre .hljs-attr').first()).toBeVisible()
+    await expect(panel.getByRole('link', { name: 'Download' })).toBeVisible()
   })
 }
 
@@ -506,7 +740,7 @@ test('standalone HTML viewer honors file denial without rendering content', asyn
   await expect(page.locator('iframe')).toHaveCount(0)
 })
 
-test('HTML thumbnails render in the sandbox and open the full preview', async ({ page }) => {
+test('HTML drafts preview locally and saved HTML loads only on click', async ({ page, browserName }) => {
   let releasePreview!: () => void
   const preview = new Promise<void>(resolve => { releasePreview = resolve })
   await page.route('**/HtmlFilePreview.tsx*', async route => { await preview; await route.continue() })
@@ -521,6 +755,7 @@ test('HTML thumbnails render in the sandbox and open the full preview', async ({
   await expect(inner.getByRole('heading', { name: 'Weekly report' })).toBeVisible()
   await expect(thumbnail.locator('.trk-artifact-stage')).toHaveAttribute('aria-busy', 'false')
   await expect(card.getByRole('status', { name: 'Loading preview' })).toHaveCount(0)
+  await expect(inner.locator('html')).not.toHaveAttribute('data-theme', /.+/)
   await expect(thumbnail).toHaveAttribute('inert', '')
   await expect(thumbnail).toHaveCSS('pointer-events', 'none')
   expect(await inner.locator('body').evaluate(() => {
@@ -531,15 +766,24 @@ test('HTML thumbnails render in the sandbox and open the full preview', async ({
   await expect(card.getByRole('button', { name: 'Preview report.html' })).toBeVisible()
   await page.screenshot({ path: '/private/tmp/trunkline-html-thumbnail-mobile.png', animations: 'disabled' })
   await card.getByRole('button', { name: 'Preview report.html' }).click()
-  await expect(thumbnail).toHaveCount(0)
-  const dialog = page.getByRole('dialog', { name: 'Preview report.html' })
-  await expect(dialog.frameLocator('iframe').frameLocator('iframe').getByRole('heading', { name: 'Weekly report' })).toBeVisible()
-  await dialog.getByRole('button', { name: 'Close preview' }).click()
+  const panel = page.getByRole('tabpanel', { name: 'report.html' })
+  await expect(panel.frameLocator('iframe').frameLocator('iframe').getByRole('heading', { name: 'Weekly report' })).toBeVisible()
+  await page.getByRole('button', { name: 'Close report.html' }).click()
   await expect(inner.getByRole('heading', { name: 'Weekly report' })).toBeVisible()
   await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
   await expect.poll(() => state.sent.length).toBe(1)
   await expect(page.locator('#trk-chatlog').getByText('Received attachments', { exact: true })).toBeVisible()
+  if (browserName === 'webkit') await page.route('**/api/files/*/content', route => {
+    state.downloads.push(new URL(route.request().url()).pathname.split('/')[3]!)
+    return route.fulfill({ contentType: 'text/html', body: html })
+  })
   await page.reload()
-  await expect(inner.getByRole('heading', { name: 'Weekly report' })).toBeVisible()
+  const saved = page.locator('#trk-chatlog').getByRole('button', { name: 'Preview report.html' })
+  await saved.hover()
+  await expect(thumbnail).toHaveCount(0)
+  expect(state.downloads).toEqual([])
+  await saved.click()
+  await expect(panel.frameLocator('iframe').frameLocator('iframe').getByRole('heading', { name: 'Weekly report' })).toBeVisible()
+  expect(state.downloads).toEqual([...state.files.keys()])
   expect(state.errors).toEqual([])
 })

@@ -1,15 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Document, Page, pdfjs } from 'react-pdf'
+import { Document, Page } from 'react-pdf'
+import { pdfOptions } from './pdf'
 import 'react-pdf/dist/Page/TextLayer.css'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
-
-pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
-
-const options = {
-  cMapUrl: `${import.meta.env.BASE_URL}pdfjs/cmaps/`, cMapPacked: true,
-  standardFontDataUrl: `${import.meta.env.BASE_URL}pdfjs/standard_fonts/`,
-  wasmUrl: `${import.meta.env.BASE_URL}pdfjs/wasm/`,
-}
 
 export default function PdfReader({ url }: { url: string }) {
   const viewport = useRef<HTMLDivElement>(null)
@@ -34,7 +27,7 @@ export default function PdfReader({ url }: { url: string }) {
       <button type="button" aria-label="Zoom in" disabled={scale >= 3} onClick={() => setScale(value => value + 0.25)}>+</button>
     </nav>
     <div className="trk-pdf-pages" ref={viewport}>
-      <Document file={url} options={options} suspense={false} onLoadSuccess={({ numPages }) => setPages(numPages)}
+      <Document file={url} options={pdfOptions} suspense={false} onLoadSuccess={({ numPages }) => setPages(numPages)}
         loading={<p role="status">Loading PDF…</p>} error={<p role="alert">Could not read this PDF. You can download it instead.</p>}
         onPassword={() => setProtectedFile(true)}>
         <Page pageNumber={page} width={width} scale={scale} loading={<p role="status">Loading page…</p>} />

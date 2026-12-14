@@ -7,16 +7,30 @@ export type WorkspaceStat = { workspacePath?: string; type: number; size: number
 export type WorkspaceChange = { type: 0 | 1 | 2; resource: WorkspaceResource }
 export type WorkspaceReadOptions = { position?: number; length?: number; limits?: { size: number } }
 
+export type SearchRequest = { query: string; case_sensitive?: boolean; include?: string[]; exclude?: string[] }
+export type SearchMatch = {
+  resource: WorkspaceResource
+  line: number
+  start: number
+  end: number
+  preview: string
+  preview_start: number
+}
+export type SearchSummary = { matches: number; files: number; oversized: number; max_file_bytes: number; truncated: boolean }
+
 export type GitCounts = { additions: number; deletions: number } | { binary: true }
 export type GitFile = { path: string; status: string; original: string | null; staged?: GitCounts; unstaged?: GitCounts }
 export type GitRepository = { repository: string; branch: string; files: GitFile[] }
 export type GitDiff = { volume: string; repository: string; path: string; original: string | null; scope: 'staged' | 'unstaged' | 'untracked' | 'conflict' }
+export type GitUpdate = { repository: string; scope: GitDiff['scope']; action: 'stage' | 'unstage' | 'discard'; paths: string[] }
 
 type Request = {
+  owner: WorkspaceClient
   kind: 100 | 102
   next(value: unknown): void
   fail(error: Error): void
   detach(): void
+  dispose(): void
 }
 
 export class WorkspaceError extends Error {
@@ -49,32 +63,60 @@ function resource(value: unknown): WorkspaceResource {
   return { scheme: item.scheme, authority: item.authority, path: item.path }
 }
 
+function nonnegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function searchMatch(event: Record<string, unknown>): SearchMatch {
+  const { line, start, end, preview, preview_start } = event
+  if (!nonnegativeInteger(line) || line === 0 || !nonnegativeInteger(start) || !nonnegativeInteger(end)
+    || !nonnegativeInteger(preview_start) || typeof preview !== 'string'
+    || start < preview_start || end <= start || end - preview_start > preview.length) {
+    throw new Error('Invalid workspace search match')
+  }
+  return { resource: resource(event.resource), line, start, end, preview, preview_start }
+}
+
+function searchSummary(event: Record<string, unknown>): SearchSummary {
+  const { matches, files, oversized, max_file_bytes, truncated } = event
+  if (!nonnegativeInteger(matches) || !nonnegativeInteger(files) || !nonnegativeInteger(oversized)
+    || !nonnegativeInteger(max_file_bytes) || max_file_bytes === 0 || typeof truncated !== 'boolean') {
+    throw new Error('Invalid workspace search summary')
+  }
+  return { matches, files, oversized, max_file_bytes, truncated }
+}
+
 function failure(value: unknown): WorkspaceError {
   const error = record(value)
   if (typeof error.code !== 'string' || typeof error.message !== 'string') throw new Error('Invalid workspace error')
   return new WorkspaceError(error.code, error.message)
 }
 
-/** One browsing surface owns this connection; closing it releases all reads and watches. */
-export class WorkspaceClient {
-  private readonly socket: WebSocket
-  private readonly requests = new Map<number, Request>()
-  private nextId = 0
-  private error: Error | null = null
-  private initialized = false
-  private readonly ready: Promise<void>
-  private resolveReady!: () => void
-  private rejectReady!: (error: Error) => void
-  private readonly detach: () => void
+type Session = {
+  id: number
+  threadId: string
+  connection: HabitatConnection
+  ready: boolean
+  clients: Map<WorkspaceClient, () => void>
+  idle?: ReturnType<typeof setTimeout>
+}
 
-  private constructor(threadId: string, signal?: AbortSignal) {
+const connections = new Set<HabitatConnection>()
+const sessions = new Map<string, Session>()
+
+class HabitatConnection {
+  readonly socket: WebSocket
+  readonly requests = new Map<number, Request>()
+  readonly threads = new Map<number, Session>()
+  nextId = 0
+  private nextSession = 0
+  initialized = false
+
+  constructor(threadId: string) {
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
     this.socket = new WebSocket(`${scheme}://${location.host}/api/threads/${encodeURIComponent(threadId)}/workspace/rpc`)
     this.socket.binaryType = 'arraybuffer'
-    this.ready = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject })
-    const abort = () => this.close(new DOMException('Workspace connection aborted', 'AbortError'))
-    this.detach = () => signal?.removeEventListener('abort', abort)
-    signal?.addEventListener('abort', abort, { once: true })
+    connections.add(this)
     const disconnected = (event?: CloseEvent) => {
       if (this.initialized) this.close(new WorkspaceError('Closed', 'Lost connection to the workspace.'))
       else if (event?.code === 4409) this.close(new WorkspaceError('NoWorkspace', event.reason))
@@ -91,13 +133,24 @@ export class WorkspaceClient {
         if (!Array.isArray(header)) throw new Error('Invalid workspace RPC header')
         if (!this.initialized && header.length === 1 && header[0] === 200 && body === null) {
           this.initialized = true
-          this.resolveReady()
+          if (!this.threads.has(0)) this.socket.send(encodeWorkspaceFrame([105, 0], null))
+          for (const session of this.threads.values()) {
+            if (session.id === 0) this.activate(session)
+            else this.socket.send(encodeWorkspaceFrame([104, session.id], session.threadId))
+          }
           return
         }
         const [kind, id] = header
-        if (!this.initialized || header.length !== 2 || typeof kind !== 'number' || ![201, 202, 204].includes(kind)
+        if (!this.initialized || header.length !== 2 || typeof kind !== 'number' || ![200, 201, 202, 204, 205].includes(kind)
           || typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) {
           throw new Error('Unexpected workspace RPC response')
+        }
+        if (kind === 200 || kind === 205) {
+          const session = this.threads.get(id)
+          if (!session) return
+          if (kind === 205) this.release(session, failure(body))
+          else this.activate(session)
+          return
         }
         const request = this.requests.get(id)
         if (!request) return // A cancelled request can still have a response in flight.
@@ -112,46 +165,131 @@ export class WorkspaceClient {
     }
   }
 
+  attach(threadId: string): Session {
+    if (this.threads.size >= 64) throw new WorkspaceError('Busy', 'Too many active workspaces')
+    const id = this.nextSession++
+    const session: Session = { id, threadId, connection: this, ready: false, clients: new Map() }
+    this.threads.set(id, session)
+    sessions.set(threadId, session)
+    if (this.initialized) this.socket.send(encodeWorkspaceFrame([104, id], threadId))
+    return session
+  }
+
+  private activate(session: Session) {
+    session.ready = true
+    for (const resolve of session.clients.values()) resolve()
+  }
+
+  release(session: Session, error?: Error) {
+    if (!this.threads.delete(session.id)) return
+    sessions.delete(session.threadId)
+    clearTimeout(session.idle)
+    if (!this.threads.size) this.close()
+    else if (this.initialized && !error) this.socket.send(encodeWorkspaceFrame([105, session.id], null))
+    for (const client of session.clients.keys()) client.close(error)
+  }
+
+  close(error = new WorkspaceError('Closed', 'Workspace connection closed')) {
+    if (!connections.delete(this)) return
+    this.socket.onmessage = this.socket.onerror = this.socket.onclose = null
+    this.socket.close()
+    for (const session of this.threads.values()) this.release(session, error)
+  }
+}
+
+/** Each consumer owns its requests. The socket and prepared thread outlive short reads. */
+export class WorkspaceClient {
+  private readonly session: Session
+  private error: Error | null = null
+  private readonly detach: () => void
+  private readonly ready: Promise<void>
+  private rejectReady!: (error: Error) => void
+
+  private constructor(session: Session, signal?: AbortSignal) {
+    this.session = session
+    clearTimeout(session.idle)
+    this.ready = new Promise((resolve, reject) => {
+      this.rejectReady = reject
+      session.clients.set(this, resolve)
+      if (session.ready) resolve()
+    })
+    const abort = () => this.close(new DOMException('Workspace connection aborted', 'AbortError'))
+    this.detach = () => signal?.removeEventListener('abort', abort)
+    signal?.addEventListener('abort', abort, { once: true })
+  }
+
   static async connect(threadId: string, signal?: AbortSignal): Promise<WorkspaceClient> {
     // Let synchronous effect cleanup cancel before opening a server connection.
     await Promise.resolve()
-    signal?.throwIfAborted()
-    const client = new WorkspaceClient(threadId, signal)
-    await client.ready
-    return client
+    const excluded = new Set<HabitatConnection>()
+    for (;;) {
+      signal?.throwIfAborted()
+      const existing = sessions.get(threadId)
+      const connection = existing?.connection ?? [...connections].find(item => !excluded.has(item)) ?? new HabitatConnection(threadId)
+      const client = new WorkspaceClient(existing ?? connection.attach(threadId), signal)
+      try {
+        await client.ready
+        return client
+      } catch (error) {
+        // If the first thread failed to open, queued threads haven't been sent yet.
+        const queued = client.session.id !== 0 && !connection.initialized
+        if (!(error instanceof WorkspaceError)) throw error
+        const startupFailed = queued && ['NoWorkspace', 'AgentUnavailable', 'ConnectionFailed'].includes(error.code)
+        if (!startupFailed && error.code !== 'DifferentHabitat') throw error
+        excluded.add(connection)
+      }
+    }
+  }
+
+  static reset(threadId?: string) {
+    if (threadId === undefined) {
+      for (const connection of connections) connection.close()
+      return
+    }
+    const session = sessions.get(threadId)
+    if (session) session.connection.release(session)
   }
 
   close(error: Error = new WorkspaceError('Closed', 'Workspace connection closed')): void {
     if (this.error) return
     this.error = error
     this.detach()
-    this.socket.onmessage = this.socket.onerror = this.socket.onclose = null
-    this.socket.close()
     this.rejectReady(error)
-    const requests = [...this.requests.values()]
-    this.requests.clear()
-    for (const request of requests) { request.detach(); request.fail(error) }
+    const session = this.session
+    const { connection } = session
+    session.clients.delete(this)
+    for (const request of connection.requests.values()) {
+      if (request.owner !== this) continue
+      request.dispose()
+      request.fail(error)
+    }
+    if (session.clients.size || !connection.threads.has(session.id)) return
+    if (!session.ready) connection.release(session)
+    else session.idle = setTimeout(() => connection.release(session), 30_000)
   }
 
   private request(kind: 100 | 102, channel: string, command: string, args: WorkspaceRpcValue,
     next: Request['next'], fail: Request['fail'], signal?: AbortSignal): () => void {
     signal?.throwIfAborted()
     if (this.error) throw this.error
-    if (this.requests.size >= 64) throw new WorkspaceError('Busy', 'Too many pending workspace requests')
-    const id = ++this.nextId
+    const { connection } = this.session
+    if (connection.requests.size >= 64) throw new WorkspaceError('Busy', 'Too many pending workspace requests')
+    const id = ++connection.nextId
     const dispose = () => {
-      if (!this.requests.delete(id)) return
+      if (!connection.requests.delete(id)) return
       detach()
-      this.socket.send(encodeWorkspaceFrame([kind === 100 ? 101 : 103, id], null))
+      if (connections.has(connection)) connection.socket.send(encodeWorkspaceFrame([kind === 100 ? 101 : 103, id], null))
     }
     const abort = () => { dispose(); fail(new DOMException('Workspace request aborted', 'AbortError')) }
     const detach = () => signal?.removeEventListener('abort', abort)
-    this.requests.set(id, { kind, next, fail, detach })
+    connection.requests.set(id, { owner: this, kind, next, fail, detach, dispose })
     signal?.addEventListener('abort', abort, { once: true })
     try {
-      this.socket.send(encodeWorkspaceFrame([kind, id, channel, command], args))
+      const header = [kind, id, channel, command]
+      if (this.session.id) header.push(this.session.id)
+      connection.socket.send(encodeWorkspaceFrame(header, args))
     } catch (error) {
-      this.requests.delete(id)
+      connection.requests.delete(id)
       detach()
       throw error
     }
@@ -170,6 +308,22 @@ export class WorkspaceClient {
       const { name } = record(item)
       if (typeof name !== 'string') throw new Error('Invalid workspace root name')
       return { ...root, name }
+    })
+  }
+
+  search(request: SearchRequest, onMatch: (match: SearchMatch) => void, signal?: AbortSignal): Promise<SearchSummary> {
+    return new Promise((resolve, reject) => {
+      const dispose = this.request(102, 'workspace', 'search', request, value => {
+        try {
+          const event = record(value)
+          if (event.type === 'match') return onMatch(searchMatch(event))
+          if (event.type === 'complete') resolve(searchSummary(event))
+          else reject(failure(event))
+        } catch (error) {
+          reject(error)
+        }
+        dispose()
+      }, reject, signal)
     })
   }
 
@@ -198,10 +352,19 @@ export class WorkspaceClient {
     return new Set(value)
   }
 
+  async updateChanges(volume: string, update: GitUpdate): Promise<void> {
+    await this.call('git', 'update', [volume, update])
+  }
+
   async diff({ volume, ...target }: GitDiff, context: 3 | 20, signal?: AbortSignal): Promise<string> {
     const patch = await this.call('git', 'diff', [volume, { ...target, context }], signal)
     if (typeof patch !== 'string') throw new Error('Invalid Git patch')
     return patch
+  }
+
+  async create(resource: WorkspaceResource, kind: 'file' | 'folder', signal: AbortSignal): Promise<void> {
+    if (kind === 'folder') await this.call('remoteFilesystem', 'mkdir', [resource], signal)
+    else await this.call('remoteFilesystem', 'writeFile', [resource, new Uint8Array(), { create: true, overwrite: false }], signal)
   }
 
   async readdir(directory: WorkspaceResource, signal?: AbortSignal): Promise<WorkspaceEntry[]> {
@@ -248,7 +411,7 @@ export class WorkspaceClient {
   async watch(directory: WorkspaceResource, onChange: (changes: WorkspaceChange[]) => void,
     onError: (error: Error) => void, signal?: AbortSignal,
     options: { recursive: boolean; excludes: string[] } = { recursive: false, excludes: [] }): Promise<() => void> {
-    const session = String(this.nextId + 1)
+    const session = String(this.session.connection.nextId + 1)
     const dispose = this.request(102, 'remoteFilesystem', 'fileChange', [session], value => {
       if (typeof value === 'string') { dispose(); onError(new WorkspaceError('Unavailable', value)); return }
       if (!Array.isArray(value)) throw new Error('Invalid workspace changes')

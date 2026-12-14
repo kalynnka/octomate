@@ -74,9 +74,8 @@ export function ChatMain() {
         ) : (
           <>
             <ChatHeader />
-            {ntOn && <NewThreadStrip />}
             <Workbench>
-              {!ntOn && <ProjectStrip />}
+              {ntOn ? <NewThreadStrip key={selThreadId} /> : <ProjectStrip />}
               <div className="trk-chat-workspace">
                 <div className="trk-chat-history" data-dial={showDial ? 'true' : undefined}>
                   <ChatLog />

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from arcanus.base import TransmuterProxiedMixin
 from sqlalchemy import (
@@ -16,7 +16,13 @@ from sqlalchemy import (
     Uuid,
     case,
 )
-from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
+from sqlalchemy.orm import (
+    Mapped,
+    column_property,
+    declared_attr,
+    mapped_column,
+    relationship,
+)
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs, UTCDateTime
@@ -42,6 +48,13 @@ class File(Base, TransmuterProxiedMixin):
         nullable=True,
         index=True,
         comment="Registered owner; NULL for unowned service files.",
+    )
+    thumbnail_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("files.id", name="fk_files_thumbnail_id_files", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="Stored thumbnail for this file, when available.",
     )
     name: Mapped[str] = mapped_column(
         String,
@@ -72,96 +85,127 @@ class File(Base, TransmuterProxiedMixin):
     )
 
     owner: Mapped[User | None] = relationship("User", lazy="raise")
+    thumbnail: Mapped[Webp | None] = relationship(
+        "Webp", remote_side="File.id", lazy="raise"
+    )
 
-    __mapper_args__: ClassVar[MapperArgs] = {
-        "polymorphic_on": "mime_kind",
-        # Arcanus needs a named mapped discriminator to restore schema subtypes.
-        "properties": {
-            "mime_kind": column_property(
-                case(
-                    (
-                        media_type.in_(
-                            (
-                                "application/octet-stream",
-                                "text/plain",
-                                "text/markdown",
-                                "text/html",
-                                "application/json",
-                                "application/jsonl",
-                                "image/gif",
-                                "image/png",
-                                "image/jpeg",
-                            )
+    @declared_attr.directive
+    @classmethod
+    def __mapper_args__(cls) -> MapperArgs:
+        return {
+            "polymorphic_on": "mime_kind",
+            # Arcanus needs a named mapped discriminator to restore schema subtypes.
+            "properties": {
+                "mime_kind": column_property(
+                    case(
+                        (
+                            cls.media_type.in_(
+                                (
+                                    "application/octet-stream",
+                                    "text/plain",
+                                    "text/markdown",
+                                    "text/html",
+                                    "application/json",
+                                    "application/jsonl",
+                                    "image/gif",
+                                    "image/png",
+                                    "image/jpeg",
+                                    "image/webp",
+                                )
+                            ),
+                            cls.media_type,
                         ),
-                        media_type,
-                    ),
-                    else_="file",
-                )
-            ),
-        },
-        "polymorphic_identity": "file",
-    }
+                        else_="file",
+                    )
+                ),
+            },
+            "polymorphic_identity": "file",
+        }
 
 
 class Binary(File):
     """Unclassified binary content."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {
-        "polymorphic_identity": "application/octet-stream"
-    }
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "application/octet-stream"}
 
 
 class Text(File):
     """A plain text file."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "text/plain"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "text/plain"}
 
 
 class Markdown(File):
     """A Markdown document."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "text/markdown"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "text/markdown"}
 
 
 class Html(File):
     """An HTML document."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "text/html"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "text/html"}
 
 
 class Json(File):
     """A JSON document."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "application/json"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "application/json"}
 
 
 class Jsonl(File):
     """A file of newline-separated JSON records."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {
-        "polymorphic_identity": "application/jsonl"
-    }
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "application/jsonl"}
 
 
 class Image(File):
     """The queryable parent of supported image formats."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_abstract": True}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_abstract": True}
 
 
 class Gif(Image):
     """A GIF image."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "image/gif"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "image/gif"}
 
 
 class Png(Image):
     """A PNG image."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "image/png"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "image/png"}
 
 
 class Jpeg(Image):
     """A JPEG image, including files with a .jpg extension."""
 
-    __mapper_args__: ClassVar[MapperArgs] = {"polymorphic_identity": "image/jpeg"}
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "image/jpeg"}
+
+
+class Webp(Image):
+    """A WebP image."""
+
+    @declared_attr.directive
+    def __mapper_args__(cls) -> MapperArgs:
+        return {"polymorphic_identity": "image/webp"}

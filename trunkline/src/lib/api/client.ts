@@ -7,7 +7,7 @@
  * Every request goes through `apiFetch`: the reads are private to the signed-in
  * account, and the writes must carry the same-origin header (see lib/api/auth).
  */
-import { queryOptions } from '@tanstack/react-query'
+import { queryOptions, skipToken } from '@tanstack/react-query'
 import { queryClient } from '../queryClient'
 import { apiFetch, fetchMe, refuse, type ApiRequest } from './auth'
 import type {
@@ -80,9 +80,20 @@ export const fileQuery = (id: string) => queryOptions({
   staleTime: Infinity,
 })
 
-export async function uploadFile(file: File, signal: AbortSignal): Promise<ApiFile> {
+export const attachmentTextQuery = (url: string | undefined) => queryOptions({
+  queryKey: ['attachment-text', url],
+  retry: false,
+  queryFn: url === undefined ? skipToken : async ({ signal }) => {
+    const response = await apiFetch(url, { signal, cache: 'no-store' })
+    if (!response.ok) return refuse(response)
+    return response.text()
+  },
+})
+
+export async function uploadFile(file: File, signal: AbortSignal, thumbnail: Blob | null): Promise<ApiFile> {
   const form = new FormData()
   form.append('file', file)
+  if (thumbnail) form.append('thumbnail', thumbnail, 'thumbnail.webp')
   const response = await apiFetch('/api/files', { method: 'POST', form, signal })
   if (!response.ok) return refuse(response)
   const stored = await response.json() as ApiFile

@@ -2,11 +2,16 @@ import type { CSSProperties, ReactNode } from 'react'
 
 /** Lucide-style outline icons — the exact paths the design comp uses. */
 const PATHS: Record<string, ReactNode> = {
+  comment: <path d="M3 4h18v13H9l-6 4zM7 9h10M7 12h6" />,
+  plus: <path d="M4 12h16M12 4v16" />,
+  minus: <path d="M4 12h16" />,
+  discard: <path d="M3 4v8h8M3 12l6-6a7 7 0 0 1 10 10l-5 5" />,
   externalLink: <><path d="M15 3h6v6m0-6L10 14" /><path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" /></>,
   refresh: <path d="M21 3v6h-6M3 21v-6h6M21 9a9.5 9.5 0 0 0-16.7-2M3 15a9.5 9.5 0 0 0 16.7 2" />,
   download: <><path d="M12 3v12m-5-5 5 5 5-5" /><path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4" /></>,
   expand: <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />,
   collapse: <path d="M3 8h5V3m8 0v5h5M8 21v-5H3m18 0h-5v5" />,
+  collapseAll: <><path d="M3 16V4a1 1 0 0 1 1-1h12" /><rect x="7" y="7" width="14" height="14" rx="1" /><path d="M11 14h6" /></>,
   moreHorizontal: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
   wrench: <path d="M16.7 4.3a5.5 5.5 0 0 0-7 7l-5 5a2.1 2.1 0 0 0 3 3l5-5a5.5 5.5 0 0 0 7-7l-3.5 3.5-3-3z" />,
   panelLeft: (
@@ -44,6 +49,14 @@ const PATHS: Record<string, ReactNode> = {
     <>
       <path d="M12 17v5" />
       <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z" />
+    </>
+  ),
+  git: (
+    <>
+      <path d="M6 7.4v9.2M6 15c0-6 12-1.5 12-8" />
+      <circle cx="6" cy="4.8" r="2.8" />
+      <circle cx="6" cy="19.2" r="2.8" />
+      <circle cx="18" cy="4.8" r="2.8" />
     </>
   ),
   gitBranch: (
@@ -117,10 +130,9 @@ const PATHS: Record<string, ReactNode> = {
   ),
   fileDiff: (
     <>
-      <path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4" />
+      <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9l5 5v13a2 2 0 0 1-2 2Z" />
       <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-      <path d="m3 12.5 5 5" />
-      <path d="m8 12.5-5 5" />
+      <path d="M8 11h6M11 8v6M8 18h8" />
     </>
   ),
   send: (
@@ -168,6 +180,7 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M14 2v4a2 2 0 0 0 2 2h4" />
     </>
   ),
+  filePlus: <path d="M14 2H5a1 1 0 0 0-1 1v18a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V8l-6-6Zm0 0v6h6M9 15h6m-3-3v6" />,
   folder: (
     <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
   ),

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import type { ApiProject, ApiProjectInfo, DirectiveBody } from '../../src/lib/api/events'
 
-test('creating a project from the new-thread picker selects it, supports worktree, and clears via No Project', async ({ page }) => {
+test('creating a project from the new-thread picker selects it, supports worktree, and clears via No Project', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   const projects: ApiProject[] = [
     { id: 'proj-arcanus', name: 'arcanus', root: '/work/arcanus', description: 'ORM persistence', enabled: true },
@@ -56,6 +56,8 @@ test('creating a project from the new-thread picker selects it, supports worktre
   })
 
   await page.goto('/threads/new')
+  const drafts = page.getByRole('tablist', { name: 'Thread tabs' }).getByRole('tab', { name: 'New thread' })
+  await expect(drafts).toHaveCount(1)
   const trigger = page.getByRole('button', { name: 'Project', exact: true })
   await expect(trigger).toBeVisible()
   await expect(page.getByRole('button', { name: 'Git worktree', exact: true })).toHaveCount(0)
@@ -82,6 +84,7 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await dialog.getByRole('button', { name: 'Create project', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('A project with this name already exists')
   await expect(nameInput).toHaveAttribute('aria-invalid', 'true')
+  if (browserName === 'webkit') expect(errors.shift()).toBe('Failed to load resource: the server responded with a status of 409 (Conflict)')
 
   // Valid submission creates and selects the project.
   await nameInput.fill('Mora')
@@ -96,6 +99,13 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await expect(worktree).toBeVisible()
   await expect(worktree).toHaveAttribute('aria-pressed', 'false')
   await worktree.click()
+  await expect(worktree).toHaveAttribute('aria-pressed', 'true')
+
+  await page.getByRole('button', { name: 'New trunkline thread' }).click()
+  await expect(drafts).toHaveCount(2)
+  await expect(trigger).toContainText('no project')
+  await drafts.first().click()
+  await expect(trigger).toContainText('Mora')
   await expect(worktree).toHaveAttribute('aria-pressed', 'true')
 
   // Opening the menu while selected exposes No Project and clears both project and worktree.
