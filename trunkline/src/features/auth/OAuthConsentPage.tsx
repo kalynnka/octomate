@@ -17,6 +17,7 @@ const scopeNames: Record<OAuthScope, string> = {
   'acp': 'Connect through ACP',
   'api:read': 'Read your account, accessible sessions and live activity',
   'api:write': 'Send messages, answer requests and control your sessions',
+  'habitat:connect': 'Run shell commands and read or change files in your managed habitats over SSH',
 }
 
 export function OAuthConsentPage({ ticket }: { ticket: string }) {

@@ -1,4 +1,4 @@
-"""Exercise a workspace SSH session through the confined provider stream."""
+"""Exercise a workspace SSH session through core and the confined provider stream."""
 
 import asyncio
 import os
@@ -11,8 +11,10 @@ import asyncssh
 import pytest
 
 from octomate.config.habitat import SrtHabitatConfig
+from octomate.dependencies import agent_habitat_managers
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import HabitatScope
+from tests.channels.trunkline.test_web_app import ConsoleSocket
 from tests.workspaces.test_workspace_files import WorkspaceClient
 from tests.workspaces.test_workspace_files import workspace_client as workspace_client
 
@@ -33,6 +35,10 @@ async def test_workspace_ssh(workspace_client: WorkspaceClient, tmp_path: Path) 
         HabitatScope(user_id=c.user.id, thread_id=c.thread.id)
     )
     residence.habitat.host_path = tmp_path
+    c.app.dependency_overrides[agent_habitat_managers] = lambda: dict.fromkeys(
+        c.app.agents, manager
+    )
+    c.principal.scopes = ["habitat:connect"]
     key = asyncssh.generate_private_key("ssh-ed25519")
     client, relay = socket.socketpair()
     relay.setblocking(False)
@@ -41,21 +47,24 @@ async def test_workspace_ssh(workspace_client: WorkspaceClient, tmp_path: Path) 
         resources.push_async_callback(manager.close)
         resources.enter_context(client)
         resources.enter_context(relay)
-        async with (
-            manager.connect_ssh(
-                c.thread, c.user.id, key.export_public_key().decode()
-            ) as stream,
-            anyio.create_task_group() as tasks,
-        ):
+        ws = ConsoleSocket(
+            c.app,
+            path=f"/api/threads/{c.thread.id}/workspace/ssh",
+            headers=[(b"x-octomate-ssh-key", key.export_public_key().strip())],
+        )
+        resources.push_async_callback(ws.leave)
+        assert (await ws.outbound.get())["type"] == "websocket.accept"
+        async with anyio.create_task_group() as tasks:
 
             async def send() -> None:
                 while data := await loop.sock_recv(relay, 65536):
-                    await stream.send(data)
-                await stream.send_eof()
+                    await ws.inbound.put({"type": "websocket.receive", "bytes": data})
+                tasks.cancel_scope.cancel()
 
             async def receive() -> None:
-                async for data in stream:
-                    await loop.sock_sendall(relay, data)
+                while (frame := await ws.outbound.get())["type"] == "websocket.send":
+                    await loop.sock_sendall(relay, frame["bytes"])
+                relay.shutdown(socket.SHUT_WR)
 
             tasks.start_soon(send)
             tasks.start_soon(receive)
@@ -69,7 +78,7 @@ async def test_workspace_ssh(workspace_client: WorkspaceClient, tmp_path: Path) 
                 result = await connection.run("pwd", check=True)
                 assert result.stdout == f"{c.root}\n"
                 await check_socket_forwarding(connection)
-        assert not residence.connections
+    assert not residence.connections
 
 
 async def check_socket_forwarding(connection: asyncssh.SSHClientConnection) -> None:
