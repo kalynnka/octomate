@@ -354,6 +354,9 @@ class SrtHabitat(WorkspaceHabitat):
         if not command:
             raise ValueError("Command must not be empty")
         cwd = await self.resolve_workdir(workdir)
+        if self.config.reh_dir is not None:
+            runtime = await anyio.Path(self.settings.name).resolve() / "reh"
+            env = {"XDG_RUNTIME_DIR": str(runtime)} | (env or {})
         parent, child = socket.socketpair()
         with parent, child:
             async with await SocketStream.from_socket(parent) as stream:

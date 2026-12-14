@@ -348,6 +348,17 @@ class HabitatManager:
             ) as stream:
                 yield stream
 
+    @asynccontextmanager
+    async def connect_ssh(
+        self, thread: Thread, owner_id: UUID7, public_key: str
+    ) -> AsyncGenerator[ByteStream]:
+        """Authorize one public key for the lifetime of this SSH connection."""
+        helper = anyio.Path(__file__).parents[1] / "habitat" / "ssh.py"
+        async with self.connect_stdio(
+            thread, owner_id, "python", "-I", "-c", await helper.read_text(), public_key
+        ) as stream:
+            yield stream
+
     def residence(self, scope: HabitatScope) -> Residence:
         """Internal lookup; callers must supply a core-authorized owner."""
         if scope.user_id not in self.residences:
