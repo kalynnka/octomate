@@ -7,6 +7,17 @@ export type WorkspaceStat = { workspacePath?: string; type: number; size: number
 export type WorkspaceChange = { type: 0 | 1 | 2; resource: WorkspaceResource }
 export type WorkspaceReadOptions = { position?: number; length?: number; limits?: { size: number } }
 
+export type SearchRequest = { query: string; case_sensitive?: boolean; include?: string[]; exclude?: string[] }
+export type SearchMatch = {
+  resource: WorkspaceResource
+  line: number
+  start: number
+  end: number
+  preview: string
+  preview_start: number
+}
+export type SearchSummary = { matches: number; files: number; oversized: number; max_file_bytes: number; truncated: boolean }
+
 export type GitCounts = { additions: number; deletions: number } | { binary: true }
 export type GitFile = { path: string; status: string; original: string | null; staged?: GitCounts; unstaged?: GitCounts }
 export type GitRepository = { repository: string; branch: string; files: GitFile[] }
@@ -50,6 +61,29 @@ function resource(value: unknown): WorkspaceResource {
     throw new Error('Invalid workspace resource')
   }
   return { scheme: item.scheme, authority: item.authority, path: item.path }
+}
+
+function nonnegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function searchMatch(event: Record<string, unknown>): SearchMatch {
+  const { line, start, end, preview, preview_start } = event
+  if (!nonnegativeInteger(line) || line === 0 || !nonnegativeInteger(start) || !nonnegativeInteger(end)
+    || !nonnegativeInteger(preview_start) || typeof preview !== 'string'
+    || start < preview_start || end <= start || end - preview_start > preview.length) {
+    throw new Error('Invalid workspace search match')
+  }
+  return { resource: resource(event.resource), line, start, end, preview, preview_start }
+}
+
+function searchSummary(event: Record<string, unknown>): SearchSummary {
+  const { matches, files, oversized, max_file_bytes, truncated } = event
+  if (!nonnegativeInteger(matches) || !nonnegativeInteger(files) || !nonnegativeInteger(oversized)
+    || !nonnegativeInteger(max_file_bytes) || max_file_bytes === 0 || typeof truncated !== 'boolean') {
+    throw new Error('Invalid workspace search summary')
+  }
+  return { matches, files, oversized, max_file_bytes, truncated }
 }
 
 function failure(value: unknown): WorkspaceError {
@@ -274,6 +308,22 @@ export class WorkspaceClient {
       const { name } = record(item)
       if (typeof name !== 'string') throw new Error('Invalid workspace root name')
       return { ...root, name }
+    })
+  }
+
+  search(request: SearchRequest, onMatch: (match: SearchMatch) => void, signal?: AbortSignal): Promise<SearchSummary> {
+    return new Promise((resolve, reject) => {
+      const dispose = this.request(102, 'workspace', 'search', request, value => {
+        try {
+          const event = record(value)
+          if (event.type === 'match') return onMatch(searchMatch(event))
+          if (event.type === 'complete') resolve(searchSummary(event))
+          else reject(failure(event))
+        } catch (error) {
+          reject(error)
+        }
+        dispose()
+      }, reject, signal)
     })
   }
 

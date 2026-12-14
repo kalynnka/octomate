@@ -1,76 +1,57 @@
 """Authorized workspace access using the REH filesystem channel contract."""
 
 import asyncio
+import errno
 import posixpath
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
-from typing import Annotated, Literal
+from pathlib import Path, PurePosixPath
 
 import anyio
-from pydantic import (
-    UUID7,
-    BaseModel,
-    ConfigDict,
-    Field,
-    JsonValue,
-    TypeAdapter,
-)
+from anyio.streams.buffered import BufferedByteReceiveStream
+from pydantic import UUID7, JsonValue
+from pydantic_ai.workspaces import WorkspaceOutputLimitError, WorkspaceUnavailableError
+from pydantic_core import to_json
 from uuid_utils.compat import uuid7
 
+from octomate.habitat import reh
 from octomate.habitat.base import Habitat
-from octomate.habitat.reh.client import RehError, RpcValue
+from octomate.habitat.reh.client import RehError, RpcValue, json_adapter
 from octomate.habitat.reh.filesystem import (
     FileType,
-    OpenOptions,
     ReadOptions,
     ReadStreamOptions,
     RemoteFileSystem,
-    WriteOptions,
     file_errors,
 )
-
-
-class WorkspaceResource(BaseModel):
-    scheme: Literal["vscode-remote"]
-    authority: Literal["octomate"]
-    path: str = Field(
-        description="Virtual absolute path: /<volume UUID>/<relative path>."
-    )
-    query: str = ""
-    fragment: str = ""
-
-
-class RelativePattern(BaseModel):
-    base: str
-    pattern: str
-
-
-class WatchOptions(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    recursive: bool
-    excludes: list[str] = Field(default_factory=list)
-    includes: list[str | RelativePattern] | None = None
-    filter: int | None = Field(default=None, ge=0, le=14)
-    correlationId: int | None = None
-
-
-type Nonnegative = Annotated[int, Field(ge=0, strict=True)]
-write_adapter = TypeAdapter(tuple[WorkspaceResource, bytes, WriteOptions])
-open_adapter = TypeAdapter(tuple[WorkspaceResource, OpenOptions])
-read_adapter = TypeAdapter(tuple[Nonnegative, Nonnegative, Nonnegative])
-chunk_write_adapter = TypeAdapter(
-    tuple[Nonnegative, Nonnegative, bytes, Nonnegative, Nonnegative]
+from octomate.schemas.workspaces.schema import (
+    RelativePattern,
+    SearchComplete,
+    SearchEvent,
+    SearchRequest,
+    WorkspaceResource,
+    changes_args,
+    chunk_write_adapter,
+    close_adapter,
+    diff_args,
+    ignored_args,
+    open_adapter,
+    read_adapter,
+    reference_adapter,
+    search_event,
+    stream_adapter,
+    unwatch_adapter,
+    update_args,
+    validate_path,
+    volume_adapter,
+    watch_adapter,
+    watch_session_adapter,
+    write_adapter,
 )
-close_adapter = TypeAdapter(tuple[Nonnegative])
-watch_adapter = TypeAdapter(tuple[str, str | int, WorkspaceResource, WatchOptions])
-unwatch_adapter = TypeAdapter(tuple[str, str | int])
-watch_session_adapter = TypeAdapter(tuple[str])
-stream_adapter = TypeAdapter(tuple[WorkspaceResource, ReadStreamOptions])
-volume_adapter = TypeAdapter(UUID7)
-reference_adapter = TypeAdapter(tuple[str, WorkspaceResource | None])
+
+git_script = Path(reh.__file__).with_name("git.ts").read_text()
+search_script = Path(reh.__file__).with_name("search.ts").read_text()
 
 
 @dataclass
@@ -87,6 +68,7 @@ class WorkspaceFileSystem:
     roots: dict[UUID7, str]  # Authorized working directories inside the habitat.
     writable: bool = True
     max_message_bytes: int = 16 * 1024 * 1024
+    worktree: bool = False
     handles: dict[int, FileHandle] = field(default_factory=dict, init=False)
     next_handle: int = field(default=0, init=False)
     watch_namespace: str = field(default_factory=lambda: str(uuid7()), init=False)
@@ -285,6 +267,61 @@ class WorkspaceFileSystem:
                 handle.descriptor, position, content, offset, length
             )
 
+    async def git_call(self, command: str, args: RpcValue) -> RpcValue:
+        match command:
+            case "changes":
+                (volume,) = changes_args.validate_python(args)
+                request = "null"
+            case "ignored":
+                volume, directory = ignored_args.validate_python(args)
+                if directory != ".":
+                    validate_path(directory)
+                request = json_adapter.dump_json({"directory": directory}).decode()
+            case "diff":
+                volume, diff = diff_args.validate_python(args)
+                diff.validate_paths()
+                request = diff.model_dump_json()
+            case "update":
+                self.require_write()
+                volume, update = update_args.validate_python(args)
+                update.validate_paths()
+                request = update.model_dump_json()
+                if len(request.encode()) > 120 * 1024:
+                    raise OSError(
+                        errno.EFBIG, "Git selection exceeds the argument limit"
+                    )
+            case _:
+                raise ValueError("Unsupported Git command")
+        if volume not in self.roots:
+            raise PermissionError("Volume is not selected by this workspace")
+        limit = min(2**20, self.max_message_bytes // 4)
+        try:
+            result = await self.habitat.run(
+                [
+                    str(self.habitat.reh_directory / "node"),
+                    "--input-type=module-typescript",
+                    "-e",
+                    git_script,
+                    "--",
+                    "worktree" if self.worktree else "root",
+                    request,
+                    str(limit),
+                ],
+                workdir=self.roots[volume],
+                timeout=15,
+            )
+        except WorkspaceOutputLimitError as error:
+            raise OSError(errno.EFBIG, "Git output exceeds the review limit") from error
+        match result.exit_code:
+            case 0 if len(result.stdout.encode()) <= limit:
+                return json_adapter.validate_json(result.stdout)
+            case 0 | 3:
+                raise OSError(errno.EFBIG, "Git output exceeds the review limit")
+            case 2:
+                raise PermissionError("Unsupported repository or file")
+            case _:
+                raise WorkspaceUnavailableError("Git review failed")
+
     async def listen(self, event: str, args: RpcValue) -> AsyncGenerator[RpcValue]:
         if event == "readFileStream":
             resource, options = stream_adapter.validate_python(args)
@@ -347,6 +384,32 @@ class WorkspaceFileSystem:
                 yield value
                 value = await anext(events)
             yield value
+
+    async def search(self, request: SearchRequest) -> AsyncGenerator[SearchEvent]:
+        directory = self.habitat.reh_directory
+        node = str(directory / "node")
+        command = (node, "--input-type=module-typescript", "-e", search_script)
+        async with self.backend.client.connect(
+            node,
+            command,
+            workdir=str(directory),
+            env=None,
+            env_allowlist=(),
+            stderr=None,
+        ) as process:
+            await process.send(to_json({"roots": self.roots, "request": request}))
+            await process.send_eof()
+            reader = BufferedByteReceiveStream(process)
+            while True:
+                try:
+                    line = await reader.receive_until(b"\n", 65536)
+                except (anyio.IncompleteRead, anyio.DelimiterNotFound) as error:
+                    raise RehError("Incomplete workspace search response") from error
+                event = search_event.validate_json(line)
+                if isinstance(event, SearchComplete):
+                    break
+                yield event
+        yield event
 
     async def watch_call(self, command: str, args: RpcValue) -> None:
         if command == "unwatch":

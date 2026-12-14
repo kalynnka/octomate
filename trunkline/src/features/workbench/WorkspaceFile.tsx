@@ -5,7 +5,7 @@ import { CopyButton } from '@/components/CopyButton'
 import { FileReferenceLocation } from '@/components/fileReferenceContext'
 import { Markdown } from '@/components/Markdown'
 import { fetchArtifactConfig } from '@/features/artifacts/api'
-import { WorkspaceClient, WorkspaceError, type WorkspaceResource } from '@/lib/api/workspace'
+import { WorkspaceClient, WorkspaceError, type SearchMatch, type WorkspaceResource } from '@/lib/api/workspace'
 import { useWorkbench } from '@/state/workbench'
 import { useReview } from './changes/useReview'
 import { WorkspaceBreadcrumbs } from './WorkspaceBreadcrumbs'
@@ -68,20 +68,52 @@ function sourceRow(root: HTMLElement) {
   return row
 }
 
-function SourceCode({ text, language }: { text: string; language: string }) {
+function markMatch(code: HTMLElement, match: SearchMatch, from: number) {
+  // Syntax highlighting can split one match across several text nodes.
+  const prefix = code.textContent.split('\n', match.line - from - 1).reduce((size, row) => size + row.length + 1, 0)
+  const nodes = document.createTreeWalker(code, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  let offset = -prefix
+  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    const next = offset + node.textContent!.length
+    if (offset <= match.start && match.start < next) range.setStart(node, match.start - offset)
+    if (match.end <= next) {
+      range.setEnd(node, match.end - offset)
+      const mark = document.createElement('mark')
+      mark.append(range.extractContents())
+      range.insertNode(mark)
+      return mark
+    }
+    offset = next
+  }
+}
+
+function SourceCode({ text, language, match, from }: { text: string; language: string; match?: SearchMatch; from: number }) {
   const ref = useRef<HTMLPreElement>(null)
+  const revealed = useRef<SearchMatch | undefined>(undefined)
   useEffect(() => {
     let active = true
     const element = ref.current!
-    element.querySelector('code')!.textContent = text
-    void import('@/components/highlight').then(({ highlightCode }) => { if (active) highlightCode(element) })
+    const code = element.querySelector('code')!
+    code.textContent = text
+    void import('@/components/highlight').then(({ highlightCode }) => {
+      if (!active) return
+      highlightCode(element)
+      if (!match) return
+      const mark = markMatch(code, match, from)
+      if (mark && revealed.current !== match) {
+        revealed.current = match
+        mark.scrollIntoView({ block: 'nearest', inline: 'center' })
+      }
+    })
     return () => { active = false }
-  }, [text, language])
+  }, [text, language, match, from])
   return <pre ref={ref} data-language={language}><code>{text}</code></pre>
 }
 
-export function Source({ rows, name, line, loadMore, root, onPosition, review }: {
+export function Source({ rows, name, line, match, loadMore, root, onPosition, review }: {
   review?: ReturnType<typeof useReview>
+  match?: SearchMatch
   rows: string[]; name: string; line?: number; loadMore?: () => void
   root: RefObject<HTMLDivElement | null>; onPosition?: (line: number) => void
 }) {
@@ -143,7 +175,8 @@ export function Source({ rows, name, line, loadMore, root, onPosition, review }:
             {to > from && <>
               <pre className="trk-workbench-source-gutter">{Array.from({ length: to - from }, (_, i) =>
                 <span key={from + i}>{review ? review.gutter('file', from + i + 1) : from + i + 1}</span>)}</pre>
-              <SourceCode text={rows.slice(from, to).join('\n')} language={language} />
+              <SourceCode text={rows.slice(from, to).join('\n')} language={language} from={from}
+                match={match && match.line > from && match.line <= to ? match : undefined} />
             </>}
           </div>
           {review?.inline.file.get(stop)}
@@ -154,10 +187,11 @@ export function Source({ rows, name, line, loadMore, root, onPosition, review }:
 }
 
 export function WorkspaceFile({ file }: { file: FileTab }) {
-  const [source, setSource] = useState(Boolean(file.line || file.review?.note.range))
+  const { match } = file
+  const [source, setSource] = useState(Boolean(match || file.line || file.review?.note.range))
   const sourceRoot = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<number>()
-  const [target, setTarget] = useState(file.line)
+  const [target, setTarget] = useState(match?.line ?? file.line)
   const jump = useCallback((row: number) => {
     setPosition(row)
     setTarget(row)
@@ -177,6 +211,12 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
   const contents = pages?.at(-1)
   const rows = useMemo(() => pages?.flatMap(page => page.kind === 'text' ? page.rows : []) ?? [], [pages])
   useEffect(() => {
+    if (!match || !query.isPending) return
+    setSource(true)
+    setTarget(match.line)
+    setPosition(undefined)
+  }, [match, query.isPending])
+  useEffect(() => {
     if (contents) useWorkbench.getState().resolveFile(file.id, contents.resource.path)
   }, [file.id, contents])
   const html = /\.x?html?$/i.test(file.name)
@@ -191,7 +231,10 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
   const text = useMemo(() => (markdown || html) && contents?.kind === 'text' && !contents.next && contents.size <= 1024 * 1024
     ? rows.join('\n') : undefined, [markdown, html, contents, rows])
   const lines = rows.length
-  const line = lines && target ? (query.hasNextPage ? target : Math.min(target, lines)) : undefined
+  const stale = match && !error && contents?.kind === 'text' && (match.line <= lines || !query.hasNextPage)
+    && !rows[match.line - 1]?.startsWith(match.preview, match.preview_start)
+  const line = match && target === match.line ? (stale || error ? undefined : target)
+    : lines && target ? (query.hasNextPage ? target : Math.min(target, lines)) : undefined
   const version = contents && 'mtime' in contents ? [contents.mtime, contents.ctime, contents.size].join('/') : undefined
   const needMore = Boolean(file.review?.note.range && file.review.note.revision === version && file.review.note.range.end > lines && query.hasNextPage && !error)
   const review = useReview(file, contents && version && !error ? {
@@ -225,6 +268,7 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
       </button>
     </div>
     {review.panel}
+    {stale && <p role="alert" className="trk-tree-notice">This match has changed. Search again to update the results.</p>}
     {error && <div className="trk-workbench-empty trk-workbench-file-failure">
       <p role="alert">{message}</p>
       <details><summary>Error details</summary><pre className="trk-workbench-file-error">{detail}</pre></details>
@@ -240,7 +284,7 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
               <Markdown text={text} />
             </FileReferenceLocation>
           </div>
-          : <Source review={review} rows={rows} name={file.name} line={line} root={sourceRoot} onPosition={setPosition}
+          : <Source review={review} rows={rows} name={file.name} line={line} match={stale || error ? undefined : match} root={sourceRoot} onPosition={setPosition}
             loadMore={query.hasNextPage && !query.isFetching && !error ? () => void query.fetchNextPage() : undefined} />}
       </Suspense>
       <div className="trk-workbench-file-footer"><span>{contents.size.toLocaleString()} bytes{lines > 0 && ` · ${lines.toLocaleString()}${query.hasNextPage ? '+' : ''} ${lines === 1 && !query.hasNextPage ? 'line' : 'lines'}`}</span>
