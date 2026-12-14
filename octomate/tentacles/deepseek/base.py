@@ -725,8 +725,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         connection = await self.ink.acquire()
         catalog = ModelCatalog.model_validate(
             self.unwrap(
-                await connection.client.remote("session/modelCatalog", {}),
-                "session/modelCatalog",
+                await connection.client.remote("models/catalog", {}),
+                "models/catalog",
             )
         )
         for failure in catalog.failures:

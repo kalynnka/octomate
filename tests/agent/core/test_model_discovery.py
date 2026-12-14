@@ -348,7 +348,7 @@ async def test_deepseek_preserves_provider_pairs_and_native_effort_ids(
 ) -> None:
     patch_gateway(monkeypatch)
     FakeDeepseekApi.reset(turn_events())
-    FakeDeepseekApi.results["session/modelCatalog"] = OkResult(
+    FakeDeepseekApi.results["models/catalog"] = OkResult(
         value={
             "default": {"provider": "second", "model": "future-model"},
             "groups": [
@@ -424,7 +424,7 @@ async def test_deepseek_reports_catalog_failure_without_inventing_models(
 ) -> None:
     patch_gateway(monkeypatch)
     FakeDeepseekApi.reset()
-    FakeDeepseekApi.results["session/modelCatalog"] = OkResult(
+    FakeDeepseekApi.results["models/catalog"] = OkResult(
         value={
             "default": {"provider": "broken", "model": "unavailable"},
             "groups": [],
@@ -513,7 +513,7 @@ def harness(
         )
     patch_gateway(monkeypatch)
     FakeDeepseekApi.reset()
-    FakeDeepseekApi.results["session/modelCatalog"] = OkResult(
+    FakeDeepseekApi.results["models/catalog"] = OkResult(
         value={
             "default": {"provider": "source", "model": "excluded"},
             "groups": [
