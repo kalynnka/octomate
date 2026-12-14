@@ -916,6 +916,7 @@ export interface DirectiveBody {
 
 export interface ApiFile {
   id: string
+  thumbnail_id: string | null
   name: string
   media_type: string
   size: number

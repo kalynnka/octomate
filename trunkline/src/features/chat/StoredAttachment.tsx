@@ -8,5 +8,5 @@ export function StoredAttachment({ id }: { id: string }) {
     : <span className="trk-attachment"><span className="trk-attachment-thumb"><AttachmentLoading label="Loading attachment" /></span></span>
   const url = `/api/files/${encodeURIComponent(id)}/content`
   return <AttachmentCard name={data.name} mediaType={data.media_type} url={url} fileId={id}
-    note={data.media_type.startsWith('image/') ? undefined : `${new Intl.NumberFormat().format(data.size)} bytes`} />
+    thumbnailUrl={data.thumbnail_id ? `/api/files/${encodeURIComponent(data.thumbnail_id)}/content` : undefined} />
 }

@@ -11,7 +11,6 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import (
     AtData,
     AtSegment,
-    FileData,
     FileSegment,
     MessageSegment,
     ReplySegment,
@@ -19,6 +18,7 @@ from octomate.schemas.segments import (
 )
 from octomate.tentacles.channel import Chromo
 from octomate.tentacles.slack.schema import (
+    SlackFileResource,
     SlackMessageEvent,
     SlackOutboundMessage,
     SlackThreadContext,
@@ -64,12 +64,26 @@ class SlackChromo(Chromo[SlackMessageEvent, SlackOutboundMessage]):
                     segments.append(TextSegment(data={"text": text[cursor:]}))
 
             for file_info in raw.get("files", []):
+                thumbnail_url = (
+                    file_info.get("thumb_360")
+                    or file_info.get("thumb_video")
+                    or file_info.get("thumb_pdf")
+                    or file_info.get("thumb_480")
+                    or file_info.get("thumb_720")
+                    or file_info.get("thumb_800")
+                    or file_info.get("thumb_960")
+                    or file_info.get("thumb_1024")
+                    or file_info.get("thumb_160")
+                    or file_info.get("thumb_80")
+                    or file_info.get("thumb_64")
+                )
                 segments.append(
                     FileSegment(
-                        data=FileData(
+                        data=SlackFileResource(
                             file=file_info.get("url_private", ""),
                             name=file_info.get("name", ""),
                             media_type=file_info.get("mimetype") or None,
+                            thumbnail_url=thumbnail_url,
                         )
                     )
                 )

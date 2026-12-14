@@ -620,7 +620,8 @@ test('sent files keep their segment positions live and when the ledger reopens',
   ])
   assert.deepEqual(detail.ledger.find((row: LedgerItem) => row.kind === 'agent').blocks, item.blocks)
   const html = renderToStaticMarkup(createElement(LedgerRow, { item: { ...item, blocks: item.blocks.slice(0, 2) }, cardMax: '100%' }))
-  assert.match(html, /\/api\/files\/messages\/message\/2\/content/)
+  assert.match(html, /aria-label="Preview figure\.png"/)
+  assert.doesNotMatch(html, /\/api\/files\/messages\/message\/2\/content/)
   assert.doesNotMatch(html, /private\/|volume_id/)
 })
 

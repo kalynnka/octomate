@@ -10,7 +10,7 @@ from io import BytesIO
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal
 
-from arcanus import BaseTransmuter, Identity
+from arcanus import BaseTransmuter, Identity, Relation
 from pydantic import AwareDatetime, ConfigDict, Field, TypeAdapter, field_validator
 from uuid_utils.compat import uuid7
 
@@ -32,6 +32,9 @@ class File(BaseTransmuter):
         exclude=True,
         description="Registered owner; None for unowned service files.",
     )
+    thumbnail_id: uuid.UUID | None = Field(
+        default=None, description="Stored thumbnail for this file, when available."
+    )
     name: str = Field(
         description="Filename including its extension, without directories."
     )
@@ -52,6 +55,9 @@ class File(BaseTransmuter):
     created_at: AwareDatetime = Field(
         default_factory=lambda: datetime.now(UTC),
         description="When the file was created, in UTC.",
+    )
+    thumbnail: Relation[Webp | None] = Field(
+        default_factory=Relation, frozen=True, exclude=True
     )
 
     @field_validator("name")
@@ -141,9 +147,16 @@ class Jpeg(Image):
     media_type: Literal["image/jpeg"] = Field(default="image/jpeg", frozen=True)  # type: ignore  # noqa: PGH003
 
 
+@sqlalchemy_materia.bless(file_models.Webp)
+class Webp(Image):
+    """Metadata for a WebP image."""
+
+    media_type: Literal["image/webp"] = Field(default="image/webp", frozen=True)  # type: ignore[ty:incompatible-mutable-override]
+
+
 type FileVariant = Annotated[
     Annotated[
-        Binary | Text | Markdown | Html | Json | Jsonl | Gif | Png | Jpeg,
+        Binary | Text | Markdown | Html | Json | Jsonl | Gif | Png | Jpeg | Webp,
         Field(discriminator="media_type"),
     ]
     | File,

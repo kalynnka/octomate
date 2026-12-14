@@ -20,6 +20,7 @@ from octomate.schemas.files import File, FileVariant, OutboundAttachment
 from octomate.schemas.segments import FileSegment, HabitatFileData
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import User
+from octomate.thumbnails import store_attachment
 
 file_router = APIRouter(prefix="/api/files", tags=["files"])
 
@@ -91,10 +92,16 @@ async def upload_file(
     file: UploadFile,
     user: Annotated[User, Security(current_user, scopes=["api:write"])],
     manager: Annotated[FileManager, Depends(file_manager)],
+    thumbnail: UploadFile | None = None,
 ) -> FileVariant:
-    """Store an attachment for the caller; the returned ID does not grant access."""
+    """Store an owned attachment with a supplied or generated WebP thumbnail."""
     try:
-        return await manager.write(file, owner_id=user.id)
+        return await store_attachment(
+            manager,
+            file,
+            owner_id=user.id,
+            read_preview=thumbnail.read if thumbnail else None,
+        )
     except ValidationError as error:
         raise HTTPException(422, str(error)) from error
 

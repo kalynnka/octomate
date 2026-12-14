@@ -7,6 +7,7 @@ from pydantic import UUID7, ConfigDict, Field, Json, TypeAdapter, with_config
 from typing_extensions import TypedDict
 
 from octomate.schemas.deferred import DeferredApproval, DeferredQuestion
+from octomate.schemas.segments import FileData
 from octomate.schemas.user import UserProfile
 from octomate.types.json import JsonObject
 
@@ -19,6 +20,23 @@ class SlackFileInfo(TypedDict, total=False):
     mimetype: str
     url_private: str
     name: str
+    thumb_360: str | None
+    thumb_video: str | None
+    thumb_pdf: str | None
+    thumb_480: str | None
+    thumb_720: str | None
+    thumb_800: str | None
+    thumb_960: str | None
+    thumb_1024: str | None
+    thumb_160: str | None
+    thumb_80: str | None
+    thumb_64: str | None
+
+
+class SlackFileResource(FileData):
+    thumbnail_url: str | None = Field(
+        default=None, description="Private Slack preview URL for this attachment."
+    )
 
 
 @with_config(ConfigDict(extra="allow"))
