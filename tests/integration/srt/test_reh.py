@@ -9,13 +9,11 @@ import pytest
 from pydantic import SecretStr
 from uuid_utils.compat import uuid7
 
+from octomate.config import ClaudeCodeConfig, CodexConfig, DeepseekConfig
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.srt import SrtHabitat
-from octomate.tentacles.claude import ClaudeTentacle
-from octomate.tentacles.codex import CodexTentacle
-from octomate.tentacles.deepseek import DeepseekTentacle
 from tests.habitat.test_reh_commands import check_remote_commands
 from tests.habitat.test_reh_connections import check_shared_rpc
 from tests.habitat.test_reh_filesystem import (
@@ -33,10 +31,10 @@ async def test_shared_home_protects_credentials_but_keeps_memory_writable(
     work = habitat.host_path / "work"
     work.mkdir()
     habitat.mounts["home"] = PurePosixPath(home)
-    habitat.protected_paths = (
-        CodexTentacle.protected_paths
-        | ClaudeTentacle.protected_paths
-        | DeepseekTentacle.protected_paths
+    habitat.protected_paths = frozenset(
+        PurePosixPath(path)
+        for config in (CodexConfig(), ClaudeCodeConfig(), DeepseekConfig())
+        for path in config.protected_paths
     )
     await habitat.prepare()
     for path in habitat.protected_paths:

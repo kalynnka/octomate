@@ -12,6 +12,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache, partial
 from itertools import count
+from pathlib import PurePosixPath
 from typing import Any, TypeVar
 
 import httpx2
@@ -234,9 +235,10 @@ class Octomate(FastAPI):
                 self.workspaces,
                 name=name,
                 protected_paths=lambda: frozenset(
-                    path
+                    PurePosixPath(path)
                     for agent in self.agents.values()
-                    for path in agent.protected_paths
+                    if agent.config is not None
+                    for path in agent.config.protected_paths
                 ),
             )
             for name, config in self.config.habitats.items()

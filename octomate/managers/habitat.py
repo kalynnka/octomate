@@ -360,20 +360,12 @@ class HabitatManager:
             raise HabitatError("Running in a sandbox requires a registered user")
         match self.config:
             case SrtHabitatConfig() as config:
-                paths = self.protected_paths()
-                if any(
-                    path.is_absolute() or not path.parts or ".." in path.parts
-                    for path in paths
-                ):
-                    raise ValueError(
-                        "Protected paths must be relative to the agent home"
-                    )
                 return SrtHabitat(
                     config=config,
                     user_id=owner_id,
                     host_path=self.workspaces.root(owner_id),
                     name=self.name,
-                    protected_paths=paths,
+                    protected_paths=self.protected_paths(),
                 )
             case SbxHabitatConfig() as config:
                 return SbxHabitat(

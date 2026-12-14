@@ -5,7 +5,6 @@ import importlib
 import json
 import signal
 from pathlib import Path, PurePosixPath
-from typing import ClassVar
 from unittest.mock import AsyncMock, Mock, patch
 
 import anyio
@@ -16,7 +15,8 @@ from pydantic_ai.workspaces import CommandResult
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import OctomateConfig
+from octomate.config import AcpAgentConfig, AgentConfig, CodexConfig, OctomateConfig
+from octomate.config.acp import AcpProvider
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat import HabitatError, WorkspaceHabitat
 from octomate.habitat.reh.client import RehClient
@@ -469,12 +469,6 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
     assert environments.is_dir()
 
 
-class ExtraAgent(FakeAgent):
-    protected_paths: ClassVar[frozenset[PurePosixPath]] = frozenset(
-        {PurePosixPath(".extra/token")}
-    )
-
-
 async def test_srt_collects_only_connected_agents_when_creating_each_habitat(
     habitat: SrtHabitat,
 ) -> None:
@@ -483,12 +477,31 @@ async def test_srt_collects_only_connected_agents_when_creating_each_habitat(
         manager = app.habitats["native"]
         app.connect(FakeAgent(octomate=app))
         first = manager.create_habitat(uuid7())
-        app.connect(ExtraAgent(id="extra", octomate=app))
+        extra = FakeAgent(id="extra", octomate=app)
+        extra.config = AgentConfig(type="extra", protected_paths=(".extra/token",))
+        app.connect(extra)
         second = manager.create_habitat(uuid7())
         assert isinstance(first, SrtHabitat)
         assert not first.protected_paths
         assert isinstance(second, SrtHabitat)
-        assert second.protected_paths == ExtraAgent.protected_paths
+        assert second.protected_paths == {PurePosixPath(".extra/token")}
+
+
+@pytest.mark.parametrize("path", ["", ".", "/outside", "../token", "dir/../token"])
+def test_protected_paths_must_stay_in_the_managed_home(path: str) -> None:
+    with pytest.raises(ValidationError, match="relative to the agent home"):
+        CodexConfig.model_validate({"protected_paths": [path]})
+
+
+@pytest.mark.parametrize("paths", [[], [".custom/token"]])
+def test_protected_paths_replace_the_harness_defaults(paths: list[str]) -> None:
+    config = CodexConfig.model_validate({"protected_paths": paths})
+    assert config.protected_paths == tuple(paths)
+
+
+@pytest.mark.parametrize("command", ["codex-acp", "/opt/bin/claude-agent-acp"])
+def test_acp_does_not_infer_protected_paths_from_the_command(command: str) -> None:
+    assert not AcpAgentConfig(provider=AcpProvider(command=command)).protected_paths
 
 
 async def test_agent_protected_paths_cover_shared_home_across_scopes(
@@ -499,7 +512,19 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
         {
             "habitats": {"native": habitat.config},
             "tentacles": {
-                name: {"type": name} for name in ("codex", "claude", "deepseek")
+                "codex": {"type": "codex"},
+                "claude": {"type": "claude"},
+                "deepseek": {"type": "deepseek"},
+                "first": {
+                    "type": "acp_agent",
+                    "provider": {"command": "wrapper"},
+                    "protected_paths": [".first/token"],
+                },
+                "second": {
+                    "type": "acp_agent",
+                    "provider": {"command": "wrapper"},
+                    "protected_paths": [".second/token"],
+                },
             },
         }
     )
@@ -508,7 +533,6 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
         app = application.create_app()
     monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
     app.volumes.host_storage.root = habitat.host_path
-    app.connect(ExtraAgent(octomate=app))
     owner = app.habitats["native"].create_habitat(uuid7())
     assert isinstance(owner, SrtHabitat)
     home = owner.host_path / "home"
@@ -522,7 +546,8 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
             ".codex/auth.json",
             ".codex/auth.lock",
             ".dsh/.credentials.yaml",
-            ".extra/token",
+            ".first/token",
+            ".second/token",
         )
     }
 

@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 from typing import Annotated, ClassVar
 
 from octomate_protocol.config import HabitatType
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from octomate.config.habitat import HabitatName
 
 type AgentRouteModelName = Annotated[str, Field(min_length=1)]
+type ProtectedPaths = Annotated[
+    tuple[str, ...],
+    Field(
+        description="Paths relative to the managed home that SRT protects from reads "
+        "and writes across connected agents. A supplied list replaces this agent's defaults."
+    ),
+]
 
 
 class AgentConfig(BaseModel):
@@ -27,6 +35,7 @@ class AgentConfig(BaseModel):
         default="native",
         description="Name of the configured habitat used for driven runs. Agents selecting the same name share one runtime per user.",
     )
+    protected_paths: ProtectedPaths = ()
     icon_url: str | None = Field(
         default=None,
         description="Browser-loadable icon URL or absolute URL path. Null uses the "
@@ -43,6 +52,15 @@ class AgentConfig(BaseModel):
         "routing, and binding a thread to a project. Off, no channel connection can "
         "switch them on for it.",
     )
+
+    @field_validator("protected_paths")
+    @classmethod
+    def validate_protected_paths(cls, paths: ProtectedPaths) -> ProtectedPaths:
+        for value in paths:
+            path = PurePosixPath(value)
+            if path.is_absolute() or not path.parts or ".." in path.parts:
+                raise ValueError("Protected paths must be relative to the agent home")
+        return paths
 
     @model_validator(mode="before")
     @classmethod

@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from functools import cached_property, partial
 from io import BytesIO
 from itertools import chain
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -260,9 +260,6 @@ class CodexTentacle(AgentTentacle[str, None]):
     """
 
     type: ClassVar[str] = "codex"
-    protected_paths: ClassVar[frozenset[PurePosixPath]] = frozenset(
-        {PurePosixPath(".codex/auth.json"), PurePosixPath(".codex/auth.lock")}
-    )
     id: str = field(default=type, init=False)
     config: CodexConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     provider: str = field(init=False)

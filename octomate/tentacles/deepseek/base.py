@@ -13,7 +13,7 @@ import logging
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property, partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar, overload
 from uuid import uuid4
@@ -180,9 +180,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
     # Until then, inherit the base rejection to keep teleport/fork blocked.
 
     type: ClassVar[str] = "deepseek"
-    protected_paths: ClassVar[frozenset[PurePosixPath]] = frozenset(
-        {PurePosixPath(".dsh/.credentials.yaml")}
-    )
     id: str = field(default=type, init=False)
     config: DeepseekConfig = field(init=False)  # ty: ignore[incompatible-mutable-override]
     default_provider: str | None = field(init=False)

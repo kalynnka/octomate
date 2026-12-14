@@ -7,8 +7,10 @@ from typing import ClassVar, Literal
 from octomate_protocol.config import HabitatType
 from pydantic import ConfigDict, Field
 
-from octomate.config.agents.common import AgentConfig
+from octomate.config.agents.common import AgentConfig, ProtectedPaths
 from octomate.types.permissions import ClaudePermissionMode
+
+CLAUDE_CREDENTIALS = ".claude/.credentials.json"
 
 
 class ClaudeCodeConfig(AgentConfig):
@@ -27,6 +29,7 @@ class ClaudeCodeConfig(AgentConfig):
     )
 
     type: Literal["claude"] = "claude"  # ty: ignore[incompatible-mutable-override]
+    protected_paths: ProtectedPaths = (CLAUDE_CREDENTIALS,)
 
     enabled: bool = Field(
         default=True,

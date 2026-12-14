@@ -152,9 +152,6 @@ class AgentInk:
 class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     """Base class for Octomate agents wrapping pydantic-ai run entrypoints."""
 
-    # Home-relative paths protected from sandboxed tools across all agents.
-    protected_paths: ClassVar[frozenset[PurePosixPath]] = frozenset()
-
     resources: AsyncExitStack  # Closed after the receiver and active reflexes.
     nerves: Nerves
     signals: MemoryFiber[Signal] | None = None

@@ -19,12 +19,12 @@ from claude_agent_sdk.types import _configure_can_use_tool
 from opentelemetry import propagate
 from pydantic import TypeAdapter, ValidationError
 
+from octomate.config.agents.claude import CLAUDE_CREDENTIALS
 from octomate.fibers import MAX_FRAME_BYTES, FiberError
 from octomate.habitat import HabitatError
 from octomate.habitat.base import ManagedHabitat, WorkspaceHabitat
 from octomate.types.json import JsonObject
 
-CLAUDE_CREDENTIALS = PurePosixPath(".claude/.credentials.json")
 message_adapter = TypeAdapter(JsonObject)
 logger = logging.getLogger(__name__)
 
@@ -59,7 +59,7 @@ async def workspace(
         read_paths=(executable.parent,),
         state_paths=(state,),
         # Claude authenticates inside the same boundary as its native tools.
-        required_credentials=frozenset({CLAUDE_CREDENTIALS}),
+        required_credentials=frozenset({PurePosixPath(CLAUDE_CREDENTIALS)}),
     ) as habitat:
         runtime = habitat.environment
         scoped = replace(
