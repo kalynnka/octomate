@@ -63,6 +63,13 @@ class Volume(Base, TransmuterProxiedMixin):
         nullable=True,
         comment="Optional application use: temporary chat directory, user memory, dependency environments, attachment copies or agent home.",
     )
+    protected_paths: Mapped[list[str]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+        server_default="[]",
+        comment="Home-relative paths retained for sandbox protection after the declaring agent is removed.",
+    )
     ephemeral: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

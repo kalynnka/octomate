@@ -16,7 +16,7 @@ from uuid_utils.compat import uuid7
 from octomate.models import volumes as volume_models
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.types.volumes import VolumeUsage
+from octomate.types.volumes import ProtectedPath, VolumeUsage
 
 
 class UnregisteredProjectError(PermissionError):
@@ -47,6 +47,10 @@ class Volume(BaseTransmuter):
         default=None,
         frozen=True,
         description="Optional application use: temporary chat directory, user memory, dependency environments, attachment copies or agent home.",
+    )
+    protected_paths: list[ProtectedPath] = Field(
+        default_factory=list,
+        description="Home-relative paths that remain protected after the declaring agent is removed.",
     )
     ephemeral: bool = Field(
         default=False,

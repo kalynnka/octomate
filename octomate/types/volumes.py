@@ -2,6 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from pathlib import PurePosixPath
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator
 
 VolumeUsage = Literal["tree", "memory", "environments", "attachments", "home"]
+
+
+def validate_protected_path(value: str) -> str:
+    path = PurePosixPath(value)
+    if path.is_absolute() or not path.parts or ".." in path.parts:
+        raise ValueError("Protected paths must be relative to the agent home")
+    return value
+
+
+type ProtectedPath = Annotated[str, AfterValidator(validate_protected_path)]

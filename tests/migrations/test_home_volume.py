@@ -83,21 +83,18 @@ def test_home_rename_preserves_storage_and_owner_uniqueness(
             )["path"]
         )
     command.upgrade(config, "b3cf9e3be222")
-    engine = create_engine(f"sqlite:///{database}")
-    try:
-        with sqlalchemy_materia, Session(bind=engine) as session:
-            home = session.get(Volume, volume_id)
-            assert home is not None
-            assert home.usage == "home"
-            assert home.path == previous.with_name("home")
-            assert previous.is_dir()
-            assert not home.path.exists()
-            previous.rename(home.path)
-            assert (home.path / "MEMORY.md").read_text() == "Keep these notes"
-    finally:
-        engine.dispose()
     with sqlite3.connect(database) as db:
         db.execute("PRAGMA foreign_keys=ON")
+        usage, storage = db.execute(
+            "SELECT usage, storage FROM volumes WHERE id = ?", (volume_id.hex,)
+        ).fetchone()
+        assert usage == "home"
+        home = Path(json.loads(storage)["path"])
+        assert home == previous.with_name("home")
+        assert previous.is_dir()
+        assert not home.exists()
+        previous.rename(home)
+        assert (home / "MEMORY.md").read_text() == "Keep these notes"
         assert (
             db.execute(f"SELECT {fields} FROM volumes ORDER BY id").fetchall() == before
         )
@@ -118,6 +115,33 @@ def test_home_rename_preserves_storage_and_owner_uniqueness(
         assert [(*row[:2], json.loads(row[2]), *row[3:]) for row in restored] == [
             (*row[:2], json.loads(row[2]), *row[3:]) for row in original
         ]
+
+
+def test_existing_homes_retain_builtin_protections(
+    legacy_home: tuple[Path, Config, UUID],
+) -> None:
+    database, config, volume_id = legacy_home
+    command.upgrade(config, "head")
+    engine = create_engine(f"sqlite:///{database}")
+    try:
+        with sqlalchemy_materia, Session(bind=engine) as session:
+            home = session.get(Volume, volume_id)
+            assert home is not None
+            assert home.usage == "home"
+            assert home.protected_paths == [
+                ".claude/.credentials.json",
+                ".codex/auth.json",
+                ".codex/auth.lock",
+                ".dsh/.credentials.yaml",
+            ]
+    finally:
+        engine.dispose()
+    with sqlite3.connect(database) as db:
+        other = db.execute(
+            "SELECT protected_paths FROM volumes WHERE id != ?", (volume_id.hex,)
+        ).fetchone()
+        assert json.loads(other[0]) == []
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_conflicting_home_rolls_back_the_entire_migration(
