@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import opendal
 import pytest
 from fastapi import UploadFile
+from PIL import Image
 from pydantic import UUID7
 from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai.messages import (
@@ -31,7 +32,6 @@ from uuid_utils.compat import uuid7
 from octomate.events import (
     ActionBatchEvent,
     StreamEvents,
-    TodoCompletedEvent,
 )
 from octomate.managers.files import FileManager
 from octomate.schemas.conversation import ChannelAddress, ChatType
@@ -52,9 +52,9 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.schemas.thread import ThreadMessage
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
 from octomate.schemas.user import UserProfile
-from octomate.signals import UserMessageSignal
+from octomate.signals import DrivenAwakeSignal
 from octomate.tentacles.channel import (
     ChannelOutput,
     ChannelTentacle,
@@ -74,6 +74,7 @@ from tests.support.channels import (
 from tests.support.managers import a_loaded_thread
 from tests.support.scenarios import (
     action_batch,
+    checklist,
     message_sent,
     mid_run_notice,
     plain_segments,
@@ -129,7 +130,7 @@ async def test_ingest_dispatches_event_to_octomate(
     assert isinstance(octomate, FakeOctomate)
     assert len(octomate.kicks) == 1
     signal = octomate.kicks[0]
-    assert isinstance(signal, UserMessageSignal)
+    assert isinstance(signal, DrivenAwakeSignal)
     address = signal.address
     assert signal.trigger_message is not None
 
@@ -319,7 +320,7 @@ async def test_group_quote_addresses_a_task_entry_without_a_mention(
     assert len(app.kicks) == int(task_entry)
     if task_entry:
         signal = app.kicks[0]
-        assert isinstance(signal, UserMessageSignal)
+        assert isinstance(signal, DrivenAwakeSignal)
         assert signal.messages[0].reply_id == "entry"
         assert signal.messages[0].user_id == caller
     surface = await a_loaded_thread(
@@ -361,7 +362,7 @@ async def test_owned_task_records_observers_without_dispatching_their_input(
     assert isinstance(octomate, FakeOctomate)
     callers = []
     for signal in octomate.kicks:
-        assert isinstance(signal, UserMessageSignal)
+        assert isinstance(signal, DrivenAwakeSignal)
         callers.append(signal.address.user_id)
     assert callers == (
         ["bob", "unlinked", "alice"] if chat_type == "group" else ["alice"]
@@ -473,7 +474,7 @@ async def test_ingest_carries_the_surfaces_privacy_onto_the_address(
     octomate = channel.octomate
     assert isinstance(octomate, FakeOctomate)
     signal = octomate.kicks[0]
-    assert isinstance(signal, UserMessageSignal)
+    assert isinstance(signal, DrivenAwakeSignal)
     assert signal.address.shared is shared
 
 
@@ -556,7 +557,7 @@ async def test_group_trigger_leaves_earlier_messages_for_the_recap(
     assert isinstance(octomate, FakeOctomate)
     assert len(octomate.kicks) == 1
     signal = octomate.kicks[0]
-    assert isinstance(signal, UserMessageSignal)
+    assert isinstance(signal, DrivenAwakeSignal)
     assert signal.trigger_message is not None
 
     thread = await octomate.threads.ensure(_key(chat_type="group", chat_id="lobby"))
@@ -585,8 +586,11 @@ async def test_submerge_stores_images_and_dispatches_durable_references(
     channel.octomate.files = FileManager(
         storage=opendal.AsyncOperator("fs", root=str(tmp_path))
     )
+    source = BytesIO()
+    Image.new("RGB", (720, 360), "red").save(source, "PNG")
+    original = source.getvalue()
     upload = UploadFile(
-        BytesIO(b"png-bytes"),
+        source,
         filename="pic.png",
         headers=Headers({"content-type": "image/png"}),
     )
@@ -608,14 +612,19 @@ async def test_submerge_stores_images_and_dispatches_durable_references(
     octomate = channel.octomate
     assert isinstance(octomate, FakeOctomate)
     signal = octomate.kicks[0]
-    assert isinstance(signal, UserMessageSignal)
+    assert isinstance(signal, DrivenAwakeSignal)
     segment = signal.messages[0].segments[0]
     assert isinstance(segment, FileSegment)
     assert isinstance(segment.data, StoredFileData)
     stored = await octomate.files.get(segment.data.file_id, owner_id=user.id)
     assert stored.name == "pic.png"
     assert stored.media_type == "image/png"
-    assert await octomate.files.read(stored.id, owner_id=user.id) == b"png-bytes"
+    assert await octomate.files.read(stored.id, owner_id=user.id) == original
+    assert stored.thumbnail_id is not None
+    preview = await octomate.files.read(stored.thumbnail_id, owner_id=user.id)
+    with Image.open(BytesIO(preview)) as image:
+        assert image.format == "WEBP"
+        assert image.size == (360, 180)
     assert signal.trigger_message is not None
     assert signal.trigger_message.segments == [segment]
     reloaded = await octomate.threads.find_message(
@@ -771,8 +780,7 @@ async def test_consume_renders_streamed_segments(
 async def test_consume_appends_todo_checklist_to_final_message(
     channel: FakeChannelTentacle,
 ) -> None:
-    todo = Todo(
-        conversation_id=uuid7(),
+    todo = TodoEntry(
         ref="T1",
         content="Find the docs",
         status="completed",
@@ -781,7 +789,8 @@ async def test_consume_appends_todo_checklist_to_final_message(
     async def events() -> AsyncIterator[
         StreamEvents[ChannelOutput] | AgentRunResultEvent[ChannelOutput]
     ]:
-        yield TodoCompletedEvent(todo=todo)
+        yield checklist(TodoEntry(content="Replaced", status="pending"))
+        yield checklist(todo)
         yield PartStartEvent(index=0, part=TextPart(content="done"))
 
     await drive(channel, _key(), events())
@@ -793,6 +802,7 @@ async def test_consume_appends_todo_checklist_to_final_message(
     assert text.startswith("done")
     assert "Tasks:" in text
     assert "- [x] Find the docs" in text
+    assert "Replaced" not in text
 
 
 async def test_consume_renders_and_marks_action_batch(
@@ -1085,7 +1095,9 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
             second_stored.set()
         return stored
 
+    preview = AsyncMock()
     monkeypatch.setattr(channel.ink, "download_file", download)
+    monkeypatch.setattr(channel.ink, "download_thumbnail", preview)
     monkeypatch.setattr(files, "write", store)
     segments = [FileSegment(data=FileData(file=name)) for name in uploads]
     event = MessageEvent(
@@ -1096,6 +1108,7 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
     )
     async with asyncio.timeout(2):
         await channel.submerge(event)
+    preview.assert_not_awaited()
     assert event.segments == segments
     for segment, name in zip(segments, uploads, strict=True):
         assert isinstance(segment.data, StoredFileData)

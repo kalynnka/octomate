@@ -1,15 +1,12 @@
 """Inkling uses the served MCP contract with user credentials and core-owned scope."""
 
-import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
-import anyio
 import pytest
-from fastmcp.exceptions import ToolError
 from pydantic import JsonValue
 from pydantic_ai.capabilities import Toolset
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
@@ -27,17 +24,15 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.base import OctomateConfig
-from octomate.events import TodoCompletedEvent, TodoCreatedEvent
-from octomate.fibers import MemoryFiber
+from octomate.events import TodoSnapshotEvent
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.todos import TodoManager
 from octomate.mcp.gateway import CONVERSATION_HEADER
-from octomate.nerve import Nerves, ThreadTopic
+from octomate.nerve import Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.messages import ModelRequest
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import MessageSegment
-from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import AgentRoute
 from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.inkling.agent import Agent
@@ -79,7 +74,9 @@ async def a_turn(*, authenticated: bool = True) -> tuple[Octomate, OctomateSessi
     return host, scope
 
 
-async def test_inkling_calls_todos_through_authenticated_mcp_and_publishes_once(
+@pytest.mark.parametrize("with_mcp", [False, True])
+async def test_inkling_streams_local_todos_independently_of_mcp(
+    with_mcp: bool,
     in_memory_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -118,103 +115,37 @@ async def test_inkling_calls_todos_through_authenticated_mcp_and_publishes_once(
     )
     assert scope.thread_id is not None
     assert scope.conversation_address is not None
-    topic = ThreadTopic(ThreadKey.model_validate(scope.conversation_address))
     async with (
-        served_inkling_mcp(host, monkeypatch),
+        served_inkling_mcp(host, monkeypatch) if with_mcp else nullcontext(),
         inkling,
-        host.gateway.driving(scope),
-        host.nerves.events.subscribe(topic) as events,
-    ):
-        async with invocation_for(
+        host.gateway.driving(scope) if with_mcp else nullcontext(),
+        invocation_for(
             inkling,
             conversation_address=scope.conversation_address,
             thread_id=scope.thread_id,
             conversation_id=scope.conversation_id,
-            owner_id=scope.user_profile.user_id if scope.user_profile else None,
-        ) as invocation:
-            result = await inkling.run(
-                "Make a plan",
-                invocation=invocation,
-                conversation_address=scope.conversation_address,
-            )
-        assert result.output == "Done"
-        assert "add_todo" not in offered[0]
-        assert "add_todo" in offered[1]
-        assert "inspect" in offered[0]
-        async with asyncio.timeout(1):
-            created = (await events.receive()).event
-        assert isinstance(created, TodoCreatedEvent)
-        assert isinstance(events, MemoryFiber)
-        with pytest.raises(anyio.WouldBlock):
-            events.receive_nowait()
-        assert scope.conversation_id is not None
-        assert [
-            todo.ref for todo in await TodoManager().list_todos(scope.conversation_id)
-        ] == [created.todo.ref]
-        assert host.auth is not None
-        assert scope.user_profile is not None
-        assert scope.user_profile.user_id is not None
-        assert await host.auth.list_api_keys(scope.user_profile.user_id) == []
-
-
-async def test_todo_mcp_rejects_another_users_conversation_and_has_no_owner_arguments(
-    in_memory_engine: AsyncEngine,
-) -> None:
-    host, scope = await a_turn()
-    bob = await a_user("bob")
-    await a_api_key(bob, "bob-token", scopes=["mcp"])
-    assert scope.user_profile is not None
-    alice = await host.users.owner(scope.user_profile)
-    assert alice is not None
-    await a_api_key(alice, "alice-token", scopes=["mcp"])
-    assert scope.conversation_id is not None
-    assert scope.thread_id is not None
-    assert scope.conversation_address is not None
-    topic = ThreadTopic(ThreadKey.model_validate(scope.conversation_address))
-
-    async with (
-        served(host),
-        host.gateway.driving(scope),
-        host.nerves.events.subscribe(topic) as events,
+            owner_id=scope.user_profile.user_id,
+        ) as invocation,
+        inkling.run_stream_events(
+            "Make a plan",
+            invocation=invocation,
+            conversation_address=scope.conversation_address,
+        ) as stream,
     ):
-        async with over(
-            host,
-            host,
-            {
-                "Authorization": "Bearer bob-token",
-                CONVERSATION_HEADER: str(scope.conversation_id),
-            },
-        ) as client:
-            with pytest.raises(ToolError, match="not this bearer's"):
-                await client.call_tool(
-                    "add_todo", {"content": "Wrong owner", "active_form": "Writing"}
-                )
-        assert await TodoManager().list_todos(scope.conversation_id) == []
-
-        async with over(
-            host,
-            host,
-            {
-                "Authorization": "Bearer alice-token",
-                CONVERSATION_HEADER: str(scope.conversation_id),
-            },
-        ) as client:
-            tools = {tool.name: tool for tool in await client.list_tools()}
-            assert set(tools["add_todo"].input_schema["properties"]) == {
-                "content",
-                "active_form",
-            }
-            await client.call_tool(
-                "add_todo", {"content": "My task", "active_form": "Working"}
-            )
-            created = (await events.receive()).event
-            assert isinstance(created, TodoCreatedEvent)
-            await client.call_tool(
-                "update_todo_status",
-                {"todo_id": created.todo.ref, "status": "completed"},
-            )
-            changed = [(await events.receive()).event for _ in range(3)]
-            assert isinstance(changed[-1], TodoCompletedEvent)
+        snapshots = [
+            event async for event in stream if isinstance(event, TodoSnapshotEvent)
+        ]
+    assert "add_todo" not in offered[0]
+    assert "add_todo" in offered[1]
+    assert ("inspect" in offered[0]) is with_mcp
+    [created] = snapshots
+    assert scope.conversation_id is not None
+    assert created.conversation_id == scope.conversation_id
+    persisted = await TodoManager().list_todos(scope.conversation_id)
+    assert [todo.ref for todo in persisted] == [created.items[0].ref]
+    assert host.auth is not None
+    assert scope.user_profile.user_id is not None
+    assert await host.auth.list_api_keys(scope.user_profile.user_id) == []
 
 
 async def test_anonymous_inkling_run_does_not_mount_core_mcp_tools() -> None:

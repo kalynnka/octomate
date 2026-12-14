@@ -36,6 +36,7 @@ from octomate.config.channels import ChatRecapConfig
 from octomate.database import async_session
 from octomate.events import (
     ActionBatchEvent,
+    HabitatPreparationEvent,
     ReflexAsleepEvent,
     ReflexAwakeEvent,
     ReflexPhaseChangedEvent,
@@ -44,9 +45,10 @@ from octomate.events import (
     RunErrorEvent,
     RunStartedEvent,
 )
-from octomate.nerve import ChannelTopic, ThreadTopic
+from octomate.fibers import Fiber
+from octomate.nerve import ChannelTopic, Impulse, ThreadTopic
 from octomate.prompts import untagged
-from octomate.reflex.state import RECAP_HEADER, ReflexDeps, ReflexResult, ReflexRuntime
+from octomate.reflex.state import RECAP_HEADER, ReflexDeps, ReflexResult
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.model import ModelMeta
@@ -62,7 +64,7 @@ from octomate.schemas.triage import (
     SummonDecision,
 )
 from octomate.schemas.user import User, UserProfile
-from octomate.signals import DeferredActionBatchResponse, UserMessageSignal
+from octomate.signals import DeferredActionBatchResponse, DrivenAwakeSignal
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.inkling.agent import Agent
@@ -205,7 +207,7 @@ async def test_entry_agent_answers_in_main_conversation_without_a_handoff() -> N
     _register_agents(octomate, entry)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event(text="answer me")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="answer me")]))
 
     assert [turn.run_name for turn in entry.turns] == ["react"]
     assert channel.sent[0][2][0]["text"] == "handled"
@@ -230,9 +232,9 @@ async def test_only_the_first_registered_caller_can_continue_the_thread() -> Non
         event.sender.user_id = user.id
         if user == bob:
             with pytest.raises(PermissionError, match="Only the thread owner"):
-                await kicked(app, UserMessageSignal([event]))
+                await kicked(app, DrivenAwakeSignal([event]))
         else:
-            await kicked(app, UserMessageSignal([event]))
+            await kicked(app, DrivenAwakeSignal([event]))
 
     thread = await app.threads.ensure(_key("shared-thread"))
     assert thread.owner_id == alice.id
@@ -257,7 +259,7 @@ async def test_summon_here_transmits_current_dm_ownership() -> None:
     _register_agents(octomate, entry, claude)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event(text="hand this to claude")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="hand this to claude")]))
 
     # No new surface — claude took over the current DM in place and now owns it.
     assert channel.sub_threads == []
@@ -268,7 +270,7 @@ async def test_summon_here_transmits_current_dm_ownership() -> None:
     assert channel.sent[-1][2][0]["text"] == "took over"
 
     await kicked(
-        octomate, UserMessageSignal([_event(message_id="m2", text="continue")])
+        octomate, DrivenAwakeSignal([_event(message_id="m2", text="continue")])
     )
 
     assert len(entry.turns) == 1
@@ -302,9 +304,9 @@ async def test_owned_thread_follow_up_skips_the_entry_agent() -> None:
     _register_agents(octomate, entry, claude)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event(text="please debug")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="please debug")]))
     # A follow-up in the chat it took over routes straight to the owner, no entry run.
-    await kicked(octomate, UserMessageSignal([_event(text="more detail")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="more detail")]))
 
     handoff_address = _key()
     handoff_thread = await octomate.threads.ensure(handoff_address)
@@ -338,13 +340,13 @@ async def test_owner_survives_cold_manager_reload() -> None:
         return octomate, entry, claude
 
     first, _first_entry, first_claude = _build()
-    await kicked(first, UserMessageSignal([_event(text="please debug")]))
+    await kicked(first, DrivenAwakeSignal([_event(text="please debug")]))
     assert [turn.run_name for turn in first_claude.turns] == ["summon"]
 
     # Fresh managers over the same DB: ownership reloads from the persisted
     # handoff, so the follow-up routes to Claude without a new entry run.
     second, second_entry, second_claude = _build()
-    await kicked(second, UserMessageSignal([_event(text="more detail")]))
+    await kicked(second, DrivenAwakeSignal([_event(text="more detail")]))
 
     assert second_entry.turns == []
     assert [turn.run_name for turn in second_claude.turns] == ["react"]
@@ -390,7 +392,7 @@ async def test_chained_summon_updates_thread_owner() -> None:
     _register_agents(octomate, entry, first, second)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event(text="please debug")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="please debug")]))
 
     handoff_thread = await octomate.threads.ensure(_key())
     assert [handoff.to_agent_tentacle_id for handoff in handoff_thread.handoffs] == [
@@ -412,7 +414,7 @@ async def test_a_second_kick_on_an_awake_thread_is_refused() -> None:
     _register_agents(octomate, entry)
     octomate.connect(channel)
     thread = ThreadKey.model_validate(_key(thread_id="t1"))
-    signal = UserMessageSignal([_event(text="hello", thread_id="t1")])
+    signal = DrivenAwakeSignal([_event(text="hello", thread_id="t1")])
 
     async with (
         listening(octomate),
@@ -443,7 +445,7 @@ async def test_a_kick_retains_what_it_says_for_as_long_as_it_is_awake() -> None:
         ) as routed,
     ):
         await publish_signal(
-            octomate, UserMessageSignal([_event(text="hello", thread_id="t1")])
+            octomate, DrivenAwakeSignal([_event(text="hello", thread_id="t1")])
         )
         await routed.receive()
         async with octomate.nerves.events.subscribe(thread, replay=0) as late:
@@ -497,7 +499,7 @@ async def test_teleport_forks_history_into_a_sub_thread_and_resumes() -> None:
     _register_agents(octomate, entry)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event(text="do the multi-step thing")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="do the multi-step thing")]))
 
     # A sub-thread was opened, and the agent resumed there and delivered its answer.
     assert channel.sub_threads[0][1] == "Let's move to a thread"
@@ -525,7 +527,7 @@ async def test_teleport_on_main_only_channel_refuses_the_move() -> None:
     octomate.connect(channel)
 
     with pytest.raises(ValueError, match="nothing was teleported"):
-        await kicked(octomate, UserMessageSignal([_event(text="do it")]))
+        await kicked(octomate, DrivenAwakeSignal([_event(text="do it")]))
 
     # The graph tells the chat the turn failed; the channel only shows it.
     [(where, failed)] = channel.presented
@@ -557,7 +559,7 @@ async def test_summon_here_keeps_reception_in_main_for_main_only_channel() -> No
     _register_agents(octomate, entry, claude)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event(text="please investigate")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="please investigate")]))
 
     assert channel.sub_threads == []
     assert claude.turns[0].address == _key()
@@ -574,7 +576,7 @@ async def test_entry_runs_in_place_inside_a_flat_thread() -> None:
     address = _key(thread_id="existing-thread")
     await kicked(
         octomate,
-        UserMessageSignal([_event(text="continue", thread_id="existing-thread")]),
+        DrivenAwakeSignal([_event(text="continue", thread_id="existing-thread")]),
     )
 
     assert [turn.run_name for turn in entry.turns] == ["react"]
@@ -614,7 +616,7 @@ async def test_reception_model_is_resolved_from_agent() -> None:
     _register_agents(octomate, entry, claude)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event(text="please work")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="please work")]))
 
     assert claude.turns[0].model == "pro-m"
 
@@ -628,7 +630,7 @@ async def test_streamed_reception_records_output_without_timeline_source() -> No
     _register_agents(octomate, entry)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event()]))
+    await kicked(octomate, DrivenAwakeSignal([_event()]))
 
     target_address = channel.consumed[0][0]
     thread = await a_loaded_thread(octomate.threads, target_address)
@@ -645,7 +647,7 @@ async def test_streamed_reception_persists_when_presentation_fails() -> None:
     _register_agents(octomate, entry)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event()]))
+    await kicked(octomate, DrivenAwakeSignal([_event()]))
 
     thread = await octomate.threads.ensure(_key())
     chat_messages = await _agent_rows(thread.id, "survives render failure")
@@ -669,7 +671,7 @@ async def test_kick_builds_prompt_from_pending_thread_messages() -> None:
 
     await kicked(
         octomate,
-        UserMessageSignal([events[-1]], trigger_message=stored[-1]),
+        DrivenAwakeSignal([events[-1]], trigger_message=stored[-1]),
     )
 
     assert entry.turns[0].prompt == (
@@ -709,9 +711,9 @@ async def test_owner_call_includes_all_participants_pending_messages(
         events.append(event)
     stored = await app.threads.record_inbounds(events)
     signal = (
-        UserMessageSignal([events[-1]], trigger_message=stored[-1])
+        DrivenAwakeSignal([events[-1]], trigger_message=stored[-1])
         if from_ledger
-        else UserMessageSignal(events)
+        else DrivenAwakeSignal(events)
     )
 
     await kicked(app, signal)
@@ -767,7 +769,7 @@ async def test_task_main_uses_a_window_without_discarding_ledger_messages(
 
     await kicked(
         app,
-        UserMessageSignal([events[-1]], trigger_message=stored[-1]),
+        DrivenAwakeSignal([events[-1]], trigger_message=stored[-1]),
     )
 
     [turn] = entry.turns
@@ -800,7 +802,7 @@ async def test_group_context_excludes_nonhuman_messages_and_model_bindings() -> 
     actors: list[ChannelActorKind] = ["agent", "bot", "system"]
     for actor in actors:
         await app.threads.record_outbound(
-            UserMessageSignal([first]).address,
+            DrivenAwakeSignal([first]).address,
             agent_tentacle_id=agent.id,
             sender=channel.self_profile,
             actor_kind=actor,
@@ -817,7 +819,7 @@ async def test_group_context_excludes_nonhuman_messages_and_model_bindings() -> 
         yield "task answer"
 
     with agent.agent.override(model=FunctionModel(stream_function=stream)):
-        await kicked(app, UserMessageSignal([request], trigger_message=trigger))
+        await kicked(app, DrivenAwakeSignal([request], trigger_message=trigger))
 
     prompt = "\n".join(
         str(part.content)
@@ -882,7 +884,7 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
         )
         event.sender.user_id = user.id
         [stored] = await app.threads.record_inbounds([event])
-        await kicked(app, UserMessageSignal([event], trigger_message=stored))
+        await kicked(app, DrivenAwakeSignal([event], trigger_message=stored))
     alice_turn, bob_turn = agent.turns
     assert alice_turn.thread_id != bob_turn.thread_id
     assert alice_turn.invocation.owner_id == alice.id
@@ -938,7 +940,7 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
                 approvals=[ToolCallPart("shell", {"cmd": "pwd"}, "call-1")]
             )
     async with app.nerves.events.subscribe(ChannelTopic("im")) as live:
-        await kicked(app, UserMessageSignal([followup], trigger_message=stored))
+        await kicked(app, DrivenAwakeSignal([followup], trigger_message=stored))
         events = [impulse.event for impulse in held(live)]
     continued = agent.turns[-1]
     assert continued.thread_id == alice_turn.thread_id
@@ -986,7 +988,7 @@ async def test_flat_group_tasks_use_an_internal_conversation() -> None:
     channel = app.connect(MainOnlyChannelTentacle(config=_entry_config(stream=False)))
     event = _event(chat_type="group")
     [trigger] = await app.threads.record_inbounds([event])
-    await kicked(app, UserMessageSignal([event], trigger_message=trigger))
+    await kicked(app, DrivenAwakeSignal([event], trigger_message=trigger))
     main = await app.threads.get(trigger.thread_id)
     assert main is not None
     assert not main.conversations
@@ -1033,7 +1035,7 @@ async def test_group_quotes_continue_or_fork_only_the_callers_history(
         entry = _event(message_id="entry", text="public request", chat_type="group")
         entry.sender.user_id = alice.id
         [stored] = await app.threads.record_inbounds([entry])
-        await kicked(app, UserMessageSignal([entry], trigger_message=stored))
+        await kicked(app, DrivenAwakeSignal([entry], trigger_message=stored))
         main = await app.threads.get(stored.thread_id)
         assert main is not None
         original = await app.threads.quoted_task(main, "entry", alice.id)
@@ -1056,7 +1058,7 @@ async def test_group_quotes_continue_or_fork_only_the_callers_history(
             assert reply.platform_message_id is not None
             followup.reply_id = reply.platform_message_id
         [stored] = await app.threads.record_inbounds([followup])
-        await kicked(app, UserMessageSignal([followup], trigger_message=stored))
+        await kicked(app, DrivenAwakeSignal([followup], trigger_message=stored))
         assert "private-result-1" in inputs[1]
 
         for user in (alice, bob):
@@ -1073,7 +1075,7 @@ async def test_group_quotes_continue_or_fork_only_the_callers_history(
                 reference["content"] = "public request"
             quote.segments.insert(0, ReplySegment(data=reference))
             [stored] = await app.threads.record_inbounds([quote])
-            await kicked(app, UserMessageSignal([quote], trigger_message=stored))
+            await kicked(app, DrivenAwakeSignal([quote], trigger_message=stored))
 
     assert len(inputs) == 4
     assert "private-result-1" in inputs[2]
@@ -1123,7 +1125,7 @@ async def _kicked_twice(
         chat_type=chat_type,
     )
     [first] = await octomate.threads.record_inbounds([settled])
-    await kicked(octomate, UserMessageSignal([settled], trigger_message=first))
+    await kicked(octomate, DrivenAwakeSignal([settled], trigger_message=first))
     thread = await octomate.threads.get(first.thread_id, with_messages=False)
     assert thread is not None
     await octomate.threads.advance_prompt_cursor(thread, first.id)
@@ -1135,7 +1137,7 @@ async def _kicked_twice(
         chat_type=chat_type,
     )
     [second] = await octomate.threads.record_inbounds([asking])
-    await kicked(octomate, UserMessageSignal([asking], trigger_message=second))
+    await kicked(octomate, DrivenAwakeSignal([asking], trigger_message=second))
     return entry
 
 
@@ -1207,7 +1209,7 @@ async def test_a_teleport_into_a_sub_thread_leaves_a_row_in_the_room() -> None:
     _register_agents(octomate, entry)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event(text="please debug")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="please debug")]))
 
     room = await a_loaded_thread(octomate.threads, _key())
     [opener] = [
@@ -1284,7 +1286,7 @@ async def test_group_task_memory_is_shared_only_with_the_same_owner() -> None:
             )
             event.sender.user_id = owner.id
             [trigger] = await app.threads.record_inbounds([event])
-            await kicked(app, UserMessageSignal([event], trigger_message=trigger))
+            await kicked(app, DrivenAwakeSignal([event], trigger_message=trigger))
             assert len(captures) > calls_before
             async with async_session() as session:
                 task = await session.one(
@@ -1306,7 +1308,7 @@ async def test_reception_records_and_binds_outbound_thread_message() -> None:
     octomate.connect(agent)
     octomate.connect(channel)
 
-    await kicked(octomate, UserMessageSignal([_event(text="please answer")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="please answer")]))
 
     thread = await octomate.threads.ensure(_key())
     conversation = await octomate.conversations.ensure(
@@ -1352,7 +1354,7 @@ async def test_dm_model_receives_previous_turn_once() -> None:
         ):
             message = _event(message_id=message_id, text=prompt)
             [stored] = await app.threads.record_inbounds([message])
-            await kicked(app, UserMessageSignal([message], trigger_message=stored))
+            await kicked(app, DrivenAwakeSignal([message], trigger_message=stored))
             thread = await app.threads.ensure(_key())
             conversation = await app.conversations.ensure(
                 thread.id, agent_tentacle_id=agent.id
@@ -1425,7 +1427,7 @@ async def test_slack_dm_main_starts_tasks_and_thread_replies_continue_them() -> 
             if not thread_id:
                 entries.append(stored)
             result = await kicked(
-                app, UserMessageSignal([event], trigger_message=stored)
+                app, DrivenAwakeSignal([event], trigger_message=stored)
             )
             assert isinstance(result, ReflexResult)
             assert result.target.address is not None
@@ -1467,7 +1469,7 @@ async def test_reception_persists_before_channel_presentation() -> None:
     octomate.connect(channel)
 
     # The channel's failure is its own: the kick that recorded the reply is done.
-    await kicked(octomate, UserMessageSignal([_event(text="please answer")]))
+    await kicked(octomate, DrivenAwakeSignal([_event(text="please answer")]))
 
     thread = await octomate.threads.ensure(_key())
     conversation = await octomate.conversations.ensure(
@@ -1556,7 +1558,7 @@ async def test_status_facts_keep_the_reflex_open_across_runs(ending: str) -> Non
         ) as live,
         app.nerves.events.subscribe(ChannelTopic("im")) as channel_live,
     ):
-        await kicked(app, UserMessageSignal([message]))
+        await kicked(app, DrivenAwakeSignal([message]))
         events = [impulse.event for impulse in held(live)]
         channel_events = [impulse.event for impulse in held(channel_live)]
     assert channel_events[0] == events[0]
@@ -1663,10 +1665,17 @@ async def test_status_outcomes_survive_failed_or_cancelled_lifecycle(
     failure = AsyncMock(
         side_effect=asyncio.CancelledError if cancel else RuntimeError("stopped")
     )
+    send = Fiber.send
+
+    async def fail_send(fiber: Fiber[Impulse], impulse: Impulse) -> None:
+        if isinstance(impulse.event, HabitatPreparationEvent):
+            await failure()
+        await send(fiber, impulse)
+
     if phase == "preparation":
-        monkeypatch.setattr(ReflexRuntime, "resources", failure)
+        monkeypatch.setattr(ReflexDeps, "resources", failure)
     elif phase == "execution":
-        monkeypatch.setattr(ReflexDeps, "carry", failure)
+        monkeypatch.setattr(Fiber, "send", fail_send)
     else:
 
         @asynccontextmanager
@@ -1674,13 +1683,13 @@ async def test_status_outcomes_survive_failed_or_cancelled_lifecycle(
             yield
             await failure()
 
-        monkeypatch.setattr(ReflexRuntime, "finalizing", finalizing)
+        monkeypatch.setattr(ReflexDeps, "finalizing", finalizing)
 
     async with app.nerves.events.subscribe(
         ThreadTopic(ThreadKey.model_validate(_key()))
     ) as live:
         with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
-            await kicked(app, UserMessageSignal([event]))
+            await kicked(app, DrivenAwakeSignal([event]))
         events = [impulse.event for impulse in held(live)]
 
     assert events[-1] == ReflexAsleepEvent(outcome="cancelled" if cancel else "failed")

@@ -49,7 +49,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.runs import AgentRun
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.signals import DeferredActionBatchResponse, UserMessageSignal
+from octomate.signals import DeferredActionBatchResponse, DrivenAwakeSignal
 from octomate.tentacles.deepseek import DeepseekTentacle
 from octomate.tentacles.deepseek import base as deepseek_base
 from octomate.tentacles.deepseek import ink as deepseek_ink
@@ -206,7 +206,7 @@ class FakeDeepseekApi:
             "settings/describe": OkResult(
                 value={"provider": "deepseek-official", "model": "deepseek-v4-pro"}
             ),
-            "session/modelCatalog": OkResult(
+            "models/catalog": OkResult(
                 value={
                     "default": {
                         "provider": "deepseek-official",
@@ -2133,7 +2133,7 @@ async def test_signal_interrupts_the_native_turn(
     )
     async with agent:
         await interrupt_and_wait(
-            agent, UserMessageSignal([message], agent_id=agent.id), ready, target=target
+            agent, DrivenAwakeSignal([message], agent_id=agent.id), ready, target=target
         )
         assert calls_of("session/cancel") == [{"sessionId": "sess-1"}]
         assert not agent.run_tasks

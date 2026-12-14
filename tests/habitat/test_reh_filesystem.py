@@ -16,7 +16,7 @@ from octomate.habitat.base import ManagedHabitat
 from octomate.habitat.reh.client import RehCallError, RehFailure
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.filesystem import RemoteFileSystem
-from octomate.habitat.reh.workspace import WorkspaceFileSystem
+from octomate.habitat.reh.workspace import RehWorkspaceBackend
 from octomate.habitat.sbx import SbxHabitat
 from octomate.tentacles.acp.workspace import AcpWorkspace
 from tests.habitat.test_contracts import IMAGE
@@ -87,7 +87,7 @@ async def check_workspace_filesystem(
 ) -> None:
     client = await habitat.rpc()
     await RemoteFileSystem(client).mkdir(str(root))
-    files = WorkspaceFileSystem(habitat, str(root))
+    files = RehWorkspaceBackend(habitat, str(root))
     assert await files.working_dir() == str(root)
     data = bytes(range(256)) * 1024
     path = str(root / "nested/file")

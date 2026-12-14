@@ -1,10 +1,11 @@
 """Message segments: the typed pieces — text, mentions, images, markdown, replies,
-files, cards — a message is made of on every platform."""
+reviews, files, cards — a message is made of on every platform."""
 
 from __future__ import annotations
 
 import mimetypes
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, NotRequired
 
 from pydantic import (
@@ -14,12 +15,15 @@ from pydantic import (
     Discriminator,
     Field,
     field_validator,
+    with_config,
 )
+from pydantic.json_schema import SkipJsonSchema
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import UserContent
 from typing_extensions import TypedDict
 
 from octomate.schemas.annotations import InternalMessageAnnotations
+from octomate.schemas.comments import CommentData
 from octomate.types.json import JsonObject, JsonValue
 
 
@@ -95,6 +99,25 @@ class StoredFileData(BaseModel):
     file_id: UUID7
 
 
+@with_config(ConfigDict(extra="forbid"))
+@dataclass(frozen=True, kw_only=True)
+class HabitatFileData:
+    """A live file in the originating thread's workspace or attachment volume."""
+
+    thread_id: UUID7  # Source thread, even for delivery to another conversation.
+    volume_id: UUID7  # Volume selected by the source workspace.
+    relative_path: PurePosixPath  # Relative to the volume root inside the habitat.
+
+    def __post_init__(self) -> None:
+        if (
+            self.relative_path.is_absolute()
+            or ".." in self.relative_path.parts
+            or not self.relative_path.parts
+            or "\x00" in str(self.relative_path)
+        ):
+            raise ValueError("Habitat file paths must stay within their volume")
+
+
 class CardData(BaseModel):
     """A platform-native card payload as JSON."""
 
@@ -159,15 +182,37 @@ class ReplySegment(Segment):
         return f"[reply: {self.data['id']}]"
 
 
+class CommentSegment(Segment):
+    """A comment on one file or one range, including the selected snapshot."""
+
+    type: Literal["review"] = "review"
+    data: CommentData
+
+    def __str__(self) -> str:
+        note = self.data
+        path, source = note.target
+        location = f"{path}:{note.range}" if note.range else path
+        parts = [f"[Code review: {location} ({source}, revision {note.revision})]"]
+        if note.range:
+            parts.append("> " + note.range.excerpt.replace("\n", "\n> "))
+        if note.comment:
+            parts.append(note.comment)
+        return "\n".join(parts)
+
+
 class FileSegment(Segment):
-    """An image or ordinary file, referenced by resource location or stored ID."""
+    """An image or ordinary file referenced by location, stored ID, or habitat path."""
 
     type: Literal["file"] = "file"
-    data: FileData | StoredFileData
+    # Keep habitat references out of gateway tool schemas. Agents supply paths,
+    # and the invocation determines the source thread and volume.
+    data: FileData | StoredFileData | SkipJsonSchema[HabitatFileData]
 
     def __str__(self) -> str:
         if isinstance(self.data, StoredFileData):
             return f"[file: {self.data.file_id}]"
+        if isinstance(self.data, HabitatFileData):
+            return f"[file: {self.data.relative_path.name}]"
         return f"[file: {self.data.summary or self.data.name or 'file'} | {self.data.file}]"
 
     @property
@@ -231,6 +276,7 @@ MessageSegment = Annotated[
     | AtSegment
     | MarkdownSegment
     | ReplySegment
+    | CommentSegment
     | FileSegment
     | CardSegment,
     Discriminator("type"),

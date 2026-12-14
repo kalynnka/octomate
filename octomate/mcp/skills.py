@@ -1,6 +1,5 @@
 """FastMCP's skills protocol backed by the authenticated user's installations."""
 
-from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -14,6 +13,7 @@ from pydantic import UUID7, Field, WithJsonSchema
 
 from octomate.managers.gateway import OctomateSession
 from octomate.managers.skills import SkillManager
+from octomate.mcp.dependencies import SessionResolver
 from octomate.schemas.skills import SkillFilePath, SkillInstallRequest, SkillPack
 
 
@@ -23,11 +23,11 @@ class InstalledSkillProvider(SkillManifestProvider):
     def __init__(
         self,
         manager: SkillManager,
-        resolve_session: Callable[[], Awaitable[OctomateSession]],
+        resolve_session: SessionResolver,
     ) -> None:
         super().__init__()
         self.manager: SkillManager = manager
-        self.resolve_session: Callable[[], Awaitable[OctomateSession]] = resolve_session
+        self.resolve_session: SessionResolver = resolve_session
 
     async def get_tasks(self) -> list[Tool]:
         """Skill files have no background tasks or startup-time caller identity."""
@@ -47,11 +47,14 @@ class InstalledSkillProvider(SkillManifestProvider):
 
 
 def skills_mcp(
-    resolve_session: Callable[[], Awaitable[OctomateSession]],
+    resolve_session: SessionResolver,
     *,
     manager: SkillManager,
 ) -> FastMCP:
     """Publish skill discovery, reads, installation, and removal for one owner."""
+    type Session = Annotated[OctomateSession, Depends(resolve_session)]
+    type Skills = Annotated[SkillManager, Depends(lambda: manager)]
+
     server = FastMCP("skills")
     provider = InstalledSkillProvider(manager, resolve_session)
     server.add_provider(provider)
@@ -91,18 +94,19 @@ def skills_mcp(
                 description="Explicit Vercel or GitHub source; mutually exclusive with files."
             ),
         ] = None,
-        # Depends declares injection; FastMCP resolves it separately for each call.
-        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
+        *,
+        session: Session,
+        skills: Skills,
     ) -> SkillPack:
         try:
             match files, source:
                 case None, source if source is not None:
-                    installed = await manager.install_from_github(
-                        scope.owner_id, source
+                    installed = await skills.install_from_github(
+                        session.owner_id, source
                     )
                 case files, None if files is not None:
-                    installed = await manager.install_files(
-                        scope.owner_id, files, encoding
+                    installed = await skills.install_files(
+                        session.owner_id, files, encoding
                     )
                 case _:
                     raise ValueError("Provide exactly one of files or source")
@@ -126,10 +130,12 @@ def skills_mcp(
             WithJsonSchema({"type": "string", "format": "uuid"}),
             Field(description="ID of the individual installed skill to remove."),
         ],
-        scope: OctomateSession = Depends(resolve_session),  # noqa: B008
+        *,
+        session: Session,
+        skills: Skills,
     ) -> str:
         try:
-            await manager.delete(scope.owner_id, skill_id)
+            await skills.delete(session.owner_id, skill_id)
         except FileNotFoundError as error:
             raise ToolError(str(error)) from error
         return "Skill removed."

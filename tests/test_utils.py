@@ -9,38 +9,67 @@ from unittest.mock import Mock
 import anyio
 import pytest
 
-from octomate.utils import acquire_in_thread, drain_task
+from octomate.utils import acquire_in_thread, complete_on_cancel
 
 
-async def test_drain_task_defers_repeated_cancellation() -> None:
+async def test_complete_on_cancel_returns_the_operation_result() -> None:
+    assert await complete_on_cancel(asyncio.sleep(0, result=7)) == 7
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_complete_on_cancel_waits_for_cleanup_before_propagating(
+    fails: bool,
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def cleanup() -> None:
+        started.set()
+        await release.wait()
+        if fails:
+            raise ValueError("cleanup failed")
+
+    caller = asyncio.create_task(complete_on_cancel(cleanup()))
+    await started.wait()
+    try:
+        caller.cancel()
+        await asyncio.sleep(0)
+        assert not caller.done()
+    finally:
+        release.set()
+    with pytest.raises(ValueError if fails else asyncio.CancelledError):
+        await caller
+
+
+async def test_complete_on_cancel_defers_repeated_cancellation() -> None:
     release = asyncio.Event()
     worker = asyncio.create_task(release.wait())
-    draining = asyncio.create_task(drain_task(worker))
+    caller = asyncio.create_task(complete_on_cancel(worker))
     await asyncio.sleep(0)
     try:
         for _ in range(2):
-            draining.cancel()
+            caller.cancel("caller stopped")
             await asyncio.sleep(0)
-            assert not draining.done()
+            assert not caller.done()
             assert not worker.cancelled()
     finally:
         release.set()
-    assert await draining is True
+    with pytest.raises(asyncio.CancelledError, match="caller stopped"):
+        await caller
     assert worker.result() is True
 
 
-async def test_drain_task_shields_an_anyio_cancel_scope() -> None:
+async def test_complete_on_cancel_shields_an_anyio_cancel_scope() -> None:
     future: asyncio.Future[int] = asyncio.get_running_loop().create_future()
     asyncio.get_running_loop().call_soon(future.set_result, 7)
     with anyio.CancelScope() as scope:
         scope.cancel()
-        assert await drain_task(future) is False
-    assert future.result() == 7
+        assert await complete_on_cancel(future) == 7
 
 
 @pytest.mark.parametrize("done", [False, True])
 @pytest.mark.parametrize("cancelled", [False, True])
-async def test_drain_task_propagates_worker_failure(
+async def test_complete_on_cancel_propagates_worker_failure(
     done: bool, cancelled: bool
 ) -> None:
     loop = asyncio.get_running_loop()
@@ -57,7 +86,7 @@ async def test_drain_task_propagates_worker_failure(
     else:
         loop.call_soon(fail)
     with pytest.raises(asyncio.CancelledError if cancelled else ValueError):
-        await drain_task(future)
+        await complete_on_cancel(future)
 
 
 async def test_thread_result_keeps_context_and_belongs_to_the_caller() -> None:

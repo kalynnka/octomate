@@ -47,8 +47,13 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.thread import ThreadKey
-from octomate.schemas.triage import ResponseTargetMode, SummonDecision
-from octomate.signals import AwakeSignal, CommandSignal, ContinueSignal
+from octomate.schemas.triage import AgentRouteKey, ResponseTargetMode, SummonDecision
+from octomate.signals import (
+    AwakeSignal,
+    CommandSignal,
+    ContinueSignal,
+    NativeAwakeSignal,
+)
 from octomate.types.threads import KickOutcome
 
 __all__ = [
@@ -70,68 +75,51 @@ __all__ = [
     "SummonDecision",
     "Teleport",
     "build_reflex_graph",
-    "reflex_graph",
+    "driven_reflex_graph",
+    "native_reflex_graph",
     "run_reflex",
 ]
 
 
 def build_reflex_graph(
-    entry: type[ReflexEntryT] = Awake,
+    entry: type[ReflexEntryT],
 ) -> Graph[ReflexState, ReflexDeps, ReflexEntryT, ReflexGraphResult]:
-    """Wire the reflex nodes into a runnable graph, entered at `entry`.
-
-    Every edge comes from the nodes' own `run` return annotations, so the shape
-    stays declared where the transition is written rather than in a second list
-    here. A graph declares the one node it is entered at: a signal wakes the
-    whole reflex, so that is `Awake`, and only a test wires the same nodes with
-    a different door to exercise a stretch of them on its own.
-    """
-    builder = GraphBuilder(
+    """Build the route reachable from an explicit entry, using node return types."""
+    builder = GraphBuilder[ReflexState, ReflexDeps, ReflexEntryT, ReflexGraphResult](
         name="reflex",
         state_type=ReflexState,
         deps_type=ReflexDeps,
         input_type=entry,
-        # `TypeExpression` is pydantic-graph's stand-in for a union in a
-        # `type[...]` position — the result may also be a direct command outcome.
         output_type=TypeExpression[ReflexGraphResult],
     )
-    builder.add(
-        builder.edge_from(builder.start_node).to(entry),
-        builder.node(Awake),
-        builder.node(Command),
-        builder.node(Route),
-        builder.node(Summon),
-        builder.node(React),
-        builder.node(Scheme),
-        builder.node(Teleport),
-        builder.node(ResumeDeferred),
-    )
-    # Entering anywhere but the top necessarily strands the nodes above it, so the
-    # reachability check only means something for the real entry.
-    return builder.build(validate_graph_structure=entry is Awake)
+    builder.add_reachable(entry)
+    builder.add(builder.edge_from(builder.start_node).to(entry))
+    return builder.build()
 
 
-reflex_graph = build_reflex_graph()
+driven_reflex_graph = build_reflex_graph(Awake)
+native_reflex_graph = build_reflex_graph(React)
 
 
 async def run_reflex(
-    signal: AwakeSignal, *, origin: ChannelAddress, state: ReflexState, deps: ReflexDeps
+    signal: AwakeSignal,
+    *,
+    origin: ChannelAddress,
+    state: ReflexState,
+    deps: ReflexDeps,
 ) -> ReflexGraphResult:
-    """Wake the reflex with `signal`, and say so on the nerve before anything
-    else. A failure is reported where the kick came from, and the reflex falls
-    asleep last whatever happened."""
-    continuation = isinstance(signal, ContinueSignal)
-    woke_at = (
-        signal.woke_at
-        if isinstance(signal, ContinueSignal) and signal.woke_at is not None
-        else now_utc()
-    )
+    """Enter the driven or native route under one shared reflex lifecycle.
+
+    Report failures at the origin, record the kick, and publish sleep last.
+    """
+    started = signal.woke_at if isinstance(signal, ContinueSignal) else None
+    woke_at = started or now_utc()
     if isinstance(signal, CommandSignal):
         state.command_request_id = signal.request_id
     outcome: KickOutcome = "failed"
     command_outcome: CommandOutcome | None = None
     try:
-        if not continuation:
+        if started is None:
             await deps.impulses.send(
                 Impulse(ReflexAwakeEvent(request_id=state.command_request_id), origin)
             )
@@ -139,10 +127,28 @@ async def run_reflex(
                 Impulse(ReflexPhaseChangedEvent(phase="preparing"), origin)
             )
         state.interruption.check()
-        state.thread = await deps.admit(signal, owner_id=state.user_profile.user_id)
-        result = await reflex_graph.run(
-            inputs=Awake(signal=signal), state=state, deps=deps
-        )
+        match signal:
+            case NativeAwakeSignal():
+                if deps.source is None:
+                    raise ValueError("the native route requires an attached source")
+                state.thread = await deps.admit(
+                    ThreadKey.model_validate(signal.address),
+                    owner_id=state.user_profile.user_id,
+                )
+                state.conversation_id = signal.conversation_id
+                state.selection = AgentRouteKey(signal.agent_id, None)
+                state.source_target = state.target = deps.resolve_target(signal.address)
+                result = await native_reflex_graph.run(
+                    inputs=React(source=deps.source), state=state, deps=deps
+                )
+            case _:
+                entry = Awake(signal)
+                state.thread = await entry.admit(
+                    deps, owner_id=state.user_profile.user_id
+                )
+                result = await driven_reflex_graph.run(
+                    inputs=entry, state=state, deps=deps
+                )
         state.interruption.check()
         if isinstance(result, DeferredResult):
             outcome = "deferred"

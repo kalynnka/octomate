@@ -42,8 +42,8 @@ from octomate.signals import (
     AsleepSignal,
     AwakeSignal,
     ContinueSignal,
+    DrivenAwakeSignal,
     Signal,
-    UserMessageSignal,
     signal_adapter,
 )
 from octomate.tentacles.channel import ChannelOutput
@@ -142,10 +142,10 @@ async def host(in_memory_engine) -> Octomate:
 
 
 @pytest.fixture
-async def signal(host: Octomate) -> UserMessageSignal:
+async def signal(host: Octomate) -> DrivenAwakeSignal:
     profile = await host.users.profile("im", "alice")
     assert profile is not None
-    return UserMessageSignal(
+    return DrivenAwakeSignal(
         [
             MessageEvent(
                 tentacle_id="im",
@@ -163,7 +163,7 @@ async def signal(host: Octomate) -> UserMessageSignal:
 @pytest.mark.parametrize("target", ["thread", "invocation"])
 async def test_receiver_owns_execution_and_handoff(
     host: Octomate,
-    signal: UserMessageSignal,
+    signal: DrivenAwakeSignal,
     monkeypatch: pytest.MonkeyPatch,
     ending: Literal["completed", "failed", "cancelled"],
     target: str,
@@ -221,7 +221,7 @@ async def test_receiver_owns_execution_and_handoff(
 @pytest.mark.parametrize("fails", [False, True])
 async def test_readiness_waits_for_the_executing_harness(
     host: Octomate,
-    signal: UserMessageSignal,
+    signal: DrivenAwakeSignal,
     monkeypatch: pytest.MonkeyPatch,
     fails: bool,
 ) -> None:
@@ -268,7 +268,7 @@ async def test_readiness_waits_for_the_executing_harness(
 
 
 async def test_handoff_can_return_to_first_receiver(
-    host: Octomate, signal: UserMessageSignal, monkeypatch: pytest.MonkeyPatch
+    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first, second = host.agents["first"], host.agents["second"]
     assert isinstance(first, FakeAgent)
@@ -295,7 +295,7 @@ async def test_handoff_can_return_to_first_receiver(
 
 
 async def test_interrupt_targets_a_queued_handoff_before_receiver_registration(
-    host: Octomate, signal: UserMessageSignal, monkeypatch: pytest.MonkeyPatch
+    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     receiver = host.agents["second"]
     assert isinstance(receiver, WaitingAgent)
@@ -345,7 +345,7 @@ async def test_interrupt_targets_a_queued_handoff_before_receiver_registration(
 
 
 async def test_accepted_interrupt_prevents_handoff_before_signal_is_consumed(
-    host: Octomate, signal: UserMessageSignal, monkeypatch: pytest.MonkeyPatch
+    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     thread = ThreadKey.model_validate(ADDRESS)
     handoff = ReflexDeps.handoff
@@ -394,7 +394,7 @@ async def test_accepted_interrupt_prevents_handoff_before_signal_is_consumed(
 @pytest.mark.parametrize("ending", ["completed", "failed", "cancelled"])
 async def test_final_thread_after_handoff_and_teleport(
     host: Octomate,
-    signal: UserMessageSignal,
+    signal: DrivenAwakeSignal,
     ending: Literal["completed", "failed", "cancelled"],
 ) -> None:
     receiver = host.agents["second"]
@@ -442,7 +442,7 @@ async def test_final_thread_after_handoff_and_teleport(
 
 
 async def test_delivery_without_receiver_refuses_and_releases_status(
-    host: Octomate, signal: UserMessageSignal
+    host: Octomate, signal: DrivenAwakeSignal
 ) -> None:
     with pytest.raises(FiberError, match="exactly one ready receiver"):
         await publish_signal(host, signal)
@@ -463,7 +463,7 @@ async def test_interrupt_reports_idle_and_does_not_record_failed_delivery(
 
 
 async def test_immediate_interrupt_settles_on_the_event_stream(
-    host: Octomate, signal: UserMessageSignal
+    host: Octomate, signal: DrivenAwakeSignal
 ) -> None:
     async with (
         listening(host),
@@ -484,7 +484,7 @@ async def test_immediate_interrupt_settles_on_the_event_stream(
 
 
 async def test_receiver_shutdown_drains_accepted_signals_and_cancels_execution(
-    host: Octomate, signal: UserMessageSignal
+    host: Octomate, signal: DrivenAwakeSignal
 ) -> None:
     async with listening(host):
         await publish_signal(host, signal)
@@ -494,7 +494,7 @@ async def test_receiver_shutdown_drains_accepted_signals_and_cancels_execution(
 
 
 async def test_agent_resources_close_after_receiver_and_reflexes(
-    host: Octomate, signal: UserMessageSignal
+    host: Octomate, signal: DrivenAwakeSignal
 ) -> None:
     agent = host.agents["second"]
     assert isinstance(agent, WaitingAgent)
@@ -509,7 +509,7 @@ async def test_agent_resources_close_after_receiver_and_reflexes(
     agent.resources.push_async_callback(close_resource)
     async with agent, asyncio.timeout(5):
         host.nerves.signals.dispatch(
-            AgentTopic(agent.id), UserMessageSignal(signal.messages, agent_id=agent.id)
+            AgentTopic(agent.id), DrivenAwakeSignal(signal.messages, agent_id=agent.id)
         )
         await agent.entered.wait()
 
@@ -573,7 +573,7 @@ async def test_sensing_failure_closes_delivery_and_releases_resources(
 @pytest.mark.parametrize("target", ["thread", "invocation"])
 async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
     host: Octomate,
-    signal: UserMessageSignal,
+    signal: DrivenAwakeSignal,
     target: str,
 ) -> None:
     agent = host.agents["second"]
@@ -590,7 +590,7 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
         )
         host.nerves.signals.dispatch(
             AgentTopic(agent.id),
-            UserMessageSignal(signal.messages, agent_id=agent.id),
+            DrivenAwakeSignal(signal.messages, agent_id=agent.id),
         )
         await agent.entered.wait()
         invocation_id = next(iter(agent.invocations))
@@ -598,7 +598,7 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
         agent.entered.clear()
         host.nerves.signals.dispatch(
             AgentTopic(agent.id),
-            UserMessageSignal(
+            DrivenAwakeSignal(
                 [signal.messages[0].model_copy(update={"chat_id": "bob"})],
                 agent_id=agent.id,
             ),
@@ -626,7 +626,7 @@ async def test_interrupt_is_scoped_and_receiver_accepts_the_next_run(
         agent.entered.clear()
         host.nerves.signals.dispatch(
             AgentTopic(agent.id),
-            UserMessageSignal(signal.messages, agent_id=agent.id),
+            DrivenAwakeSignal(signal.messages, agent_id=agent.id),
         )
         await agent.entered.wait()
         async for impulse in events:

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import asyncio
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
+from typing import Literal
 
 from anyio.abc import ObjectSendStream
 from pydantic import UUID7
+from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai.messages import (
     EnqueuedMessagesEvent,
     ModelMessage,
@@ -18,10 +22,7 @@ from pydantic_ai.messages import (
 
 from octomate.events import (
     AgentMessageEvent,
-    RunActivityChangedEvent,
     RunEndedEvent,
-    RunStartedEvent,
-    StreamEvents,
     SystemMessageEvent,
     to_wire,
 )
@@ -29,78 +30,114 @@ from octomate.managers.conversation import ConversationManager
 from octomate.managers.thread import ThreadManager
 from octomate.nerve import Impulse
 from octomate.schemas.annotations import MessageAnnotations
-from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.user import UserProfile
+from octomate.signals import NativeAwakeSignal
 from octomate.tentacles.locks import SessionLocks
+from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.json import JsonObject
 from octomate.types.threads import ChannelActorKind
 
 
 @dataclass
-class NativeTurn:
+class TranscriptState:
+    """The authenticated upload and its position in the root transcript."""
+
+    session_id: str
+    transcript_path: Path
+    stop_event: asyncio.Event
+    sender: UserProfile
+    address: ChannelAddress
+    impulses: ObjectSendStream[Impulse]
+    conversation: Conversation | None = None
+    recorded: set[str] = field(default_factory=set)
+    catchup_end: int = 0
+    offset: int = 0
+
+    @property
+    def replay(self) -> bool:
+        return 0 < self.offset <= self.catchup_end
+
+    @property
+    def awake_signal(self) -> NativeAwakeSignal:
+        if self.conversation is None:
+            raise ValueError("an attached run requires its conversation")
+        return NativeAwakeSignal(
+            agent_id=self.address.channel_tentacle_id,
+            conversation_id=self.conversation.id,
+            address=self.address,
+            user_profile=self.sender,
+        )
+
+    async def next_turn(
+        self, source: AsyncGenerator[ReactStreamEvent[str], None]
+    ) -> AsyncGenerator[ReactStreamEvent[str], None] | None:
+        """Publish replay directly and return one live turn, or None at EOF."""
+
+        async def turn_events(
+            first: ReactStreamEvent[str],
+        ) -> AsyncGenerator[ReactStreamEvent[str], None]:
+            yield first
+            async for event in source:
+                yield event
+                if isinstance(event, RunEndedEvent):
+                    return
+
+        async for event in source:
+            if self.replay or isinstance(event, RunEndedEvent):
+                if (wire := to_wire(event)) is not None:
+                    await self.impulses.send(
+                        Impulse(wire, self.address, replay=self.replay)
+                    )
+                continue
+            return turn_events(event)
+        return None
+
+
+@dataclass
+class NativeRun:
     """One transcript turn's live events and prompt bindings.
 
     Tailers supply native boundaries, source message identities, and their own
     accumulator's message list. This owner rejects committed or driven turns,
-    records prompts in that list, publishes the fold, and settles only after the
-    caller commits the run. Subagent transcripts do not publish on this surface.
+    records prompts in that list, and returns a result only after the caller
+    commits the run. Subagent transcripts do not publish on this surface.
     """
 
+    run_id: str
     threads: ThreadManager
     locks: SessionLocks
     address: ChannelAddress
     sender: UserProfile
-    impulses: ObjectSendStream[Impulse]
     messages: list[ModelMessage]
     recorded: set[str]
     # Keep the actual requests: list positions can change while folding.
     prompts: dict[UUID7, ModelRequest] = field(default_factory=dict)
-    replay: bool = (
-        False  # True until the connection's initial transcript offset is reached.
-    )
 
     @classmethod
     async def open(
         cls,
         *,
         run_id: str,
-        recorded: set[str],
+        state: TranscriptState,
         conversations: ConversationManager,
         threads: ThreadManager,
         locks: SessionLocks,
-        address: ChannelAddress,
-        sender: UserProfile,
-        impulses: ObjectSendStream[Impulse],
         messages: list[ModelMessage],
-        replay: bool = False,
-    ) -> NativeTurn | None:
-        """Publish the opening bracket unless this turn already has an owner."""
-        if run_id in recorded:
+    ) -> NativeRun | None:
+        """Claim transcript bookkeeping unless this run already has an owner."""
+        if run_id in state.recorded:
             return None
-        if (
-            await conversations.driven_run(
-                address.channel_tentacle_id, address.chat_id, run_id
-            )
-            is not None
-        ):
-            recorded.add(run_id)
+        address = state.address
+        driven = await conversations.driven_run(
+            address.channel_tentacle_id, address.chat_id, run_id
+        )
+        if driven is not None:
+            state.recorded.add(run_id)
             return None
-        turn = cls(
-            threads, locks, address, sender, impulses, messages, recorded, replay=replay
-        )
-        await impulses.send(
-            Impulse(
-                RunStartedEvent(address=address, sender=sender), address, replay=replay
-            )
-        )
-        return turn
-
-    async def caught_up(self) -> None:
-        """Resume activity for an open turn after restoring its historical prefix."""
-        self.replay = False
-        await self.impulses.send(
-            Impulse(RunActivityChangedEvent(activity="working"), self.address)
+        return cls(
+            run_id, threads, locks, address, state.sender, messages, state.recorded
         )
 
     async def prompt(
@@ -111,8 +148,8 @@ class NativeTurn:
         timestamp: datetime,
         metadata: JsonObject | None = None,
         actor_kind: ChannelActorKind = "human",
-    ) -> None:
-        """Record a source prompt once and deliver its request at this point.
+    ) -> AgentMessageEvent | EnqueuedMessagesEvent | SystemMessageEvent | None:
+        """Record a source prompt once and return its event at this point.
 
         The ledger row grants access before the run is complete. Its id is also
         the enqueue id, so the console reconciles the live prompt with that row.
@@ -146,65 +183,46 @@ class NativeTurn:
         )
         self.messages.append(request)
         self.prompts[inbound.id] = request
-        if agent is not None:
-            await self.impulses.send(
-                Impulse(
-                    AgentMessageEvent(
-                        message_id=inbound.id,
-                        agent=agent,
-                        text=inbound.message_text or "",
-                    ),
-                    self.address,
-                    replay=self.replay,
+        match agent, actor_kind:
+            case origin, _ if origin is not None:
+                return AgentMessageEvent(
+                    message_id=inbound.id,
+                    agent=origin,
+                    text=inbound.message_text or "",
                 )
-            )
-        elif actor_kind == "human":
-            await self.impulses.send(
-                Impulse(
-                    EnqueuedMessagesEvent(
-                        enqueue_id=str(inbound.id), messages=(request,)
-                    ),
-                    self.address,
-                    replay=self.replay,
+            case _, "human":
+                return EnqueuedMessagesEvent(
+                    enqueue_id=str(inbound.id), messages=(request,)
                 )
-            )
-        elif actor_kind == "system":
-            await self.impulses.send(
-                Impulse(
-                    SystemMessageEvent(
-                        message_id=inbound.id, text=inbound.message_text or ""
-                    ),
-                    self.address,
-                    replay=self.replay,
+            case _, "system":
+                return SystemMessageEvent(
+                    message_id=inbound.id, text=inbound.message_text or ""
                 )
-            )
-
-    async def fold(self, events: Iterable[StreamEvents[str]]) -> None:
-        """Consume and publish the accumulator's events on the native thread."""
-        for event in events:
-            if (wire := to_wire(event)) is not None:
-                await self.impulses.send(
-                    Impulse(wire, self.address, replay=self.replay)
-                )
+            case _:
+                return None
 
     async def close(
         self,
         run: ExternalAgentRun | None,
         *,
-        run_id: str,
-        answer: str,
-        interrupted: bool = False,
-    ) -> None:
-        """Bind the committed history before publishing the closing bracket.
-
-        The caller holds the session lock through its commit and this binding.
-        `record_external_run` preserves input order; resolve the request objects
-        against that committed list here instead of tracking indices in tailers.
-        A failed commit or binding propagates without publishing `run_ended`.
-        """
+        result: AgentRunResult[str],
+        outcome: Literal["completed", "cancelled", "failed"],
+    ) -> list[ReactStreamEvent[str]]:
+        """Bind under the caller's commit lock before releasing the result."""
         if run is None:
-            self.recorded.add(run_id)
-            return
+            self.recorded.add(self.run_id)
+            return []
+        reply_id = await self.bind(run, answer=result.output)
+        self.recorded.add(self.run_id)
+        return [
+            AgentRunResultEvent(result),
+            RunEndedEvent(external=True, thread_message_id=reply_id, outcome=outcome),
+        ]
+
+    async def bind(self, run: ExternalAgentRun, *, answer: str) -> UUID7 | None:
+        """Bind this turn's prompt identities and reply to its committed history."""
+        if run.id != self.run_id or run.native_session_id != self.address.chat_id:
+            raise ValueError("External result belongs to another turn")
         sources = {id(request): row_id for row_id, request in self.prompts.items()}
         prompts = {
             sources[id(message)]: stored.id
@@ -213,27 +231,6 @@ class NativeTurn:
         }
         if len(prompts) != len(self.prompts):
             raise ValueError("A native prompt disappeared from the committed history")
-        reply_id = await self.threads.bind_native_run(
+        return await self.threads.bind_native_run(
             self.address, run, prompts=prompts, answer=answer, sender=self.sender
-        )
-        await self.settle(run_id, thread_message_id=reply_id, interrupted=interrupted)
-
-    async def settle(
-        self,
-        run_id: str,
-        *,
-        thread_message_id: UUID7 | None = None,
-        interrupted: bool = False,
-    ) -> None:
-        """Publish the closing bracket after the native task's durable writes finish."""
-        self.recorded.add(run_id)
-        await self.impulses.send(
-            Impulse(
-                RunEndedEvent(
-                    thread_message_id=thread_message_id,
-                    outcome="cancelled" if interrupted else None,
-                ),
-                self.address,
-                replay=self.replay,
-            )
         )

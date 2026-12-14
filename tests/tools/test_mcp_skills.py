@@ -21,14 +21,24 @@ from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.database import async_session
 from octomate.managers.files import FileManager
-from octomate.mcp.server import OCTOMATE_MCP_PATH
+from octomate.managers.gateway import GatewayManager
+from octomate.mcp.gateway import CONVERSATION_HEADER
+from octomate.mcp.server import OCTOMATE_MCP_PATH, octomate_mcp
 from octomate.schemas.skills import PreparedSkillSource
 from octomate.schemas.skills import Skill as InstalledSkill
 from octomate.schemas.user import User
 from tests.support.agents import FakeAgent
+from tests.support.managers import fixed_session
 from tests.support.skills import github_skill
 from tests.support.users import a_api_key, a_user, auth_config
-from tests.tools.test_mcp_serving import NATIVE, over, served
+from tests.tools.test_mcp_serving import (
+    DRIVEN_BEARER,
+    NATIVE,
+    a_driven_deployment,
+    a_driven_turn,
+    over,
+    served,
+)
 
 
 @pytest.fixture
@@ -104,6 +114,90 @@ async def test_remote_skill_discovery_and_verified_file_reads(
         assert [
             tool.name for tool in await client.list_tools() if "skill" in tool.name
         ] == ["skill_install", "skill_remove"]
+
+
+async def test_native_skills_do_not_build_gateway_routes(
+    host: Octomate, library: Skill, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    routes = Mock(wraps=GatewayManager.available_routes)
+    monkeypatch.setattr(GatewayManager, "available_routes", routes)
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(
+                host, app, {**NATIVE, "Authorization": "Bearer skills-token"}
+            ).transport,
+            extensions=[SkillsClientExtension()],
+            cache=False,
+        ) as client,
+    ):
+        [entry] = await client.list_skills()
+        assert (await client.read_skill(entry.uri)).files == library.files
+        routes.assert_not_called()
+        result = await client.call_tool(
+            "skill_install", {"files": {"SKILL.md": library.files["SKILL.md"].decode()}}
+        )
+        assert result.structured_content is not None
+        [skill] = result.structured_content["skills"]
+        await client.call_tool("skill_remove", {"skill_id": skill["id"]})
+        routes.assert_not_called()
+
+
+async def test_skill_owner_requires_a_live_turn_and_its_bearer(
+    in_memory_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = await a_driven_deployment()
+    turn = await a_driven_turn(host)
+    listing = AsyncMock(wraps=host.skills.list)
+    monkeypatch.setattr(host.skills, "list", listing)
+    visitor = await a_user("visitor")
+    await a_api_key(visitor, "visitor-token", scopes=["mcp"])
+    headers = {CONVERSATION_HEADER: str(turn.conversation_id)}
+    async with (
+        served(host) as (_, app),
+        Client(
+            over(host, app, {**headers, **DRIVEN_BEARER}).transport,
+            extensions=[SkillsClientExtension()],
+            cache=False,
+        ) as owner,
+        Client(
+            over(
+                host, app, {**headers, "Authorization": "Bearer visitor-token"}
+            ).transport,
+            extensions=[SkillsClientExtension()],
+            cache=False,
+        ) as other,
+    ):
+        assert await owner.list_skills() == []
+        listing.assert_awaited_with(turn.owner_id)
+        listing.reset_mock()
+        assert await other.list_skills() == []
+        host.gateway.unregister(turn)
+        assert await owner.list_skills() == []
+        listing.assert_not_awaited()
+
+
+async def test_in_process_skill_tool_uses_the_turn_owner_and_host_manager(
+    in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = await a_driven_deployment()
+    turn = await a_driven_turn(host)
+    delete = AsyncMock()
+    monkeypatch.setattr(host.skills, "delete", delete)
+    server = octomate_mcp(
+        fixed_session(turn),
+        host.threads,
+        host.nerves,
+        manager=host.mcp,
+        conversations=host.conversations,
+        skills=host.skills,
+        artifacts=host.artifacts,
+    )
+    skill_id = uuid7()
+    async with Client(server) as client:
+        await client.call_tool("skill_remove", {"skill_id": str(skill_id)})
+    delete.assert_awaited_once_with(turn.owner_id, skill_id)
 
 
 async def test_legacy_clients_can_read_skills_as_ordinary_resources(

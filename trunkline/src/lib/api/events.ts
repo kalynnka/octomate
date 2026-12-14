@@ -3,6 +3,7 @@
 // `event_kind` discriminator; the pydantic-ai members serialize with their own
 // native field names, so these types follow the Python schema exactly.
 import type { ApiUser } from './auth'
+import type { CommentNote } from './comments'
 import type { AskAnswer, EffortStep } from './types'
 
 export interface FileReference {
@@ -130,6 +131,7 @@ export interface ApiUsage {
  *  was delivered as. */
 interface ApiBound {
   thread_messages: ApiThreadMessage[]
+  meta?: { todo_snapshot?: TodoSnapshotEvent; todo_snapshots?: TodoSnapshotEvent[] } | null
 }
 
 export type ApiModelMessage =
@@ -262,22 +264,17 @@ export interface ResultTextDeltaEvent {
   delta: string
 }
 
-export interface WireTodo {
-  ref: string
-  content: string
-  status: string
-  position: number
-}
-
-export interface TodoEvent {
-  event_kind:
-    | 'todo_created'
-    | 'todo_updated'
-    | 'todo_status_changed'
-    | 'todo_completed'
-    | 'todo_deleted'
-  todo: WireTodo
-  previous?: WireTodo | null
+export interface TodoSnapshotEvent {
+  event_kind: 'todo_snapshot'
+  conversation_id: string
+  checklist_id: string | null
+  items: {
+    ref: string | null
+    content: string
+    status: 'pending' | 'in_progress' | 'completed' | 'blocked'
+    active_form: string
+    parent_ref: string | null
+  }[]
 }
 
 export interface MessageSentEvent {
@@ -387,6 +384,7 @@ export interface RunUsage {
  *  A kick holds one run or several, one after another. */
 export interface RunStartedEvent {
   event_kind: 'run_started'
+  external?: boolean
   address: ChannelAddress
   sender?: ApiUserProfile | null
   agent_tentacle_id?: string | null
@@ -409,6 +407,7 @@ export interface RunActivityChangedEvent {
 }
 
 export interface RunEndedEvent {
+  external?: boolean
   thread_message_id?: string | null
   event_kind: 'run_ended'
   outcome?: 'completed' | 'failed' | 'cancelled' | 'deferred' | null
@@ -521,7 +520,7 @@ export type WireEvent =
   | EnqueuedMessagesEvent
   | ResultSegmentEvent
   | ResultTextDeltaEvent
-  | TodoEvent
+  | TodoSnapshotEvent
   | MessageSentEvent
   | OAuthAuthorizationEvent
   | ActionBatchEvent
@@ -898,6 +897,7 @@ export interface ApiAgentPostures {
 export type ApiPermissionModes = Record<string, ApiAgentPostures>
 
 export interface DirectiveBody {
+  reviews?: CommentNote[]
   attachment_ids?: string[]
   reply?: { id: string; content: string }
   text: string
@@ -916,6 +916,7 @@ export interface DirectiveBody {
 
 export interface ApiFile {
   id: string
+  thumbnail_id: string | null
   name: string
   media_type: string
   size: number

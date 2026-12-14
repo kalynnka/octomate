@@ -42,7 +42,7 @@ export function FileIcon({ name }: { name: string }) {
   const file = name.toLowerCase()
   const ext = file.includes('.') ? file.slice(file.lastIndexOf('.') + 1) : ''
   const type = Object.hasOwn(mediaTypes, ext) ? mediaTypes[ext].split('/')[0] : ''
-  if (/^\.git(ignore|attributes|modules)$/.test(file)) return <Icon name="gitBranch" size={14} style={{ color: 'var(--color-accent)' }} />
+  if (/^\.git(ignore|attributes|modules)$/.test(file)) return <Icon name="git" size={14} style={{ color: 'color-mix(in srgb, var(--color-accent) 65%, var(--fg-3))' }} />
   if (/^(sh|zsh|bash|fish|ps1|cmd|bat)$/.test(ext) || file === 'makefile') return <Icon name="terminal" size={14} style={{ color: 'var(--color-sage)' }} />
   const kind = type === 'image' || type === 'audio' || type === 'video' ? type : patterns.find(([pattern]) => pattern.test(file))?.[1]
   if (!kind) return <Icon name={/^(rs|go|java|c|cpp|h|rb|php|swift|kt|cs)$/.test(ext) ? 'code' : 'file'} size={14} />

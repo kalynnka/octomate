@@ -7,6 +7,7 @@
  * the adapters without touching the UI.
  */
 import type { ThreadReads } from './live'
+import type { CommentNote } from './comments'
 
 import type { ApiThread, MessageAnnotations, RunEndedEvent } from './events'
 
@@ -117,8 +118,16 @@ export interface DiffCard {
 /** One block of an agent message. Inline `code` spans use backtick markup. */
 export type AgentBlock =
   | { type: 'p'; text: string; annotations?: MessageAnnotations | null }
+  | { type: 'stored-file'; fileId: string }
+  | { type: 'live-file'; messageId: string; index: number; name: string }
   | { type: 'ul'; items: string[] }
   | { type: 'diff'; diff: DiffCard }
+
+export type RecordedEdit = {
+  id: string
+  time: number
+  files: { path: string; kind: 'add' | 'update' | 'delete'; diff: string }[]
+}
 
 export type ToolDetail =
   | { type: 'plain'; args: string; res: string }
@@ -179,7 +188,7 @@ export type LedgerItem =
       text: string
       tone: 'plain' | 'summon'
     }
-  | { kind: 'user'; attachmentIds?: string[]; uid: string; messageId?: string; t: string; who: string; userId?: string | null; text: string; annotations?: MessageAnnotations | null; workspace?: string; reply?: MessageReply; chips?: QueueChip[] }
+  | { kind: 'user'; attachmentIds?: string[]; uid: string; messageId?: string; t: string; who: string; userId?: string | null; text: string; reviews?: CommentNote[]; annotations?: MessageAnnotations | null; workspace?: string; reply?: MessageReply; chips?: QueueChip[] }
   | { kind: 'agent'; uid: string; messageId?: string; agentId?: string; subagentId?: string; label: string; blocks: AgentBlock[]; workspace?: string; reply?: MessageReply }
   | { kind: 'code'; uid: string; lang: string; lines: string[] }
   /** `thinking` is false once the part closed — the card folds itself then,
@@ -201,6 +210,7 @@ export type LedgerItem =
       status: 'run' | 'done'
       badge?: { label: string; tone: 'gold' | 'terra' }
       detail: ToolDetail
+      edit?: RecordedEdit
       /** Command classifications supplied by the harness, before display arguments are clipped. */
       activities?: CommandActivity[]
       /** Recorded action and target, extracted before display arguments are clipped. */

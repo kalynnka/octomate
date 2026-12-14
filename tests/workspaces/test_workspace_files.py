@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from unittest.mock import AsyncMock
 
 import anyio
+import httpx2
 import pytest
 from fastapi import WebSocket
 from pydantic import UUID7, JsonValue, SecretStr
@@ -36,8 +37,9 @@ from octomate.schemas.authorization import OAuthPrincipal
 from octomate.schemas.files import File
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.project import Project
+from octomate.schemas.segments import FileSegment, HabitatFileData, TextSegment
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
-from octomate.schemas.user import User
+from octomate.schemas.user import User, UserProfile
 from octomate.schemas.volumes import Volume
 from octomate.schemas.workspaces import Workspace
 from octomate.workspaces import connect_workspace
@@ -136,6 +138,8 @@ async def workspace_client(
     if remote:
         assert isinstance(residence.habitat, ManagedHabitat)
         residence.habitat.host_path = host.parent
+        residence.habitat.mounts["home"] = PurePosixPath("/volumes/home")
+        (guest / "volumes/home").mkdir()
 
         async def prepare(*volumes: Volume) -> None:
             for volume in volumes:
@@ -252,6 +256,57 @@ def receive(socket: WebSocketTestSession) -> tuple[RpcValue, RpcValue]:
     return header, body
 
 
+async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
+    workspace_client: WorkspaceClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = workspace_client
+    path = c.root / "report.pdf"
+    path.write_bytes(b"original")
+    source = HabitatFileData(
+        thread_id=c.thread.id,
+        volume_id=c.project.volume_id,
+        relative_path=PurePosixPath(path.name),
+    )
+    message = await c.app.threads.record_outbound(
+        c.thread,
+        agent_tentacle_id=next(iter(c.app.agents)),
+        segments=[TextSegment(data={"text": "report"}), FileSegment(data=source)],
+        sender=UserProfile(channel_user_id="bot", name="Bot"),
+    )
+    url = f"/api/files/messages/{message.id}"
+    data = bytes(range(256)) * 4097
+    path.write_bytes(data)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=c.app), base_url="http://octomate"
+    ) as client:
+        response = await client.get(f"{url}/1/content")
+        assert response.status_code == 200, response.text[:200]
+        assert response.content == data
+        assert response.headers["content-type"] == "application/pdf"
+        assert response.headers["content-disposition"].endswith("''report.pdf")
+        assert (await client.get(f"{url}/0/content")).status_code == 404
+        assert (await client.get(f"{url}/2/content")).status_code == 404
+        assert (await client.get(f"{url}/-1/content")).status_code == 422
+        path.unlink()
+        if c.remote:
+            # REH uses a shell realpath for missing files. The fixture only serves filesystem RPC.
+            monkeypatch.setattr(
+                "octomate.habitat.base.Workspace.realpath",
+                AsyncMock(return_value="/volumes/project/report.pdf"),
+            )
+        assert (await client.get(f"{url}/1/content")).status_code == 404
+        outside = c.root.parent / "private"
+        outside.write_bytes(b"private")
+        path.symlink_to(outside)
+        assert (await client.get(f"{url}/1/content")).status_code == 404
+        path.unlink()
+        path.write_bytes(b"private")
+        other = await a_user("other")
+        c.principal.user_id = other.id
+        assert (await client.get(f"{url}/1/content")).status_code == 404
+
+
 @pytest.mark.parametrize("browser", [False, True])
 async def test_connection_serves_series_of_live_binary_operations(
     workspace_client: WorkspaceClient,
@@ -288,6 +343,9 @@ async def test_connection_serves_series_of_live_binary_operations(
         assert header == [201, 3]
         assert isinstance(info, dict)
         assert info["size"] == 256
+        assert info["workspacePath"] == (
+            "/volumes/project/report.bin" if c.remote else str(c.root / "report.bin")
+        )
         send(socket, 4, "readFile", [resource])
         assert receive(socket) == ([201, 4], data)
         send(socket, 5, "readdir", [c.resource()])
@@ -394,6 +452,107 @@ async def test_read_write_symlink_and_overwrite_boundaries(
     assert (c.root / "inside").read_bytes() == b"original"
 
 
+@pytest.mark.parametrize("workspace_client", ["native"], indirect=True)
+async def test_multiplexed_threads_keep_separate_roots_and_permissions(
+    workspace_client: WorkspaceClient, tmp_path: Path
+) -> None:
+    c = workspace_client
+    c.principal.scopes = ["api:read"]
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    (other_root / "file").write_bytes(b"other")
+    (c.root / "file").write_bytes(b"first")
+    project = a_project(other_root, owner_id=c.user.id, name="other")
+    async with async_session() as session:
+        session.add(project)
+        await session.commit()
+    other = await c.app.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="thread", chat_id="other"),
+        owner_id=c.user.id,
+        project=project,
+    )
+    first = await c.app.threads.get(c.thread.id)
+    assert first is not None
+    await c.app.threads.store_messages(
+        [
+            ThreadMessage(
+                thread_id=other.id,
+                direction="inbound",
+                actor_kind="human",
+                sender_id=first.messages[0].sender_id,
+            )
+        ],
+        other,
+    )
+    await c.app.conversations.ensure(
+        other.id, agent_tentacle_id=next(iter(c.app.agents))
+    )
+    file = c.resource("file", project.volume_id)
+    with c.http.websocket_connect(c.url) as socket:
+        assert receive(socket) == ([200], None)
+        socket.send_bytes(encode([104, 1]) + encode(str(other.id)))
+        assert receive(socket) == ([200, 1], None)
+        socket.send_bytes(
+            encode([100, 1, "remoteFilesystem", "readFile", 1])
+            + encode([c.resource("file")])
+        )
+        header, error = receive(socket)
+        assert header == [202, 1]
+        assert isinstance(error, dict)
+        assert error["code"] == "NoPermissions"
+        socket.send_bytes(
+            encode([100, 2, "remoteFilesystem", "writeFile", 1])
+            + encode([file, b"changed", {"create": True, "overwrite": True}])
+        )
+        header, error = receive(socket)
+        assert header == [202, 2]
+        assert isinstance(error, dict)
+        assert error["code"] == "NoPermissions"
+        send(socket, 3, "readFile", [c.resource("file")])
+        assert receive(socket) == ([201, 3], b"first")
+        socket.send_bytes(encode([105, 0]) + encode(None))
+        socket.send_bytes(
+            encode([100, 4, "remoteFilesystem", "readFile", 1]) + encode([file])
+        )
+        assert receive(socket) == ([201, 4], b"other")
+    assert not c.manager.residences[c.user.id].connections
+
+
+async def test_attachment_rechecks_ownership_and_habitat_without_closing_socket(
+    workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = workspace_client
+    target = await c.app.threads.get(c.thread.id, with_messages=False)
+    assert target is not None
+    target.owner_id = uuid7()
+    managers = agent_habitat_managers(c.app)
+    managers["other"] = HabitatManager(
+        c.manager.config, c.app.nerves.events, c.app.workspaces
+    )
+    c.app.dependency_overrides[agent_habitat_managers] = lambda: managers
+    with c.http.websocket_connect(c.url) as socket:
+        assert receive(socket) == ([200], None)
+        lookup = AsyncMock(return_value=target)
+        monkeypatch.setattr(c.app.threads, "get", lookup)
+        socket.send_bytes(encode([104, 1]) + encode(str(target.id)))
+        header, error = receive(socket)
+        assert header == [205, 1]
+        assert isinstance(error, dict)
+        assert error["code"] == "NoPermissions"
+        lookup.assert_awaited_once_with(
+            target.id, with_messages=False, user_id=c.user.id
+        )
+        target.owner_id = c.user.id
+        target.conversations[-1].agent_tentacle_id = "other"
+        socket.send_bytes(encode([104, 2]) + encode(str(target.id)))
+        header, error = receive(socket)
+        assert header == [205, 2]
+        assert isinstance(error, dict)
+        assert error["code"] == "DifferentHabitat"
+        send(socket, 1, "roots", channel="workspace")
+        assert receive(socket)[0] == [201, 1]
+
+
 async def test_scope_owner_and_origin_required(
     workspace_client: WorkspaceClient,
 ) -> None:
@@ -420,6 +579,54 @@ async def test_scope_owner_and_origin_required(
     ):
         pass
     assert error.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("native", "reason"),
+    [
+        (False, "This thread has no workspace agent."),
+        (True, "Files from external sessions are not available in Trunkline."),
+    ],
+)
+async def test_thread_without_workspace_explains_why(
+    workspace_client: WorkspaceClient, native: bool, reason: str
+) -> None:
+    c = workspace_client
+    thread = await c.app.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="thread", chat_id="other"),
+        owner_id=c.user.id,
+        native=native,
+    )
+    original = await c.app.threads.get(c.thread.id, with_messages=True)
+    assert original is not None
+    await c.app.threads.store_messages(
+        [
+            ThreadMessage(
+                thread_id=thread.id,
+                direction="inbound",
+                actor_kind="human",
+                sender_id=original.messages[0].sender_id,
+            )
+        ],
+        thread,
+    )
+    with c.http.websocket_connect(f"/api/threads/{thread.id}/workspace/rpc") as socket:
+        assert socket.receive() == {
+            "type": "websocket.close",
+            "code": 4409,
+            "reason": reason,
+        }
+
+
+async def test_workspace_agent_unavailable(workspace_client: WorkspaceClient) -> None:
+    c = workspace_client
+    c.app.dependency_overrides[agent_habitat_managers] = lambda: {"other": c.manager}
+    with c.http.websocket_connect(c.url) as socket:
+        assert socket.receive() == {
+            "type": "websocket.close",
+            "code": 4410,
+            "reason": "The workspace agent for this thread is unavailable.",
+        }
 
 
 async def test_cold_connection_reuses_habitat_and_balances_uses(

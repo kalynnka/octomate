@@ -33,7 +33,7 @@ from octomate.events import (
 )
 from octomate.managers.habitat import Interruption
 from octomate.nerve import ThreadTopic
-from octomate.reflex.graph import reflex_graph
+from octomate.reflex.graph import driven_reflex_graph
 from octomate.reflex.nodes.awake import Awake
 from octomate.reflex.state import ReflexDeps, ReflexState
 from octomate.reflex.suspender import ReflexSuspender
@@ -59,10 +59,10 @@ from octomate.signals import (
     CommandSignal,
     ContinueSignal,
     DeferredActionBatchResponse,
+    DrivenAwakeSignal,
     DrivenGatewaySignal,
     NativeGatewaySignal,
     SummonSignal,
-    UserMessageSignal,
 )
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.stream import ReactStreamEvent
@@ -154,7 +154,7 @@ async def test_admission_refuses_a_participant_before_graph_side_effects(
         hint="take over",
     )
     signals: dict[str, AwakeSignal] = {
-        "message": UserMessageSignal([message]),
+        "message": DrivenAwakeSignal([message]),
         "continue": ContinueSignal(
             decision=decision,
             destination=address,
@@ -231,7 +231,7 @@ async def test_direct_command_delivers_feedback_without_model_history_and_replay
         drawing(channel),
         app.nerves.events.publish(signal.context.address) as impulses,
     ):
-        await reflex_graph.run(
+        await driven_reflex_graph.run(
             inputs=Awake(signal),
             state=state,
             deps=ReflexDeps(
@@ -280,9 +280,13 @@ async def test_command_agent_stream_is_recorded_bound_and_delivered_without_anot
     conversation = signal.context.conversation
     assert conversation is not None
     result = AgentRunResult[ChannelOutput]("Command reply")
+    agent.requires_runtime = True
 
     async def events() -> AsyncGenerator[ReactStreamEvent[ChannelOutput], None]:
-        assert app.gateway.get(conversation.id) is not None
+        session = app.gateway.get(conversation.id)
+        assert session is not None
+        assert agent.prepared_invocation is not None
+        assert session.invocation is agent.prepared_invocation
         assert isinstance(agent.suspender, ReflexSuspender)
         assert agent.suspender.run_name == "command"
         assert agent.suspender.decision is None
@@ -304,6 +308,8 @@ async def test_command_agent_stream_is_recorded_bound_and_delivered_without_anot
     agent.behavior = "stream_complete"
     monkeypatch.setattr(agent, "events", events)
     await kicked(app, signal)
+    assert agent.session is not None
+    assert agent.session.invocation is None
     await kicked(app, signal)
     assert agent.intents == [signal.intent]
     assert not agent.turns

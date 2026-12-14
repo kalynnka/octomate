@@ -183,7 +183,7 @@ export function NewThreadStrip() {
               zIndex: 76,
             }}
           >
-            <Icon name="gitBranch" size={11} style={{ flexShrink: 0 }} />
+            <Icon name="git" size={11} style={{ flexShrink: 0 }} />
             <span>worktree</span>
           </button>
         )}

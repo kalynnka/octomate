@@ -80,7 +80,7 @@ export function useTrunklineRuntime() {
     composer.setText(useWorkbench.getState().drafts[draftId] ?? '')
     return () => {
       const workbench = useWorkbench.getState()
-      if (useConsole.getState().selThreadId && (draftId === 'THR-NEW' || workbench.tabs.some(tab => tab.id === draftId))) {
+      if (workbench.tabs.some(tab => tab.id === draftId)) {
         workbench.saveDraft(draftId, composer.getState().text)
       }
     }

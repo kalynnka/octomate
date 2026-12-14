@@ -3,6 +3,7 @@
 import asyncio
 import os
 import socket
+import stat
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -17,13 +18,13 @@ from anyio.to_thread import run_sync
 from octomate_protocol.config import HabitatType
 from pydantic_ai.workspaces import (
     CommandResult,
-    LocalWorkspaceBackend,
     WorkspaceCommand,
 )
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import NativeHabitatConfig
 from octomate.habitat.base import Habitat, HabitatError, RehPaths
+from octomate.habitat.local import LocalWorkspaceBackend
 from octomate.schemas.volumes import Volume
 
 
@@ -57,6 +58,17 @@ class NativeHabitat(Habitat):
     @cached_property
     def id(self) -> str:
         return f"{self.type}-{uuid7().hex}"
+
+    def workspace_backend(self, cwd: str) -> LocalWorkspaceBackend:
+        return LocalWorkspaceBackend(cwd)
+
+    async def mkdir(self, path: PurePosixPath, *, exist_ok: bool = False) -> None:
+        target = anyio.Path(path)
+        try:
+            await target.mkdir()
+        except FileExistsError:
+            if not exist_ok or not stat.S_ISDIR((await target.lstat()).st_mode):
+                raise
 
     def path(self, volume: Volume) -> Path:
         return Path(super().path(volume))

@@ -18,6 +18,8 @@ export type ChatMessage = Extract<LedgerItem, { kind: 'user' | 'agent' | 'stream
 export function messageText(item: ChatMessage, raw = false): string {
   if (item.kind !== 'agent') return raw ? item.annotations?.raw ?? item.text : item.text
   return item.blocks.map(block => block.type === 'p' ? (raw ? block.annotations?.raw ?? block.text : block.text)
+    : block.type === 'stored-file' ? 'Attachment'
+    : block.type === 'live-file' ? block.name
     : block.type === 'ul' ? block.items.map(line => `- ${line}`).join('\n')
     : `\`\`\`diff\n${block.diff.lines.map(line => line.text).join('\n')}\n\`\`\``).join('\n\n')
 }

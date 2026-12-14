@@ -24,6 +24,7 @@ for (const width of [1280, 390]) {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
     const sockets = new Map<string, WebSocketRoute[]>()
     const requests: string[] = []
+    let health = 200
     const writes: string[] = []
     let snapshot: Promise<void> | undefined
     let releaseSnapshot!: () => void
@@ -50,7 +51,7 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/thread-a/conversations/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/thread-a/usage')) return route.fulfill({ json: {} })
-      if (path === '/api/trunkline/health') return route.fulfill({ json: { ok: true } })
+      if (path === '/api/trunkline/health') return route.fulfill({ status: health, json: { ok: health === 200 } })
       if (path === '/api/trunkline/permissions') return route.fulfill({ json: {} })
       if (path.endsWith('/thread-a/operations')) return route.fulfill({ json: {
         source: null, barred: {},
@@ -71,7 +72,23 @@ for (const width of [1280, 390]) {
     await expect.poll(() => [...sockets.keys()].sort()).toEqual(['activity', 'thread', 'user'])
     await expect(page.locator('#pm-saved-39')).toBeVisible()
     await expect(banner).toHaveCount(0)
+    const bar = page.locator('.trk-sbar')
+    const api = bar.getByRole('status')
+    const time = bar.locator('time')
+    await expect(api).toHaveText('API connected')
+    await expect(time).toHaveText(/^\d\d:\d\d:\d\d$/)
+    const before = await time.innerText()
+    const bounds = await time.boundingBox()
     await page.clock.fastForward(1201)
+    await expect(time).not.toHaveText(before)
+    expect(await time.boundingBox()).toEqual(bounds)
+    expect(await time.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+    await expect(bar.getByText(/^UTC[+-]/)).toBeVisible()
+    await expect(page.locator('#trk-mgmt-panel a')).toHaveCSS('border-bottom-width', '0px')
+    await expect(bar).not.toContainText('#trunkline')
+    await expect(page.locator('[title="current session of this thread"]')).toHaveCount(0)
+    expect(await bar.evaluate(el => el.clientWidth >= el.scrollWidth && el.getBoundingClientRect().width === innerWidth)).toBe(true)
+    await bar.screenshot({ path: `/private/tmp/inky-status-${width}.png` })
     await expect(banner).toHaveCount(0)
     const log = page.locator('#trk-chatlog')
     const saved = page.locator('#pm-saved-39')
@@ -177,6 +194,16 @@ for (const width of [1280, 390]) {
     await page.clock.fastForward(1001)
     await expect(notice).toHaveAttribute('role', 'alert')
     await expect(notice).not.toHaveAttribute('data-connected', 'true')
+    await expect(api).toHaveText('API connected')
+    health = 503
+    await page.clock.fastForward(15_001)
+    await expect(api).toHaveText('API offline')
+    health = 403
+    await page.clock.fastForward(2_001)
+    await expect(api).toHaveText('API degraded')
+    health = 200
+    await page.clock.fastForward(2_001)
+    await expect(api).toHaveText('API connected')
     expect(writes).toEqual([])
     await expect(log.getByText('Live updates connected.', { exact: true })).toHaveCount(0)
   })

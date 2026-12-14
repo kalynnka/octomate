@@ -30,6 +30,39 @@ tentacles after the API listener opens and stops them before it closes, so runti
 hooks can be delivered during both phases. A direct Uvicorn factory launch serves
 only the API; it does not enter tentacle contexts.
 
+## Checking UI changes
+
+Run commands from `trunkline/`. Start with the affected Node tests, lint and
+TypeScript. These checks run without opening a browser.
+
+```sh
+node --test tests/workspace.test.ts     # example for workspace RPC changes
+pnpm lint
+pnpm exec tsc -b
+```
+
+Use `pnpm test` for all Node tests. This is the test command in Trunkline CI.
+For a change that depends on rendering or interaction, run the relevant browser
+cases together once the change is ready. Check desktop and mobile layouts when
+both are affected. Small edits do not each need a browser run.
+
+Install Google Chrome (stable) and run `uv sync --locked` from the repository
+root to install the fixture dependencies. Playwright launches Chrome in
+headless mode with a temporary profile. It starts Vite on port 5174 and a
+fixture server on port 8765. The browser tests need neither a running Octomate
+service nor a database.
+
+```sh
+pnpm test:browser workspaceExplorer.spec.ts -g 'breadcrumb picker'
+pnpm test:browser --list                # list cases without launching Chrome
+pnpm test:browser                       # full browser suite
+```
+
+The runner uses one worker and stops at the first failure. If Chrome crashes
+on launch, check the installation and process permissions before trying again.
+Verify that the test browser and both fixture servers have exited. Leave other
+browser sessions alone.
+
 ## Organization
 
 ```

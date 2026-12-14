@@ -12,11 +12,7 @@ from octomate.events import (
     ActionBatchEvent,
     DisplayEvent,
     ResultSegmentEvent,
-    TodoCompletedEvent,
-    TodoCreatedEvent,
-    TodoDeletedEvent,
-    TodoStatusChangedEvent,
-    TodoUpdatedEvent,
+    TodoSnapshotEvent,
 )
 from octomate.schemas.deferred import (
     ApprovalRequest,
@@ -24,17 +20,7 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.schemas.segments import TextSegment
-from octomate.schemas.todos import Todo
-
-
-def _todo(**overrides: object) -> Todo:
-    return Todo(
-        conversation_id=uuid7(),
-        ref="a1b2c3d4",
-        content="ship it",
-        active_form="shipping it",
-        **overrides,  # pyright: ignore[reportArgumentType]
-    )
+from octomate.schemas.todos import TodoEntry
 
 
 def test_segment_event_carries_one_completed_segment() -> None:
@@ -44,18 +30,12 @@ def test_segment_event_carries_one_completed_segment() -> None:
     assert event.segment is segment
 
 
-def test_todo_events_are_display_events_carrying_the_todo() -> None:
-    created = TodoCreatedEvent(todo=_todo(status="in_progress"))
-    assert isinstance(created, DisplayEvent)
-    assert created.event_kind == "todo_created"
-    assert created.todo.status == "in_progress"
-
-    changed = TodoStatusChangedEvent(
-        todo=_todo(status="completed"), previous=_todo(status="in_progress")
-    )
-    assert changed.event_kind == "todo_status_changed"
-    assert changed.previous is not None
-    assert changed.previous.status == "in_progress"
+def test_todo_snapshot_is_a_display_event() -> None:
+    item = TodoEntry(ref="a1b2c3d4", content="ship it", status="in_progress")
+    snapshot = TodoSnapshotEvent(conversation_id=uuid7(), items=(item,))
+    assert isinstance(snapshot, DisplayEvent)
+    assert snapshot.event_kind == "todo_snapshot"
+    assert snapshot.items == (item,)
 
 
 def test_action_batch_event_carries_questions_and_approvals() -> None:
@@ -87,11 +67,7 @@ def test_action_batch_event_carries_questions_and_approvals() -> None:
 def test_event_kinds_are_unique() -> None:
     kinds = [
         ResultSegmentEvent(segment=TextSegment(data={"text": "x"})).event_kind,
-        TodoCreatedEvent(todo=_todo()).event_kind,
-        TodoUpdatedEvent(todo=_todo()).event_kind,
-        TodoStatusChangedEvent(todo=_todo()).event_kind,
-        TodoCompletedEvent(todo=_todo()).event_kind,
-        TodoDeletedEvent(todo=_todo()).event_kind,
+        TodoSnapshotEvent(conversation_id=uuid7(), items=()).event_kind,
         ActionBatchEvent(batch_id="b").event_kind,
     ]
     assert len(kinds) == len(set(kinds))

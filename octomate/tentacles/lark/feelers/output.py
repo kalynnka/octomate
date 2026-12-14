@@ -22,10 +22,10 @@ from pydantic_ai.tools import DeferredToolRequests
 
 from octomate.config import ChannelStreamConfig
 from octomate.events import (
+    ChecklistKey,
     SubagentActivityStatus,
     SubagentStartedEvent,
-    TodoDeletedEvent,
-    TodoEvent,
+    TodoSnapshotEvent,
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
@@ -35,7 +35,6 @@ from octomate.schemas.segments import (
     FileSegment,
     MessageSegment,
 )
-from octomate.schemas.todos import Todo
 from octomate.telemetry import lark_logfire
 from octomate.tentacles.feelers.output import (
     IMMessageID,
@@ -201,8 +200,7 @@ class LarkRunStateCards(TimelineState):
     thinking_flusher: StreamFlusher = field(init=False)
     tool_cards: dict[str, tuple[str | None, str, str]] = field(default_factory=dict)
     skipped: set[str] = field(default_factory=set)
-    todos: dict[str, Todo] = field(default_factory=dict)
-    todo_card_id: str | None = None
+    todo_cards: dict[ChecklistKey, str | None] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.thinking_flusher = StreamFlusher(self.flush_thinking)
@@ -268,7 +266,7 @@ class LarkRunStateCards(TimelineState):
         self.answer_message_id = None
         self.answer_sequence = 0
         self.answer_sent_len = 0
-        self.todo_card_id = None
+        self.todo_cards.clear()
         self.answer_batcher = TextStreamBatcher(
             flush_interval=self.answer_batcher.flush_interval,
             min_chars=self.answer_batcher.min_chars,
@@ -463,23 +461,20 @@ class LarkRunStateCards(TimelineState):
             case _:
                 await self.answer_delta(str(segment))
 
-    async def todo(self, event: TodoEvent) -> None:
+    async def todo(self, event: TodoSnapshotEvent) -> None:
         await self.begin_entry()
-        if isinstance(event, TodoDeletedEvent):
-            self.todos.pop(event.todo.ref, None)
-        else:
-            self.todos[event.todo.ref] = event.todo
-        if not self.todos and self.todo_card_id is None:
+        card_id = self.todo_cards.get(event.key)
+        if not event.items and card_id is None:
             return
-        body = "**Tasks**\n" + "\n".join(render_todo_lines(self.todos.values()))
+        body = "**Tasks**\n" + "\n".join(render_todo_lines(event.items))
         card = cards.card_v2([cards.markdown(body)])
-        if self.todo_card_id is None:
-            self.todo_card_id = await self.post(
+        if card_id is None:
+            self.todo_cards[event.key] = await self.post(
                 LarkInteractiveCard.model_validate(card)
             )
         else:
             await self.ink.patch_card(
-                self.todo_card_id,
+                card_id,
                 LarkInteractiveCard.model_validate(card).model_dump_json(
                     by_alias=True, exclude_unset=True
                 ),

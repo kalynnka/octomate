@@ -133,7 +133,7 @@ jobs:
           - suite: agent-claude
             paths: tests/agent/claude tests/habitat/agents/test_claude.py
           - suite: agent-acp
-            paths: tests/agent/acp tests/habitat/agents/test_acp.py
+            paths: tests/agent/acp tests/habitat/agents/test_acp.py tests/habitat/agents/test_acp_workspace.py
           - suite: agent-deepseek
             paths: tests/agent/deepseek tests/habitat/agents/test_deepseek.py
           - suite: agent-inkling

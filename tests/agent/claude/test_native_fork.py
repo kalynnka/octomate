@@ -46,6 +46,7 @@ from tests.agent.claude.test_tailer import (
     TURN_TWO,
     line_bytes,
 )
+from tests.support.nerve import publish_transcript
 from tests.support.users import a_user, auth_config
 
 WHOLE = b"".join(line_bytes(record) for record in TURN_ONE + TURN_TWO)
@@ -237,7 +238,9 @@ async def test_a_native_session_forks_into_a_session_this_tentacle_drives(
     kept = 0
     records = [{**record, "sessionId": session_id} for record in TURN_ONE + TURN_TWO]
     for agent_id, start, end, line in frames(records):
-        await tailer.feed_remote(state, agent_id, line, start, end)
+        await publish_transcript(
+            state, tailer.feed_remote(state, agent_id, line, start, end)
+        )
         kept = await tentacle.keep_transcript(
             conversation,
             [
@@ -301,7 +304,9 @@ async def test_a_session_on_a_model_this_server_does_not_offer_cannot_fork(
     assert conversation is not None
     kept = 0
     for agent_id, start, end, line in frames(TURN_ONE + TURN_TWO):
-        await tailer.feed_remote(state, agent_id, line, start, end)
+        await publish_transcript(
+            state, tailer.feed_remote(state, agent_id, line, start, end)
+        )
         kept = await tentacle.keep_transcript(
             conversation,
             [

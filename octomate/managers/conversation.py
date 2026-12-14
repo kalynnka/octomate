@@ -36,6 +36,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.usage import RequestUsage, RunUsage
 from sqlalchemy import (
+    JSON,
     Select,
     and_,
     case,
@@ -45,6 +46,7 @@ from sqlalchemy import (
     literal,
     or_,
     select,
+    type_coerce,
     union_all,
 )
 from sqlalchemy.orm.exc import StaleDataError
@@ -81,6 +83,7 @@ from octomate.types.compactions import (
     CompactionTrigger,
 )
 from octomate.types.files import FileProviderName
+from octomate.types.json import JsonValue
 from octomate.types.permissions import AgentPermissionMode
 
 RunT = TypeVar("RunT", bound=AgentRun)
@@ -971,6 +974,30 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 .limit(1)
             )
             return model_name
+
+    async def latest_request_metadata(
+        self, conversation_id: UUID7, key: str
+    ) -> JsonValue:
+        """Newest non-null value for a request metadata key, including inherited runs."""
+        field = type_coerce(ModelRequest["metadata"], JSON)[key]
+        async with async_session() as session:
+            value: JsonValue = await session.scalar(
+                select(field)
+                .select_from(Conversation)
+                .join(Conversation["runs"])
+                .join(AgentRun["messages"])
+                .where(
+                    Conversation["id"] == conversation_id,
+                    field.as_string().is_not(None),
+                )
+                .order_by(
+                    AgentRun["started_at"].desc(),
+                    AgentRun["id"].desc(),
+                    ModelRequest["id"].desc(),
+                )
+                .limit(1)
+            )
+            return value
 
     async def latest_context_window(self, conversation_id: UUID7) -> int | None:
         """The latest run's capacity, including None when its route reported none."""

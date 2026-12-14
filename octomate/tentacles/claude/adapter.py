@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import base64
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, TypeVar, cast
 
@@ -68,7 +68,10 @@ from pydantic_ai.tools import DeferredToolRequests
 from pydantic_ai.usage import RequestUsage, RunUsage
 
 from octomate.events import RunActivityChangedEvent, StreamEvents
+from octomate.managers.conversation import ConversationManager
+from octomate.schemas.conversation import Conversation
 from octomate.tentacles.claude.content import prompt_content
+from octomate.tentacles.claude.todos import ClaudeChecklist
 from octomate.tentacles.claude.transcript import (
     TranscriptAssistantLine,
     TranscriptUserLine,
@@ -106,7 +109,7 @@ status_adapter: TypeAdapter[Literal["compacting", "requesting"] | None] = TypeAd
 )
 
 
-def map_usage(raw: dict[str, object] | None) -> RequestUsage:
+def map_usage[T](raw: dict[str, T] | None) -> RequestUsage:
     """Project a Claude usage block onto pydantic-ai's RequestUsage.
 
     Anthropic reports uncached input separately; RequestUsage includes cache
@@ -285,6 +288,7 @@ class ClaudeRunAccumulator:
     # `build_structured_result` instead of the freeform text.
     structured_output: object | None = None
     tool_names: dict[str, str] = field(default_factory=dict)
+    checklist: ClaudeChecklist | None = None
     part_index: int = 0
     # In-flight streamed parts for the current message, keyed by Anthropic
     # content-block index.
@@ -299,6 +303,28 @@ class ClaudeRunAccumulator:
             self.messages.append(
                 ModelRequest(parts=[UserPromptPart(content=user_prompt)])
             )
+
+    async def stream(
+        self,
+        message: Message | TranscriptAssistantLine | TranscriptUserLine,
+        *,
+        conversation: Conversation | None,
+        conversations: ConversationManager,
+        command: bool = False,
+    ) -> AsyncIterator[StreamEvents[str]]:
+        """Load prior tasks only when a call can mutate the conversation's list."""
+        for event in self.consume(message, command=command):
+            if (
+                conversation is not None
+                and isinstance(event, FunctionToolCallEvent)
+                and event.part.tool_name in {"TaskCreate", "TaskUpdate", "TodoWrite"}
+            ):
+                if self.checklist is None:
+                    self.checklist = await ClaudeChecklist.load(
+                        conversations, conversation.id
+                    )
+                self.checklist.pending[event.part.tool_call_id] = event.part
+            yield event
 
     def consume(
         self,
@@ -319,7 +345,11 @@ class ClaudeRunAccumulator:
         elif isinstance(message, TranscriptUserLine):
             yield from self._consume_tool_results(
                 replace(
-                    user_message_from_transcript(message.message), uuid=message.uuid
+                    user_message_from_transcript(message.message),
+                    uuid=message.uuid,
+                    tool_use_result=message.tool_use_result
+                    if isinstance(message.tool_use_result, dict)
+                    else None,
                 )
             )
         elif isinstance(message, StreamEvent):
@@ -373,33 +403,19 @@ class ClaudeRunAccumulator:
             model_usage = (message.model_usage or {}).get(self.model_name or "")
             if model_usage is not None and model_usage["contextWindow"] > 0:
                 self.context_window = model_usage["contextWindow"]
-            # Result usage covers the whole turn; use it only when every response
-            # lacked token counts.
-            turn = map_usage(message.usage)
-            spent = self.usage
-            if not any(
-                (
-                    turn.input_tokens,
-                    turn.output_tokens,
-                    turn.cache_read_tokens,
-                    turn.cache_write_tokens,
-                )
-            ):
-                return
-            if any(
-                (
-                    spent.input_tokens,
-                    spent.output_tokens,
-                    spent.cache_read_tokens,
-                    spent.cache_write_tokens,
-                )
-            ):
-                return
-            spent.incr(turn)
-            for response in reversed(self.messages):
-                if isinstance(response, ModelResponse):
-                    response.usage = turn
-                    break
+            self.apply_turn_usage(map_usage(message.usage))
+
+    def apply_turn_usage(self, turn: RequestUsage) -> None:
+        """Use turn totals only when all assistant responses lack token counts."""
+        if not (turn.input_tokens or turn.output_tokens):
+            return
+        if self.usage.input_tokens or self.usage.output_tokens:
+            return
+        self.usage.incr(turn)
+        for response in reversed(self.messages):
+            if isinstance(response, ModelResponse):
+                response.usage = turn
+                break
 
     def build_result(self, run_id: str, conversation_id: str) -> AgentRunResult[str]:
         state = GraphAgentState(
@@ -650,6 +666,7 @@ class ClaudeRunAccumulator:
         if isinstance(message.content, str):
             return
         parts: list[ModelRequestPart] = []
+        previous = self.checklist.snapshot if self.checklist else None
         for block in message.content:
             if isinstance(block, ToolResultBlock):
                 name = self.tool_names.get(block.tool_use_id, "")
@@ -668,6 +685,12 @@ class ClaudeRunAccumulator:
                     )
                 parts.append(part)
                 yield FunctionToolResultEvent(part=part)
+                if self.checklist is not None:
+                    yield from self.checklist.complete(
+                        block.tool_use_id,
+                        message.tool_use_result,
+                        failed=bool(block.is_error),
+                    )
         if parts:
             self.messages.append(
                 ModelRequest(
@@ -677,3 +700,5 @@ class ClaudeRunAccumulator:
                     else None,
                 )
             )
+            if self.checklist is not None and self.checklist.snapshot is not previous:
+                self.checklist.record(self.messages[-1])

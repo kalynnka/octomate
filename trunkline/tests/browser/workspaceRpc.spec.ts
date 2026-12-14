@@ -20,7 +20,7 @@ test('the browser exchanges binary workspace frames and disposes subscriptions',
       if (kind === 101 || kind === 103) return
       if (command === 'roots') reply([201, id], [{ ...root, name: 'kraken' }])
       if (command === 'readdir') reply([201, id], [['file.bin', 1]])
-      if (command === 'stat') reply([201, id], { type: 1, size: 3, ctime: 0, mtime: 0 })
+      if (command === 'stat') reply([201, id], { workspacePath: '/volumes/project/file.bin', type: 1, size: 3, ctime: 0, mtime: 0 })
       if (command === 'readFile') reply([201, id], Uint8Array.of(0, 128, 255))
       if (command === 'readFileStream') {
         reply([204, id], Uint8Array.of(0, 128))
@@ -55,7 +55,7 @@ test('the browser exchanges binary workspace frames and disposes subscriptions',
     return { roots, entries, stat, contents, streamed }
   })
   expect(result).toEqual({ roots: [{ ...root, name: 'kraken' }], entries: [{ name: 'file.bin', type: 1 }],
-    stat: { type: 1, size: 3, ctime: 0, mtime: 0 }, contents: [0, 128, 255], streamed: [0, 128, 255] })
+    stat: { workspacePath: '/volumes/project/file.bin', type: 1, size: 3, ctime: 0, mtime: 0 }, contents: [0, 128, 255], streamed: [0, 128, 255] })
   expect(requests.filter(request => Array.isArray(request.header) && request.header[0] === 103).map(request => request.header)).toEqual([[103, 5], [103, 6]])
   expect(errors).toEqual([])
 })

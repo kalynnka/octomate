@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal
 
-from arcanus import BaseTransmuter, Identity
+from arcanus import BaseTransmuter, Identity, Relation
 from pydantic import AwareDatetime, ConfigDict, Field, TypeAdapter, field_validator
 from uuid_utils.compat import uuid7
 
 from octomate.models import files as file_models
 from octomate.schemas.base import sqlalchemy_materia
+from octomate.schemas.segments import HabitatFileData
 from octomate.types.files import FileProviderName
 
 
@@ -28,6 +31,9 @@ class File(BaseTransmuter):
         default=None,
         exclude=True,
         description="Registered owner; None for unowned service files.",
+    )
+    thumbnail_id: uuid.UUID | None = Field(
+        default=None, description="Stored thumbnail for this file, when available."
     )
     name: str = Field(
         description="Filename including its extension, without directories."
@@ -49,6 +55,9 @@ class File(BaseTransmuter):
     created_at: AwareDatetime = Field(
         default_factory=lambda: datetime.now(UTC),
         description="When the file was created, in UTC.",
+    )
+    thumbnail: Relation[Webp | None] = Field(
+        default_factory=Relation, frozen=True, exclude=True
     )
 
     @field_validator("name")
@@ -138,9 +147,16 @@ class Jpeg(Image):
     media_type: Literal["image/jpeg"] = Field(default="image/jpeg", frozen=True)  # type: ignore  # noqa: PGH003
 
 
+@sqlalchemy_materia.bless(file_models.Webp)
+class Webp(Image):
+    """Metadata for a WebP image."""
+
+    media_type: Literal["image/webp"] = Field(default="image/webp", frozen=True)  # type: ignore[ty:incompatible-mutable-override]
+
+
 type FileVariant = Annotated[
     Annotated[
-        Binary | Text | Markdown | Html | Json | Jsonl | Gif | Png | Jpeg,
+        Binary | Text | Markdown | Html | Json | Jsonl | Gif | Png | Jpeg | Webp,
         Field(discriminator="media_type"),
     ]
     | File,
@@ -150,19 +166,23 @@ FileVariantAdapter: TypeAdapter[FileVariant] = TypeAdapter(FileVariant)
 
 
 @dataclass(frozen=True, kw_only=True)
-class MaterializedFile:
+class MaterializedFile(HabitatFileData):
     """An attachment copy retained for a thread, independently of its invocations."""
 
     file: FileVariant  # Stored metadata; the copy never replaces the stored content.
-    thread_id: uuid.UUID  # Thread authorized to resolve this handle across runs.
-    volume_id: uuid.UUID  # Attachments volume containing the retained copy.
-    relative_path: PurePosixPath  # Location beneath the volume's habitat-visible root.
 
-    def __post_init__(self) -> None:
-        if (
-            self.relative_path.is_absolute()
-            or ".." in self.relative_path.parts
-            or not self.relative_path.parts
-            or "\x00" in str(self.relative_path)
-        ):
-            raise ValueError("Materialized file paths must stay within their volume")
+
+@dataclass(frozen=True, kw_only=True)
+class OutboundAttachment:
+    """An open attachment for one upload, valid inside its reader's context."""
+
+    name: str
+    media_type: str
+    chunks: AsyncIterator[bytes]
+
+    async def read(self) -> bytes:
+        """Collect the remaining content for transports that require a complete file."""
+        with BytesIO() as data:
+            async for chunk in self.chunks:
+                data.write(chunk)
+            return data.getvalue()

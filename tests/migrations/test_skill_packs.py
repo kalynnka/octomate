@@ -161,7 +161,10 @@ def test_pack_migration_preserves_owned_skill_and_file_identities(
         skills_before = connection.execute(
             "SELECT id, owner_id, manifest, created_at FROM skills ORDER BY id"
         ).fetchall()
-        files_before = connection.execute("SELECT * FROM files ORDER BY id").fetchall()
+        files_before = connection.execute(
+            "SELECT id, owner_id, name, media_type, size, provider, key, created_at "
+            "FROM files ORDER BY id"
+        ).fetchall()
         links_before = connection.execute(
             "SELECT * FROM skill_files ORDER BY skill_id, path"
         ).fetchall()
@@ -187,10 +190,10 @@ def test_pack_migration_preserves_owned_skill_and_file_identities(
             ).fetchall()
             == skills_before
         )
-        assert (
-            connection.execute("SELECT * FROM files ORDER BY id").fetchall()
-            == files_before
-        )
+        assert connection.execute(
+            "SELECT id, owner_id, name, media_type, size, provider, key, created_at, "
+            "thumbnail_id FROM files ORDER BY id"
+        ).fetchall() == [(*row, None) for row in files_before]
         assert (
             connection.execute(
                 "SELECT * FROM skill_files ORDER BY skill_id, path"

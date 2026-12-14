@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-from typing import Annotated, Literal, NamedTuple
+from dataclasses import asdict, dataclass, field
+from typing import Annotated, Literal, NamedTuple, TypedDict
 
 from octomate_protocol.gateway import GatewayTool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import UUID7, BaseModel, ConfigDict, Field
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import DeferredToolRequests
 
@@ -75,6 +75,57 @@ type SendTarget = Annotated[HereTarget | DirectTarget, Field(discriminator="kind
 
 HERE_TARGET = HereTarget()
 DIRECT_TARGET = DirectTarget()
+
+
+class MessageDelivery(TypedDict):
+    kind: Literal["message"]
+    segment_index: int  # First segment in the group rendered as a message.
+    platform_id: str
+
+
+class FileDelivery(TypedDict):
+    kind: Literal["file"]
+    segment_index: int
+    filename: str
+    platform_id: str  # The channel's file ID or the ID of the message carrying it.
+
+
+type Delivery = Annotated[MessageDelivery | FileDelivery, Field(discriminator="kind")]
+
+
+class DeliveryFailure(TypedDict):
+    segment_index: int  # First unconfirmed segment in the original request.
+    reason: str
+
+
+type DeliveryStatus = Literal["published", "delivered", "partial"]
+
+
+@dataclass
+class DeliveryResult:
+    deliveries: list[Delivery] = field(default_factory=list)
+    failure: DeliveryFailure | None = None
+
+    @property
+    def platform_message_id(self) -> str | None:
+        return self.deliveries[0]["platform_id"] if self.deliveries else None
+
+    @property
+    def status(self) -> DeliveryStatus:
+        if self.failure is not None:
+            return "partial"
+        return "delivered" if self.deliveries else "published"
+
+
+class SendResult(BaseModel):
+    status: DeliveryStatus = Field(
+        description="Published to the thread, confirmed by the channel, or stopped after some confirmations."
+    )
+    thread_message_id: UUID7
+    deliveries: list[Delivery] = Field(
+        description="Channel confirmations in send order, using zero-based input segment indices."
+    )
+    failure: DeliveryFailure | None = None
 
 
 class SummonDecision(BaseModel):

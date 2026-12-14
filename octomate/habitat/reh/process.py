@@ -202,11 +202,12 @@ class RehProcess(ByteStream):
             case ProcessReady(type="stdoutClosed"):
                 if not self.closed:
                     await self.output.put(None)
-            case ProcessOutput(type="stdout"):
-                if not self.closed:
+            case ProcessOutput():
+                if message.type == "stderr":
+                    self.deliver_stderr(message.data)
+                elif not self.closed:
                     await self.output.put(message.data)
-            case ProcessOutput(type="stderr"):
-                self.deliver_stderr(message.data)
+                await self.write_frame({"type": "outputRead"})
             case ProcessAccepted():
                 if self.accepted is not None and not self.accepted.done():
                     if message.error is None or self.input_ended:

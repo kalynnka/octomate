@@ -14,6 +14,7 @@ import json
 from dataclasses import dataclass, field, replace
 
 from acp import schema
+from pydantic import UUID7
 from pydantic_ai.messages import (
     AgentStreamEvent,
     BinaryContent,
@@ -38,8 +39,10 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
+from octomate.events import StreamEvents, TodoSnapshotEvent
+from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.acp.adapter import json_value_adapter
-from octomate.types.json import JsonValue
+from octomate.types.json import JsonObject, JsonValue
 
 type ContentBlock = (
     schema.TextContentBlock
@@ -64,14 +67,29 @@ def content_value(block: ContentBlock) -> str | BinaryContent:
                 media_type=block.mime_type,
             )
         case schema.EmbeddedResourceContentBlock(
-            resource=schema.TextResourceContents()
+            resource=schema.TextResourceContents(text=text)
         ):
-            return block.resource.text
+            return text
         case schema.EmbeddedResourceContentBlock():
             return BinaryContent(
                 data=base64.b64decode(block.resource.blob, validate=True),
                 media_type=block.resource.mime_type or "application/octet-stream",
             )
+
+
+def session_notification(params: JsonObject) -> schema.SessionNotification:
+    # The SDK's v1.16 schema calls the current wire field `planId` simply `id`.
+    match params.get("update"):
+        case {
+            "sessionUpdate": "plan_update",
+            "plan": {"planId": plan_id} as plan,
+        } as update:
+            normalized = {**update, "plan": {**plan, "id": plan_id}}
+        case {"sessionUpdate": "plan_removed", "planId": plan_id} as update:
+            normalized = {**update, "id": plan_id}
+        case _:
+            return schema.SessionNotification.model_validate(params)
+    return schema.SessionNotification.model_validate({**params, "update": normalized})
 
 
 @dataclass
@@ -84,10 +102,13 @@ class AcpHistory:
     """
 
     prompt: schema.PromptRequest
+    conversation_id: UUID7
     request: ModelRequest = field(init=False)
     response: ModelResponse = field(init=False)
     parts: list[ModelResponsePart] = field(default_factory=list)
     updates: list[JsonValue] = field(default_factory=list)
+    # The last snapshot per checklist, including clears of earlier prompts.
+    checklists: dict[str | None, TodoSnapshotEvent] = field(default_factory=dict)
     tools: dict[str, schema.ToolCall] = field(default_factory=dict)
     calls: dict[str, NativeToolCallPart] = field(default_factory=dict)
     returns: dict[str, NativeToolReturnPart] = field(default_factory=dict)
@@ -135,20 +156,33 @@ class AcpHistory:
         index, self.streaming = self.streaming, None
         return [PartEndEvent(index=index, part=replace(self.parts[index]))]
 
-    def feed(self, notification: schema.SessionNotification) -> list[AgentStreamEvent]:
-        """Fold a validated update and return its live events in arrival order."""
-        update = notification.update
-        self.updates.append(
-            json_value_adapter.validate_json(
-                update.model_dump_json(by_alias=True, exclude_none=True)
+    def feed(
+        self, notification: schema.SessionNotification | JsonObject
+    ) -> list[StreamEvents[str]]:
+        """Fold one update and return its live events in arrival order."""
+        if isinstance(notification, dict):
+            update = session_notification(notification).update
+            self.updates.append(notification["update"])
+        else:
+            update = notification.update
+            self.updates.append(
+                json_value_adapter.validate_json(
+                    update.model_dump_json(by_alias=True, exclude_none=True)
+                )
             )
-        )
+        if isinstance(
+            update,
+            schema.AgentPlanUpdate
+            | schema.AgentPlanContentUpdate
+            | schema.AgentPlanRemovedUpdate,
+        ):
+            return self.plan(update)
         if isinstance(update, schema.UsageUpdate):
             self.context_window = update.size if update.size > 0 else None
             self.context_used = update.used
             return []
         if isinstance(update, schema.ToolCallStart | schema.ToolCallProgress):
-            return self.end_part() + self.tool(update)
+            return [*self.end_part(), *self.tool(update)]
         if not isinstance(update, schema.AgentMessageChunk | schema.AgentThoughtChunk):
             return []
         value = content_value(update.content)
@@ -191,6 +225,34 @@ class AcpHistory:
         self.message_id = update.message_id
         self.parts.append(part)
         return [*events, PartStartEvent(index=self.streaming, part=replace(part))]
+
+    def plan(
+        self,
+        update: schema.AgentPlanUpdate
+        | schema.AgentPlanContentUpdate
+        | schema.AgentPlanRemovedUpdate,
+    ) -> list[StreamEvents[str]]:
+        if isinstance(update, schema.AgentPlanUpdate):
+            key, entries = None, update.entries
+        elif isinstance(update, schema.AgentPlanRemovedUpdate):
+            key, entries = update.id, []
+        elif isinstance(update.plan, schema.PlanUpdateItems):
+            key, entries = update.plan.id, update.plan.entries
+        elif update.plan.id in self.checklists:
+            key, entries = update.plan.id, []
+        else:
+            return []
+        snapshot = TodoSnapshotEvent(
+            conversation_id=self.conversation_id,
+            checklist_id=key,
+            items=tuple(
+                TodoEntry(content=item.content, status=item.status) for item in entries
+            ),
+        )
+        if self.checklists.get(key) == snapshot:
+            return []
+        self.checklists[key] = snapshot
+        return [snapshot]
 
     def tool(
         self, update: schema.ToolCallStart | schema.ToolCallProgress

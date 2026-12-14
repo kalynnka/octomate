@@ -11,7 +11,8 @@ from octomate.reflex.graph import (
     ResponseTarget,
     ResponseTargetMode,
     SummonDecision,
-    reflex_graph,
+    driven_reflex_graph,
+    native_reflex_graph,
     run_reflex,
 )
 from octomate.reflex.state import ActiveReflex
@@ -29,6 +30,7 @@ __all__ = [
     "ResponseTarget",
     "ResponseTargetMode",
     "SummonDecision",
-    "reflex_graph",
+    "driven_reflex_graph",
+    "native_reflex_graph",
     "run_reflex",
 ]

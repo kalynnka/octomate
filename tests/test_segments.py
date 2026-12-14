@@ -4,10 +4,11 @@ or a channel with no native form for it."""
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
+from pydantic.json_schema import JsonSchemaMode
 from pydantic_ai import BinaryContent
 from uuid_utils.compat import uuid7
 
@@ -19,6 +20,7 @@ from octomate.schemas.segments import (
     CardSegment,
     FileData,
     FileSegment,
+    HabitatFileData,
     MarkdownSegment,
     MessageSegment,
     ReplyData,
@@ -174,6 +176,35 @@ def test_stored_file_reference_round_trips_without_becoming_a_path() -> None:
     assert SEGMENT_ADAPTER.validate_json(SEGMENT_ADAPTER.dump_json(segment)) == segment
 
 
+def test_habitat_file_reference_round_trips_and_renders_only_the_filename() -> None:
+    reference = HabitatFileData(
+        thread_id=uuid7(),
+        volume_id=uuid7(),
+        relative_path=PurePosixPath("private/plot.png"),
+    )
+    segment = FileSegment(data=reference)
+    restored = SEGMENT_ADAPTER.validate_json(SEGMENT_ADAPTER.dump_json(segment))
+    assert isinstance(restored, FileSegment)
+    assert restored.data == reference
+    assert str(restored) == restored.content == "[file: plot.png]"
+
+
+@pytest.mark.parametrize(
+    "path", ["", ".", "/absolute", "../file", "dir/../file", "a\x00b"]
+)
+def test_habitat_file_requires_a_path_within_the_volume(path: str) -> None:
+    data = {"thread_id": uuid7(), "volume_id": uuid7(), "relative_path": path}
+    with pytest.raises(ValidationError, match="within their volume"):
+        FileSegment.model_validate({"data": data})
+
+
+@pytest.mark.parametrize("extra", [{"file": "plot.png"}, {"file_id": str(uuid7())}])
+def test_habitat_file_cannot_also_name_another_source(extra: dict[str, str]) -> None:
+    data = {"thread_id": uuid7(), "volume_id": uuid7(), "relative_path": "plot.png"}
+    with pytest.raises(ValidationError):
+        FileSegment.model_validate({"data": {**data, **extra}})
+
+
 def test_file_location_and_stored_id_are_mutually_exclusive() -> None:
     with pytest.raises(ValidationError):
         FileSegment.model_validate(
@@ -182,10 +213,80 @@ def test_file_location_and_stored_id_are_mutually_exclusive() -> None:
 
 
 def test_segment_schema_exposes_only_one_file_kind() -> None:
-    mapping = SEGMENT_ADAPTER.json_schema()["discriminator"]["mapping"]
+    schema = SEGMENT_ADAPTER.json_schema()
+    assert "HabitatFileData" not in schema["$defs"]
+    mapping = schema["discriminator"]["mapping"]
     assert "file" in mapping
     assert "image" not in mapping
     assert "attachment" not in mapping
+
+
+@pytest.mark.parametrize("mode", ["validation", "serialization"])
+def test_segment_schema_includes_reviews(mode: JsonSchemaMode) -> None:
+    mapping = SEGMENT_ADAPTER.json_schema(mode=mode)["discriminator"]["mapping"]
+    assert "review" in mapping
+    assert "reply" in mapping
+
+
+def test_diff_reviews_reject_file_ranges() -> None:
+    volume = str(uuid7())
+    for target in [
+        {"source": "agent", "time": "12:00"},
+        {
+            "source": "git",
+            "context": 3,
+            "git": {
+                "volume": volume,
+                "repository": ".",
+                "path": "a.py",
+                "scope": "staged",
+                "original": None,
+            },
+        },
+    ]:
+        with pytest.raises(ValidationError, match="side"):
+            SEGMENT_ADAPTER.validate_python(
+                {
+                    "type": "review",
+                    "data": {
+                        **target,
+                        "path": f"/{volume}/a.py",
+                        "revision": "1",
+                        "comment": "",
+                        "range": {
+                            "side": "file",
+                            "start": 1,
+                            "end": 1,
+                            "excerpt": "one",
+                        },
+                    },
+                }
+            )
+
+
+@pytest.mark.parametrize(
+    ("side", "start", "end"),
+    [("old", 1, 1), ("file", 0, 0), ("file", 2, 1), ("file", 1, 2)],
+)
+def test_file_review_requires_a_matching_range(side: str, start: int, end: int) -> None:
+    with pytest.raises(ValidationError):
+        SEGMENT_ADAPTER.validate_python(
+            {
+                "type": "review",
+                "data": {
+                    "source": "file",
+                    "path": "a.py",
+                    "revision": "1",
+                    "comment": "",
+                    "range": {
+                        "side": side,
+                        "start": start,
+                        "end": end,
+                        "excerpt": "one",
+                    },
+                },
+            }
+        )
 
 
 def test_mime_type_controls_image_delivery_before_filename() -> None:

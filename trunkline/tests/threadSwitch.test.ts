@@ -201,8 +201,13 @@ test('a new thread adopts its saved identity without a transition or replacing i
     ledger: [{ kind: 'user', uid: 'persisted-prompt', text: 'hello', t: '', who: 'operator' }],
   } satisfies ThreadDetail))
   const transition = mock.method(document, 'startViewTransition')
-  useConsole.setState({ ntOn: true, ntStarted: false, ntRouteId: 'codex:', ntProjects: [], ntPermissionMode: null, ntEffort: 'high', selThreadId: 'THR-NEW', live: [], running: false })
   const actions = useConsole.getState().actions
+  queryClient.setQueryData(['routes'], { routes: [] })
+  useWorkbench.getState().open({ kind: 'thread', id: 'preview', threadId: 'preview', channelId: 'trunkline' })
+  actions.startNewThread()
+  actions.setNtRoute({ ntRouteId: 'codex:', ntEffort: 'high' })
+  const draft = useConsole.getState().selThreadId
+  useWorkbench.getState().move(draft, 'right', null)
   actions.sendDirective('hello')
   const prompt = useConsole.getState().live.find((item) => item.kind === 'user')
   for (let at = 0; at < 200 && useConsole.getState().running; at++) await new Promise((resolve) => setTimeout(resolve, 0))
@@ -210,8 +215,10 @@ test('a new thread adopts its saved identity without a transition or replacing i
   assert.equal(transition.mock.callCount(), 0)
   assert.equal(useConsole.getState().ntOn, false)
   assert.equal(useConsole.getState().selThreadId, saved.id)
-  assert.equal(useWorkbench.getState().tabs[0]?.id, saved.id)
-  assert.equal(useWorkbench.getState().previewThread, null)
+  assert.equal(sendKey, draft)
+  assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), ['preview', saved.id])
+  assert.equal(useWorkbench.getState().tabs[1]?.pane, 'right')
+  assert.equal(useWorkbench.getState().previewThread, 'preview')
   assert.equal(useConsole.getState().detail?.sessions[0].conversationId, 'conversation')
   assert.equal(useConsole.getState().detail?.sessions[0].effort, 'high')
   assert.equal(useConsole.getState().detail?.usage.input, 1)
@@ -242,6 +249,29 @@ const thread: ApiThread = {
   created_at: '2026-10-09T10:00:00Z', updated_at: '2026-10-09T10:00:00Z', handoffs: [],
   active_agent_tentacle_id: 'claude',
 }
+
+test('a draft saved in the background keeps its tab without taking focus from another draft', async () => {
+  queryClient.setQueryData(['routes'], { routes: [] })
+  const actions = useConsole.getState().actions
+  actions.startNewThread()
+  const key = useConsole.getState().selThreadId
+  mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST'
+    ? new Response(null, { status: 202 }) : Response.json([{ ...thread, channel_thread_id: key }]))
+  actions.sendDirective('First')
+  const socket = await socketOn(`thread_key=${key}`)
+  actions.startNewThread()
+  const next = useConsole.getState().selThreadId
+  actions.setNtRoute({ ntRouteId: 'codex:', ntEffort: 'high' })
+  socket.deliver({ event_kind: 'reflex_awake' }, { event_kind: 'run_started', address: {
+    channel_tentacle_id: 'trunkline', chat_type: 'thread', chat_id: 'owner', user_id: 'owner', channel_thread_id: key, shared: false,
+  } }, result, { event_kind: 'reflex_asleep' })
+  for (let at = 0; at < 200 && !socket.closed; at++) await tick()
+  assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), [thread.id, next])
+  assert.equal(useConsole.getState().selThreadId, next)
+  assert.equal(useConsole.getState().ntEffort, 'high')
+  assert.deepEqual(useConsole.getState().live, [])
+})
+
 const said = (id: string): ApiThreadMessage => ({
   kind: 'message', id, thread_id: 'thread-a', platform_message_id: null, reply_id: '', happened_at: '2026-10-09T10:00:00Z',
   direction: 'inbound', actor_kind: 'human', agent_tentacle_id: null, sender: null, segments: [],

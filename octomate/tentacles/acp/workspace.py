@@ -16,7 +16,7 @@ from uuid_utils.compat import uuid7
 from octomate.habitat import WorkspaceHabitat
 from octomate.habitat.base import Habitat, ManagedHabitat
 from octomate.habitat.reh.commands import RemoteCommands
-from octomate.habitat.reh.workspace import WorkspaceFileSystem
+from octomate.habitat.reh.workspace import RehWorkspaceBackend
 from octomate.tentacles.acp.adapter import json_value_adapter
 
 
@@ -98,13 +98,13 @@ class AcpWorkspace:
     habitat: ManagedHabitat
     cwd: str
     additional_dirs: tuple[str, ...] = field(default=(), kw_only=True)
-    filesystem: WorkspaceFileSystem = field(init=False)
+    filesystem: RehWorkspaceBackend = field(init=False)
 
     session_id: str | None = None
     terminals: dict[str, Terminal] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        self.filesystem = WorkspaceFileSystem(self.habitat, self.cwd)
+        self.filesystem = self.habitat.workspace_backend(self.cwd)
 
     async def path(self, path: str) -> str:
         if not PurePosixPath(path).is_absolute():

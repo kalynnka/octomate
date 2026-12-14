@@ -26,9 +26,10 @@ export function pathOf(state: ConsoleState): string | null {
 }
 
 /** The newest thread, or the new-thread flow on an empty or unreachable relay. */
-async function openNewest() {
+async function openNewest(signal?: AbortSignal) {
   const { selectThread, startNewThread } = useConsole.getState().actions
   const first = (await fetchThreads().catch(() => []))[0]
+  if (signal?.aborted) return
   if (first) await selectThread(first.channel_tentacle_id, first.id)
   else startNewThread()
 }
@@ -41,7 +42,10 @@ async function openNewest() {
 export async function openPath(path: string, messageId?: string | null, signal?: AbortSignal) {
   const { selectThread, startNewThread, openSettings } = useConsole.getState().actions
   const [, head = '', tail = '', section, conversationId] = path.split('/')
-  if (head === 'threads' && tail === 'new') return startNewThread()
+  if (head === 'threads' && tail === 'new') {
+    if (pathOf(useConsole.getState()) !== '/threads/new') startNewThread()
+    return
+  }
   if (head === 'settings' || head === 'control') {
     const name = tail === 'dash' ? 'dashboard'
       : head === 'control' && tail === 'settings' ? 'appearance' : tail || 'dashboard'
@@ -61,7 +65,7 @@ export async function openPath(path: string, messageId?: string | null, signal?:
     }
     return
   }
-  await openNewest()
+  await openNewest(signal)
 }
 
 /**

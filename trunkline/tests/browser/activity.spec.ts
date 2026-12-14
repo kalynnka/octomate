@@ -145,7 +145,7 @@ for (const width of [1280, 390]) {
     await expect(activity).toHaveCount(1)
     send(first, { event_kind: 'reflex_awake' }, { event_kind: 'run_activity_changed', activity: 'thinking' })
     await expect(status).toHaveText('Thinking')
-    // The kick timer lives in the session bar, away from the status line, and turns with the bar's clock.
+    // The kick timer lives in the session bar, away from the status line.
     const timer = page.locator('.trk-kick-timer')
     await expect(timer).toHaveCount(0)
     const woke = new Date(await page.evaluate(() => Date.now()) - 65_000).toISOString()

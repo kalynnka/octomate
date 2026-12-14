@@ -16,7 +16,6 @@ from pydantic_ai.models.function import (
     DeltaToolCalls,
     FunctionModel,
 )
-from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config import NapcatChannelConfig
@@ -24,7 +23,6 @@ from octomate.events import (
     MessageSentEvent,
     ResultSegmentEvent,
     ResultTextDeltaEvent,
-    TodoCreatedEvent,
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
@@ -36,14 +34,14 @@ from octomate.schemas.segments import (
     MessageSegment,
     ReplySegment,
 )
-from octomate.schemas.todos import Todo
+from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
 from octomate.tentacles.napcat import NapcatTentacle
 from octomate.tentacles.napcat.ink import NapcatInk
 from octomate.types.json import JsonObject
 from tests.support.channels import drive
-from tests.support.scenarios import ChannelScript, play, streamed_text
+from tests.support.scenarios import ChannelScript, checklist, play, streamed_text
 
 
 @pytest.fixture
@@ -138,9 +136,7 @@ async def test_timeline_preserves_text_chunks_and_todos_between_segments(
 ) -> None:
     channel, address, posts = napcat_output
     events: ChannelScript = [
-        TodoCreatedEvent(
-            todo=Todo(conversation_id=uuid7(), ref="1", content="plan the trip")
-        ),
+        checklist(TodoEntry(ref="1", content="plan the trip", status="pending")),
         ResultTextDeltaEvent(delta="before **"),
         ResultTextDeltaEvent(delta="Alice**"),
         ResultSegmentEvent(segment=AtSegment(data=AtData(user_id="3003"))),

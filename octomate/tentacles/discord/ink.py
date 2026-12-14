@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import replace
 from io import BytesIO
 from typing import TypedDict
@@ -16,6 +16,7 @@ from fastapi import UploadFile
 from starlette.datastructures import Headers
 
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.files import OutboundAttachment
 from octomate.schemas.segments import FileData
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
@@ -127,6 +128,34 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
         user = await self.resolve_user(user_id)
         channel = await self.client.create_dm(user)
         return str(channel.id)
+
+    async def send_file(
+        self,
+        address: ChannelAddress,
+        attachment: OutboundAttachment,
+        *,
+        reply_to: str | None = None,
+    ) -> IMMessageID:
+        channel_id = (
+            address.channel_thread_id
+            if address.chat_type == "thread"
+            else address.chat_id
+        )
+        if not channel_id:
+            raise ValueError("Discord requires a destination channel ID")
+        destination = await self.resolve_messageable(channel_id)
+        payload = DiscordSendKwargs(
+            allowed_mentions=discord.AllowedMentions.none(), mention_author=False
+        )
+        if reply_to:
+            payload["reference"] = destination.get_partial_message(int(reply_to))
+        with (
+            BytesIO(await attachment.read()) as data,
+            closing(discord.File(data, filename=attachment.name)) as file,
+        ):
+            payload["files"] = [file]
+            sent = await destination.send(**payload)
+        return str(sent.id)
 
     async def send_message(
         self,

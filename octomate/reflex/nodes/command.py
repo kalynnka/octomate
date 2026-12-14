@@ -31,18 +31,17 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         ctx: GraphRunContext[ReflexState, ReflexDeps],
     ) -> Summon | Scheme | Teleport | End[ReflexGraphResult]:
         context = self.signal.context
-        agent = ctx.deps.agent(context.agent_id)
-        state = ctx.state
-        target = ctx.deps.resolve_target(context.address)
+        deps, state = ctx.deps, ctx.state
+        agent = deps.agent(context.agent_id)
+        target = deps.resolve_target(context.address)
         state.source_target = state.target = target
         state.run_name = "command"
         state.decision = None
         state.selection = AgentRouteKey(context.agent_id, context.model)
         conversation = context.conversation
         state.conversation_id = conversation.id if conversation else None
-        runtime = ctx.deps.runtime
-        session, suspender, capabilities = await runtime.resources(ctx)
-        async with runtime.finalizing(ctx):
+        session, suspender, capabilities = await deps.resources(state)
+        async with deps.finalizing(state):
             async with AsyncExitStack() as stack:
                 validated = await stack.enter_async_context(
                     agent.commands.validate(
@@ -54,10 +53,10 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     )
                 )
                 if isinstance(validated, CommandResult | CommandError):
-                    await runtime.present_command(ctx, suspender, validated)
+                    await deps.present_command(suspender, validated)
                     return End(validated)
-                await runtime.prepare_user(
-                    ctx,
+                await deps.prepare_user(
+                    state,
                     validated.profile,
                     session=session,
                     suspender=suspender,
@@ -77,8 +76,8 @@ class Command(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     )
                 )
                 if isinstance(output, CommandResult | CommandError):
-                    await runtime.present_command(ctx, suspender, output)
+                    await deps.present_command(suspender, output)
                     return End(output)
                 state.decision = suspender.continuation_decision()
-                result = await runtime.drive(ctx, suspender, output)
-                return await runtime.finish(ctx, session, suspender, result)
+                result = await deps.drive(state, suspender, output)
+                return await deps.finish(state, session, suspender, result)

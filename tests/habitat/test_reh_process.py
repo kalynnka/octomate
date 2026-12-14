@@ -372,6 +372,27 @@ async def test_cancelled_creation_releases_the_allocated_terminal(
     client.call.assert_awaited_with("remoteterminal", "$shutdown", [31, True])
 
 
+async def test_failed_output_consumer_releases_paused_adapter(
+    peer: TerminalPeer,
+) -> None:
+    def reject_output(data: bytes) -> None:
+        raise ValueError("consumer stopped")
+
+    source = "import sys\nwhile True: sys.stderr.buffer.write(b'x' * 65536)"
+    with pytest.raises(ValueError, match="consumer stopped"):
+        async with peer.client.connect(
+            peer.node,
+            (sys.executable, "-c", source),
+            workdir=str(peer.directory),
+            env=None,
+            stderr=None,
+            stderr_bytes=reject_output,
+        ) as process:
+            await process.receive()
+    assert peer.process is not None
+    assert peer.process.returncode == 0
+
+
 async def test_cancellation_drains_backpressure_before_reaping(
     peer: TerminalPeer,
 ) -> None:

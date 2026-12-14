@@ -1,8 +1,7 @@
-"""Compose gateway, history, todos and installed integrations on one MCP server."""
+"""Compose gateway, history and installed integrations on one MCP server."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
 
 import httpx2
@@ -26,6 +25,7 @@ from octomate.managers.thread import ThreadManager
 from octomate.mcp.artifacts import artifacts_mcp
 from octomate.mcp.base import OCTOMATE_MCP_PATH as OCTOMATE_MCP_PATH
 from octomate.mcp.base import OCTOMATE_SERVER_NAME, KnownBearers
+from octomate.mcp.dependencies import SessionResolver
 from octomate.mcp.gateway import (
     gateway_instructions,
     gateway_mcp,
@@ -41,7 +41,6 @@ from octomate.mcp.oauth import OAUTH_NAMESPACE, mount_oauth
 from octomate.mcp.projects import project_instructions, projects_mcp
 from octomate.mcp.proxy import SEARCH_MCP_TOOLS, InstalledMcpProvider, ToolSearch
 from octomate.mcp.skills import skills_mcp
-from octomate.mcp.todos import todo_instructions, todos_mcp
 from octomate.nerve import Nerves
 from octomate.schemas.mcp import (
     McpCatalogSummary,
@@ -114,7 +113,6 @@ def tentacle_instructions() -> str:
 def octomate_instructions() -> str:
     return "\n".join(
         [
-            todo_instructions(),
             gateway_instructions(gateway_tool),
             project_instructions(),
             handoff_instructions(),
@@ -125,7 +123,7 @@ def octomate_instructions() -> str:
 
 
 def proxy_mcp(
-    resolve_session: Callable[[], Awaitable[OctomateSession]],
+    resolve_session: SessionResolver,
     *,
     manager: McpManager,
 ) -> FastMCP:
@@ -330,7 +328,7 @@ def proxy_mcp(
 
 
 def octomate_mcp(
-    resolve_session: Callable[[], Awaitable[OctomateSession]],
+    resolve_session: SessionResolver,
     thread_manager: ThreadManager,
     nerves: Nerves,
     *,
@@ -364,7 +362,6 @@ def octomate_mcp(
     )
     mcp.mount(projects_mcp(resolve_session))
     mcp.mount(history_mcp(resolve_session, thread_manager))
-    mcp.mount(todos_mcp(resolve_session))
     mcp.mount(proxy_mcp(resolve_session, manager=manager))
     mcp.mount(skills_mcp(resolve_session, manager=skills))
     mcp.mount(artifacts_mcp(resolve_session, manager=artifacts))

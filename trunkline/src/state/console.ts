@@ -7,6 +7,8 @@
  */
 import { create } from 'zustand'
 import { flushSync } from 'react-dom'
+import { WorkspaceClient } from '@/lib/api/workspace'
+import type { CommentNote } from '@/lib/api/comments'
 import type {
   AskAnswer,
   DocLine,
@@ -364,7 +366,7 @@ export interface ConsoleActions {
   toggleComment(id: string): void
   applyRev(ids: string[]): void
   setComposer(text: string): void
-  sendDirective(text: string, attachmentIds?: string[]): void
+  sendDirective(text: string, attachmentIds?: string[], reviews?: CommentNote[], accepted?: () => void): void
   interruptRun(): Promise<void>
   sendReview(text: string): void
   startNewThread(): void
@@ -474,6 +476,13 @@ interface ConsoleState {
 
   actions: ConsoleActions
 }
+
+function newThreadDraft(state: ConsoleState) {
+  const { ntStarted, ntTitle, ntProjects, ntWorktree, ntPermissionMode, ntAgent, ntModel, ntRouteId, ntEffort, live } = state
+  return { ntStarted, ntTitle, ntProjects, ntWorktree, ntPermissionMode, ntAgent, ntModel, ntRouteId, ntEffort, live }
+}
+
+export type NewThreadDraft = ReturnType<typeof newThreadDraft>
 
 /** Card fold defaults for the CI story (matches the comp's `open` state). */
 const defaultOpen: Record<string, boolean> = {
@@ -796,6 +805,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       } else if (event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
         void invalidateThreadConversations(thId)
         void invalidateThreadRunBriefs(thId)
+        void queryClient.invalidateQueries({ queryKey: ['workspace-review', thId] })
       }
       if (conversationId) {
         if (event.event_kind === 'subagent_settled' || event.event_kind === 'run_ended' || event.event_kind === 'reflex_asleep') {
@@ -985,20 +995,20 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
     const follow = async (address: ChannelAddress) => {
       const landed = await landedThread(selId, address)
-      if (landed && !here()) {
+      if (landed && address.channel_tentacle_id === 'trunkline' && address.channel_thread_id === selId) {
+        const detail = here() ? await api.getThreadDetail(landed.id) : null
+        const active = here()
+        useWorkbench.getState().registerThread(selId, landed.id)
+        moveTo(landed.id)
+        if (active && detail) {
+          // The live overlay already owns this panel's prompt and feedback.
+          set({ selThreadId: selId, detail: { ...detail, ledger: [] }, ntOn: false, ntStarted: false, ntMenu: null, ntRouteId: null })
+          void watchOpen(selId)
+        } else fold = turnFold()
+      } else if (landed && !here()) {
         // The reader is elsewhere: the run streams on where it landed, parked.
         moveTo(landed.id)
         fold = turnFold()
-      } else if (landed && get().ntOn && address.channel_tentacle_id === 'trunkline' && address.channel_thread_id === selId) {
-        const detail = await api.getThreadDetail(landed.id)
-        if (here()) {
-          moveTo(landed.id)
-          // The live overlay already owns this panel's prompt and feedback.
-          useWorkbench.getState().open({ kind: 'thread', id: selId, threadId: selId, channelId: landed.channel_tentacle_id })
-          useWorkbench.getState().pin(selId)
-          set({ selThreadId: selId, detail: { ...detail, ledger: [] }, ntOn: false, ntStarted: false, ntMenu: null, ntRouteId: null })
-          void watchOpen(selId)
-        }
       } else if (landed) {
         await actions.selectThread(landed.channel_tentacle_id, landed.id)
         moveTo(landed.id)
@@ -1107,19 +1117,28 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
       void queryClient.invalidateQueries({ queryKey: ['thread-operations', selId] })
       void invalidateThreadRunBriefs(selId)
+      void queryClient.invalidateQueries({ queryKey: ['workspace-review', selId] })
     }
   }
 
-  const sendLiveDirective = (sendKey: string, selId: string, text: string, attachmentIds: string[]) => {
+  const sendLiveDirective = (sendKey: string, selId: string, text: string, attachmentIds: string[], reviews?: CommentNote[], accepted?: () => void) => {
     // No route on the wire: an owned thread's route is fixed (a mid-thread
     // model switch busts the KV cache); the pick only rides a thread's first
     // directive, in sendNewThread.
     const { quote } = get()
     const messageId = deliveryId()
     set({ running: true, composer: '', quote: null })
-    push({ kind: 'user', t: nowClock(), who: operator(), text, attachmentIds, messageId, reply: quote ?? undefined } as LedgerItem)
+    const uid = push({ kind: 'user', t: nowClock(), who: operator(), text, reviews, attachmentIds, messageId, reply: quote ?? undefined } as LedgerItem)
     scrollChatBottom()
-    void runLive(selId, { key: sendKey }, () => sendDirective(sendKey, { text, attachment_ids: attachmentIds.length ? attachmentIds : undefined, message_id: messageId, ...(quote && { reply: { id: quote.id, content: quote.text } }) }))
+    let posted = false
+    void runLive(selId, { key: sendKey }, async () => {
+      await sendDirective(sendKey, { text, reviews, attachment_ids: attachmentIds.length ? attachmentIds : undefined, message_id: messageId, ...(quote && { reply: { id: quote.id, content: quote.text } }) })
+      posted = true
+      accepted?.()
+    }).then(() => {
+      if (posted || !accepted || get().selThreadId !== selId || get().selConversationId) return
+      set(s => ({ live: s.live.filter(item => item.uid !== uid), quote: s.quote ?? quote }))
+    })
   }
 
   /** Resolve a deferred batch and fold the resumed run into the ledger. An
@@ -1168,30 +1187,39 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     /* ---------------------------------------------------- selection ------ */
     async selectThread(chId: string, thId: string, direction = 'down', conversationId?: string) {
       const selection = ++threadSelection
-      useWorkbench.getState().open({ kind: 'thread', id: threadTabId(thId, conversationId), threadId: thId, channelId: chId, conversationId })
+      const previous = get()
+      if (previous.ntOn && previous.selThreadId !== thId) {
+        useWorkbench.setState(state => ({ tabs: state.tabs.map(tab =>
+          tab.kind === 'thread' && tab.id === previous.selThreadId ? { ...tab, draft: newThreadDraft(previous) } : tab) }))
+      }
+      const id = threadTabId(thId, conversationId)
+      const tab = useWorkbench.getState().tabs.find(item => item.id === id)
+      const draft = tab?.kind === 'thread' ? tab.draft : undefined
+      useWorkbench.getState().open(tab ?? { kind: 'thread', id, threadId: thId, channelId: chId, conversationId })
       // A run still streaming into the thread left its overlay parked; it comes
       // back over the ledger it was built on, which a refetch would duplicate.
       const resuming = !conversationId && parked.has(thId) && queryClient.getQueryData(detailKey(thId, conversationId)) !== undefined
       clearTurnTimers()
       const leaving = get().selThreadId
       if (!get().selConversationId && (leaving !== thId || conversationId) && streamingOn.has(leaving)) parked.set(leaving, get().live)
-      const live = conversationId ? [] : parked.get(thId) ?? []
+      const live = conversationId ? [] : parked.get(thId) ?? draft?.live ?? []
       if (!conversationId) parked.delete(thId)
       set((s) => ({
         selChannel: chId,
         selThreadId: thId,
         selConversationId: conversationId,
         detail: queryClient.getQueryData<ThreadDetail>(detailKey(thId, conversationId)) ?? null,
-        live,
         running: !conversationId && streamingOn.has(thId),
         interruptingThreads: s.interruptingThreads.filter(id => id !== thId || streamingOn.has(thId)),
         ledgerN: LEDGER_PAGE,
         notices: [],
         gatewayMode: null,
-        ntOn: false,
+        ntOn: Boolean(draft),
         ntMenu: null,
         ntStarted: false,
         ntRouteId: null,
+        ...draft,
+        live,
         mgmtSec: '',
         pvOpen: false,
         sbFold: s.pvOpen ? false : s.sbFold,
@@ -1211,6 +1239,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }))
       scrollChatBottom()
       replayView(direction)
+      if (draft) {
+        viewing?.close()
+        viewing = undefined
+        if (!draft.ntRouteId) seedRoutePicker()
+        return
+      }
       const watched = watchOpen(thId, true)
       if (resuming) return
       // Read history while its live socket opens; a superseded selection cannot replace the current thread.
@@ -1800,7 +1834,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
     },
 
-    sendDirective(text: string, attachmentIds: string[] = []) {
+    sendDirective(text: string, attachmentIds: string[] = [], reviews?: CommentNote[], accepted?: () => void) {
       const s = get()
       if (s.running) return
       if (s.ntOn) {
@@ -1810,9 +1844,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       if (s.detail?.kind === 'native_thread') return
       if (s.detail?.live) {
         const live = text.trim()
-        if (!live && !attachmentIds.length) return
+        if (!live && !attachmentIds.length && !reviews?.length) return
         if (s.detail.sendKey) {
-          sendLiveDirective(s.detail.sendKey, s.selThreadId, live, attachmentIds)
+          sendLiveDirective(s.detail.sendKey, s.selThreadId, live, attachmentIds, reviews, accepted)
         } else {
           push({
             kind: 'notice',
@@ -1935,35 +1969,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
 
     /* ---------------------------------------------------- new thread ----- */
     startNewThread() {
-      clearTurnTimers()
-      // A thread being composed has no row to watch yet; its directive's run does.
-      viewing?.close()
-      viewing = undefined
-      set({
-        ntOn: true,
-        ntStarted: false,
-        ntTitle: '',
-        ntProjects: [],
-        ntWorktree: false,
-        ntPermissionMode: null,
-        ntEffort: 'auto',
-        ntMenu: null,
-        live: [],
-        running: false,
-        selChannel: 'trunkline',
-        selThreadId: 'THR-NEW',
-        selConversationId: undefined,
-        mgmtSec: '',
-        pvOpen: false,
-        sel: null,
-        draft: null,
-        queue: [],
-        detail: null,
-        quote: null,
-        composer: '',
-      })
-      seedRoutePicker()
-      replayView()
+      const id = `trunkline-${Math.random().toString(36).slice(2, 10)}`
+      useWorkbench.getState().open({ kind: 'thread', id, threadId: id, channelId: 'trunkline', draft: newThreadDraft(useConsole.getInitialState()) })
+      void actions.selectThread('trunkline', id)
     },
     setNtRoute(
       patch: Partial<Pick<ConsoleState, 'ntAgent' | 'ntModel' | 'ntEffort' | 'ntRouteId'>>,
@@ -2130,19 +2138,13 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const { ntStarted: started } = s
       const title = body.length > 46 ? `${body.slice(0, 46).trimEnd()}…` : body
 
-      // A fresh key registers the thread on the relay with the first
-      // directive; follow-ups continue it.
-      const threadId =
-        started && !s.selThreadId.startsWith('THR-')
-          ? s.selThreadId
-          : `trunkline-${Math.random().toString(36).slice(2, 10)}`
+      const threadId = s.selThreadId
       set({
         running: true,
         ntMenu: null,
         composer: '',
         ntStarted: true,
         ntTitle: started ? s.ntTitle : title || 'Attachments',
-        selThreadId: threadId,
         selConversationId: undefined,
       })
       const messageId = deliveryId()
@@ -2168,6 +2170,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
 
     /* ---------------------------------------------------- session -------- */
     signedOut() {
+      WorkspaceClient.reset()
       clearTurnTimers()
       useWorkbench.getState().reset()
       set({

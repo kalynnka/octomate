@@ -39,6 +39,7 @@ from octomate.events import (
     RunEndedEvent,
     RunResultEvent,
     RunStartedEvent,
+    TodoSnapshotEvent,
     WireEvent,
     to_wire,
 )
@@ -51,6 +52,7 @@ from octomate.schemas.segments import (
     TextSegment,
 )
 from octomate.schemas.thread import ThreadMessage
+from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.acp.adapter import AcpTranslator
 from octomate.tentacles.inkling.agent import Agent
 
@@ -103,6 +105,83 @@ def test_history_replays_native_tools_and_omits_internal_prompts() -> None:
     assert isinstance(updates[2], schema.ToolCallProgress)
     assert updates[2].status == "failed"
     assert updates[2].raw_output == "File missing"
+
+
+def test_single_plan_replaces_and_clears_only_the_changed_checklist() -> None:
+    translator = AcpTranslator()
+    first = TodoSnapshotEvent(
+        conversation_id=uuid7(),
+        checklist_id="work",
+        items=(TodoEntry(content="A", status="blocked"),),
+    )
+    second = TodoSnapshotEvent(
+        conversation_id=uuid7(),
+        checklist_id="work",
+        items=(TodoEntry(content="B", status="in_progress"),),
+    )
+    done = first.model_copy(
+        update={"items": (TodoEntry(content="A", status="completed"),)}
+    )
+    snapshots = [
+        first,
+        second,
+        done,
+        done.model_copy(update={"items": ()}),
+        second.model_copy(update={"items": ()}),
+    ]
+    plans = []
+    for snapshot in snapshots:
+        translator.start_prompt()
+        [update] = translator.translate(snapshot)
+        assert isinstance(update, schema.AgentPlanUpdate)
+        plans.append([(entry.content, entry.status) for entry in update.entries])
+    assert plans == [
+        [("A", "pending")],
+        [("A", "pending"), ("B", "in_progress")],
+        [("A", "completed"), ("B", "in_progress")],
+        [("B", "in_progress")],
+        [],
+    ]
+
+
+def test_replay_native_and_acp_checklists_with_session_unique_plan_ids() -> None:
+    translator = AcpTranslator(supports_plans=True)
+    conversation_id = uuid7()
+    snapshots = [
+        TodoSnapshotEvent(
+            conversation_id=conversation_id,
+            checklist_id=key,
+            items=(TodoEntry(content="Check", status="pending"),),
+        )
+        for key in (None, "a", "b")
+    ]
+    native = ModelResponse(
+        parts=[], metadata={"todo_snapshot": snapshots[0].model_dump(mode="json")}
+    )
+    acp = ModelResponse(
+        parts=[],
+        metadata={
+            "todo_snapshots": [
+                snapshot.model_dump(mode="json") for snapshot in snapshots[1:]
+            ]
+        },
+    )
+    replayed = translator.replay(native) + translator.replay(acp)
+    assert replayed == [
+        update for snapshot in snapshots for update in translator.translate(snapshot)
+    ]
+    assert [
+        update.plan.id
+        for update in replayed
+        if isinstance(update, schema.AgentPlanContentUpdate)
+    ] == [
+        str(conversation_id),
+        f"{conversation_id}:a",
+        f"{conversation_id}:b",
+    ]
+    [removed] = translator.translate(snapshots[1].model_copy(update={"items": ()}))
+    assert isinstance(removed, schema.AgentPlanRemovedUpdate)
+    assert removed.id == f"{conversation_id}:a"
 
 
 def test_history_omits_notices_and_resets_tool_ids_for_each_prompt() -> None:

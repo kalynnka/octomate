@@ -1,6 +1,8 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SyntheticEvent } from 'react'
 import { ComposerPrimitive, useAui, useAuiEvent, useAuiState } from '@assistant-ui/react'
+import { useWorkbench } from '@/state/workbench'
+import { CommentNotes } from '@/features/workbench/changes/CommentNotes'
 import { useAuth } from '@/state/auth'
 import { useConsole } from '@/state/console'
 import { TextSwap } from '@/components/TextSwap'
@@ -485,6 +487,8 @@ export function Composer() {
   // A gateway op takes the composer over: the draft already in it is Summon's
   // brief or Teleport's prompt, and the op's controls replace the send row.
   const mode = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
+  const reviews = useWorkbench(s => s.reviews[selThreadId])
+  const reviewing = !mode && !nativeReadOnly && !ntOn && !selConversationId && Boolean(detail?.sendKey && reviews?.length)
   const canAttach = !mode && !nativeReadOnly && !selConversationId && !running && Boolean(ntOn || detail?.sendKey)
   const copy = mode ? GATEWAY_MODES[mode] : null
   // The header keeps this fresh; here it is read, and asked again by a command.
@@ -620,10 +624,28 @@ export function Composer() {
         : !sessionRoute ? 'The runtime model is not available in the model catalog.'
           : sessionRoute.meta.efforts.length ? undefined : `${agentName} takes no effort levels.`,
   }
-  const line = !mode && !quote && !attachments.length && (ntOn || detail) && !running && !hidden ? readCommand(composerText, commands, closed) : null
+  const line = !reviewing && !mode && !quote && !attachments.length && (ntOn || detail) && !running && !hidden ? readCommand(composerText, commands, closed) : null
   const pickedCommand = line?.phase === 'name' ? line.matches[0]?.command : line?.command
   const commandReason = pickedCommand?.unavailable ?? (pickedCommand && !pickedCommand.native ? closed[pickedCommand.name] : undefined)
-  const canSubmit = canSend && !uploadsBlocked && !commandReason && (!nativeReadOnly || Boolean(pickedCommand && !pickedCommand.native))
+  const canSubmit = (canSend || reviewing) && !uploadsBlocked && !commandReason && (!nativeReadOnly || Boolean(pickedCommand && !pickedCommand.native))
+  const submitReview = () => {
+    if (!reviewing || !canSubmit || running) return
+    const pasted = pastes.flatMap(a => a.content ?? []).filter(p => p.type === 'text').map(p => p.text)
+    const fileIds = files.flatMap(a => a.content ?? []).flatMap(p => p.type === 'file' && typeof p.data === 'string' ? [p.data] : [])
+    const text = [composerText, ...pasted].filter(Boolean).join('\n\n')
+    useConsole.getState().actions.sendDirective(text, fileIds, reviews, () => {
+      const workbench = useWorkbench.getState()
+      workbench.updateReview(selThreadId, reviews)
+      if (workbench.drafts[selThreadId] === composerText) workbench.saveDraft(selThreadId, '')
+      const state = useConsole.getState()
+      if (state.selThreadId !== selThreadId || state.selConversationId || state.ntOn) return
+      if (aui.composer.getState().text === composerText) aui.composer.setText('')
+      for (const attachment of attachments) void aui.composer.attachment({ id: attachment.id }).remove()
+      setExpanded(false)
+      setComposerHeight(null)
+      setInputRows(null)
+    })
+  }
   const surfaces = channelRows(
     channels ?? [], operations?.teleport.destinations ?? [], selChannel,
     operations?.teleport.routes ?? {}, carrierless, operations?.barred ?? {},
@@ -755,6 +777,7 @@ export function Composer() {
   const placeholder = ntOn
     ? 'first directive — registers the thread on send'
     : nativeReadOnly ? 'synced session · read-only · / for gateway operations'
+    : reviewing ? 'Add instructions or send the review as is…'
     : isReview
       ? queue.length
         ? `add a directive — ${queue.length} note${queue.length > 1 ? 's' : ''} ride along`
@@ -792,7 +815,7 @@ export function Composer() {
       <div ref={composerFrame} className="trk-composer-frame" data-expanded={sized || undefined} style={{ position: 'relative', borderTop: `2px solid ${mode || line ? 'var(--color-teal)' : 'var(--trk-bracket)'}` }}>
         <button
           type="button"
-          className="trk-composer-resize"
+          className="trk-composer-resize hov-resize"
           aria-label="Resize input area"
           title="Drag to resize input · ↑↓ adjust · double-click to reset"
           onPointerDown={(event) => {
@@ -932,6 +955,7 @@ export function Composer() {
             }}><Icon name={expanded ? 'collapse' : 'expand'} size={14} /></button>
         </div>
         <div className="trk-composer-body" style={{ padding: 'var(--trk-comp-pad, 9px 24px 11px)' }}>
+          {reviewing && <CommentNotes key={selThreadId} notes={reviews} draft />}
           {queue.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '0 0 8px' }}>
               {queue.map((q) => (
@@ -1031,7 +1055,7 @@ export function Composer() {
                 maxRows={inputRows ?? 8}
                 maxLength={copy?.max}
                 placeholder={copy?.placeholder ?? placeholder}
-                submitMode={mode || line || nativeReadOnly || uploadsBlocked ? 'none' : sized ? 'ctrlEnter' : 'enter'}
+                submitMode={reviewing || mode || line || nativeReadOnly || uploadsBlocked ? 'none' : sized ? 'ctrlEnter' : 'enter'}
                 cancelOnEscape={false}
                 unstable_focusOnScrollToBottom={false}
                 onPaste={async event => {
@@ -1077,6 +1101,11 @@ export function Composer() {
                 onChange={(event) => changeDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing) return
+                  if (reviewing && event.key === 'Enter' && !event.shiftKey && (!sized || event.ctrlKey || event.metaKey)) {
+                    event.preventDefault()
+                    submitReview()
+                    return
+                  }
                   if (!mode && event.key === 'Backspace' && event.currentTarget.value === '' && (attachments.length || quote || queue.length)) {
                     event.preventDefault()
                     const lastAttachment = attachments.at(-1)
@@ -1284,7 +1313,7 @@ export function Composer() {
           <span style={{ marginLeft: 8, flexShrink: 0, display: 'inline-flex' }}>
             <button
               type="button"
-              onClick={() => canInterrupt ? void interruptRun() : line ? runCommand() : aui.composer.send()}
+              onClick={() => canInterrupt ? void interruptRun() : line ? runCommand() : reviewing ? submitReview() : aui.composer.send()}
               disabled={canInterrupt ? !harnessReady || interrupting : running || !canSubmit}
               aria-label={canInterrupt ? interrupting ? 'Interrupt requested' : harnessReady ? 'Interrupt run' : 'Waiting for agent' : undefined}
               title={canInterrupt ? harnessReady ? 'Stop the current run' : 'Waiting for the agent to start' : commandReason ?? (nativeReadOnly && !canSubmit ? 'Synced native sessions are read-only. Use gateway operations to continue elsewhere.' : undefined)}
