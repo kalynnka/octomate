@@ -171,3 +171,14 @@ def check_workspace_search(
     assert summary["type"] == "complete"
     assert summary["matches"] == summary["files"] == summary["oversized"] == 1
     assert summary["truncated"] is False
+    socket.send_bytes(
+        encode([102, 1204, "remoteFilesystem", "readFileStream"])
+        + encode([match["resource"], {"position": 0, "length": 11}])
+    )
+    header, contents = receive(socket)
+    assert header == [204, 1204]
+    assert isinstance(contents, bytes)
+    assert isinstance(match["start"], int)
+    assert isinstance(match["end"], int)
+    assert contents.decode()[match["start"] : match["end"]] == "second"
+    assert receive(socket) == ([204, 1204], "end")

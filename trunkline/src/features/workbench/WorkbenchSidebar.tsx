@@ -30,6 +30,7 @@ export function WorkbenchSidebar() {
   const tabs = useWorkbench(s => s.tabs)
   const shown = useWorkbench(s => s.shownFile)
   const split = useWorkbench(s => s.split)
+  const hasSearchTab = tabs.some(tab => tab.kind === 'file' && tab.threadId === threadId && tab.match)
   const reviews = new Set(tabs.flatMap(tab => tab.kind === 'file' && tab.diff && tab.diff.scope !== 'activity'
     && (tab.id === shown.left || (split && tab.id === shown.right)) ? [tab.threadId] : []))
   if (show && sidebar === 'changes' && threadId && !newThread) reviews.add(threadId)
@@ -88,7 +89,7 @@ export function WorkbenchSidebar() {
     </div>
     <div id="trk-sidebar-search" role="tabpanel" aria-labelledby="trk-sidebar-search-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'search'}>
-      {show && sidebar === 'search' && <WorkspaceSearchPanel key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
+      {(show || hasSearchTab) && sidebar === 'search' && <WorkspaceSearchPanel key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
     </div>
     <div id="trk-sidebar-changes" role="tabpanel" aria-labelledby="trk-sidebar-changes-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'changes'}>

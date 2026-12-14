@@ -74,14 +74,25 @@ const test = base.extend<{ workspace: Fixture }>({
           fixture.searches.push(body)
           const query = body && typeof body === 'object' && 'query' in body ? body.query : null
           if (query === 'denied') return reply([204, id], { code: 'NoPermissions', message: 'Access denied.' })
-          const found = query === 'answer'
-          if (found) {
-            const resource = { ...root, path: root.path + '/src/main.ts' }
+          const resource = { ...root, path: root.path + '/src/main.ts' }
+          let matches = 0
+          if (query === 'answer') {
+            matches = 2
             reply([204, id], { type: 'match', resource, line: 1, start: 13, end: 19, preview: 'export const answer = 42', preview_start: 0 })
             reply([204, id], { type: 'match', resource, line: 90, start: 109, end: 115, preview: '😀return answer', preview_start: 100 })
           }
-          const finish = () => reply([204, id], { type: 'complete', matches: found ? 2 : 0, files: found ? 1 : 0,
-            truncated: found, oversized: found ? 1 : 0, max_file_bytes: 5242880 })
+          if (query === 'const answer') {
+            matches = 2
+            const preview = 'const answer = 1; const answer2 = 2'
+            for (const start of [0, 18]) reply([204, id], { type: 'match', resource, line: 1, start, end: start + 12, preview, preview_start: 0 })
+          }
+          if (query === 'notes') {
+            matches = 1
+            reply([204, id], { type: 'match', resource: { ...root, path: root.path + '/README.md' },
+              line: 1, start: 10, end: 15, preview: '# Project notes', preview_start: 0 })
+          }
+          const finish = () => reply([204, id], { type: 'complete', matches, files: matches ? 1 : 0,
+            truncated: query === 'answer', oversized: query === 'answer' ? 1 : 0, max_file_bytes: 5242880 })
           if (fixture.holds.has('search')) fixture.release.push(finish)
           else finish()
           return
@@ -279,6 +290,104 @@ for (const width of [1440, 390]) {
     expect(errors).toEqual([])
   })
 }
+
+for (const width of [1440, 390]) {
+  test(`workspace search opens a later page and keeps inline review and results at ${width}px`, async ({ page, workspace }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+    const text = 'export const answer = 42\r\n' + ('// ' + 'x'.repeat(800) + '\r\n').repeat(88)
+      + ' '.repeat(100) + '😀return answer\r\n' + 'const other = true\r\n'.repeat(500)
+    workspace.files.set(root.path + '/src/main.ts', Buffer.from(text))
+    await page.goto('/threads/' + first)
+    await expect(page.locator('#trk-projstrip')).toContainText('kraken')
+    await page.keyboard.press('Control+Shift+f')
+    const panel = page.getByRole('tabpanel', { name: 'Search', exact: true })
+    await panel.getByLabel('Search workspace').fill('answer')
+    const hit = panel.getByRole('button', { name: /main.ts, line 90, column 110/ })
+    await hit.press('Enter')
+    const source = page.getByRole('region', { name: 'main.ts source' })
+    await expect(source.locator('mark')).toHaveText('answer')
+    await expect(source.locator('mark')).toBeInViewport()
+    await expect(source.getByRole('button', { name: 'Comment on line 90', exact: true })).toBeInViewport()
+    expect(workspace.requests.filter(request => request.command === 'readFileStream')).toHaveLength(2)
+    if (width === 390) {
+      await expect(panel).toBeHidden()
+      await page.keyboard.press('Control+Shift+f')
+    }
+    await expect(hit).toHaveAttribute('aria-current', 'true')
+    await expect(panel.getByLabel('Search workspace')).toHaveValue('answer')
+    await panel.getByRole('button', { name: /main.ts, line 1,/ }).click()
+    await expect(page.locator('#trk-file-panel')).toContainText('Ln 1 ·')
+    await expect(source.locator('mark')).toHaveText('answer')
+    await expect(page.getByRole('tab', { name: 'main.ts', exact: true })).toHaveCount(1)
+    await source.getByRole('button', { name: 'Comment on line 1', exact: true }).click()
+    const editor = source.getByRole('textbox')
+    await editor.fill('Check the answer')
+    await editor.press('Enter')
+    await expect(page.getByRole('button', { name: 'src/main.ts:1 · file', exact: true })).toHaveAccessibleDescription('Check the answer')
+    if (width === 1440) {
+      await expect(source.locator('.trk-review-comment')).toHaveText('Check the answer')
+      await expect(source.locator('mark')).toHaveText('answer')
+    } else {
+      await page.keyboard.press('Control+Shift+f')
+      await expect(panel.getByLabel('Search workspace')).toHaveValue('answer')
+    }
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+}
+
+test('workspace search distinguishes same-line hits and rejects stale and deleted matches', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const path = root.path + '/src/main.ts'
+  workspace.files.set(path, Buffer.from('const answer = 1; const answer2 = 2'))
+  await page.goto('/threads/' + first)
+  await page.getByRole('tab', { name: 'Search', exact: true }).click()
+  const panel = page.getByRole('tabpanel', { name: 'Search', exact: true })
+  await panel.getByLabel('Search workspace').fill('const answer')
+  const source = page.getByRole('region', { name: 'main.ts source' })
+  const hits = panel.getByRole('button', { name: /main.ts, line 1,/ })
+  for (const index of [1, 0]) {
+    await hits.nth(index).click()
+    await expect(hits.nth(index)).toHaveAttribute('aria-current', 'true')
+    await expect(source.locator('mark')).toHaveText('const answer')
+    await expect(source.locator('mark .hljs-keyword')).toHaveText('const')
+    expect(await source.locator('mark').evaluate(mark => {
+      const range = document.createRange()
+      range.selectNodeContents(mark.closest('code')!)
+      range.setEndBefore(mark)
+      return range.toString().length
+    })).toBe(index * 18)
+  }
+  workspace.files.set(path, Buffer.from('const other = 2'))
+  await hits.first().click()
+  await expect(page.getByRole('alert')).toContainText('This match has changed')
+  await expect(source).toContainText('const other')
+  await expect(source.locator('mark, .trk-workbench-source-selection')).toHaveCount(0)
+  workspace.files.delete(path)
+  await hits.last().click()
+  await expect(page.getByRole('alert')).toContainText('This file no longer exists')
+  await expect(source).toHaveCount(0)
+  await expect(hits).toHaveCount(2)
+})
+
+test('selecting a Markdown result again returns from preview to the matched source', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/threads/' + first)
+  await page.getByRole('tab', { name: 'Search', exact: true }).click()
+  await page.getByLabel('Search workspace', { exact: true }).fill('notes')
+  const hit = page.getByRole('button', { name: /README.md, line 1,/ })
+  const source = page.getByRole('region', { name: 'README.md source' })
+  await hit.click()
+  await expect(source.locator('mark')).toHaveText('notes')
+  await page.getByRole('button', { name: 'Preview', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Project notes' })).toBeVisible()
+  await hit.click()
+  await expect(source.locator('mark')).toHaveText('notes')
+  expect(workspace.requests.filter(request => request.command === 'readFileStream')).toHaveLength(2)
+})
 
 test('Git metadata stays hidden and ignored names dim without blocking the tree', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 1440, height: 900 })

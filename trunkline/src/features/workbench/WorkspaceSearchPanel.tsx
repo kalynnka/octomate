@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Icon } from '@/components/Icon'
 import { WorkspaceClient } from '@/lib/api/workspace'
+import { useConsole } from '@/state/console'
+import { useWorkbench } from '@/state/workbench'
 import { FileIcon } from './FileIcon'
 import { WorkspaceSearch, type SearchSnapshot } from './search'
 
 export function WorkspaceSearchPanel({ threadId, actions }: { threadId: string; actions: ReactNode }) {
+  const client = useQueryClient()
+  const selected = useWorkbench(s => {
+    const tab = s.tabs.find(item => item.id === s.activeFile)
+    return tab?.kind === 'file' && tab.threadId === threadId ? tab.match : undefined
+  })
   const [draft, setDraft] = useState({ query: '', case_sensitive: false, include: '', exclude: '' })
   const [filters, setFilters] = useState(false)
   const [snapshot, setSnapshot] = useState<SearchSnapshot | { status: 'waiting' }>({ status: 'idle' })
@@ -108,11 +115,17 @@ export function WorkspaceSearchPanel({ threadId, actions }: { threadId: string; 
           </summary>
           {matches.map(match => {
             const { line, start, end, preview, preview_start } = match
-            return <div key={line + ':' + start} title={preview}>
+            return <button type="button" key={line + ':' + start} title={preview}
+              aria-label={`${name}, line ${line}, column ${start + 1}: ${preview}`} aria-current={selected === match || undefined}
+              onClick={() => {
+                void client.resetQueries({ queryKey: ['workspace-file', threadId, path] })
+                useWorkbench.getState().open({ kind: 'file', id: `${threadId}:${path}`, threadId, path, name, match })
+                if (window.matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) useConsole.getState().actions.closeOverlays()
+              }}>
               <small>{line}</small><span>{preview.slice(0, start - preview_start)}</span>
               <mark>{preview.slice(start - preview_start, end - preview_start)}</mark>
               <span>{preview.slice(end - preview_start)}</span>
-            </div>
+            </button>
           })}
         </details>
       })}

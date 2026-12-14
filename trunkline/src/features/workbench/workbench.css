@@ -97,6 +97,8 @@
 .trk-workbench-source, .trk-review-patch { container-type: inline-size; }
 .trk-workbench-source pre { margin: 0; padding: 0 12px; background: transparent; position: relative; font: 400 10.5px/19px var(--font-mono); tab-size: 4; }
 .trk-workbench-source code { font: inherit; }
+.trk-workbench-source mark { color: inherit; background: color-mix(in srgb, var(--color-gold) 45%, transparent); outline: 1px solid var(--color-gold); }
+.trk-workbench-source:has(mark) .trk-workbench-source-gutter { position: sticky; left: 0; z-index: 1; background: var(--card-bg); }
 .trk-workbench-source .trk-workbench-source-gutter { min-width: 48px; box-sizing: border-box; padding: 0 6px 0 18px; border-right: 1px solid var(--line-divider); text-align: right; color: var(--fg-3); user-select: none; }
 .trk-workbench-source-selection { position: absolute; inset-inline: 0; height: 19px; background: color-mix(in srgb, var(--color-accent) 12%, transparent); }
 .trk-workbench-markdown { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px; }
@@ -181,19 +183,21 @@
 .trk-search-results p { margin: 0; padding: 8px 12px; overflow-wrap: anywhere; }
 .trk-search-results p span { display: block; color: var(--fg-3); }
 .trk-search-results [role=alert] { color: var(--color-red); }
-.trk-search-results summary, .trk-search-results details > div { display: flex; align-items: center; box-sizing: border-box; min-height: 26px; padding: 3px 10px; white-space: pre; }
-.trk-search-results summary { gap: 6px; color: var(--fg-1); cursor: pointer; background: var(--surface-raised); border-block: 1px solid var(--line-divider); }
+.trk-search-results summary, .trk-search-results button { display: flex; align-items: center; box-sizing: border-box; min-height: 26px; padding: 3px 10px; white-space: pre; cursor: pointer; }
+.trk-search-results summary { gap: 6px; color: var(--fg-1); background: var(--surface-raised); border-block: 1px solid var(--line-divider); }
 .trk-search-results summary::-webkit-details-marker { display: none; }
-.trk-search-results summary:hover { background: var(--hover); }
-.trk-search-results summary:focus-visible { outline: 1px solid var(--color-accent); outline-offset: -1px; }
+.trk-search-results button { width: 100%; font: inherit; color: inherit; border: none; border-radius: 0; background: transparent; }
+.trk-search-results :is(summary, button):hover { background: var(--hover); }
+.trk-search-results button[aria-current] { background: var(--card-bg-hover); box-shadow: inset 2px 0 var(--color-accent); }
+.trk-search-results :is(summary, button):focus-visible { outline: 1px solid var(--color-accent); outline-offset: -1px; }
 .trk-search-results summary svg { flex: none; }
 .trk-search-results details[open] .lt-disclose { transform: rotate(90deg); }
 .trk-search-results small { color: var(--fg-3); font-size: 9px; }
 .trk-search-results summary small { flex: 1; }
 .trk-search-results summary strong { max-width: 55%; }
-.trk-search-results summary :is(strong, small), .trk-search-results details > div :is(mark, span) { overflow: hidden; text-overflow: ellipsis; }
-.trk-search-results details > div small { min-width: 3ch; text-align: right; margin-right: 10px; }
-.trk-search-results details > div span:first-of-type { display: flex; justify-content: flex-end; max-width: 35%; }
+.trk-search-results summary :is(strong, small), .trk-search-results button :is(mark, span) { overflow: hidden; text-overflow: ellipsis; }
+.trk-search-results button small { min-width: 3ch; text-align: right; margin-right: 10px; }
+.trk-search-results button span:first-of-type { display: flex; justify-content: flex-end; max-width: 35%; }
 .trk-search-results mark { flex: none; max-width: 60%; color: var(--fg-1); background: color-mix(in srgb, var(--color-gold) 35%, transparent); }
 .trk-workbench-sidebar-resizer { position: absolute; top: 0; left: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 40; }
 .trk-workbench-sidebar-resizer:focus-visible { outline: none; }
