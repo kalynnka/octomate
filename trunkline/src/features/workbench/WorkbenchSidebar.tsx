@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Icon } from '@/components/Icon'
 import { TextSwap } from '@/components/TextSwap'
 import { useThreadSummary } from '@/lib/api/hooks'
@@ -9,6 +10,7 @@ import { ReviewWatch } from './changes/ReviewWatch'
 import { WorkspaceChanges } from './changes/WorkspaceChanges'
 import { SidebarToggle } from './SidebarToggle'
 import { WorkspaceExplorer } from './WorkspaceExplorer'
+import { WorkspaceSearchPanel } from './WorkspaceSearchPanel'
 import './workbench.css'
 
 export function WorkbenchSidebar() {
@@ -32,6 +34,20 @@ export function WorkbenchSidebar() {
     && (tab.id === shown.left || (split && tab.id === shown.right)) ? [tab.threadId] : []))
   if (show && sidebar === 'changes' && threadId && !newThread) reviews.add(threadId)
 
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.key.toLowerCase() !== 'f') return
+      const state = useConsole.getState()
+      if (state.mgmtSec || state.pvOpen || state.ntOn || !state.selThreadId) return
+      event.preventDefault()
+      if (state.traceOn === false) state.actions.toggleTrace()
+      setSidebar('search')
+      requestAnimationFrame(() => document.getElementById('trk-search-query')?.focus())
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [setSidebar])
+
   const viewSwitch = <div role="tablist" aria-label="Sidebar view" className="trk-workbench-sidebar-tabs"
     onKeyDown={event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -45,6 +61,9 @@ export function WorkbenchSidebar() {
     <button type="button" role="tab" id="trk-sidebar-workspace-tab" aria-label="Workspace" title="Workspace"
       aria-selected={sidebar === 'workspace'} aria-controls="trk-sidebar-workspace" tabIndex={sidebar === 'workspace' ? 0 : -1}
       onClick={() => setSidebar('workspace')}><Icon name="folder" size={11} /></button>
+    <button type="button" role="tab" id="trk-sidebar-search-tab" aria-label="Search" title="Search workspace (Ctrl/⌘ Shift F)"
+      aria-keyshortcuts="Control+Shift+F Meta+Shift+F" aria-selected={sidebar === 'search'} aria-controls="trk-sidebar-search"
+      tabIndex={sidebar === 'search' ? 0 : -1} onClick={() => setSidebar('search')}><Icon name="search" size={11} /></button>
     <button type="button" role="tab" id="trk-sidebar-changes-tab" aria-label="Changes" title="Changes"
       aria-selected={sidebar === 'changes'} aria-controls="trk-sidebar-changes" tabIndex={sidebar === 'changes' ? 0 : -1}
       onClick={() => setSidebar('changes')}><Icon name="git" size={12} /></button>
@@ -66,6 +85,10 @@ export function WorkbenchSidebar() {
     <div id="trk-sidebar-workspace" role="tabpanel" aria-labelledby="trk-sidebar-workspace-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'workspace'}>
       {show && sidebar === 'workspace' && <WorkspaceExplorer key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
+    </div>
+    <div id="trk-sidebar-search" role="tabpanel" aria-labelledby="trk-sidebar-search-tab"
+      className="trk-workbench-sidebar-content" hidden={sidebar !== 'search'}>
+      {show && sidebar === 'search' && <WorkspaceSearchPanel key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
     </div>
     <div id="trk-sidebar-changes" role="tabpanel" aria-labelledby="trk-sidebar-changes-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'changes'}>

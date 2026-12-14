@@ -4,7 +4,7 @@ import type { CommentNote } from '../lib/api/comments.ts'
 import type { DocumentSymbol } from '../features/workbench/symbols.ts'
 import type { GitDiff } from '../lib/api/workspace.ts'
 
-export const sidebarTitles = { workspace: 'Workspace', changes: 'Changes', timeline: 'Timeline' } as const
+export const sidebarTitles = { workspace: 'Workspace', search: 'Search', changes: 'Changes', timeline: 'Timeline' } as const
 type Sidebar = keyof typeof sidebarTitles
 
 export type Pane = 'left' | 'right'

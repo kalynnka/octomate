@@ -19,6 +19,7 @@ type Fixture = {
   connections: Connection[]
   requests: { recursive?: boolean; kind: number; command: string; path: string; position?: number; length?: number }[]
   updates: WorkspaceRpcValue[]
+  searches: unknown[]
   mainStatus?: string
   answer: number
   clean: boolean
@@ -30,7 +31,7 @@ type Fixture = {
 const test = base.extend<{ workspace: Fixture }>({
   workspace: async ({ context }, provide) => {
     const fixture: Fixture = {
-      answer: 42, clean: false, includeWorkspacePath: true, updates: [],
+      answer: 42, clean: false, includeWorkspacePath: true, updates: [], searches: [],
       files: new Map([[`${root.path}/src/main.ts`, new TextEncoder().encode('export const answer = 42\n')],
         [`${root.path}/README.md`, new TextEncoder().encode('# Project notes\n\n[Source](src/main.ts:2)\n\n[Folder](src/nested/)\n\n<script>unsafe()</script>')]]),
       directories: new Map([[root.path, [['src', 2], ['docs', 2], ['README.md', 1], ['link', 66]]],
@@ -68,6 +69,23 @@ const test = base.extend<{ workspace: Fixture }>({
         fixture.requests.push({ kind, command, path })
         if (kind === 103) { connection.watches.delete(id); return }
         if (kind === 101) return
+        if (command === 'search') {
+          expect(kind).toBe(102)
+          fixture.searches.push(body)
+          const query = body && typeof body === 'object' && 'query' in body ? body.query : null
+          if (query === 'denied') return reply([204, id], { code: 'NoPermissions', message: 'Access denied.' })
+          const found = query === 'answer'
+          if (found) {
+            const resource = { ...root, path: root.path + '/src/main.ts' }
+            reply([204, id], { type: 'match', resource, line: 1, start: 13, end: 19, preview: 'export const answer = 42', preview_start: 0 })
+            reply([204, id], { type: 'match', resource, line: 90, start: 109, end: 115, preview: '😀return answer', preview_start: 100 })
+          }
+          const finish = () => reply([204, id], { type: 'complete', matches: found ? 2 : 0, files: found ? 1 : 0,
+            truncated: found, oversized: found ? 1 : 0, max_file_bytes: 5242880 })
+          if (fixture.holds.has('search')) fixture.release.push(finish)
+          else finish()
+          return
+        }
         if (command === 'fileChange') { subscriptions.set(String(args[0]), id); return }
         if (command === 'watch') {
           Object.assign(fixture.requests.at(-1)!, { recursive: (args[3] as { recursive: boolean }).recursive })
@@ -201,6 +219,66 @@ const test = base.extend<{ workspace: Fixture }>({
     await provide(fixture)
   },
 })
+
+for (const width of [1440, 390]) {
+  test(`workspace search filters, streams and cancels at ${width}px`, async ({ page, workspace }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+    await page.goto(`/threads/${first}`)
+    await expect(page).toHaveTitle('Trunkline · Octomate')
+    await expect(page.locator('#trk-projstrip')).toContainText('kraken')
+    await page.keyboard.press(width === 1440 ? 'Meta+Shift+f' : 'Control+Shift+f')
+    const panel = page.getByRole('tabpanel', { name: 'Search', exact: true })
+    const input = panel.getByLabel('Search workspace')
+    await expect(input).toBeFocused()
+    await panel.getByRole('button', { name: 'Match case' }).click()
+    await panel.getByRole('button', { name: 'Filters' }).click()
+    await panel.getByLabel('Include').fill('*.ts, *.tsx')
+    await panel.getByLabel('Exclude').fill('build/**')
+    workspace.holds.add('search')
+    await input.fill('ans')
+    await input.fill('answer')
+    await expect(panel.locator('mark')).toHaveText(['answer', 'answer'])
+    expect(workspace.searches).toEqual([{ query: 'answer', case_sensitive: true, include: ['*.ts', '*.tsx'], exclude: ['build/**'] }])
+    await expect(panel.locator('summary')).toHaveCount(1)
+    await expect(panel.locator('summary')).toContainText('kraken/src')
+    await expect(panel).toContainText('Searching…')
+    await input.press('Escape')
+    await expect(panel.locator('mark')).toHaveCount(0)
+    await expect.poll(() => workspace.requests.filter(request => request.kind === 103).length).toBe(1)
+    workspace.release.shift()!()
+    workspace.holds.clear()
+    await input.press('Enter')
+    await expect(panel).toContainText('Showing first 2 matches in 1 file')
+    await expect(panel).toContainText('Skipped 1 oversized file.')
+    await expect(panel).toContainText('5 MiB')
+    await input.press('ArrowDown')
+    await expect(panel.locator('summary')).toBeFocused()
+    await panel.locator('summary').press('Enter')
+    await expect(panel.locator('mark').first()).toBeHidden()
+    await input.fill('missing')
+    await expect(panel).toContainText('No matches.')
+    await input.fill('denied')
+    await expect(panel.getByRole('alert')).toHaveText('Access denied.')
+    workspace.holds.add('search')
+    await input.fill('answer')
+    await expect(panel.locator('mark')).toHaveCount(2)
+    await page.evaluate(async id => {
+      const path = '/src/state/console.ts'
+      const { useConsole } = await import(path)
+      await useConsole.getState().actions.selectThread('trunkline', id)
+    }, second)
+    await expect(panel).toContainText('This thread has no workspace.')
+    workspace.release.shift()!()
+    await expect(input).toHaveValue('')
+    await expect(panel.locator('mark')).toHaveCount(0)
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+    expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    expect(errors).toEqual([])
+  })
+}
 
 test('Git metadata stays hidden and ignored names dim without blocking the tree', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
