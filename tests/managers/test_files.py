@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import opendal
 import pytest
 from anyio import Path as AsyncPath
-from arcanus.materia.sqlalchemy import AsyncSession
+from arcanus.materia.sqlalchemy import AsyncSession, selectinload
 from fastapi import UploadFile
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -30,6 +30,7 @@ from octomate.schemas.files import (
     Markdown,
     Png,
     Text,
+    Webp,
 )
 from tests.support.users import a_user
 
@@ -376,6 +377,7 @@ async def test_filename_validation_precedes_storage(
         ("screenshot.png", "image/png", Png),
         ("photo.jpg", "image/jpeg", Jpeg),
         ("photo.jpeg", "image/jpeg", Jpeg),
+        ("thumbnail.webp", "image/webp", Webp),
     ],
 )
 async def test_mime_type_restores_concrete_subtype(
@@ -402,6 +404,41 @@ async def test_mime_type_restores_concrete_subtype(
     for instance in (stored, rows[0]):
         with pytest.raises(ValidationError, match="frozen"):
             instance.__setattr__("media_type", "application/x-changed")
+
+
+async def test_file_thumbnail_round_trip_and_removal(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
+) -> None:
+    files = FileManager(storage=storage)
+    thumbnail = await files.write(
+        UploadFile(
+            BytesIO(b"preview"),
+            filename="thumbnail.webp",
+            headers=Headers({"content-type": "image/webp"}),
+        )
+    )
+    async with (
+        files.upload(
+            UploadFile(BytesIO(b"original"), filename="report.pdf")
+        ) as original,
+        async_session() as session,
+    ):
+        original.thumbnail_id = thumbnail.id
+        session.add(original)
+        await session.commit()
+
+    async with async_session() as session:
+        stored = await session.get(
+            File, original.id, options=[selectinload(File["thumbnail"])]
+        )
+        assert stored is not None
+        assert stored.thumbnail_id == thumbnail.id
+        assert isinstance(stored.thumbnail.value, Webp)
+        assert stored.thumbnail.value.id == thumbnail.id
+
+    await files.delete(thumbnail.id)
+    assert (await files.get(original.id)).thumbnail_id is None
+    assert await files.read(original.id) == b"original"
 
 
 async def test_image_parent_query_selects_only_image_subtypes(
@@ -476,9 +513,7 @@ async def test_upload_infers_extension_when_content_type_is_absent(
     assert isinstance(await files.get(stored.id), file_type)
 
 
-@pytest.mark.parametrize(
-    "media_type", ["application/pdf", "image/webp", "application/x-custom"]
-)
+@pytest.mark.parametrize("media_type", ["application/pdf", "application/x-custom"])
 async def test_unrecognized_mime_type_round_trips_as_base_file(
     in_memory_engine: AsyncEngine,
     storage: opendal.AsyncOperator,

@@ -84,8 +84,16 @@ async def test_upload_and_metadata_preserve_bytes_without_exposing_storage(
     )
     assert response.status_code == 201, response.text
     assert response.headers["cache-control"] == "no-store"
-    assert set(response.json()) == {"id", "name", "media_type", "size", "created_at"}
     info = response.json()
+    assert set(info) == {
+        "id",
+        "name",
+        "media_type",
+        "size",
+        "created_at",
+        "thumbnail_id",
+    }
+    assert info["thumbnail_id"] is None
     file_id = UUID(info["id"])
     assert info["name"] == name
     assert info["media_type"] == media_type.split(";")[0]
