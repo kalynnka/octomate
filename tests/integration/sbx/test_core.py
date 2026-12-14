@@ -114,7 +114,7 @@ async def test_guest_claude_hook_uploads_before_the_invocation_is_released(
                 assert home is not None
                 stored = await octomate.conversations.get(conversation.id)
                 path = next(
-                    (home.path / ".claude" / "projects").glob(
+                    (sandbox.host_home / ".claude" / "projects").glob(
                         f"*/{stored.external_id}.jsonl"
                     )
                 )
@@ -133,8 +133,8 @@ async def test_guest_claude_hook_uploads_before_the_invocation_is_released(
                 await upload_subagent(
                     sandbox,
                     stored,
-                    sandbox.path(home) / path.relative_to(home.path),
-                    sandbox.path(home) / child_path.relative_to(home.path),
+                    sandbox.path(home) / path.relative_to(sandbox.host_home),
+                    sandbox.path(home) / child_path.relative_to(sandbox.host_home),
                     key.bearer.get_secret_value(),
                 )
                 [child] = await octomate.conversations.subagents(conversation.id)

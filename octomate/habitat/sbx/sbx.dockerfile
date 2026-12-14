@@ -15,6 +15,7 @@ RUN mkdir -p /opt/octomate/reh \
     && rm /tmp/reh.tar.gz
 ADD --checksum=sha256:2fa3f8948a0a17ea30b62845caf1ee8aae8b55b5417273920ca2df2642209e0e https://raw.githubusercontent.com/VSCodium/vscodium/1.143.17232/LICENSE /opt/octomate/reh/LICENSE
 COPY files/home/setup-codex.sh /usr/local/lib/octomate/setup-codex.sh
+RUN mkdir -p /volumes && chown agent /volumes
 USER agent
 ENTRYPOINT ["/bin/bash"]
 CMD []

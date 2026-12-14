@@ -7,7 +7,10 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator
 
-VolumeUsage = Literal["tree", "memory", "environments", "attachments", "home"]
+HabitatUsage = Literal["native", "srt", "sbx"]
+VolumeUsage = Literal["tree", "memory", "environments", "attachments"] | HabitatUsage
+
+PROFILE_DIRECTORY = "profiles"
 
 
 def validate_protected_path(value: str) -> str:

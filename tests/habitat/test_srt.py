@@ -438,7 +438,7 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
-    workspace = habitat.host_path / "work"
+    workspace = habitat.host_path / "projects/work"
     workspace.mkdir(parents=True)
     home, environments = habitat.host_path / "home", habitat.host_path / "environments"
     habitat.mounts.update(
@@ -489,15 +489,17 @@ async def test_srt_reloads_retained_paths_only_when_idle(
     assert isinstance(owner, SrtHabitat)
     home = Volume(
         owner_id=scope.user_id,
-        usage="home",
-        storage=HostDirectory(owner.host_path / "home"),
+        usage="srt",
+        storage=HostDirectory(owner.host_home),
         protected_paths=[".old/token"],
     )
     monkeypatch.setattr(
         owner,
         "run",
         AsyncMock(
-            return_value=CommandResult(stdout=str(home.path), stderr="", exit_code=0)
+            return_value=CommandResult(
+                stdout=str(owner.path(home)), stderr="", exit_code=0
+            )
         ),
     )
     try:
@@ -520,7 +522,7 @@ async def test_srt_reloads_retained_paths_only_when_idle(
                     entry["path"]
                     for entry in policy["filesystem"][rule]
                     if isinstance(entry, dict)
-                } == {str(home.path / path) for path in home.protected_paths}
+                } == {str(owner.path(home) / path) for path in home.protected_paths}
         async with manager.enter(scope, uuid7(), home):
             assert owner.settings is settings
     finally:
@@ -578,9 +580,9 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
     scope = HabitatScope(user_id=(await a_user()).id)
     owner = manager.residence(scope).habitat
     assert isinstance(owner, SrtHabitat)
-    volume = await app.volumes.slot(scope.user_id, "home")
-    home = volume.path
-    work = owner.host_path / "work"
+    volume = await app.volumes.slot(scope.user_id, "srt")
+    home = Path(owner.path(volume))
+    work = owner.host_path / "projects" / "work"
     work.mkdir(parents=True)
     result = CommandResult(stdout=str(home), stderr="", exit_code=0)
     monkeypatch.setattr(owner, "run", AsyncMock(return_value=result))
@@ -611,13 +613,24 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
         stack.push_async_callback(manager.close)
         await stack.enter_async_context(manager.enter(scope, uuid7(), volume))
         check_policy(owner, paths | {claude})
+        (work / "alias").symlink_to(owner.host_path / "home")
+        with pytest.raises(HabitatError, match="habitat owner"):
+            async with owner.scope(work, state_paths=(work / "alias",)):
+                pytest.fail("A workspace granted access to the legacy home")
         options = ClaudeAgentOptions(
             cwd=work,
             cli_path=owner.config.executable,
             env={"CLAUDE_CONFIG_DIR": str(claude.parent)},
+            disallowed_tools=["WebFetch"],
         )
-        async with claude_workspace(owner, options) as (scoped, _):
+        async with claude_workspace(owner, options) as (scoped, launch):
             check_policy(scoped, paths)
+            assert launch.disallowed_tools == [
+                "WebFetch",
+                f"Read(/{claude.resolve()})",
+                f"Edit(/{claude.resolve()})",
+            ]
+        assert options.disallowed_tools == ["WebFetch"]
         async with owner.scope(work, read_only=True) as peer:
             check_policy(peer, paths | {claude})
         check_policy(owner, paths | {claude})

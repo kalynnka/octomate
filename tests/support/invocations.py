@@ -26,8 +26,10 @@ async def prepare_mounts(habitat: Habitat, *volumes: Volume) -> None:
     """Record mounted paths when a test replaces runtime preparation."""
     for volume in volumes:
         path = PurePosixPath(habitat.path(volume))
-        if volume.usage in ("home", "environments"):
-            habitat.mounts[volume.usage] = path
+        if volume.is_profile:
+            habitat.mounts["home"] = path
+        elif volume.usage == "environments":
+            habitat.mounts["environments"] = path
         else:
             habitat.mounts["working"][volume.id] = path
 

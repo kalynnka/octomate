@@ -91,9 +91,8 @@ async def test_a_driven_turn_writes_into_the_owners_tree_and_resumes(
                 async for event in stream
                 if isinstance(event, AgentRunResultEvent)
             ]
-            home = invocation.workspace.home
-            assert home is not None
-            sessions = home.path / ".claude" / "projects"
+            assert isinstance(sandbox, SbxHabitat)
+            sessions = sandbox.host_home / ".claude" / "projects"
             stored = await host.conversations.get(
                 invocation.conversation.id, with_runs=False
             )

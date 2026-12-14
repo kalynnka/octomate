@@ -90,13 +90,7 @@ class VolumeManager(Manager, Locks[UUID7]):
         return await self.resolve(volume)
 
     async def slot(self, owner_id: UUID7, usage: VolumeUsage) -> Volume:
-        """This owner's one volume of this kind, its row written now when there is
-        none, and stamped as used either way.
-
-        Kept across threads: every tree of theirs shares the same dependency environments,
-        and every sandbox of theirs finds the same agent home.
-        Registering it does not prepare its storage.
-        """
+        """Register one persistent volume per owner and usage without preparing its contents."""
         async with self.lock(owner_id), async_session() as session:
             volume = await session.one_or_none(
                 Volume,
@@ -115,7 +109,7 @@ class VolumeManager(Manager, Locks[UUID7]):
                 )
             else:
                 volume.touch()
-            if usage == "home":
+            if volume.is_profile:
                 # AgentTentacle imports the habitat and workspace managers.
                 from octomate.tentacles.agent import AgentTentacle
 

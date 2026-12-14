@@ -36,7 +36,7 @@ async def test_concurrent_chat_resolution_reuses_one_volume(
         assert await session.count(Volume) == 1
 
 
-@pytest.mark.parametrize("usage", ["home", "environments"])
+@pytest.mark.parametrize("usage", ["native", "srt", "sbx", "environments"])
 async def test_shared_slots_survive_new_manager_instances(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
@@ -53,9 +53,11 @@ async def test_shared_slots_survive_new_manager_instances(
     assert (resumed.path / "history").read_text() == "retained"
 
 
+@pytest.mark.parametrize("usage", ["native", "srt", "sbx"])
 async def test_home_retains_removed_agent_paths_across_restarts(
     in_memory_engine: AsyncEngine,
     tmp_path: Path,
+    usage: VolumeUsage,
 ) -> None:
     owner = await a_user()
     other = await a_user("other")
@@ -66,7 +68,7 @@ async def test_home_retains_removed_agent_paths_across_restarts(
         first = FakeAgent(id="first", octomate=app)
         first.config = AgentConfig(type="first", protected_paths=(".first/token",))
         app.connect(first)
-        home = await app.volumes.slot(owner.id, "home")
+        home = await app.volumes.slot(owner.id, usage)
         assert home.protected_paths == [".first/token"]
         assert not (await app.volumes.slot(owner.id, "environments")).protected_paths
 
@@ -74,13 +76,13 @@ async def test_home_retains_removed_agent_paths_across_restarts(
         second = FakeAgent(id="second", octomate=app)
         second.config = AgentConfig(type="second", protected_paths=(".second/token",))
         app.connect(second)
-        updated = await app.volumes.slot(owner.id, "home")
+        updated = await app.volumes.slot(owner.id, usage)
         assert updated.protected_paths == [".first/token", ".second/token"]
-        other_home = await app.volumes.slot(other.id, "home")
+        other_home = await app.volumes.slot(other.id, usage)
         assert other_home.protected_paths == [".second/token"]
 
     fresh = VolumeManager(host_storage=HostStorageManager(tmp_path))
-    resumed = await fresh.slot(owner.id, "home")
+    resumed = await fresh.slot(owner.id, usage)
     assert resumed.id == home.id
     assert resumed.protected_paths == [".first/token", ".second/token"]
 

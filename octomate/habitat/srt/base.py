@@ -35,11 +35,10 @@ logger = logging.getLogger(__name__)
 @dataclass(kw_only=True)
 class SrtHabitat(WorkspaceHabitat):
     os_sandbox: ClassVar[bool] = False
-    config: SrtHabitatConfig  # ty: ignore[incompatible-mutable-override]
+    config: SrtHabitatConfig
     additional_dirs: tuple[Path, ...] = field(
         default=(), kw_only=True
     )  # Other selected project checkouts.
-    name: str = "default"  # Configured habitat name, independent of the owner.
     # Read-only workspace; runtime and harness state stay writable.
     read_only: bool = False
 
@@ -48,13 +47,25 @@ class SrtHabitat(WorkspaceHabitat):
     read_paths: tuple[Path, ...] = ()  # Trusted runtimes for this scope.
     # Writable harness state outside the workspace.
     state_paths: tuple[Path, ...] = ()
-    protected_paths: frozenset[PurePosixPath] = frozenset()
 
     settings: TemporaryDirectory[str] | None = field(default=None, init=False)
     executable: str | None = field(default=None, init=False)
     node: str | None = field(default=None, init=False)
     launcher: str = field(default="", init=False)
     processes: set[asyncio.subprocess.Process] = field(default_factory=set, init=False)
+
+    @property
+    def storage_roots(self) -> tuple[Path, ...]:
+        home = self.mounts["home"]
+        if self.scratch is not None or home is None:
+            return (self.host_path, *self.additional_dirs)
+        # Neither owner RPC nor a workspace grant should expose sibling homes.
+        return (
+            *(self.host_path / name for name in self.shared_directories),
+            self.host_path / ".mounts",
+            self.host_path / "cache",
+            Path(home),
+        )
 
     @asynccontextmanager
     async def scope(
@@ -95,8 +106,9 @@ class SrtHabitat(WorkspaceHabitat):
             if path not in (root, *additional)
             and any(directory.is_relative_to(path) for directory in (root, *additional))
         )
+        allowed = self.storage_roots
         if any(
-            not path.is_relative_to(self.host_path)
+            not any(path.is_relative_to(base) for base in allowed)
             for path in (root, *states, *additional)
         ):
             raise HabitatError(
@@ -219,6 +231,10 @@ class SrtHabitat(WorkspaceHabitat):
             await to_thread.run_sync(self.configure, executable)
 
     @property
+    def reh_workdir(self) -> PurePosixPath:
+        return self.mounts["home"] or super().reh_workdir
+
+    @property
     def reh_directory(self) -> PurePosixPath:
         directory = self.config.reh_dir
         if directory is None:
@@ -286,17 +302,16 @@ class SrtHabitat(WorkspaceHabitat):
                 "/private/etc/hosts",
             )
         ]
-        readable.extend([self.host_path, *self.additional_dirs, *runtimes])
+        roots = self.storage_roots
+        if any(path.resolve() != path for path in roots):
+            raise HabitatError("SRT storage roots must not be symlinks")
+        readable.extend([*roots, *runtimes])
         for path in (*self.config.read_paths, *self.read_paths):
             readable.extend((path.absolute(), path.resolve()))
         if self.scratch is not None:
             readable.append(self.scratch)
         readable.extend(path.resolve() for path in self.state_paths)
-        writable = (
-            []
-            if self.read_only
-            else [str(path) for path in (self.host_path, *self.additional_dirs)]
-        )
+        writable = [] if self.read_only else [str(path) for path in roots]
         writable.extend(str(path.resolve()) for path in self.state_paths)
         if self.scratch is not None or self.read_only:
             writable.extend(self.environment[key] for key in ("HOME", "TMPDIR"))

@@ -1,4 +1,4 @@
-"""The same user's memory reaches fresh turns in native, SRT, and sbx habitats."""
+"""A user's home memory stays with its habitat and returns on reentry."""
 
 import json
 import os
@@ -52,7 +52,7 @@ from tests.support.users import a_user, auth_config
     ("harness", "codex_version"),
     [("inkling", None), ("claude", None), ("codex", "v1"), ("codex", "v2")],
 )
-async def test_memory_is_injected_after_switching_habitats(
+async def test_home_memory_is_injected_only_in_the_original_habitat(
     harness: Literal["inkling", "claude", "codex"],
     codex_version: Literal["v1", "v2"] | None,
     in_memory_engine: AsyncEngine,
@@ -62,14 +62,17 @@ async def test_memory_is_injected_after_switching_habitats(
 ) -> None:
     image = os.environ.get("SBX_TEST_IMAGE")
     executable = os.environ.get("SRT_TEST_EXECUTABLE")
-    if not image or not executable:
-        pytest.fail("Set SBX_TEST_IMAGE and SRT_TEST_EXECUTABLE for habitat switching")
+    reh = os.environ.get("SRT_TEST_REH")
+    if not image or not executable or not reh:
+        pytest.fail(
+            "Set SBX_TEST_IMAGE, SRT_TEST_EXECUTABLE and SRT_TEST_REH for habitat switching"
+        )
     host = Octomate(
         config=OctomateConfig(
             auth=auth_config(),
             habitats={
                 "native": NativeHabitatConfig(),
-                "srt": SrtHabitatConfig(executable=executable),
+                "srt": SrtHabitatConfig(executable=executable, reh_dir=Path(reh)),
                 "sbx": SbxHabitatConfig(image=image),
             },
         )
@@ -194,7 +197,8 @@ async def test_memory_is_injected_after_switching_habitats(
             thread = await host.threads.ensure(
                 ThreadKey(
                     channel_tentacle_id="memory", chat_type="dm", chat_id=str(index)
-                )
+                ),
+                owner_id=owner.id,
             )
             workspace = await host.workspaces.resolve(thread.id, None, owner.id)
             home = workspace.home
@@ -248,7 +252,9 @@ async def test_memory_is_injected_after_switching_habitats(
                 )
                 assert result.output == "done"
             assert captured, (harness, habitat_name)
-            assert "OWNER_MEMORY_VISIBLE" in captured[-1], (
+            assert ("OWNER_MEMORY_VISIBLE" in captured[-1]) == (
+                habitat_name == "native"
+            ), (
                 harness,
                 habitat_name,
                 captured[-1],

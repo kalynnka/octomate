@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import get_args
 
 from arcanus.base import TransmuterProxiedMixin
 from pydantic import UUID7, JsonValue
@@ -13,13 +14,14 @@ from sqlalchemy import (
     Index,
     String,
     Uuid,
+    column,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, UTCDateTime
-from octomate.types.volumes import VolumeUsage
+from octomate.types.volumes import HabitatUsage, VolumeUsage
 
 
 class Volume(Base, TransmuterProxiedMixin):
@@ -28,12 +30,12 @@ class Volume(Base, TransmuterProxiedMixin):
     __tablename__ = "volumes"
     __table_args__ = (
         Index(
-            "uq_volumes_owner_environment_usage",
+            "uq_volumes_owner_usage",
             "owner_id",
             "usage",
             unique=True,
-            sqlite_where=text(
-                "usage IN ('memory', 'environments', 'attachments', 'home')"
+            sqlite_where=column("usage").in_(
+                ("memory", "environments", "attachments", *get_args(HabitatUsage))
             ),
         ),
         Index(

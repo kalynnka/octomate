@@ -23,7 +23,12 @@ from octomate.config.habitat import (
 )
 from octomate.events import HabitatEvent, HabitatFailedEvent, HabitatProgressEvent
 from octomate.habitat import HabitatError as HabitatError
-from octomate.habitat import ManagedHabitat, NativeHabitat
+from octomate.habitat import (
+    HostedHabitat,
+    ManagedHabitat,
+    NativeHabitat,
+    WorkspaceHabitat,
+)
 from octomate.habitat.base import Habitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
@@ -255,6 +260,7 @@ class HabitatManager:
                     thread.id,
                     project,
                     owner_id,
+                    habitat=self.config.provider,
                     additional_projects=selected[1:],
                     worktree=thread.worktree,
                 )
@@ -307,6 +313,7 @@ class HabitatManager:
                     thread.id,
                     selected[0] if selected else None,
                     owner_id,
+                    habitat=self.config.provider,
                     additional_projects=selected[1:],
                     worktree=thread.worktree,
                 )
@@ -434,19 +441,19 @@ class HabitatManager:
     async def protect_home(self, residence: Residence, *volumes: Volume) -> None:
         """Apply retained paths under the residence lock before admitting a new use."""
         habitat = residence.habitat
-        if not isinstance(habitat, SrtHabitat):
+        if not isinstance(habitat, WorkspaceHabitat):
             return
         paths = frozenset(
             PurePosixPath(path)
             for volume in volumes
-            if volume.usage == "home"
+            if volume.usage == habitat.config.provider
             for path in volume.protected_paths
         )
         if paths.issubset(habitat.protected_paths):
             return
         if residence.invocations or residence.connections:
             raise HabitatError(
-                "SRT home protections changed. Retry after active runs and workspace connections finish."
+                "Profile protections changed. Retry after active runs and workspace connections finish."
             )
         if residence.status.phase == "ready":
             with anyio.CancelScope(shield=True):
@@ -572,21 +579,36 @@ class HabitatManager:
         await residence.habitat.stop()
         residence.needs_cleanup = False
 
-    async def stop(self, residence: Residence, *, shutdown: bool = False) -> None:
+    async def stop(
+        self,
+        residence: Residence,
+        *,
+        reason: Literal["idle", "shutdown", "release"] = "idle",
+    ) -> None:
         async with residence.lock:
-            if (residence.invocations or residence.connections) and not shutdown:
+            if (
+                residence.invocations or residence.connections
+            ) and reason != "shutdown":
+                if reason == "release":
+                    raise HabitatError(
+                        "Wait for active runs to finish and close open workspace connections before retrying."
+                    )
                 return
             if residence.idle is not None:
                 residence.idle.cancel()
                 residence.idle = None
-            if not residence.needs_cleanup:
-                return
-            await self.stop_runtime(residence)
+            if residence.needs_cleanup or reason == "release":
+                await self.stop_runtime(residence, release=reason == "release")
 
-    async def stop_runtime(self, residence: Residence) -> None:
+    async def stop_runtime(
+        self, residence: Residence, *, release: bool = False
+    ) -> None:
         self.report(residence, "stopping")
         try:
-            await self.halt(residence)
+            if residence.needs_cleanup:
+                await self.halt(residence)
+            if release and isinstance(residence.habitat, HostedHabitat):
+                await residence.habitat.remove()
         except HabitatError as error:
             self.report(residence, "failed", error=error)
             raise
@@ -599,7 +621,7 @@ class HabitatManager:
                 residence.idle.cancel()
         results = await asyncio.gather(
             *(
-                self.stop(residence, shutdown=True)
+                self.stop(residence, reason="shutdown")
                 for residence in self.residences.values()
             ),
             return_exceptions=True,

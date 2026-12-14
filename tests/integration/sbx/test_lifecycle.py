@@ -3,6 +3,7 @@
 import asyncio
 import os
 from contextlib import AsyncExitStack
+from pathlib import PurePosixPath
 
 import anyio
 import pytest
@@ -10,6 +11,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import SbxHabitatConfig
+from octomate.habitat import HabitatError
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.process import ProcessExit
 from octomate.habitat.sbx import SbxHabitat
@@ -122,6 +124,41 @@ async def test_cancelled_command_preserves_concurrent_invocation(
             if not task.done():
                 task.cancel()
         await asyncio.gather(first, peer, return_exceptions=True)
+
+
+@pytest.mark.timeout(600)
+async def test_manual_release_replaces_stale_mounts_and_preserves_the_profile(
+    sbx_cleanup: AsyncExitStack,
+) -> None:
+    manager = HabitatManager(
+        SbxHabitatConfig(image=os.environ["SBX_TEST_IMAGE"]),
+        Nerve(),
+        a_workspace_manager(),
+    )
+    scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
+    residence = manager.residence(scope)
+    sandbox = residence.habitat
+    assert isinstance(sandbox, SbxHabitat)
+    sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
+    sbx_cleanup.push_async_callback(manager.close)
+    profile = a_home_volume(manager, scope)
+    (profile.path / "memory.txt").write_text("retained")
+    sandbox.mounts["home"] = PurePosixPath("/volumes/home")
+    await sandbox.start()
+    await sandbox.stop()
+    with pytest.raises(HabitatError, match="mounts differ"):
+        async with manager.enter(scope, uuid7(), profile):
+            pytest.fail("Stale sandbox was reused")
+    await manager.stop(residence, reason="release")
+    assert (
+        sandbox.id
+        not in (await sandbox.control("ls", quiet=True)).decode().splitlines()
+    )
+    async with manager.enter(scope, uuid7(), profile):
+        result = await sandbox.run(
+            ["cat", "memory.txt"], workdir=str(sandbox.path(profile))
+        )
+        assert result.stdout == "retained"
 
 
 @pytest.mark.timeout(600)

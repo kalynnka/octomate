@@ -46,6 +46,7 @@ async def workspace(
             "Workspace-scoped Claude runs require an owner session directory"
         )
     state = Path(await anyio.Path(config).resolve())
+    credential = PurePosixPath(CLAUDE_CREDENTIALS)
     if options.cli_path is None:
         binary = await to_thread.run_sync(SubprocessCLITransport("", options)._find_cli)
     else:
@@ -59,12 +60,18 @@ async def workspace(
         read_paths=(executable.parent,),
         state_paths=(state,),
         # Claude authenticates inside the same boundary as its native tools.
-        required_credentials=frozenset({PurePosixPath(CLAUDE_CREDENTIALS)}),
+        required_credentials=frozenset({credential}),
     ) as habitat:
         runtime = habitat.environment
         scoped = replace(
             options,
             cli_path=str(executable),
+            # Claude anchors absolute permission rules at //.
+            disallowed_tools=[
+                *options.disallowed_tools,
+                f"Read(/{state / credential.name})",
+                f"Edit(/{state / credential.name})",
+            ],
             env={
                 **options.env,
                 "HOME": runtime["HOME"],

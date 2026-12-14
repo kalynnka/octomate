@@ -149,7 +149,7 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
 
     def guest_path(_habitat: SbxHabitat, volume: Volume) -> PurePosixPath:
         assert volume.usage is not None
-        return PurePosixPath(guest / volume.usage)
+        return PurePosixPath(guest / ("home" if volume.is_profile else volume.usage))
 
     monkeypatch.setattr(SbxHabitat, "path", guest_path)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "core-claude"))
@@ -269,7 +269,9 @@ async def test_driven_teleport_forks_the_guest_session(
 
     def guest_path(_habitat: SbxHabitat, volume: Volume) -> PurePosixPath:
         assert volume.usage is not None
-        return PurePosixPath(tmp_path / "guest" / volume.usage)
+        return PurePosixPath(
+            tmp_path / "guest" / ("home" if volume.is_profile else volume.usage)
+        )
 
     monkeypatch.setattr(SbxHabitat, "path", guest_path)
     guest = tmp_path / "guest"

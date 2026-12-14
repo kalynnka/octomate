@@ -35,7 +35,7 @@ async def test_home_retains_protected_paths_across_sessions(
     in_memory_engine: AsyncEngine, tmp_path: Path
 ) -> None:
     owner = await a_user()
-    home = Volume(owner_id=owner.id, usage="home", storage=HostDirectory(tmp_path))
+    home = Volume(owner_id=owner.id, usage="native", storage=HostDirectory(tmp_path))
     async with async_session() as session:
         session.add(home)
         await session.commit()
@@ -54,7 +54,9 @@ async def test_home_retains_protected_paths_across_sessions(
 def test_home_rejects_protected_paths_outside_the_volume(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match="relative to the agent home"):
         Volume(
-            usage="home", storage=HostDirectory(tmp_path), protected_paths=["../token"]
+            usage="native",
+            storage=HostDirectory(tmp_path),
+            protected_paths=["../token"],
         )
 
 
@@ -67,14 +69,14 @@ async def test_an_owner_has_only_one_home_volume(
         session.add(
             Volume(
                 owner_id=owner.id,
-                usage="home",
+                usage="native",
                 storage=HostDirectory(tmp_path / "first"),
             )
         )
         session.add(
             Volume(
                 owner_id=owner.id,
-                usage="home",
+                usage="native",
                 storage=HostDirectory(tmp_path / "second"),
             )
         )

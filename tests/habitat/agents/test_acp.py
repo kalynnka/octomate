@@ -154,7 +154,7 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
 
     def guest_path(habitat: SbxHabitat, volume: Volume) -> PurePosixPath:
         assert volume.usage is not None
-        return PurePosixPath(guest / volume.usage)
+        return PurePosixPath(guest / ("home" if volume.is_profile else volume.usage))
 
     monkeypatch.setattr(SbxHabitat, "path", guest_path)
     agent = app.connect(
