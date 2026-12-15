@@ -107,15 +107,15 @@ function WorkspaceEditor({ threadId, onClose }: { threadId: string; onClose: () 
             <button type="button" aria-expanded={setupOpen} onClick={() => setSetupOpen(open => !open)}>
               <Disclose open={setupOpen} />Set up Remote-SSH on this computer
             </button>
-            <p>Sign in once on this computer to open any of your threads on this server.</p>
             <Fold open={setupOpen}>
               <div inert={!setupOpen} aria-hidden={!setupOpen}>
+                <p>Only needed once per Octomate server.</p>
                 <p>Install Remote-SSH. In VS Code’s local User settings, enable <a href="vscode://settings/remote.SSH.remoteServerListenOnSocket">Remote Server Listen On Socket</a>. This applies to all SSH hosts in this profile.</p>
                 <Command text={'"remote.SSH.remoteServerListenOnSocket": true'} label="Copy VS Code socket setting" />
                 <p>Habitats require a Unix socket. If VS Code reports “Failed to parse remote port”, turn on this setting and reconnect.</p>
                 <p>If prompted, choose <strong>{data.os === 'linux' ? 'Linux' : 'macOS'}</strong>. To skip the prompt, merge these rules into your VS Code User settings.</p>
                 <Command text={'"remote.SSH.remotePlatform": { "macos.*.octomate.invalid": "macOS", "linux.*.octomate.invalid": "linux" }'} label="Copy VS Code platform rules" />
-                <p>Run this in a local terminal. The CLI adds one Octomate include to <code>~/.ssh/config</code>.</p>
+                <p>Run this command in a local terminal to authorize SSH access. The Octomate CLI adds an <code>Include</code> to <code>~/.ssh/config</code>.</p>
                 <Command text={`octomate login --ssh --url '${data.api.origin}'`} label="Copy login command" />
                 <p>To check the connection, print the workspace folder over SSH.</p>
                 <Command text={`ssh -T ${data.host} pwd`} label="Copy SSH command" />

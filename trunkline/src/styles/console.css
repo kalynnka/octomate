@@ -705,6 +705,7 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 .trk-vscode-setup > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .trk-vscode-setup > button:is(:hover, :focus-visible) { outline: none; color: var(--color-accent); }
 .trk-vscode-setup .lt-disclose { display: inline-flex; }
+.trk-vscode-setup > .lt-fold { padding-inline: 14px; }
 .trk-vscode-setup :is(.lt-fold, .lt-disclose) { transition-timing-function: var(--ease-in-out); }
 .trk-vscode-setup p { margin: 12px 0 6px; color: var(--fg-2); }
 .trk-vscode-setup a { color: var(--info-strong); }
