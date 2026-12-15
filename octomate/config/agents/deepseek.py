@@ -15,7 +15,7 @@ from pydantic import (
     field_validator,
 )
 
-from octomate.config.agents.common import AgentConfig
+from octomate.config.agents.common import AgentConfig, ProtectedPaths
 from octomate.types.permissions import DeepseekPermissionMode
 
 # A filesystem path from config, with `~` meaning what the person writing it meant:
@@ -89,6 +89,7 @@ class DeepseekConfig(AgentConfig):
     )
 
     type: Literal["deepseek"] = "deepseek"  # ty: ignore[incompatible-mutable-override]
+    protected_paths: ProtectedPaths = (".dsh/.credentials.yaml",)
 
     instrument: bool = Field(
         default=False,

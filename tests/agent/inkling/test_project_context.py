@@ -247,7 +247,9 @@ async def test_attachment_read_approval_and_thread_reentry(
     attachment_app: Octomate, cold_reentry: bool
 ) -> None:
     octomate = attachment_app
-    inky = a_repo(octomate.workspaces.root(OWNER_ID) / "inky", "Project instructions")
+    inky = a_repo(
+        octomate.workspaces.root(OWNER_ID) / "projects" / "inky", "Project instructions"
+    )
     octomate.workspaces.projects = await a_registry(a_project(inky, owner_id=OWNER_ID))
     thread = await a_thread(octomate, "attachments", "inky")
     stored = await octomate.files.write(

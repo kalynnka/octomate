@@ -39,6 +39,7 @@ from claude_agent_sdk import (
     ResultMessage,
     SystemMessage,
     ToolPermissionContext,
+    project_key_for_directory,
 )
 from claude_agent_sdk.types import Message, SystemPromptPreset
 from fastapi import (
@@ -96,6 +97,7 @@ from octomate.events import (
     SubagentStartedEvent,
 )
 from octomate.habitat import HabitatError, ManagedHabitat
+from octomate.habitat.reh.filesystem import FileType, RemoteFileSystem
 from octomate.managers.habitat import Invocation
 from octomate.mcp.server import OCTOMATE_SERVER_NAME, octomate_instructions
 from octomate.nerve import Impulse
@@ -907,10 +909,99 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             messages=messages,
         )
 
-    async def record_retained_summaries(
-        self, invocation: Invocation, boundaries: list[CompactBoundary]
+    async def retain_transcripts(
+        self, invocation: Invocation, session_id: str, boundaries: list[CompactBoundary]
     ) -> None:
-        """Read the owner's retained transcript after the guest finishes its upload hooks."""
+        """Collect complete JSONL lines after the guest CLI has closed its files."""
+        habitat = invocation.habitat
+        home = invocation.home
+        if not isinstance(habitat, ManagedHabitat) or home is None:
+            raise HabitatError("Managed Claude requires an owner home")
+        if (
+            not session_id
+            or PurePosixPath(session_id).name != session_id
+            or session_id == ".."
+        ):
+            raise HabitatError("Invalid Claude session ID")
+        project = project_key_for_directory(str(invocation.cwd))
+        root = home / ".claude" / "projects" / project
+        main = root / f"{session_id}.jsonl"
+        children = root / session_id / "subagents"
+        fs = RemoteFileSystem(await habitat.rpc())
+        try:
+            info = await fs.stat(str(main))
+        except FileNotFoundError:
+            # The CLI may exit before writing a session.
+            return
+        if info.type != FileType.FILE:
+            raise HabitatError("Expected a regular Claude transcript")
+        conversation = invocation.conversation
+        offsets = await self.conversations.transcript_offsets(
+            conversation, owner_id=habitat.user_id, provider=self.files.provider
+        )
+        backend = habitat.workspace_backend(str(home))
+
+        async def collect(path: PurePosixPath, target: Conversation) -> None:
+            if await fs.realpath(str(path)) != str(path):
+                raise HabitatError(
+                    "Claude transcript must stay in its session directory"
+                )
+            start = offsets.offsets.get(target.id, 0)
+            size = (info if target is conversation else await fs.stat(str(path))).size
+            if size < start:
+                raise HabitatError(
+                    "Claude transcript is shorter than the retained history"
+                )
+            if size == start:
+                return
+            data = bytearray()
+            async with backend.open(str(path), "rb") as stream:
+                stream.position = start
+                while stream.position < size:
+                    chunk = await stream.read(size - stream.position)
+                    if not chunk:
+                        raise HabitatError("Claude transcript ended during collection")
+                    data.extend(chunk)
+            del data[data.rfind(b"\n") + 1 :]
+            if data:
+                await self.conversations.store_transcript(
+                    UploadFile(
+                        BytesIO(data),
+                        filename=path.name,
+                        headers=Headers({"content-type": "application/jsonl"}),
+                    ),
+                    start,
+                    conversation=target,
+                    files=self.files,
+                    owner_id=habitat.user_id,
+                )
+
+        async def collect_child(name: str) -> None:
+            child = await self.conversations.ensure(
+                conversation.thread_id,
+                agent_tentacle_id=self.id,
+                subagent_id=PurePosixPath(name).stem.removeprefix("agent-"),
+                parent_conversation_id=conversation.id,
+                with_runs=False,
+            )
+            if child.parent_conversation_id != conversation.id:
+                raise HabitatError("Claude subagent belongs to another conversation")
+            await collect(children / name, child)
+
+        try:
+            entries = await fs.readdir(str(children))
+        except FileNotFoundError:
+            entries = []
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(collect(main, conversation))
+            for name, kind in entries:
+                if (
+                    kind == FileType.FILE
+                    and "/" not in name
+                    and PurePosixPath(name).match("agent-?*.jsonl")
+                ):
+                    tasks.create_task(collect_child(name))
+
         if not boundaries:
             return
         conversation = await self.conversations.get(
@@ -1295,34 +1386,12 @@ class ClaudeTentacle(AgentTentacle[str, None]):
         if managed:
             if invocation.home is None:
                 raise HabitatError("Managed Claude requires an owner home")
-            key = await self.runtime_api_key(invocation.owner_id)
-            if key is None or key.bearer is None:
-                raise HabitatError("Claude transcript upload requires authentication")
-            env.update(
-                OCTOMATE_CLI_URL=invocation.habitat.core_url,
-                OCTOMATE_CLI_TOKEN=key.bearer.get_secret_value(),
-            )
             settings = json.dumps(
                 {
                     "autoMemoryDirectory": str(
                         PurePosixPath(env["CLAUDE_CONFIG_DIR"]) / "memory"
                     ),
                     "autoMemoryEnabled": True,
-                    "hooks": {
-                        event: [
-                            {
-                                "hooks": [
-                                    {
-                                        "type": "command",
-                                        "command": "octomate claude upload "
-                                        f"--conversation {conversation.id}",
-                                        "timeout": 60,
-                                    }
-                                ]
-                            }
-                        ]
-                        for event in ("SubagentStop", "Stop", "SessionEnd")
-                    },
                 }
             )
         if self.config.instrument:
@@ -1431,7 +1500,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                 boundaries: list[CompactBoundary] = []
                 if managed:
                     after_stream.push_async_callback(
-                        self.record_retained_summaries, invocation, boundaries
+                        self.retain_transcripts, invocation, session_id, boundaries
                     )
                 async for message in messages:
                     if (
@@ -1476,16 +1545,19 @@ class ClaudeTentacle(AgentTentacle[str, None]):
                             command_ready = True
                             yield RunReadyEvent()
                         yield event
+                if (
+                    command is not None
+                    and accumulator.usage.requests == 0
+                    and accumulator.session_id
+                ):
+                    await self.conversations.set_external_id(
+                        conversation, accumulator.session_id
+                    )
             if command is not None and command_result is None:
                 raise RuntimeError("Claude ended without a command result.")
             run_id = str(uuid7())
             recorded_run = None
-            if command is not None and accumulator.usage.requests == 0:
-                if accumulator.session_id:
-                    await self.conversations.set_external_id(
-                        conversation, accumulator.session_id
-                    )
-            else:
+            if command is None or accumulator.usage.requests:
                 recorded_run = await self.conversations.record_agent_run(
                     conversation,
                     run_id=run_id,

@@ -1460,6 +1460,15 @@ function StreamRow({ item, cardMax, showAgentLabel, children }: { item: Extract<
   )
 }
 
+function SystemRow({ info, children }: { info?: boolean; children: ReactNode }) {
+  return (
+    <div className="trk-system-row">
+      <i style={{ width: 6, height: 6, borderRadius: 9999, background: info ? 'var(--info)' : 'var(--fg-3)', flexShrink: 0 }} />
+      <CapsLabel style={{ color: info ? 'var(--info-strong)' : 'var(--fg-3)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', minWidth: 0 }}>{children}</CapsLabel>
+    </div>
+  )
+}
+
 /** Dispatch a ledger item to its card. `i` staggers entry animations. */
 export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }: { item: LedgerItem; cardMax: string; i?: number; showAgentLabel?: boolean; children?: ReactNode }) {
   const threadId = useConsole((s) => s.selThreadId)
@@ -1475,12 +1484,7 @@ export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }:
         </Rule>
       )
     case 'system':
-      return (
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
-          <i style={{ width: 6, height: 6, borderRadius: 9999, background: item.tone === 'info' ? 'var(--info)' : 'var(--fg-3)', flexShrink: 0 }} />
-          <CapsLabel style={{ color: item.tone === 'info' ? 'var(--info-strong)' : 'var(--fg-3)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', minWidth: 0 }}>{item.text}</CapsLabel>
-        </div>
-      )
+      return <SystemRow info={item.tone === 'info'}>{item.text}</SystemRow>
     case 'session-open':
       if (item.tone === 'summon') {
         return (
@@ -1543,13 +1547,18 @@ export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }:
       )
     case 'notice':
       return (
-        <div className={item.tone === 'error' ? 'lt-error-notice' : 'lt-fade-in'} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '2px 0', color: item.tone === 'error' ? 'var(--color-red)' : item.tone === 'warning' ? 'var(--color-gold)' : 'var(--color-teal)' }}>
-          <span style={{ flex: 1, borderTop: '1px dashed currentColor', opacity: 0.6 }} />
-          <span style={{ ...label(9, '.14em'), whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', minWidth: 0 }}>⇄ {item.text}
-            {item.traceId && <span className="trk-notice-trace">trace <code>{item.traceId}</code><CopyButton text={item.traceId} label="Copy trace ID" /></span>}
-          </span>
-          <span style={{ flex: 1, borderTop: '1px dashed currentColor', opacity: 0.6 }} />
-        </div>
+        <>
+          <div className={item.tone === 'error' ? 'lt-error-notice' : 'lt-fade-in'} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '2px 0', color: item.tone === 'error' ? 'var(--color-red)' : item.tone === 'warning' ? 'var(--color-gold)' : 'var(--color-teal)' }}>
+            <span style={{ flex: 1, borderTop: '1px dashed currentColor', opacity: 0.6 }} />
+            <span style={{ ...label(9, '.14em'), whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', minWidth: 0 }}>⇄ {item.text}</span>
+            <span style={{ flex: 1, borderTop: '1px dashed currentColor', opacity: 0.6 }} />
+          </div>
+          {item.traceId && (
+            <SystemRow>
+              <span className="trk-notice-trace">Trace <code>{item.traceId}</code><CopyButton text={item.traceId} label="Copy trace ID" /></span>
+            </SystemRow>
+          )}
+        </>
       )
   }
 }

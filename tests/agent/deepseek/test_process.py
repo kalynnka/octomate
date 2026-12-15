@@ -125,8 +125,10 @@ async def test_launches_with_patch_before_web_app_options(
     ]
 
 
+@pytest.mark.parametrize("authenticated", [True, False])
 async def test_mcp_credentials_live_only_in_the_private_driven_patch(
     tmp_path: Path,
+    authenticated: bool,
 ) -> None:
     binary, argv = fake_dsh(tmp_path)
     dsh = process(binary, tmp_path, [])
@@ -134,7 +136,7 @@ async def test_mcp_credentials_live_only_in_the_private_driven_patch(
     dsh.mcp = DeepseekMcpConnection(
         url="http://core.test/mcp",
         conversation_id=conversation_id,
-        bearer=SecretStr("runtime-test-token"),
+        bearer=SecretStr("runtime-test-token") if authenticated else None,
     )
     try:
         await dsh.start()
@@ -152,7 +154,9 @@ async def test_mcp_credentials_live_only_in_the_private_driven_patch(
                 "headers": {
                     "Authorization": "Bearer runtime-test-token",
                     "X-Octomate-Conversation": str(conversation_id),
-                },
+                }
+                if authenticated
+                else {},
                 "failOnStartupError": True,
             },
         }

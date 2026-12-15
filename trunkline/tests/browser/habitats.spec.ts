@@ -13,6 +13,7 @@ for (const width of [1280, 390]) {
     const errors: string[] = []
     const sockets: WebSocketRoute[] = []
     const requests: string[] = []
+    const releases: string[] = []
     let inventory = snapshot.slice(0, 1)
     let snapshotRead: Promise<void> | undefined
     let releaseSnapshot!: () => void
@@ -28,6 +29,12 @@ for (const width of [1280, 390]) {
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
       requests.push(path)
+      if (route.request().method() === 'DELETE') {
+        expect(route.request().headers()['x-octomate-request']).toBe('1')
+        releases.push(path)
+        const stopped = events.find(event => event.phase === 'stopped' && path === `/api/habitats/${event.name}/runtime`)!
+        return route.fulfill({ json: { ...stopped, sequence: 8 } })
+      }
       expect(route.request().method()).toBe('GET')
       const user = { id: 'owner', username: 'owner', name: 'Owner', nickname: null }
       if (path === '/api/habitats') {
@@ -75,6 +82,7 @@ for (const width of [1280, 390]) {
     const research = panel.getByRole('article', { name: 'Habitat research', exact: true })
     const native = panel.getByRole('article', { name: 'Habitat native', exact: true })
     await expect(native).toContainText('Native execution')
+    await expect(native.getByRole('button')).toHaveCount(0)
     await expect(workspace).toContainText('Not observed')
     for (const message of events) {
       if (message.name !== 'workspace' || message.phase === 'failed') continue
@@ -117,5 +125,33 @@ for (const width of [1280, 390]) {
     await workspace.scrollIntoViewIfNeeded()
     await expect(workspace).toBeVisible()
     await page.screenshot({ path: `/private/tmp/habitats-reconnected-${width}.png` })
+
+    sockets.at(-1)!.send(JSON.stringify(failure))
+    const remove = sandbox.getByRole('button', { name: 'Delete', exact: true })
+    const dialog = page.getByRole('dialog', { name: 'Delete sandbox?' })
+    await expect(remove).toBeEnabled()
+    await remove.click()
+    await expect(dialog).toContainText('files and secrets stored only in “sandbox”')
+    await expect(dialog).toContainText('Mounted projects and agent profiles are kept')
+    await page.screenshot({ path: `/private/tmp/habitats-delete-${width}.png` })
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toBeHidden()
+    await remove.click()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    expect(releases).toEqual([])
+    await remove.click()
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await expect(sandbox).toContainText('Sandbox deleted')
+    await expect(sandbox).toHaveAttribute('data-phase', 'stopped')
+    await expect(research).toContainText('Not observed')
+    const release = workspace.getByRole('button', { name: 'Release workspace' })
+    await expect(release).toBeDisabled()
+    sockets.at(-1)!.send(JSON.stringify(events.find(message => message.name === 'workspace' && message.phase === 'ready')))
+    await release.click()
+    await expect(workspace).toContainText('Workspace released')
+    expect(releases).toEqual(['/api/habitats/sandbox/runtime', '/api/habitats/workspace/runtime'])
+    expect(errors).toEqual([])
   })
 }

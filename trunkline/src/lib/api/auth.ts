@@ -255,6 +255,11 @@ export async function revokeApiKey(id: string): Promise<void> {
   if (!res.ok) return refuse(res)
 }
 
+export async function deleteRevokedApiKey(id: string): Promise<void> {
+  const res = await apiFetch(`/api/auth/api-keys/revoked/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!res.ok) return refuse(res)
+}
+
 export async function unlinkProfile(id: string): Promise<void> {
   const res = await apiFetch(`/api/auth/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' })
   if (!res.ok) return refuse(res)

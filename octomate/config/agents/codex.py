@@ -9,7 +9,7 @@ from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex.generated.v2_all import ReasoningEffort as CodexReasoningEffort
 from pydantic import ConfigDict, Field
 
-from octomate.config.agents.common import AgentConfig
+from octomate.config.agents.common import AgentConfig, ProtectedPaths
 from octomate.types.permissions import CodexPermissionMode
 
 type CodexPersonality = Literal["none", "friendly", "pragmatic"]
@@ -41,6 +41,7 @@ class CodexConfig(AgentConfig):
     )
 
     type: Literal["codex"] = "codex"  # ty: ignore[incompatible-mutable-override]
+    protected_paths: ProtectedPaths = (".codex/auth.json", ".codex/auth.lock")
 
     enabled: bool = Field(
         default=True,

@@ -67,8 +67,11 @@ from octomate.events import (
     MessageSentEvent,
     RunReadyEvent,
 )
+from octomate.habitat import HostedHabitat
 from octomate.managers.habitat import Invocation
 from octomate.mcp.base import OCTOMATE_MCP_PATH
+from octomate.mcp.reh import RehMcpGateway
+from octomate.mcp.server import octomate_instructions
 from octomate.nerve import Impulse
 from octomate.prompts import tagged
 from octomate.schemas.commands import (
@@ -1017,8 +1020,16 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         conversation = invocation.conversation
         self.check_conversation(conversation, thread_id=invocation.thread_id)
         mcp = None
-        key = await self.runtime_api_key(invocation.owner_id) if self.gateway else None
-        if key is not None and key.bearer is not None:
+        if self.gateway and isinstance(invocation.habitat, HostedHabitat):
+            mcp = DeepseekMcpConnection(
+                url=await RehMcpGateway.endpoint(self.octomate, invocation),
+                conversation_id=conversation.id,
+            )
+        elif (
+            self.gateway
+            and (key := await self.runtime_api_key(invocation.owner_id)) is not None
+            and key.bearer is not None
+        ):
             mcp = DeepseekMcpConnection(
                 url=f"{invocation.habitat.core_url}{OCTOMATE_MCP_PATH}",
                 conversation_id=conversation.id,
@@ -1067,6 +1078,10 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         # dsh has no instructions channel on session/prompt, so run-level
         # instructions (a spawner's framing, mostly) travel inside the prompt —
         # marked, because everything else in there is what somebody said.
+        if mcp is not None and mcp.bearer is None:
+            prompt_text = (
+                f"{tagged('instructions', octomate_instructions())}\n\n{prompt_text}"
+            )
         if invocation.project_context:
             prompt_text = f"{invocation.project_context}\n\n{prompt_text}"
         if invocation.habitat.environment_instruction:

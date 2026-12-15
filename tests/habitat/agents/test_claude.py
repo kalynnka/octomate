@@ -149,7 +149,7 @@ async def test_native_fork_sends_the_completed_turn_into_the_guest(
 
     def guest_path(_habitat: SbxHabitat, volume: Volume) -> PurePosixPath:
         assert volume.usage is not None
-        return PurePosixPath(guest / volume.usage)
+        return PurePosixPath(guest / ("home" if volume.is_profile else volume.usage))
 
     monkeypatch.setattr(SbxHabitat, "path", guest_path)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "core-claude"))
@@ -269,7 +269,9 @@ async def test_driven_teleport_forks_the_guest_session(
 
     def guest_path(_habitat: SbxHabitat, volume: Volume) -> PurePosixPath:
         assert volume.usage is not None
-        return PurePosixPath(tmp_path / "guest" / volume.usage)
+        return PurePosixPath(
+            tmp_path / "guest" / ("home" if volume.is_profile else volume.usage)
+        )
 
     monkeypatch.setattr(SbxHabitat, "path", guest_path)
     guest = tmp_path / "guest"
@@ -727,8 +729,8 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     ) -> AsyncGenerator[ByteStream]:
         if command[0] != "python":
             assert env is not None
-            assert env["OCTOMATE_CLI_URL"] == "http://host.docker.internal:8000"
-            assert env["OCTOMATE_CLI_TOKEN"]
+            assert "OCTOMATE_CLI_URL" not in env
+            assert "OCTOMATE_CLI_TOKEN" not in env
             executions.append(command)
         async with resident(
             habitat, *command, workdir=workdir, env=env, stderr=stderr
@@ -841,21 +843,6 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         "autoMemoryDirectory": memory_dir,
         "autoMemoryEnabled": True,
         "sandbox": {"enabled": False},
-        "hooks": {
-            event: [
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": "octomate claude upload "
-                            f"--conversation {invocation.conversation.id}",
-                            "timeout": 60,
-                        }
-                    ]
-                }
-            ]
-            for event in ("SubagentStop", "Stop", "SessionEnd")
-        },
     }
     environments = invocation.workspace.environments
     assert environments is not None

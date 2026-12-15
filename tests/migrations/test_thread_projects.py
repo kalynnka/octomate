@@ -88,17 +88,6 @@ def test_additional_memberships_preserve_primary_bindings(
         assert list(db.iterdump()) == before
 
     command.upgrade(config, "b3cf9e3be222")
-    engine = create_engine(f"sqlite:///{database}")
-    try:
-        with sqlalchemy_materia, Session(bind=engine) as session:
-            migrated = session.list(Project, limit=None)
-            assert len(migrated) == 2
-            for project in migrated:
-                assert project.volume.value.id == project.volume_id
-                assert project.volume.value.owner_id == project.owner_id
-                assert project.volume.value.path == project.root
-    finally:
-        engine.dispose()
     with sqlite3.connect(database) as db:
         db.execute("PRAGMA foreign_keys=ON")
         assert [
@@ -184,3 +173,17 @@ def test_additional_memberships_preserve_primary_bindings(
         assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
             "fbe6670fd7ad",
         )
+
+    command.upgrade(config, "head")
+    engine = create_engine(f"sqlite:///{database}")
+    try:
+        with sqlalchemy_materia, Session(bind=engine) as session:
+            migrated = session.list(Project, limit=None)
+            assert len(migrated) == 2
+            for project in migrated:
+                assert project.volume.value.id == project.volume_id
+                assert project.volume.value.owner_id == project.owner_id
+                assert project.volume.value.path == project.root
+                assert project.volume.value.protected_paths == []
+    finally:
+        engine.dispose()

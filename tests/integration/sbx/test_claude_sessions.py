@@ -42,14 +42,11 @@ async def test_retained_and_guest_session_forks_land_in_the_destination(
     }
     transcript = (json.dumps(row) + "\n").encode()
     home = a_home_volume(manager, scope)
-    config = home.path / ".claude"
+    config = sandbox.host_home / ".claude"
     guest_config = sandbox.path(home) / ".claude"
-    source, destination = (
-        sandbox.host_path / "source",
-        sandbox.host_path / "destination",
-    )
-    source.mkdir(parents=True)
-    destination.mkdir()
+    projects = sandbox.mount_path / "projects"
+    for directory in ("source", "destination"):
+        (sandbox.host_path / "projects" / directory).mkdir(parents=True)
     core_config = tmp_path / "unused-core-claude"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(core_config))
     ink = ClaudeInk()
@@ -57,27 +54,27 @@ async def test_retained_and_guest_session_forks_land_in_the_destination(
         async with manager.enter(scope, uuid7(), home):
             imported = await ink.fork_session(
                 session,
-                cwd=sandbox.mount_path / "source",
+                cwd=projects / "source",
                 habitat=sandbox,
                 env={"CLAUDE_CONFIG_DIR": str(guest_config)},
                 transcript=transcript,
             )
             moved = await ink.fork_session(
                 imported,
-                cwd=sandbox.mount_path / "destination",
+                cwd=projects / "destination",
                 habitat=sandbox,
                 env={"CLAUDE_CONFIG_DIR": str(guest_config)},
             )
             await ink.relocate_session(
-                moved, cwd=sandbox.mount_path / "destination", habitat=sandbox
+                moved, cwd=projects / "destination", habitat=sandbox
             )
         assert len({session, imported, moved}) == 3
         assert not core_config.exists()
         assert not list(config.rglob(f"{session}.jsonl"))
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
         for session_id, directory in (
-            (imported, sandbox.mount_path / "source"),
-            (moved, sandbox.mount_path / "destination"),
+            (imported, projects / "source"),
+            (moved, projects / "destination"),
         ):
             path = config / "projects" / project_key_for_directory(str(directory))
             assert (path / f"{session_id}.jsonl").is_file()

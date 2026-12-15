@@ -11,7 +11,7 @@ import anyio
 import pytest
 from acp import schema
 from acp.utils import notify_model, request_model
-from pydantic import HttpUrl, JsonValue, SecretStr
+from pydantic import JsonValue, SecretStr
 from pydantic_ai import AgentRunResultEvent
 from pydantic_ai.messages import PartStartEvent
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -151,9 +151,7 @@ async def test_turns_stream_resume_and_use_guest_paths(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     host = Octomate(config=OctomateConfig(auth=auth_config()))
-    host.habitats["native"].config = SbxHabitatConfig(
-        image=image, core_address=HttpUrl("https://core.example:9443")
-    )
+    host.habitats["native"].config = SbxHabitatConfig(image=image)
     agent = host.connect(
         AcpAgentTentacle(
             "custom",
@@ -227,10 +225,10 @@ async def test_turns_stream_resume_and_use_guest_paths(
                 item["params"] for item in messages if item.get("method") == method
             )
             assert request["cwd"] == str(invocation.cwd)
-            assert (
-                request["mcpServers"][0]["url"]
-                == "https://host.docker.internal:9443/mcp"
-            )
+            server = request["mcpServers"][0]
+            assert server["url"].startswith("http://127.0.0.1:")
+            assert server["url"] == sandbox.reh.gateways[invocation.conversation.id].url
+            assert server["headers"] == []
             reply = next(item for item in messages if item.get("id") == "permission")
             assert reply["result"]["outcome"] == {"outcome": "cancelled"}
             assert (

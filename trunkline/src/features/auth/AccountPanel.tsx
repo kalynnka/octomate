@@ -8,6 +8,7 @@ import { chipLabel, display, fieldLabel, label, mono, serif } from '@/components
 import {
   authorizeProfile,
   createApiKey,
+  deleteRevokedApiKey,
   revokeApiKey,
   unlinkProfile,
   type ApiApiKey,
@@ -331,28 +332,31 @@ function IssuedKey({ issued, onDone }: { issued: ApiIssuedKey; onDone: () => voi
   )
 }
 
-function KeyRevoke({ item }: { item: ApiApiKey }) {
-  const [arming, setArming] = useState(false)
+function KeyAction({ item }: { item: ApiApiKey }) {
+  const [armed, setArmed] = useState<'delete' | 'revoke' | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const expired = item.expires_at !== null && Date.parse(item.expires_at) <= Date.now()
-  if (item.revoked_at || expired) return null
+  if (!item.revoked_at && expired) return null
+  const action = item.revoked_at ? 'delete' : 'revoke'
+  const arming = armed === action
 
-  const revoke = async () => {
+  const confirm = async () => {
     if (!arming) {
-      setArming(true)
+      setArmed(action)
       return
     }
     setBusy(true)
     setError(null)
     try {
-      await revokeApiKey(item.id)
+      if (action === 'delete') await deleteRevokedApiKey(item.id)
+      else await revokeApiKey(item.id)
       await refreshKeys()
     } catch (caught) {
       setError(refusalText(caught) ?? 'The relay did not answer.')
     } finally {
       setBusy(false)
-      setArming(false)
+      setArmed(null)
     }
   }
 
@@ -361,11 +365,11 @@ function KeyRevoke({ item }: { item: ApiApiKey }) {
       <button
         type="button"
         disabled={busy}
-        onClick={() => void revoke()}
+        onClick={() => void confirm()}
         onMouseLeave={() => {
-          if (!busy) setArming(false)
+          if (!busy) setArmed(null)
         }}
-        title={arming ? 'click again to revoke' : 'revoke this key'}
+        title={arming ? `click again to ${action}` : item.revoked_at ? 'permanently delete this revoked key' : 'revoke this key'}
         className={arming ? 'hov-accent-fill' : 'hov-red'}
         style={{
           color: arming ? 'var(--trk-on-fill)' : 'color-mix(in srgb, var(--color-red) 60%, var(--fg-1))',
@@ -376,7 +380,7 @@ function KeyRevoke({ item }: { item: ApiApiKey }) {
           transition: 'background var(--motion-fast) linear, color var(--motion-fast) linear',
         }}
       >
-        {busy ? 'revoking…' : arming ? 'revoke — sure?' : 'revoke'}
+        {busy ? (action === 'delete' ? 'deleting…' : 'revoking…') : arming ? `${action} — sure?` : action}
       </button>
       {error && <Refusal>{error}</Refusal>}
     </div>
@@ -417,7 +421,7 @@ const keyColumns: TableColumn<ApiApiKey>[] = [
       return <span style={{ ...label(9, '.1em'), color: state.color, opacity: item.revoked_at || expired ? 0.7 : 1 }}>{state.text}</span>
     },
   },
-  { key: 'actions', label: '', ariaLabel: 'Actions', width: '1%', render: (item) => <KeyRevoke item={item} /> },
+  { key: 'actions', label: '', ariaLabel: 'Actions', width: '1%', render: (item) => <KeyAction item={item} /> },
 ]
 
 function PasswordDialog({ onClose }: { onClose: () => void }) {

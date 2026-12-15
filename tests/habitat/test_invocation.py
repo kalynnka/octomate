@@ -27,6 +27,7 @@ from octomate.schemas.workspaces import Workspace
 from octomate.tentacles.acp.base import AcpAgentTentacle
 from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.inkling import InklingTentacle
+from octomate.types.volumes import HabitatUsage
 from tests.support.agents import FakeAgent
 from tests.support.invocations import prepare_mounts
 from tests.support.managers import a_project, a_registry, a_thread, a_workspace_manager
@@ -85,13 +86,68 @@ def test_shared_runtime_settings_do_not_include_other_workspaces_projects(
         }
 
 
+async def test_named_habitats_share_profiles_only_within_a_provider(
+    tmp_path: Path, in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = await a_user()
+    app = Octomate()
+    app.volumes.host_storage.root = tmp_path
+    async with app.http_client:
+        srt_home = await app.volumes.slot(owner.id, "srt")
+        sbx_home = await app.volumes.slot(owner.id, "sbx")
+        assert srt_home.id != sbx_home.id
+        root = app.workspaces.root(owner.id)
+        assert srt_home.path == root / "profiles/srt"
+        assert sbx_home.path == root / "profiles/sbx"
+        srt = SrtHabitat(
+            name="srt", user_id=owner.id, host_path=root, config=SrtHabitatConfig()
+        )
+        sbx = SbxHabitat(
+            name="sbx",
+            user_id=owner.id,
+            host_path=root,
+            config=SbxHabitatConfig(image="sandbox@sha256:" + "a" * 64),
+        )
+        monkeypatch.setattr(srt, "start", AsyncMock())
+        monkeypatch.setattr(sbx, "start", AsyncMock())
+        await srt.prepare(srt_home)
+        await sbx.prepare(sbx_home)
+        assert srt.mounts["home"] == srt_home.path
+        assert sbx.mounts["home"] == PurePosixPath("/volumes/profiles/sbx")
+        mounts = sbx.host_mounts(PurePosixPath("/volumes/profiles/sbx"))
+        assert mounts["/volumes/profiles/sbx"] == str(sbx_home.path)
+        assert str(srt_home.path) not in mounts.values()
+        assert str(root / "profiles") not in mounts.values()
+        sbx.name = "srt"
+        await sbx.prepare(sbx_home)
+        assert sbx.host_home == sbx_home.path
+        native = NativeHabitat(host_path=root)
+        native_home = await app.volumes.slot(owner.id, "native")
+        for habitat, foreign in (
+            (native, srt_home),
+            (native, sbx_home),
+            (srt, native_home),
+            (srt, sbx_home),
+            (sbx, native_home),
+            (sbx, srt_home),
+        ):
+            with pytest.raises(HabitatError, match="another habitat provider"):
+                habitat.path(foreign)
+            with pytest.raises(HabitatError, match="another habitat provider"):
+                await habitat.prepare(foreign)
+
+
 @pytest.mark.parametrize("provider", ["native", "srt", "sbx"])
 async def test_providers_share_home_environments_and_project_mount_contract(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: HabitatUsage,
 ) -> None:
     owner_id = uuid7()
     home = Volume(
-        owner_id=owner_id, usage="home", storage=HostDirectory(tmp_path / "home")
+        owner_id=owner_id,
+        usage=provider,
+        storage=HostDirectory(tmp_path / "profiles" / provider),
     )
     environments = Volume(
         owner_id=owner_id,
@@ -122,8 +178,10 @@ async def test_providers_share_home_environments_and_project_mount_contract(
 
     root = PurePosixPath("/volumes") if provider == "sbx" else tmp_path
 
+    expected_home = root / "profiles" / provider
+
     async def start() -> None:
-        assert habitat.mounts["home"] == root / "home"
+        assert habitat.mounts["home"] == expected_home
         assert habitat.mounts["environments"] == root / "environments"
 
     monkeypatch.setattr(habitat, "start", start)
@@ -148,12 +206,13 @@ async def test_providers_share_home_environments_and_project_mount_contract(
         assert habitat.environment["OCTOMATE_ENVIRONMENTS_DIR"] == str(
             root / "environments"
         )
-        assert habitat.mounts["home"] == root / "home"
+        assert habitat.mounts["home"] == expected_home
         assert habitat.mounts["environments"] == root / "environments"
         assert set(habitat.mounts["working"]) == {
             volume.id for volume in (*projects, chat)
         }
-        for volume in (home, environments, *projects, chat):
+        assert habitat.path(home) == expected_home
+        for volume in (environments, *projects, chat):
             assert habitat.path(volume) == root / volume.path.name
         await habitat.prepare(home, environments, projects[0])
         assert habitat.path(projects[1]) == root / projects[1].path.name
@@ -211,6 +270,8 @@ async def test_a_registered_owners_environments_outlive_their_chat_workspace(
         environments = volume.path
         home = workspace.home
         assert home is not None
+        assert home.usage == "native"
+        assert home.path == workspaces.root(owner.id) / "profiles/native"
         assert environments.is_dir()
         assert invocation.habitat.environment == {
             "HOME": str(invocation.home),
@@ -279,7 +340,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
         user_id=owner.id,
         host_path=workspaces.root(owner.id),
         mounts={
-            "home": PurePosixPath("/volumes/home"),
+            "home": PurePosixPath("/volumes/profiles/sbx"),
             "environments": PurePosixPath("/volumes/environments"),
             "attachments": None,
             "working": {},
@@ -291,7 +352,9 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
     monkeypatch.setattr(habitat, "stop", stop)
     run = AsyncMock(return_value=CommandResult(stdout="", stderr="", exit_code=0))
     monkeypatch.setattr(habitat, "run", run)
-    async with workspaces.open(await a_thread(), None, owner.id) as workspace:
+    async with workspaces.open(
+        await a_thread(), None, owner.id, habitat=habitat.config.provider
+    ) as workspace:
         await habitat.prepare(*workspace.volumes)
         assert isinstance(workspace.volume, Volume)
         invocation = Invocation(
@@ -308,7 +371,7 @@ async def test_invocation_borrows_the_habitat_without_managing_its_lifetime(
         # A sandbox is another machine: its agents keep their configuration in
         # the owner's volume, where the kit puts their credential file.
         root = PurePosixPath("/volumes")
-        assert habitat.mounts["home"] == root / "home"
+        assert habitat.mounts["home"] == root / "profiles/sbx"
         assert invocation.habitat.environment == {
             "HOME": str(invocation.home),
             "OCTOMATE_ENVIRONMENTS_DIR": str(root / "environments"),
@@ -706,7 +769,7 @@ async def test_a_capable_agent_leases_the_owners_sandbox(
             assert invocation.cwd == (
                 PurePosixPath("/volumes/tree") / invocation.workspace.path.name
             )
-            assert invocation.home == PurePosixPath("/volumes/home")
+            assert invocation.home == PurePosixPath("/volumes/profiles/sbx")
             residence = app.habitats["native"].residences[owner.id]
             assert residence.invocations == {invocation.id}
         assert not residence.invocations
@@ -751,22 +814,22 @@ async def test_native_mounts_persist_owner_files_and_reject_a_conflicting_link(
 ) -> None:
     volume = Volume(
         owner_id=uuid7(),
-        storage=HostDirectory(tmp_path / "owner" / "home"),
-        usage="home",
+        storage=HostDirectory(tmp_path / "owner" / "profiles" / "native"),
+        usage="native",
     )
     alias = volume.path.parent / ".mounts" / str(volume.id)
     async with volume():
         first = NativeHabitat()
         await first.prepare(volume)
         assert alias.is_symlink()
-        assert alias.readlink() == Path("../home")
+        assert alias.readlink() == Path("../native")
         assert alias.resolve() == first.path(volume) == volume.path.resolve()
         (first.path(volume) / "session").write_text("retained")
         alias.unlink()
         alias.symlink_to(volume.path, target_is_directory=True)
         second = NativeHabitat()
         await second.prepare(volume)
-        assert alias.readlink() == Path("../home")
+        assert alias.readlink() == Path("../native")
         assert (second.path(volume) / "session").read_text() == "retained"
         alias.unlink()
         other = tmp_path / "other-owner"

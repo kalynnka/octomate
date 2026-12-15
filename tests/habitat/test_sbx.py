@@ -39,10 +39,9 @@ class ProcessInfo(BaseModel):
     tty: list[bool]
 
 
-@pytest.mark.parametrize("home_path", ["home", "profiles/agent"])
 @pytest.mark.parametrize("environment_path", ["environments", "cache"])
 def test_volume_paths_and_invocation_context_are_guest_local(
-    tmp_path: Path, home_path: str, environment_path: str
+    tmp_path: Path, environment_path: str
 ) -> None:
     owner = uuid7()
     thread = uuid7()
@@ -59,7 +58,9 @@ def test_volume_paths_and_invocation_context_are_guest_local(
         )
         for _ in range(2)
     ]
-    home = Volume(owner_id=owner, usage="home", storage=HostDirectory(root / home_path))
+    home = Volume(
+        owner_id=owner, usage="sbx", storage=HostDirectory(root / "profiles/sbx")
+    )
     environments = Volume(
         owner_id=owner,
         usage="environments",
@@ -87,9 +88,9 @@ def test_volume_paths_and_invocation_context_are_guest_local(
     assert invocation.additional_dirs == [
         PurePosixPath("/volumes/tree") / trees[1].path.name,
     ]
-    assert invocation.home == PurePosixPath("/volumes") / home_path
+    assert invocation.home == PurePosixPath("/volumes/profiles/sbx")
     assert invocation.habitat.environment == {
-        "HOME": f"/volumes/{home_path}",
+        "HOME": "/volumes/profiles/sbx",
         "OCTOMATE_ENVIRONMENTS_DIR": f"/volumes/{environment_path}",
         "UV_CACHE_DIR": f"/volumes/{environment_path}/uv",
         "npm_config_cache": f"/volumes/{environment_path}/npm",

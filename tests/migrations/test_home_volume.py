@@ -83,21 +83,18 @@ def test_home_rename_preserves_storage_and_owner_uniqueness(
             )["path"]
         )
     command.upgrade(config, "b3cf9e3be222")
-    engine = create_engine(f"sqlite:///{database}")
-    try:
-        with sqlalchemy_materia, Session(bind=engine) as session:
-            home = session.get(Volume, volume_id)
-            assert home is not None
-            assert home.usage == "home"
-            assert home.path == previous.with_name("home")
-            assert previous.is_dir()
-            assert not home.path.exists()
-            previous.rename(home.path)
-            assert (home.path / "MEMORY.md").read_text() == "Keep these notes"
-    finally:
-        engine.dispose()
     with sqlite3.connect(database) as db:
         db.execute("PRAGMA foreign_keys=ON")
+        usage, storage = db.execute(
+            "SELECT usage, storage FROM volumes WHERE id = ?", (volume_id.hex,)
+        ).fetchone()
+        assert usage == "home"
+        home = Path(json.loads(storage)["path"])
+        assert home == previous.with_name("home")
+        assert previous.is_dir()
+        assert not home.exists()
+        previous.rename(home)
+        assert (home / "MEMORY.md").read_text() == "Keep these notes"
         assert (
             db.execute(f"SELECT {fields} FROM volumes ORDER BY id").fetchall() == before
         )
@@ -118,6 +115,108 @@ def test_home_rename_preserves_storage_and_owner_uniqueness(
         assert [(*row[:2], json.loads(row[2]), *row[3:]) for row in restored] == [
             (*row[:2], json.loads(row[2]), *row[3:]) for row in original
         ]
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_native_profile_keeps_home_identity_and_protections(
+    legacy_home: tuple[Path, Config, UUID],
+    relative: bool,
+) -> None:
+    database, config, volume_id = legacy_home
+    command.upgrade(config, "2b016d08cc59")
+    with sqlite3.connect(database) as db:
+        storage = json.loads(
+            db.execute(
+                "SELECT storage FROM volumes WHERE id = ?", (volume_id.hex,)
+            ).fetchone()[0]
+        )
+        home_path = Path(storage["path"])
+        home_path.with_name("config").rename(home_path)
+        if relative:
+            storage["path"] = str(home_path.relative_to(database.parent))
+            db.execute(
+                "UPDATE volumes SET storage = ? WHERE id = ?",
+                (json.dumps(storage), volume_id.hex),
+            )
+    expected = Path(storage["path"]).parent / "profiles/native"
+    command.upgrade(config, "head")
+    engine = create_engine(f"sqlite:///{database}")
+    try:
+        with sqlalchemy_materia, Session(bind=engine) as session:
+            home = session.get(Volume, volume_id)
+            assert home is not None
+            assert home.usage == "native"
+            assert home.path == expected
+            assert home.protected_paths == [
+                ".claude/.credentials.json",
+                ".codex/auth.json",
+                ".codex/auth.lock",
+                ".dsh/.credentials.yaml",
+            ]
+    finally:
+        engine.dispose()
+    with sqlite3.connect(database) as db:
+        other = db.execute(
+            "SELECT protected_paths FROM volumes WHERE id != ?", (volume_id.hex,)
+        ).fetchone()
+        assert json.loads(other[0]) == []
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    destination = database.parent / expected
+    assert not destination.exists()
+    destination.parent.mkdir()
+    home_path.rename(destination)
+    assert (destination / "MEMORY.md").read_text() == "Keep these notes"
+    command.downgrade(config, "2b016d08cc59")
+    with sqlite3.connect(database) as db:
+        usage, restored = db.execute(
+            "SELECT usage, storage FROM volumes WHERE id = ?", (volume_id.hex,)
+        ).fetchone()
+        assert usage == "home"
+        assert json.loads(restored) == storage
+    assert destination.is_dir()
+
+
+def test_one_volume_per_owner_and_usage(
+    legacy_home: tuple[Path, Config, UUID],
+) -> None:
+    database, config, volume_id = legacy_home
+    command.upgrade(config, "head")
+    insert = (
+        "INSERT INTO volumes (id, owner_id, storage, usage, ephemeral, created_at, last_used_at) "
+        "SELECT ?, owner_id, storage, ?, ephemeral, created_at, last_used_at "
+        "FROM volumes WHERE id = ?"
+    )
+    with sqlite3.connect(database) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        for usage in ("memory", "attachments", "srt", "sbx"):
+            db.execute(insert, (uuid7().hex, usage, volume_id.hex))
+        for usage in ("memory", "environments", "attachments", "native", "srt", "sbx"):
+            with pytest.raises(
+                sqlite3.IntegrityError,
+                match=r"UNIQUE constraint failed: volumes\.owner_id, volumes\.usage",
+            ):
+                db.execute(insert, (uuid7().hex, usage, volume_id.hex))
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_conflicting_native_profile_preserves_existing_home(
+    legacy_home: tuple[Path, Config, UUID],
+) -> None:
+    database, config, volume_id = legacy_home
+    command.upgrade(config, "2b016d08cc59")
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "INSERT INTO volumes (id, owner_id, storage, usage, ephemeral, created_at, last_used_at) "
+            "SELECT ?, owner_id, storage, 'native', ephemeral, created_at, last_used_at "
+            "FROM volumes WHERE id = ?",
+            (uuid7().hex, volume_id.hex),
+        )
+    with sqlite3.connect(database) as db:
+        before = list(db.iterdump())
+    with pytest.raises(IntegrityError, match="UNIQUE"):
+        command.upgrade(config, "head")
+    with sqlite3.connect(database) as db:
+        assert list(db.iterdump()) == before
 
 
 def test_conflicting_home_rolls_back_the_entire_migration(

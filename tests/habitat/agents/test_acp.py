@@ -11,7 +11,6 @@ import acp
 import pytest
 from acp import schema
 from acp.utils import notify_model, request_model
-from pydantic import HttpUrl
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -20,6 +19,7 @@ from octomate.config import AcpAgentConfig, OctomateConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.reh.client import RehClient
 from octomate.habitat.sbx import SbxHabitat
+from octomate.mcp.reh import RehMcpGateway
 from octomate.schemas.thread import ThreadKey
 from octomate.schemas.volumes import Volume
 from octomate.tentacles.acp.base import AcpAgentTentacle
@@ -143,9 +143,9 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
     in_memory_engine: AsyncEngine,
 ) -> None:
     app = Octomate(config=OctomateConfig(auth=auth_config()))
-    app.habitats["native"].config = habitat.config.model_copy(
-        update={"core_address": HttpUrl("https://core.example:9443")}
-    )
+    app.habitats["native"].config = habitat.config
+    url = "http://127.0.0.1:1234/gateway/proof"
+    monkeypatch.setattr(RehMcpGateway, "endpoint", AsyncMock(return_value=url))
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     guest = tmp_path / "guest"
@@ -154,7 +154,7 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
 
     def guest_path(habitat: SbxHabitat, volume: Volume) -> PurePosixPath:
         assert volume.usage is not None
-        return PurePosixPath(guest / volume.usage)
+        return PurePosixPath(guest / ("home" if volume.is_profile else volume.usage))
 
     monkeypatch.setattr(SbxHabitat, "path", guest_path)
     agent = app.connect(
@@ -212,10 +212,8 @@ async def test_turns_use_guest_paths_home_mcp_and_resume(
                     await app.conversations.latest_cwd(invocation.conversation.id)
                     == guest / "tree"
                 )
-                assert (
-                    request["mcpServers"][0]["url"]
-                    == "https://host.docker.internal:9443/mcp"
-                )
+                assert request["mcpServers"][0]["url"] == url
+                assert request["mcpServers"][0]["headers"] == []
     finally:
         await app.habitats["native"].close()
 

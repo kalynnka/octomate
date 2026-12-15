@@ -18,6 +18,7 @@ from octomate.schemas.project import Project
 from octomate.schemas.thread import Thread
 from octomate.schemas.volumes import UnregisteredProjectError, Volume
 from octomate.schemas.workspaces import Workspace
+from octomate.types.volumes import HabitatUsage
 
 
 class WorkspaceManager(Manager):
@@ -44,6 +45,7 @@ class WorkspaceManager(Manager):
         project: Project | None,
         owner_id: UUID7 | None,
         *,
+        habitat: HabitatUsage = "native",
         additional_projects: list[Project] | None = None,
         worktree: bool = False,
     ) -> Workspace:
@@ -73,7 +75,7 @@ class WorkspaceManager(Manager):
                 self.volumes.slot(owner_id, "environments")
             )
             attachments = tasks.create_task(self.volumes.slot(owner_id, "attachments"))
-            home = tasks.create_task(self.volumes.slot(owner_id, "home"))
+            home = tasks.create_task(self.volumes.slot(owner_id, habitat))
             project_tasks = [
                 tasks.create_task(self.volumes.resolve(await item.volume))
                 for item in selected
@@ -104,6 +106,7 @@ class WorkspaceManager(Manager):
         project: Project | None,
         owner_id: UUID7 | None,
         *,
+        habitat: HabitatUsage = "native",
         additional_projects: list[Project] | None = None,
         worktree: bool = False,
     ) -> AsyncGenerator[Workspace]:
@@ -111,6 +114,7 @@ class WorkspaceManager(Manager):
             thread_id,
             project,
             owner_id,
+            habitat=habitat,
             additional_projects=additional_projects,
             worktree=worktree,
         )

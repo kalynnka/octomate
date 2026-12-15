@@ -86,7 +86,9 @@ class WorkspacePlugin(TypedDict):
 class DeepseekMcpConnection:
     url: str  # MCP endpoint reachable from the driven runtime.
     conversation_id: UUID7  # Core-owned conversation bound to this process.
-    bearer: SecretStr = field(repr=False)  # Current owner's runtime credential.
+    bearer: SecretStr | None = field(
+        default=None, repr=False
+    )  # Only host-side clients use a bearer.
 
 
 class McpClientConfig(TypedDict):

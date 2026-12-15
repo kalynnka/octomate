@@ -16,6 +16,8 @@ from octomate.config.habitat import (
     SrtHabitatConfig,
 )
 from octomate.events import wire_event_adapter
+from octomate.habitat import HabitatError
+from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.user import User
 from tests.channels.trunkline.test_web_app import ConsoleSocket
@@ -79,12 +81,81 @@ async def test_anonymous_snapshot_and_stream_are_refused(
 ) -> None:
     app.dependency_overrides.clear()
     assert (await client.get("/api/habitats")).status_code == 401
+    assert (await client.delete("/api/habitats/sandbox/runtime")).status_code == 401
     socket = ConsoleSocket(app, path="/api/habitats/live")
     response = await socket.outbound.get()
     assert response["type"] == "websocket.http.response.start"
     assert response["status"] == 401
     await socket.task
     assert not app.nerves.events.subscribers
+
+
+async def test_release_removes_only_the_owners_named_sandbox_after_core_restart(
+    app: Octomate,
+    owner: User,
+    client: httpx2.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name = f"octomate-sandbox-{owner.id.hex}"
+    other = uuid7()
+    control = AsyncMock(
+        side_effect=[f"{name}\noctomate-sandbox-{other.hex}\n".encode(), b"", b""]
+    )
+    monkeypatch.setattr(SbxHabitat, "control", control)
+    response = await client.delete(f"/api/habitats/sandbox/runtime?user_id={other}")
+    assert response.status_code == 200
+    assert response.json()["phase"] == "stopped"
+    assert response.json()["habitat"] == name
+    control.assert_awaited_with("rm", "--force", name)
+    assert (await client.delete("/api/habitats/sandbox/runtime")).status_code == 200
+    assert control.await_count == 3
+    assert not app.habitats["other-sandbox"].residences
+    assert (await client.delete("/api/habitats/missing/runtime")).status_code == 404
+    assert (await client.delete("/api/habitats/native/runtime")).status_code == 409
+
+
+async def test_release_rejects_active_runs_and_connections_then_stops_workspace(
+    app: Octomate,
+    owner: User,
+    client: httpx2.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = app.habitats["workspace"]
+    scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
+    residence = manager.residence(scope)
+    stop = AsyncMock()
+    monkeypatch.setattr(residence.habitat, "stop", stop)
+    monkeypatch.setattr(residence.habitat, "prepare", AsyncMock())
+    url = "/api/habitats/workspace/runtime"
+    async with manager.enter(scope, uuid7()):
+        assert (await client.delete(url)).status_code == 409
+    residence.connections.add(uuid7())
+    assert (await client.delete(url)).status_code == 409
+    stop.assert_not_awaited()
+    residence.connections.clear()
+    assert (await client.delete(url)).json()["phase"] == "stopped"
+    stop.assert_awaited_once()
+    assert residence.idle is None
+
+
+async def test_failed_removal_can_be_retried_without_startup(
+    app: Octomate,
+    owner: User,
+    client: httpx2.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = app.habitats["sandbox"]
+    scope = InvocationScope(user_id=owner.id, conversation_id=uuid7())
+    residence = manager.residence(scope)
+    manager.report(residence, "failed", error=HabitatError("Mounts differ"))
+    remove = AsyncMock(side_effect=[HabitatError("Removal failed"), None])
+    monkeypatch.setattr(SbxHabitat, "remove", remove)
+    url = "/api/habitats/sandbox/runtime"
+    response = await client.delete(url)
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Removal failed"
+    assert manager.status(scope).phase == "failed"
+    assert (await client.delete(url)).json()["phase"] == "stopped"
 
 
 async def test_named_updates_are_private_and_readers_do_not_own_invocations(

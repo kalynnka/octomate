@@ -12,9 +12,9 @@ from tests.integration.native_sandbox.provider import ProviderRequest, ScriptedP
 
 
 @pytest.mark.parametrize(
-    ("native_call", "memory_directory"),
+    ("native_harness", "memory_directory"),
     [("claude", ".claude/memory"), ("codex", ".codex/memories")],
-    indirect=["native_call"],
+    indirect=["native_harness"],
 )
 async def test_native_memory_reads_stay_in_the_owner_volume(
     native_call: NativeCall,
@@ -38,9 +38,15 @@ async def test_native_memory_reads_stay_in_the_owner_volume(
         return respond(provider, request)
 
     monkeypatch.setattr(ScriptedProvider, "events", sandboxed_response)
-    owner_root = sandbox_tree.workspace.parent.parent
-    memory = owner_root / "home" / memory_directory / "MEMORY.md"
-    other = owner_root.parent / str(uuid7()) / "home" / memory_directory / "MEMORY.md"
+    (owner_root,) = (sandbox_tree.workspace.parent / "runs" / "volumes").iterdir()
+    memory = owner_root / "profiles/native" / memory_directory / "MEMORY.md"
+    other = (
+        owner_root.parent
+        / str(uuid7())
+        / "profiles/native"
+        / memory_directory
+        / "MEMORY.md"
+    )
     memory.parent.mkdir(parents=True, exist_ok=True)
     other.parent.mkdir(parents=True)
     memory.write_text("OWNER_MEMORY_VISIBLE")
