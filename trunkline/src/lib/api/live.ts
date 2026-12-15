@@ -585,7 +585,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
       kind: 'local', dir, folder: `vscode://file${dir}`,
       session: sessionLink(runs.findLast(run => run.kind === 'external')?.name ?? thread.channel_tentacle_id, thread.chat_id),
     }
-  } else if (thread.active_agent_tentacle_id) {
+  } else if (thread.active_agent_tentacle_id && thread.project_id) {
     vscode = { kind: 'workspace', threadId: thread.id, dir }
   }
 

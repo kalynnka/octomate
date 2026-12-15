@@ -77,6 +77,37 @@ async def test_ssh_refuses_invalid_handshakes_before_starting_helper(
 
 
 @pytest.mark.parametrize("workspace_client", ["remote"], indirect=True)
+@pytest.mark.parametrize("promoted", [False, True])
+async def test_ssh_requires_an_assigned_project(
+    workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch, promoted: bool
+) -> None:
+    c = workspace_client
+    c.principal.scopes = ["habitat:ssh"]
+    async with async_session() as session:
+        thread = await session.get(Thread, c.thread.id)
+        assert thread is not None
+        thread.project_id = None
+        await session.commit()
+    if promoted:
+        async with c.app.workspaces.open(c.thread.id, None, c.user.id) as workspace:
+            await c.app.workspaces.projects.promote(
+                c.user.id, workspace.volume.id, name="saved"
+            )
+
+    connect = Mock()
+    monkeypatch.setattr(c.manager, "connect_ssh", connect)
+    path = f"/api/threads/{c.thread.id}/workspace/ssh"
+    headers = {"X-Octomate-SSH-Key": PUBLIC_KEY.decode()}
+    with (
+        pytest.raises(WebSocketDenialResponse) as error,
+        c.http.websocket_connect(path, headers=headers),
+    ):
+        pass
+    assert error.value.status_code == 409
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("workspace_client", ["remote"], indirect=True)
 async def test_thread_participation_does_not_grant_shell_access(
     workspace_client: WorkspaceClient,
 ) -> None:

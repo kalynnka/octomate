@@ -15,7 +15,7 @@ for (const width of [1440, 390]) {
       title: 'Registry cutover · Run one project-promotion acceptance check in this temporary workspace and verify every authorized project volume', project_id: 'fixture-project',
       status: 'active', created_at: timestamp, updated_at: timestamp, handoffs: [], active_agent_tentacle_id: 'codex' }
     const second = { ...first, id: '01a18bed-47d7-75d0-b346-54d52be38615', channel_thread_id: 'second-key', title: 'CI triage' }
-    const third = { ...first, id: '01a25e57-b53f-7d30-90fe-3e188beae5c0', channel_thread_id: 'third-key', title: 'Release review' }
+    const third = { ...first, id: '01a25e57-b53f-7d30-90fe-3e188beae5c0', channel_thread_id: 'third-key', title: 'Release review', project_id: null }
     let activitySocket: WebSocketRoute
     let watched: string[] = []
     await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
@@ -60,6 +60,7 @@ for (const width of [1440, 390]) {
       if (path.endsWith(first.id)) return route.fulfill({ json: first })
       if (path.endsWith(second.id)) return route.fulfill({ json: second })
       if (path.endsWith(third.id)) return route.fulfill({ json: third })
+      if (path.endsWith(`/${third.id}/projects`)) return route.fulfill({ json: [] })
       if (path.endsWith('/projects')) return route.fulfill({ json: [{ id: first.project_id, name: 'kraken', root: '/volumes/fixture', enabled: true, description: null }] })
       if (path.endsWith('/conversations/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [{
@@ -248,6 +249,8 @@ for (const width of [1440, 390]) {
       }, thread.id)
       await expect(tabs.getByRole('tab')).toHaveCount(2)
       await expect(tabs.getByRole('tab').first()).toHaveText(new RegExp(thread.title))
+      if (thread === third) await expect(vscode).toBeDisabled()
+      else await expect(vscode).toBeEnabled()
       await expect(tabs.getByRole('tab').first()).toHaveCSS('font-style', 'italic')
       await expect(firstTab).toHaveCSS('font-style', 'normal')
     }

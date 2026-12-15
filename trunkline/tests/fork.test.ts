@@ -46,9 +46,9 @@ test('an imported session displays its conversation agent without a handoff', ()
   assert.equal(liveThreadSummary(imported).agentLabel, 'codex')
 })
 
-test('a live thread can open its habitat without a recorded run or local extension', () => {
+test('a project thread can open its habitat without a recorded run or local extension', () => {
   const detail = liveThreadDetail({
-    thread: { ...thread, kind: 'thread', active_agent_tentacle_id: 'inkling' },
+    thread: { ...thread, kind: 'thread', project_id: 'project', active_agent_tentacle_id: 'inkling' },
     conversations: [], modelMessages: [], unbound: [], cursors: { model: null, unbound: null },
     totals: { model: 0, unbound: 0 }, projects: [], batches: [], usage: {},
   })

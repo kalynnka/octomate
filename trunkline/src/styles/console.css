@@ -697,7 +697,7 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 #trk-chathead { line-height: 16px; }
 .trk-head-key .lt-text-swap { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trk-head-vscode { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0; height: var(--trk-btn, 22px); padding: 0 8px; box-sizing: border-box; border: 1px solid var(--info); border-radius: 0; background: transparent; color: var(--info-strong); font: var(--meta); white-space: nowrap; cursor: pointer; }
-.trk-head-vscode:disabled { opacity: .5; cursor: default; }
+.trk-head-vscode:disabled { border-color: var(--line-divider); color: var(--fg-3); cursor: default; }
 .trk-head-vscode:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
 .trk-vscode code { font: 12px/1.55 var(--font-mono); overflow-wrap: anywhere; user-select: text; }
 .trk-vscode-folder { display: block; margin: 8px 0 18px; }
@@ -783,7 +783,7 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
   background: transparent;
   color: var(--color-teal);
 }
-.hov-info-fill:hover {
+.hov-info-fill:enabled:hover {
   background: var(--info);
   color: #f6f1e5;
 }

@@ -159,6 +159,10 @@ async def connect_workspace_ssh(
     manager = habitats.get(agent_id)
     if manager is None or manager.config.provider == "native":
         raise HTTPException(409, "SSH requires an available managed habitat")
+    if thread.project_id is None:
+        raise HTTPException(
+            409, "SSH access denied because no project is assigned to this chat."
+        )
 
     await websocket.accept()
     close_code = 1000
