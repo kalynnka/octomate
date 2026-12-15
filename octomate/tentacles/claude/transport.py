@@ -62,6 +62,8 @@ async def workspace(
         # Claude authenticates inside the same boundary as its native tools.
         required_credentials=frozenset({credential}),
     ) as habitat:
+        # SRT can block creation of .claude itself even when Claude can write inside it.
+        await anyio.Path(state).mkdir(mode=0o700, exist_ok=True)
         runtime = habitat.environment
         scoped = replace(
             options,

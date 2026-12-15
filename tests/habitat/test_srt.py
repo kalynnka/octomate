@@ -623,7 +623,10 @@ async def test_agent_protected_paths_cover_shared_home_across_scopes(
             env={"CLAUDE_CONFIG_DIR": str(claude.parent)},
             disallowed_tools=["WebFetch"],
         )
+        assert not claude.parent.exists()
         async with claude_workspace(owner, options) as (scoped, launch):
+            assert claude.parent.is_dir()
+            assert not claude.exists()
             check_policy(scoped, paths)
             assert launch.disallowed_tools == [
                 "WebFetch",
