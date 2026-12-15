@@ -23,6 +23,7 @@ for (const width of [1280, 390]) {
     let releaseOlder!: () => void
     const olderReady = new Promise<void>(resolve => { releaseOlder = resolve })
     const cursors: string[] = []
+    const catchUps: URLSearchParams[] = []
     const limits = new Set<string | null>()
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
@@ -39,6 +40,10 @@ for (const width of [1280, 390]) {
       if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [conversation] })
       if (path.endsWith('/thread-a/conversations/messages')) {
+        if (url.searchParams.has('id')) {
+          catchUps.push(url.searchParams)
+          return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: 'filtered' } })
+        }
         const cursor = url.searchParams.get('cursor') ?? '120'
         cursors.push(cursor)
         if (cursor === '40') await olderReady
@@ -61,7 +66,9 @@ for (const width of [1280, 390]) {
       await document.fonts.ready
       await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished))
     })
-    expect(cursors).toEqual(['120', '120'])
+    await expect.poll(() => catchUps.length).toBe(1)
+    expect(Object.fromEntries(catchUps[0])).toEqual({ id: '{"gt":"history-119"}', order_by: '+id', limit: '40' })
+    expect(cursors).toEqual(['120'])
     expect([...limits]).toEqual(['40'])
     // Still a viewport from the boundary: older history should be fetched
     // now, with the same message staying under the reader's eye.
@@ -71,7 +78,7 @@ for (const width of [1280, 390]) {
       return { id: row.id, top: row.getBoundingClientRect().top }
     })
     await expect(log.locator('.trk-agent-message')).toHaveCount(80)
-    expect(cursors).toEqual(['120', '120', '80'])
+    expect(cursors).toEqual(['120', '80'])
     await expect.poll(async () => Math.abs(await page.locator(`[id="${anchor.id}"]`).evaluate(el => el.getBoundingClientRect().top) - anchor.top)).toBeLessThan(2)
 
     // The next page arrives late while the reader continues to move. Restoring
@@ -82,7 +89,7 @@ for (const width of [1280, 390]) {
       return { id: row.id, top: row.getBoundingClientRect().top }
     })
     await log.evaluate(el => { el.scrollTop -= 75 })
-    await expect.poll(() => cursors).toEqual(['120', '120', '80', '40'])
+    await expect.poll(() => cursors).toEqual(['120', '80', '40'])
     const expected = await page.locator(`[id="${waiting.id}"]`).evaluate(el => el.getBoundingClientRect().top)
     const arrival = page.locator(`[id="${waiting.id}"]`).evaluate(el => new Promise<number[]>(resolve => {
       const samples: number[] = []

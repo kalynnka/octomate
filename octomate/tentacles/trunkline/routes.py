@@ -72,6 +72,7 @@ from typing import Annotated, NotRequired, TypedDict
 
 from arcanus import Page
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, WebSocket
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import UUID7, BaseModel, Field, ValidationError
 from pydantic_ai.usage import RequestUsage
@@ -104,8 +105,9 @@ from octomate.schemas.agent import AgentInfo
 from octomate.schemas.comments import CommentData
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import DeferredActionBatch
-from octomate.schemas.messages import ModelRequest, ModelResponse
+from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
 from octomate.schemas.operations import ThreadOperations
+from octomate.schemas.pagination import DEFAULT_MESSAGE_PAGE_SIZE, PagedCriteria
 from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRunBrief
 from octomate.schemas.segments import ReplyData
@@ -127,6 +129,16 @@ from octomate.tentacles.trunkline.base import (
     TrunklineTentacle,
 )
 from octomate.types.permissions import AgentPermissionMode, PermissionMode
+
+
+class MessageQuery[T](PagedCriteria[T]):
+    limit: int = Field(default=DEFAULT_MESSAGE_PAGE_SIZE, ge=1, le=500)
+
+
+class ThreadMessageQuery(MessageQuery[ThreadMessage]):
+    unbound: bool = Field(
+        default=False, description="Only chat rows not bound to a model message."
+    )
 
 
 class RouteInfo(BaseModel):
@@ -544,21 +556,19 @@ def build_trunkline_router(
     async def thread_messages(
         thread: Annotated[Thread, Security(accessible_thread, scopes=["api:read"])],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
-        cursor: str | None = None,
-        unbound: bool = False,
-        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        query: Annotated[ThreadMessageQuery, Query()],
     ) -> Page[ThreadMessage]:
         """Every row the thread shows, including command receipts and artifact references.
-        `cursor` is a page's `next_cursor`, read further back. `unbound` keeps to the rows no
+        `cursor` continues the query from a page's `next_cursor`. `unbound` keeps to the rows no
         model message of the thread carries — notices, commands, a chat room's
         talk — since the rest arrive bound to the model messages they prompted or
         delivered."""
         try:
             return await threads.messages_page(
-                thread.id, cursor, unbound=unbound, limit=limit
+                thread.id, unbound=query.unbound, limit=query.limit, query=query
             )
         except ValidationError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
+            raise RequestValidationError(error.errors()) from error
 
     @router.get(
         "/threads/{thread_id}/conversations/messages",
@@ -571,17 +581,18 @@ def build_trunkline_router(
     async def thread_model_messages(
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
-        cursor: str | None = None,
-        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        query: Annotated[MessageQuery[ModelMessage], Query()],
     ) -> Page[ModelRequest | ModelResponse]:
         """Every run of the thread's own agents, as one stream across its
         conversations, a page at a time: where the thinking and the tool calls are.
         Each message carries the chat rows bound to it — who asked, in their own
         words, and what was delivered. `cursor` is a page's `next_cursor`."""
         try:
-            return await conversations.messages_page(thread.id, cursor, limit=limit)
+            return await conversations.messages_page(
+                thread.id, limit=query.limit, query=query
+            )
         except ValidationError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
+            raise RequestValidationError(error.errors()) from error
 
     @router.get("/threads/{thread_id}/usage")
     async def thread_usage(
@@ -616,17 +627,19 @@ def build_trunkline_router(
             UUID7, Security(accessible_conversation_id, scopes=["api:read"])
         ],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
-        cursor: str | None = None,
-        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        query: Annotated[MessageQuery[ModelMessage], Query()],
     ) -> Page[ModelRequest | ModelResponse]:
         """One conversation's runs, including the chat rows bound to each message.
-        `cursor` is a page's `next_cursor`, read further back."""
+        `cursor` continues the query from a page's `next_cursor`."""
         try:
             return await conversations.messages_page(
-                thread.id, cursor, limit=limit, conversation_id=conversation_id
+                thread.id,
+                conversation_id=conversation_id,
+                limit=query.limit,
+                query=query,
             )
         except ValidationError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
+            raise RequestValidationError(error.errors()) from error
 
     @router.get("/threads/{thread_id}/conversations/{conversation_id}/usage")
     async def conversation_usage(

@@ -279,14 +279,25 @@ export const fetchThread = (id: string) => threadRead<ApiThread>(id, '')
 
 const MESSAGE_PAGE_SIZE = 40
 
-/** A page of the model messages of the thread's own conversations, newest first,
- *  each with the chat rows bound to it; `cursor` reads on from a page's end. */
-export const modelMessagePage = (id: string, cursor?: string, conversationId?: string, limit = MESSAGE_PAGE_SIZE) => {
-  const params = new URLSearchParams()
-  if (cursor !== undefined) params.set('cursor', cursor)
+type MessagePosition = string | { after: string }
+
+/** A cursor already carries its filters and ordering. Only a new catch-up read starts at +id. */
+function messageParams(position: MessagePosition | undefined, limit: number, unbound = false) {
+  const params = new URLSearchParams(unbound ? { unbound: 'true' } : {})
+  if (typeof position === 'string') params.set('cursor', position)
+  else if (position) {
+    params.set('id', JSON.stringify({ gt: position.after }))
+    params.set('order_by', '+id')
+  }
   params.set('limit', String(limit))
+  return params
+}
+
+/** Model messages with the chat rows bound to them, optionally scoped to one conversation. */
+export const modelMessagePage = (id: string, position?: MessagePosition, conversationId?: string, limit = MESSAGE_PAGE_SIZE) => {
+  const params = messageParams(position, limit)
   return queryOptions({
-    queryKey: ['model-messages', id, conversationId, cursor, limit],
+    queryKey: ['model-messages', id, conversationId, position, limit],
     queryFn: () => threadRead<ApiPage<ApiModelMessage>>(
       id,
       `/conversations${conversationId === undefined ? '' : `/${encodeURIComponent(conversationId)}`}/messages?${params}`,
@@ -294,12 +305,9 @@ export const modelMessagePage = (id: string, cursor?: string, conversationId?: s
   })
 }
 
-/** A page of the thread's chat rows no model message carries — its notices, or a
- *  chat room's talk — newest first. */
-export const fetchThreadUnbound = (id: string, cursor?: string, limit = MESSAGE_PAGE_SIZE) => {
-  const params = new URLSearchParams({ unbound: 'true' })
-  if (cursor !== undefined) params.set('cursor', cursor)
-  params.set('limit', String(limit))
+/** The thread's chat rows no model message carries, including notices and chat room talk. */
+export const fetchThreadUnbound = (id: string, position?: MessagePosition, limit = MESSAGE_PAGE_SIZE) => {
+  const params = messageParams(position, limit, true)
   return threadRead<ApiPage<ApiThreadMessage>>(id, `/messages?${params}`)
 }
 

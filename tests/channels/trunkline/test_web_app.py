@@ -2209,6 +2209,16 @@ async def test_threads_and_detail_endpoints(
         foreign = await client.get(f"/api/trunkline/threads/{foreign_id}")
         assert foreign.status_code == 200
         assert foreign.json()["channel_tentacle_id"] == "slack"
+        scoped = await client.get(
+            f"{base}/messages",
+            params={"thread_id": json.dumps({"eq": foreign_id})},
+        )
+        assert scoped.json()["total"] == 0
+        replay = await client.get(
+            f"/api/trunkline/threads/{foreign_id}/conversations/messages",
+            params={"cursor": first["next_cursor"]},
+        )
+        assert replay.json()["total"] == 0
         assert (
             await client.get(f"/api/trunkline/threads/{foreign_id}/conversations")
         ).json() == []
@@ -2258,9 +2268,21 @@ async def test_threads_and_detail_endpoints(
         ).json()
         assert scoped_first == first
         assert scoped_rest == rest
-        assert (
-            await client.get(scoped_messages, params={"cursor": "not-a-cursor"})
-        ).status_code == 422
+        for params in (
+            {"cursor": "not-a-cursor"},
+            {"cursor": messages.json()["next_cursor"]},
+            {"role": '{"eq":"invalid"}'},
+            {"message_text": '{"unknown":"text"}'},
+            {"id": "{bad json"},
+            {"id": "null"},
+            {"not": "null"},
+            {"or": '[{"role":{"eq":"invalid"}}]'},
+            {"order_by": "-unknown"},
+            {"limit": "0"},
+            {"limit": "501"},
+        ):
+            invalid = await client.get(scoped_messages, params=params)
+            assert invalid.status_code == 422, params
 
         connected = await client.get("/api/trunkline/channels")
         assert connected.status_code == 200
@@ -2702,7 +2724,9 @@ async def test_native_history_endpoints_page_by_message_id() -> None:
     conversation = await octomate.conversations.ensure(
         thread.id, agent_tentacle_id="claude"
     )
-    for index, (run_id, minute) in enumerate((("first", 2), ("second", 1))):
+    for index, (run_id, minute) in enumerate(
+        (("fixture", 0), ("first", 2), ("second", 1))
+    ):
         at = datetime(2026, 10, 14, 9, minute, tzinfo=UTC)
         await octomate.threads.record_inbounds(
             [
@@ -2733,19 +2757,90 @@ async def test_native_history_endpoints_page_by_message_id() -> None:
             transport=httpx2.ASGITransport(app=octomate), base_url="http://testserver"
         ) as client,
     ):
-        for suffix, identity in (
-            ("messages", "platform_message_id"),
-            ("conversations/messages", "run_id"),
+        for suffix, identity, group in (
+            ("messages", "platform_message_id", "+direction"),
+            ("conversations/messages", "run_id", "+role"),
+            (f"conversations/{conversation.id}/messages", "run_id", "-role"),
         ):
             url = f"/api/trunkline/threads/{thread.id}/{suffix}"
             first = (await client.get(url, params={"limit": 1})).json()
-            rest = (
-                await client.get(url, params={"cursor": first["next_cursor"]})
-            ).json()
+            continued = await client.get(
+                url,
+                params={
+                    "cursor": first["next_cursor"],
+                    "message_text": '{"eq":"second"}',
+                    "order_by": "+id",
+                    "offset": 1,
+                },
+            )
+            assert continued.status_code == 200
+            rest = continued.json()
             assert [m[identity] for m in first["items"] + rest["items"]] == [
                 "second",
                 "first",
+                "fixture",
             ]
+            assert not rest["has_more"]
+            newer = await client.get(
+                url,
+                params={
+                    "id": json.dumps({"gt": rest["items"][0]["id"]}),
+                    "order_by": "+id",
+                },
+            )
+            assert newer.status_code == 200
+            assert [m[identity] for m in newer.json()["items"]] == ["second"]
+            assert newer.json()["total"] == 1
+
+            filtered = await client.get(
+                url,
+                params=[
+                    ("or", '{"message_text":{"starts_with":"f"}}'),
+                    ("or", json.dumps({identity: {"eq": "second"}})),
+                    ("not", '{"message_text":{"eq":"fixture"}}'),
+                    ("order_by", group),
+                    ("order_by", "+id"),
+                    ("limit", "1"),
+                ],
+            )
+            assert filtered.status_code == 200
+            head = filtered.json()
+            assert [m[identity] for m in head["items"]] == ["first"]
+            assert head["total"] == 2
+            tail = (
+                await client.get(
+                    url,
+                    params={
+                        "cursor": head["next_cursor"],
+                        "message_text": '{"eq":"first"}',
+                        "limit": 500,
+                    },
+                )
+            ).json()
+            assert [m[identity] for m in tail["items"]] == ["second"]
+            assert tail["total"] == 2
+            assert not tail["has_more"]
+
+            # All rows tie on the group. The cursor adds -id and consumes the offset once.
+            offset = (
+                await client.get(
+                    url,
+                    params={
+                        "and": '[{"message_text":{"is_null":false}}]',
+                        "order_by": group,
+                        "offset": 1,
+                        "limit": 1,
+                    },
+                )
+            ).json()
+            end = (
+                await client.get(url, params={"cursor": offset["next_cursor"]})
+            ).json()
+            assert [m[identity] for m in offset["items"] + end["items"]] == [
+                "first",
+                "fixture",
+            ]
+            assert offset["total"] == end["total"] == 3
 
 
 async def test_thread_run_briefs_load_lazily_for_requested_runs_including_subagents(

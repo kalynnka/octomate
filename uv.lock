@@ -282,15 +282,15 @@ wheels = [
 
 [[package]]
 name = "arcanus"
-version = "0.1.8"
+version = "0.1.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/eb/ae/80f543ee1eaed226a37308d10834b1e57835658566bfd5fbe12a31513480/arcanus-0.1.8.tar.gz", hash = "sha256:886da0e36b97b401424816cdf1e534e5b5843123eab0f484a9a57f12c71661b0", size = 397124, upload-time = "2026-12-08T17:22:52.893Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6b/85/ad34023c6a8a4ae3fd7829bc7e0e36a87fcda114c6bde64477505525f9f2/arcanus-0.1.9.tar.gz", hash = "sha256:c742db57b373de57110ef9f0020d3208f8717b41dfaeace58d495bcefcbf74ba", size = 397701, upload-time = "2026-12-15T14:05:41.029Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/4e/29dc19f7d29ea5f26743a6670eab7490cf270c63b6dd3c0b4632925efb80/arcanus-0.1.8-py3-none-any.whl", hash = "sha256:f1f697e3f6e2d1caada8af3f71c9dccd67a28a0fc0c67fb45c81d8601962f349", size = 72379, upload-time = "2026-12-08T17:22:51.763Z" },
+    { url = "https://files.pythonhosted.org/packages/14/aa/b50a539f45cfdc9ef8b8d89f2f88d4baa8063bce6ca0103ff8fc31e5939d/arcanus-0.1.9-py3-none-any.whl", hash = "sha256:e1664cae9fde8a215bc919ffc49503460a77671a730ac2feb2e3634690ce6fc5", size = 72401, upload-time = "2026-12-15T14:05:39.759Z" },
 ]
 
 [[package]]
@@ -2141,7 +2141,7 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "alembic", specifier = ">=1.15" },
     { name = "anyio", specifier = ">=4.11" },
-    { name = "arcanus", specifier = ">=0.1.8" },
+    { name = "arcanus", specifier = ">=0.1.9" },
     { name = "argon2-cffi", specifier = ">=25.1.0" },
     { name = "av", specifier = ">=19.1,<20" },
     { name = "cachetools", specifier = ">=7.1.1,<8" },

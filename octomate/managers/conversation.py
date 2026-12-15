@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import ClassVar, Literal, TypeVar, cast
 
 from arcanus import Cursor, Page, RelationCollection
+from arcanus.criteria import Ordering
 from arcanus.materia.sqlalchemy import lazyload, noload, selectinload, undefer
 from fastapi import UploadFile
 from octomate_protocol.stream import TranscriptOffsets
@@ -69,6 +70,7 @@ from octomate.schemas.conversation import (
 )
 from octomate.schemas.files import File, FileVariant, Jsonl
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
+from octomate.schemas.pagination import DEFAULT_MESSAGE_PAGE_SIZE, PagedCriteria
 from octomate.schemas.runs import AgentRun, AgentRunBrief, ExternalAgentRun
 from octomate.schemas.thread import (
     MessageBinding,
@@ -1175,11 +1177,12 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         thread_id: UUID7,
         cursor: str | None = None,
         *,
-        limit: int,
+        limit: int | None = DEFAULT_MESSAGE_PAGE_SIZE,
         conversation_id: UUID7 | None = None,
+        query: PagedCriteria[ModelMessage] | None = None,
     ) -> Page[ModelRequest | ModelResponse]:
-        """The model messages of the thread's own conversations, newest first, a
-        page at a time and continued from an Arcanus `cursor`. Ids are uuid7 and a
+        """The model messages of the thread's own conversations, newest first by
+        default, continued from an Arcanus `cursor`. Ids are uuid7 and a
         run's messages are appended in processing order, so id order preserves
         each transcript's sequence across committed turns.
 
@@ -1188,45 +1191,47 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         without the prompt's dressing. Without `conversation_id`, subagents stay
         out; selecting a conversation reads only its own messages.
         """
-        scope = ModelMessage["run_id"].in_(own_runs(thread_id, conversation_id))
-        bookmark = None if cursor is None else Cursor[ModelMessage](cursor).bookmark
-        after = (
-            []
-            if bookmark is None or bookmark.expression is None
-            else [bookmark.expression]
-        )
-        newest_first = (ModelMessage["id"].desc(),)
+        if query is None:
+            query = PagedCriteria[ModelMessage].model_validate({"cursor": cursor})
+        scope = [
+            ModelMessage["run_id"].in_(own_runs(thread_id, conversation_id)),
+            *query.filters,
+        ]
+        bookmark = query.bookmark
+        orders = query.orders(Ordering[ModelMessage])
         async with async_session() as session:
             rows = await session.list(
                 ModelMessage,
-                limit=limit + 1,
-                order_bys=newest_first,
+                limit=None if limit is None else limit + 1,
+                offset=query.offset if query.cursor is None else None,
+                order_bys=orders,
                 options=[
                     selectinload(ModelMessage["thread_messages"]).noload(
                         ThreadMessage["model_messages"]
                     )
                 ],
-                expressions=[scope, *after],
+                expressions=scope if bookmark is None else [*scope, bookmark],
             )
-            total = await session.count(ModelMessage, expressions=[scope])
+            total = await session.count(ModelMessage, expressions=scope)
             # The polymorphic read materializes every row as one of the two.
+            page_rows = rows[:limit]
             items = tuple(
                 row
-                for row in rows[:limit]
+                for row in page_rows
                 if isinstance(row, ModelRequest | ModelResponse)
             )
             for item in items:
                 await item.thread_messages
-        last = ModelMessage["id"] < items[-1].id if items else None
         return Page(
             items=items,
             total=total,
-            next_cursor=str(
-                Cursor[ModelMessage].from_expressions(
-                    bookmark=last, order_bys=newest_first, limit=limit
-                )
+            next_cursor=query.next_cursor(
+                Cursor[ModelMessage],
+                page_rows[-1] if page_rows else None,
+                order_bys=orders,
+                limit=limit,
             ),
-            has_more=len(rows) > limit,
+            has_more=len(rows) > len(page_rows),
         )
 
     async def usage(

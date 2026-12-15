@@ -365,6 +365,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                             <div id={`trk-run-${si}-${ri}`}>
                             {rows.map((ev, ei) => {
                               const ks = KS[ev.k]
+                              const indent = ev.k === 'sub' ? 16 : 0
                               const file = ev.file
                               const wait = ev.k === 'wait'
                               const resolved = (ev.k === 'write' || ev.k === 'ask') && ev.resolved
@@ -385,7 +386,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                   style={{
                                     display: 'block', width: '100%',
                                     position: 'relative',
-                                    padding: `4px ${file ? 36 : 12}px 4px 60px`,
+                                    padding: `4px ${file ? 36 : 12}px 4px ${60 + indent}px`,
                                     cursor: wait ? 'default' : 'pointer',
                                     // One or the other: React warns on a shorthand and
                                     // its longhand in one style, even undefined.
@@ -408,11 +409,11 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                       background: DASH_V,
                                     }}
                                   />
-                                  <span style={{ position: 'absolute', left: 34, top: 10, width: 13, height: 1, background: DASH_H }} />
+                                  <span style={{ position: 'absolute', left: 34, top: 10, width: 13 + indent, height: 1, background: DASH_H }} />
                                   <i
                                     style={{
                                       position: 'absolute',
-                                      left: 47,
+                                      left: 47 + indent,
                                       top: 7,
                                       width: 7,
                                       height: 7,

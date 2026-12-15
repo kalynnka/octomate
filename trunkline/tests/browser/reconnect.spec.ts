@@ -24,6 +24,8 @@ for (const width of [1280, 390]) {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
     const sockets = new Map<string, WebSocketRoute[]>()
     const requests: string[] = []
+    const chatReads: URLSearchParams[] = []
+    const missed: ApiThreadMessage[] = []
     let health = 200
     const writes: string[] = []
     let snapshot: Promise<void> | undefined
@@ -47,7 +49,12 @@ for (const width of [1280, 390]) {
         return route.fulfill({ json: [thread] })
       }
       if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
-      if (path.endsWith('/thread-a/messages')) return route.fulfill({ json: { items: [...messages].reverse(), total: messages.length, has_more: false, next_cursor: null } })
+      if (path.endsWith('/thread-a/messages')) {
+        const params = new URL(route.request().url()).searchParams
+        chatReads.push(params)
+        const items = params.has('id') ? missed : [...messages].reverse()
+        return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: '' } })
+      }
       if (path.endsWith('/thread-a/conversations/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
       if (path.endsWith('/thread-a/usage')) return route.fulfill({ json: {} })
@@ -119,6 +126,7 @@ for (const width of [1280, 390]) {
     })
     for (const values of sockets.values()) await values.at(-1)!.close({ code: 1012, reason: 'Connection lost while backgrounded' })
     await expect(page.getByRole('button', { name: 'Reconnect', exact: true })).toBeVisible()
+    missed.push({ ...messages[0], id: 'saved-40', message_text: 'Sent while disconnected.' })
     snapshot = new Promise(resolve => { releaseSnapshot = resolve })
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
@@ -146,7 +154,10 @@ for (const width of [1280, 390]) {
     await expect(composer).toHaveValue('Keep this unsent draft')
     expect(await saved.evaluate((current, previous) => current === previous, original)).toBe(true)
     expect(await log.evaluate(el => el.scrollTop)).toBe(scrollTop)
-    // Reconnecting reads one snapshot to catch events missed while disconnected.
+    await expect(log.locator('#pm-saved-40')).toHaveCount(1)
+    await expect(log.locator('#pm-saved-00')).toHaveCount(1)
+    const after = { unbound: 'true', id: '{"gt":"saved-39"}', order_by: '+id', limit: '40' }
+    expect(chatReads.map(params => Object.fromEntries(params))).toEqual([{ unbound: 'true', limit: '40' }, after, after])
     expect(requests.filter(path => path.startsWith('/api/trunkline/threads/thread-a')).length).toBe(historyReads + 6)
     expect(navigations).toBe(1)
     await expect(notice.locator('strong [data-text-current]')).toHaveCSS('opacity', '1')
