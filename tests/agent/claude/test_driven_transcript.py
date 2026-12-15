@@ -4,7 +4,6 @@ is kept as its conversation's own bytes."""
 from __future__ import annotations
 
 import asyncio
-import json
 import socket
 import sys
 from collections.abc import AsyncGenerator
@@ -16,14 +15,13 @@ import httpx2
 import pytest
 import uvicorn
 from click.testing import Result
-from fastapi import Request, Response, UploadFile
+from fastapi import UploadFile
 from octomate_cli.config import CLISettings, cli_settings
 from octomate_cli.main import app
 from octomate_protocol.stream import TranscriptKept
 from pydantic import UUID7, SecretStr
 from pydantic_ai.models.test import TestModel
 from sqlalchemy.ext.asyncio import AsyncEngine
-from starlette.middleware.base import RequestResponseEndpoint
 from typer.testing import CliRunner
 from uuid_utils.compat import uuid7
 
@@ -154,9 +152,6 @@ async def cli_upload(
     conversation: Conversation,
     path: Path,
     token: str,
-    *,
-    hook_event: Literal["Stop", "SessionEnd", "SubagentStop"] = "Stop",
-    child: Path | None = None,
 ) -> Result:
     """The harness's upload command, run on the machine holding its transcript."""
     cli_settings.cache_clear()
@@ -165,31 +160,13 @@ async def cli_upload(
         "upload",
         "--conversation",
         str(conversation.id),
+        "--path",
+        str(path),
     ]
-    payload = None
-    if conversation.agent_tentacle_id == "claude":
-        payload = json.dumps(
-            {
-                "hook_event_name": hook_event,
-                "session_id": str(uuid7()),
-                "transcript_path": str(path),
-                **(
-                    {
-                        "agent_id": child.stem.removeprefix("agent-"),
-                        "agent_transcript_path": str(child),
-                    }
-                    if child
-                    else {}
-                ),
-            }
-        )
-    else:
-        arguments.extend(["--path", str(path)])
     return await asyncio.to_thread(
         CliRunner().invoke,
         app,
         arguments,
-        input=payload,
         env={CLISettings.env("url"): base, CLISettings.env("token"): token},
     )
 
@@ -607,188 +584,11 @@ async def test_the_cli_sends_new_bytes_without_the_sdks(
         assert await kept_bytes(octomate, conversation, user) == FIRST + SECOND
 
 
-async def test_claude_hook_passes_its_runtime_path_to_the_uploader(
-    tmp_path: Path,
-) -> None:
-    transcript = tmp_path / "runtime-transcript.jsonl"
-    transcript.write_bytes(FIRST)
-    async with (
-        a_driven_turn() as (_, octomate, conversation, user),
-        served(octomate) as base,
-    ):
-        cli_settings.cache_clear()
-        result = await asyncio.to_thread(
-            CliRunner().invoke,
-            app,
-            ["claude", "upload", "--conversation", str(conversation.id)],
-            input=json.dumps(
-                {
-                    "hook_event_name": "Stop",
-                    "session_id": str(uuid7()),
-                    "transcript_path": str(transcript),
-                }
-            ),
-            env={
-                CLISettings.env("url"): base,
-                CLISettings.env("token"): SECRET.get_secret_value(),
-            },
-        )
-        assert result.exit_code == 0, result.output
-        assert result.stdout == ""
-        assert await kept_bytes(octomate, conversation, user) == FIRST
-
-
-@pytest.mark.parametrize("hook_event", ["Stop", "SessionEnd"])
-async def test_claude_hooks_keep_subagent_files_separately(
-    tmp_path: Path, hook_event: Literal["Stop", "SessionEnd"]
-) -> None:
-    transcript = tmp_path / "runtime-transcript.jsonl"
-    transcript.write_bytes(FIRST)
-    children = transcript.with_suffix("") / "subagents"
-    children.mkdir(parents=True)
-    first = children / "agent-first.jsonl"
-    second = children / "agent-second.jsonl"
-    final_line = b'{"type":"assistant","uuid":"late-answer"}\n'
-    first.write_bytes(FIRST + final_line[:-2])
-    second.write_bytes(SECOND)
-    async with (
-        a_driven_turn() as (_, octomate, conversation, user),
-        served(octomate) as base,
-    ):
-        stopped = await cli_upload(
-            base,
-            conversation,
-            transcript,
-            SECRET.get_secret_value(),
-            hook_event="SubagentStop",
-            child=first,
-        )
-        assert stopped.exit_code == 0, stopped.output
-        [early] = await octomate.conversations.subagents(conversation.id)
-        assert early.subagent_id == "first"
-        assert await kept_bytes(octomate, early, user) == FIRST
-        assert (
-            await octomate.conversations.get(conversation.id)
-        ).transcript_file_id is None
-
-        uploaded = await cli_upload(
-            base,
-            conversation,
-            transcript,
-            SECRET.get_secret_value(),
-            hook_event=hook_event,
-        )
-        assert uploaded.exit_code == 0, uploaded.output
-        assert uploaded.stdout == ""
-        child_conversations = {
-            child.subagent_id: child
-            for child in await octomate.conversations.subagents(conversation.id)
-        }
-        assert set(child_conversations) == {"first", "second"}
-        assert await kept_bytes(octomate, conversation, user) == FIRST
-        assert await kept_bytes(octomate, child_conversations["first"], user) == FIRST
-        assert await kept_bytes(octomate, child_conversations["second"], user) == SECOND
-        parent = await octomate.conversations.get(conversation.id)
-        file_ids = {child.transcript_file_id for child in child_conversations.values()}
-        assert len({parent.transcript_file_id, *file_ids}) == 3
-
-        # A later hook picks up the child's completed line and the parent's new turn.
-        first.write_bytes(FIRST + final_line)
-        transcript.write_bytes(FIRST + SECOND)
-        for _ in range(2):
-            uploaded = await cli_upload(
-                base,
-                conversation,
-                transcript,
-                SECRET.get_secret_value(),
-                hook_event=hook_event,
-            )
-            assert uploaded.exit_code == 0, uploaded.output
-            assert uploaded.stdout == ""
-        assert await kept_bytes(octomate, conversation, user) == FIRST + SECOND
-        assert (
-            await kept_bytes(octomate, child_conversations["first"], user)
-            == FIRST + final_line
-        )
-        assert await kept_bytes(octomate, child_conversations["second"], user) == SECOND
-        retained = await octomate.conversations.subagents(conversation.id)
-        assert {child.id for child in retained} == {
-            child.id for child in child_conversations.values()
-        }
-        assert {child.transcript_file_id for child in retained} == file_ids
-
-
-async def test_cli_uploads_independent_files_concurrently(tmp_path: Path) -> None:
-    transcript = tmp_path / "session.jsonl"
-    transcript.write_bytes(FIRST)
-    children = transcript.with_suffix("") / "subagents"
-    children.mkdir(parents=True)
-    (children / "agent-child.jsonl").write_bytes(SECOND)
-    handshakes = 0
-    uploads: list[tuple[str, int, bytes]] = []
-    together = asyncio.Barrier(2)
-    async with a_driven_turn() as (_, octomate, conversation, user):
-
-        @octomate.middleware("http")
-        async def barrier(
-            request: Request, call_next: RequestResponseEndpoint
-        ) -> Response:
-            nonlocal handshakes
-            assert request.method == "POST"
-            if request.url.path.endswith("/offsets"):
-                handshakes += 1
-            else:
-                uploads.append(
-                    (
-                        request.query_params["transcript_id"],
-                        int(request.query_params["offset"]),
-                        await request.body(),
-                    )
-                )
-                if handshakes == 1:
-                    await asyncio.wait_for(together.wait(), 3)
-            return await call_next(request)
-
-        async with served(octomate) as base:
-            result = await cli_upload(
-                base, conversation, transcript, SECRET.get_secret_value()
-            )
-            assert result.exit_code == 0, result.output
-            assert handshakes == 1
-            [child] = await octomate.conversations.subagents(conversation.id)
-            assert set(uploads) == {
-                (str(conversation.id), 0, FIRST),
-                (str(child.id), 0, SECOND),
-            }
-            uploads.clear()
-            transcript.write_bytes(FIRST + SECOND + b"partial")
-            for _ in range(2):
-                result = await cli_upload(
-                    base, conversation, transcript, SECRET.get_secret_value()
-                )
-                assert result.exit_code == 0, result.output
-            assert handshakes == 3
-            assert uploads == [(str(conversation.id), len(FIRST), SECOND)]
-        [child] = await octomate.conversations.subagents(conversation.id)
-        assert await kept_bytes(octomate, child, user) == SECOND
-        assert await kept_bytes(octomate, conversation, user) == FIRST + SECOND
-
-
-def test_hook_upload_requires_the_runtime_path() -> None:
-    result = CliRunner().invoke(
-        app,
-        ["claude", "upload", "--conversation", str(uuid7())],
-        input=json.dumps({"hook_event_name": "Stop", "session_id": str(uuid7())}),
-    )
-    assert result.exit_code == 2
-    assert "hook input requires transcript_path" in result.output
-
-
 async def test_the_cli_fails_when_the_upload_is_refused(tmp_path: Path) -> None:
     transcript = tmp_path / "session.jsonl"
     transcript.write_bytes(FIRST)
     async with (
-        a_driven_turn() as (_, octomate, conversation, user),
+        a_driven_turn(agent_id="codex") as (_, octomate, conversation, user),
         served(octomate) as base,
     ):
         stranger = await a_user("mo")
