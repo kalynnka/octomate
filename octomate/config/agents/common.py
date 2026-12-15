@@ -8,8 +8,16 @@ from octomate_protocol.config import HabitatType
 from pydantic import BaseModel, Field, model_validator
 
 from octomate.config.habitat import HabitatName
+from octomate.types.volumes import ProtectedPath
 
 type AgentRouteModelName = Annotated[str, Field(min_length=1)]
+type ProtectedPaths = Annotated[
+    tuple[ProtectedPath, ...],
+    Field(
+        description="Paths relative to the managed home that SRT protects from reads "
+        "and writes across connected agents. A supplied list replaces this agent's defaults."
+    ),
+]
 
 
 class AgentConfig(BaseModel):
@@ -27,6 +35,7 @@ class AgentConfig(BaseModel):
         default="native",
         description="Name of the configured habitat used for driven runs. Agents selecting the same name share one runtime per user.",
     )
+    protected_paths: ProtectedPaths = ()
     icon_url: str | None = Field(
         default=None,
         description="Browser-loadable icon URL or absolute URL path. Null uses the "

@@ -23,14 +23,20 @@ if TYPE_CHECKING:
 json_adapter: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 header_adapter = TypeAdapter(list[int | str])
 
+
+class RpcModel(BaseModel):
+    """A model whose JSON representation can be sent directly as an IPC object."""
+
+
 type RpcValue = JsonValue | bytes | list[RpcValue]
+type RpcPayload = RpcValue | RpcModel
 
 
 class RehError(RuntimeError):
     """A failed remote-host connection or RPC operation."""
 
 
-class RehFailure(BaseModel):
+class RehFailure(RpcModel):
     """Error fields carried by Code-OSS PromiseError responses."""
 
     name: str
@@ -66,7 +72,7 @@ class ConnectionOptions(TypedDict):
     close_timeout: float
 
 
-def encode(value: RpcValue) -> bytes:
+def encode(value: RpcPayload) -> bytes:
     """Encode Code-OSS IPC values; Python bytes use the VSBuffer wire type."""
     if value is None:
         return b"\x00"

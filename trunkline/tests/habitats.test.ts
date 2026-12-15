@@ -23,8 +23,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve))
 before(async () => {
   server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)),
     server: { middlewareMode: true, watch: null, ws: false }, appType: 'custom' })
-  const { watchHabitats, useHabitats } = await server.ssrLoadModule('/src/state/habitats.ts')
-  habitats = { watchHabitats, useHabitats }
+  const { watchHabitats, useHabitats, releaseHabitat } = await server.ssrLoadModule('/src/state/habitats.ts')
+  habitats = { watchHabitats, useHabitats, releaseHabitat }
 })
 beforeEach(() => {
   installLiveSocket()
@@ -134,6 +134,16 @@ test('older and duplicate observations cannot overwrite a newer snapshot or live
   LiveSocket.last().deliver(workspace[1], workspace[2])
   await tick()
   assert.equal(habitats.useHabitats.getState().habitats, previous)
+})
+
+test('a delayed release response cannot replace a newer workspace event', async () => {
+  LiveSocket.last().onopen?.()
+  await tick()
+  mock.method(globalThis, 'fetch', async () => Response.json(workspace[4]))
+  LiveSocket.last().deliver(workspace[5])
+  await tick()
+  await habitats.releaseHabitat('workspace')
+  assert.equal(habitats.useHabitats.getState().habitats.find(row => row.name === 'workspace')?.event?.phase, 'failed')
 })
 
 test('reconnect replaces sequences from the previous manager lifetime', async () => {

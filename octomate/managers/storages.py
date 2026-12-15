@@ -3,12 +3,13 @@
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import get_args
 
 from pydantic import UUID7
 
 from octomate.managers.base import Manager
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.types.volumes import VolumeUsage
+from octomate.types.volumes import PROFILE_DIRECTORY, HabitatUsage, VolumeUsage
 
 
 @dataclass
@@ -32,7 +33,10 @@ class HostStorageManager(Manager):
         Fixed by owner and kind, so a sandbox can be told where it is before the
         volume's row exists.
         """
-        return self.volumes_dir / str(owner_id) / usage
+        root = self.volumes_dir / str(owner_id)
+        if usage in get_args(HabitatUsage):
+            return root / PROFILE_DIRECTORY / usage
+        return root / usage
 
     def get(self, path: Path) -> HostDirectory:
         """Reuse one lock and use count for every reference to this directory.

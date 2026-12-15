@@ -35,15 +35,17 @@ async def test_commands_and_files_share_reh(
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
     owner = uuid7()
-    home = tmp_path / "home"
-    home.mkdir()
     habitat = SbxHabitat(
         config=SbxHabitatConfig(image=image), user_id=owner, host_path=tmp_path
     )
     sbx_cleanup.push_async_callback(remove_sandbox, habitat)
     sbx_cleanup.push_async_callback(habitat.stop)
     await habitat.prepare(
-        Volume(owner_id=owner, usage="home", storage=HostDirectory(home))
+        Volume(
+            owner_id=owner,
+            usage="sbx",
+            storage=HostDirectory(habitat.host_home),
+        )
     )
     client = await habitat.rpc()
     environment = await client.environment()

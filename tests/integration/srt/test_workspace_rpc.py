@@ -13,7 +13,10 @@ from octomate.config.habitat import SrtHabitatConfig
 from octomate.dependencies import agent_habitat_managers
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import HabitatScope, InvocationScope
-from tests.support.workspace_rpc import check_workspace_rpc_protocol
+from tests.support.workspace_rpc import (
+    check_workspace_rpc_protocol,
+    check_workspace_search,
+)
 from tests.workspaces.test_workspace_files import (
     WorkspaceClient,
     receive,
@@ -57,9 +60,7 @@ async def test_workspace_stdio_round_trip(workspace_client: WorkspaceClient) -> 
 
 @pytest.mark.parametrize("workspace_client", ["native"], indirect=True, ids=["srt"])
 @pytest.mark.timeout(120)
-async def test_live_workspace_sessions(
-    workspace_client: WorkspaceClient, tmp_path: Path
-) -> None:
+async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> None:
     executable = os.environ.get("SRT_TEST_EXECUTABLE")
     directory = os.environ.get("SRT_TEST_REH")
     if not executable or not directory:
@@ -80,7 +81,6 @@ async def test_live_workspace_sessions(
     )
     residence = manager.residence(scope)
     habitat = residence.habitat
-    habitat.host_path = Path(await anyio.Path(tmp_path).resolve())
     initial_client = habitat.reh.client
     initial_phase = residence.status.phase
     assert initial_client is None
@@ -115,6 +115,7 @@ async def test_live_workspace_sessions(
             c.principal.scopes = ["api:read"]
             with c.http.websocket_connect(c.url) as second:
                 assert receive(second) == ([200], None)
+                check_workspace_search(second, c.resource())
                 assert len(residence.connections) == 2
                 assert habitat.reh.client is client
                 assert portal.call(client.environment).pid == environment.pid

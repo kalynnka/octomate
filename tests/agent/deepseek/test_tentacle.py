@@ -415,6 +415,7 @@ async def test_driven_mcp_binds_the_current_owner_and_conversation(
                 assert driven.mcp is None
                 return
             assert driven.mcp is not None
+            assert driven.mcp.bearer is not None
             assert driven.mcp.conversation_id == invocation.conversation.id
             assert driven.mcp.url == f"{invocation.habitat.core_url}/mcp"
             assert (

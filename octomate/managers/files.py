@@ -6,13 +6,14 @@ import asyncio
 import mimetypes
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 import opendal
 from anyio import CancelScope, to_thread
+from arcanus.materia.sqlalchemy import joinedload
 from fastapi import UploadFile
 from uuid_utils.compat import uuid7
 
@@ -26,11 +27,22 @@ from octomate.schemas.files import (
     FileVariantAdapter,
     MaterializedFile,
     OutboundAttachment,
+    Webp,
 )
 from octomate.schemas.segments import HabitatFileData, StoredFileData
 from octomate.schemas.workspaces import Workspace
 from octomate.types.files import AsyncFileStream, FileProviderName
 from octomate.utils import complete_on_cancel
+
+
+def upload_media_type(file: UploadFile) -> str:
+    """Prefer the supplied MIME type and infer it from the name only when absent."""
+    media_type = (
+        file.content_type
+        or mimetypes.guess_type(file.filename or "")[0]
+        or "application/octet-stream"
+    )
+    return media_type.partition(";")[0].strip().lower()
 
 
 async def prefetch(
@@ -111,13 +123,26 @@ class FileManager(Manager, Locks[uuid.UUID]):
             raise ValueError("File storage must support writes without overwriting")
 
     async def write(
-        self, file: UploadFile, *, owner_id: uuid.UUID | None = None
+        self,
+        file: UploadFile,
+        *,
+        owner_id: uuid.UUID | None = None,
+        thumbnail: UploadFile | None = None,
     ) -> FileVariant:
-        """Store complete content, then commit its validated metadata."""
+        """Store a file and link an optional prepared thumbnail in the same transaction."""
         async with (
             self.upload(file, owner_id=owner_id) as stored,
+            self.upload(thumbnail, owner_id=owner_id)
+            if thumbnail is not None
+            else nullcontext() as preview,
             async_session() as session,
         ):
+            if preview is not None:
+                if not isinstance(preview, Webp):
+                    raise ValueError("A file thumbnail must be a WebP image")
+                session.add(preview)
+                await session.flush()
+                stored.thumbnail_id = preview.id
             session.add(stored)
             await session.commit()
         return stored
@@ -140,18 +165,13 @@ class FileManager(Manager, Locks[uuid.UUID]):
         """
         await file.seek(0)
         data = await file.read()
-        media_type = (
-            file.content_type
-            or mimetypes.guess_type(file.filename or "")[0]
-            or "application/octet-stream"
-        ).split(";", 1)[0]
         file_id = uuid7()
         stored = FileVariantAdapter.validate_python(
             {
                 "id": file_id,
                 "owner_id": owner_id,
                 "name": file.filename,
-                "media_type": media_type.strip().lower(),
+                "media_type": upload_media_type(file),
                 "size": len(data),
                 "provider": self.provider,
                 "key": (
@@ -582,7 +602,11 @@ class FileManager(Manager, Locks[uuid.UUID]):
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None
     ) -> None:
         """Apply foreign-key actions before deleting content and committing removal."""
-        async with self.lock(file_id), async_session() as session:
+        async with (
+            self.lock(file_id),
+            AsyncExitStack() as locks,
+            async_session() as session,
+        ):
             stored = await session.one_or_none(
                 File,
                 expressions=[
@@ -590,10 +614,23 @@ class FileManager(Manager, Locks[uuid.UUID]):
                     File["provider"] == self.provider,
                     File["owner_id"] == owner_id,
                 ],
+                options=[joinedload(File["thumbnail"])],
             )
             if stored is None:
                 raise FileNotFoundError(str(file_id))
+            derivative = stored.thumbnail.value
+            if derivative is not None:
+                if (
+                    derivative.owner_id != owner_id
+                    or derivative.provider != self.provider
+                ):
+                    raise FileNotFoundError(str(derivative.id))
+                await locks.enter_async_context(self.lock(derivative.id))
             await session.delete(stored)
             await session.flush()
+            if derivative is not None:
+                await session.delete(derivative)
+                await session.flush()
+                await self.storage.delete(derivative.key)
             await self.storage.delete(stored.key)
             await session.commit()

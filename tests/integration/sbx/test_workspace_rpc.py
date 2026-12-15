@@ -2,7 +2,6 @@
 
 import os
 from contextlib import ExitStack
-from pathlib import Path
 
 import anyio
 import pytest
@@ -14,7 +13,10 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import InvocationScope
 from tests.integration.sbx import remove_sandbox
-from tests.support.workspace_rpc import check_workspace_rpc_protocol
+from tests.support.workspace_rpc import (
+    check_workspace_rpc_protocol,
+    check_workspace_search,
+)
 from tests.workspaces.test_workspace_files import (
     WorkspaceClient,
     receive,
@@ -25,9 +27,7 @@ from tests.workspaces.test_workspace_files import workspace_client as workspace_
 
 @pytest.mark.parametrize("workspace_client", ["native"], indirect=True, ids=["sbx"])
 @pytest.mark.timeout(600)
-async def test_live_workspace_sessions(
-    workspace_client: WorkspaceClient, tmp_path: Path
-) -> None:
+async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> None:
     image = os.environ.get("SBX_TEST_IMAGE")
     if not image:
         pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
@@ -46,7 +46,6 @@ async def test_live_workspace_sessions(
     residence = manager.residence(scope)
     habitat = residence.habitat
     assert isinstance(habitat, SbxHabitat)
-    habitat.host_path = Path(await anyio.Path(tmp_path).resolve())
     initial_client = habitat.reh.client
     initial_phase = residence.status.phase
     assert initial_client is None
@@ -90,6 +89,9 @@ async def test_live_workspace_sessions(
             c.principal.scopes = ["api:read"]
             with c.http.websocket_connect(c.url) as second:
                 assert receive(second) == ([200], None)
+                guest_file = habitat.path(c.project.volume.value) / "small.txt"
+                assert not await anyio.Path(guest_file).exists()
+                check_workspace_search(second, c.resource())
                 assert len(residence.connections) == 2
                 assert habitat.reh.client is client
                 assert portal.call(client.environment).pid == environment.pid

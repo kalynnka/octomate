@@ -735,6 +735,29 @@ async def test_api_keys_are_issued_once_and_managed_only_by_their_owner(
         assert await auth.authenticate_api_key(SecretStr(token), scope=scope) is None
 
 
+async def test_only_the_owner_can_delete_a_revoked_personal_key(
+    client: httpx2.AsyncClient, auth: AuthManager
+) -> None:
+    await enroll(client, auth)
+    alice = User.model_validate((await client.get("/api/auth/me")).json())
+    key = await auth.create_api_key(alice.id, name="Laptop", scopes=["mcp"])
+    path = f"/api/auth/api-keys/revoked/{key.id}"
+    assert (await client.delete(path)).status_code == 404
+    assert (await auth.get_api_key(alice.id, key.id)).revoked_at is None
+    assert (await client.delete(f"/api/auth/api-keys/{key.id}")).status_code == 204
+
+    await enroll(client, auth, "bob")
+    assert (await client.delete(path)).status_code == 404
+    await client.post(
+        "/api/auth/login", json={"username": "alice", "password": PASSWORD}
+    )
+    assert (await client.delete(path)).status_code == 204
+    assert (await client.get("/api/auth/api-keys")).json() == []
+    with pytest.raises(InvalidCredentials):
+        await auth.get_api_key(alice.id, key.id)
+    assert (await client.delete(path)).status_code == 404
+
+
 async def test_personal_key_endpoints_exclude_runtime_credentials(
     client: httpx2.AsyncClient, auth: AuthManager
 ) -> None:
@@ -752,6 +775,10 @@ async def test_personal_key_endpoints_exclude_runtime_credentials(
     assert str(runtime.id) not in listed.text
     assert (await client.delete(f"/api/auth/api-keys/{runtime.id}")).status_code == 404
     assert await auth.authenticate_api_key(runtime.bearer, scope="mcp") is not None
+    await auth.revoke_api_key(user.id, runtime.id)
+    result = await client.delete(f"/api/auth/api-keys/revoked/{runtime.id}")
+    assert result.status_code == 404
+    assert (await auth.get_api_key(user.id, runtime.id)).revoked_at is not None
 
 
 async def test_api_key_creation_rejects_invalid_scope_expiry_and_cross_origin_writes(

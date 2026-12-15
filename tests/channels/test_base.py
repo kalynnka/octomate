@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import opendal
 import pytest
 from fastapi import UploadFile
+from PIL import Image
 from pydantic import UUID7
 from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai.messages import (
@@ -585,8 +586,11 @@ async def test_submerge_stores_images_and_dispatches_durable_references(
     channel.octomate.files = FileManager(
         storage=opendal.AsyncOperator("fs", root=str(tmp_path))
     )
+    source = BytesIO()
+    Image.new("RGB", (720, 360), "red").save(source, "PNG")
+    original = source.getvalue()
     upload = UploadFile(
-        BytesIO(b"png-bytes"),
+        source,
         filename="pic.png",
         headers=Headers({"content-type": "image/png"}),
     )
@@ -615,7 +619,12 @@ async def test_submerge_stores_images_and_dispatches_durable_references(
     stored = await octomate.files.get(segment.data.file_id, owner_id=user.id)
     assert stored.name == "pic.png"
     assert stored.media_type == "image/png"
-    assert await octomate.files.read(stored.id, owner_id=user.id) == b"png-bytes"
+    assert await octomate.files.read(stored.id, owner_id=user.id) == original
+    assert stored.thumbnail_id is not None
+    preview = await octomate.files.read(stored.thumbnail_id, owner_id=user.id)
+    with Image.open(BytesIO(preview)) as image:
+        assert image.format == "WEBP"
+        assert image.size == (360, 180)
     assert signal.trigger_message is not None
     assert signal.trigger_message.segments == [segment]
     reloaded = await octomate.threads.find_message(
@@ -1086,7 +1095,9 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
             second_stored.set()
         return stored
 
+    preview = AsyncMock()
     monkeypatch.setattr(channel.ink, "download_file", download)
+    monkeypatch.setattr(channel.ink, "download_thumbnail", preview)
     monkeypatch.setattr(files, "write", store)
     segments = [FileSegment(data=FileData(file=name)) for name in uploads]
     event = MessageEvent(
@@ -1097,6 +1108,7 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
     )
     async with asyncio.timeout(2):
         await channel.submerge(event)
+    preview.assert_not_awaited()
     assert event.segments == segments
     for segment, name in zip(segments, uploads, strict=True):
         assert isinstance(segment.data, StoredFileData)

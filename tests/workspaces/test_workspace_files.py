@@ -142,8 +142,8 @@ async def workspace_client(
     if remote:
         assert isinstance(residence.habitat, ManagedHabitat)
         residence.habitat.host_path = host.parent
-        residence.habitat.mounts["home"] = PurePosixPath("/volumes/home")
-        (guest / "volumes/home").mkdir()
+        residence.habitat.mounts["home"] = PurePosixPath("/volumes/profiles/sbx")
+        (guest / "volumes/profiles/sbx").mkdir(parents=True)
 
         async def prepare(*volumes: Volume) -> None:
             for volume in volumes:

@@ -1055,6 +1055,117 @@ def test_codex_mcp_reinstall_and_uninstall_leave_the_operators_file(
     assert table["mcp_servers"]["logfire"] == {"url": "https://l/mcp"}
 
 
+@pytest.mark.parametrize("split_after", ["logfire", "octomate"])
+def test_codex_mcp_handles_interleaved_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split_after: str
+) -> None:
+    gateway_ready(monkeypatch)
+    path = tmp_path / "config.toml"
+    logfire = '[mcp_servers.logfire]\nurl = "https://l/mcp"\n'
+    prefs = "[features]\nx = true  # machine prefs\n"
+    octomate = '[mcp_servers.octomate]\nurl = "https://old/mcp"\n'
+    headers = (
+        '[mcp_servers.octomate.http_headers]\nAuthorization = "Bearer old-token"\n'
+    )
+    if split_after == "logfire":
+        path.write_text(logfire + prefs + octomate + headers)
+    else:
+        path.write_text(octomate + prefs + headers + logfire)
+
+    result = runner.invoke(codex_typer, ["mcp", "show", "--config-file", str(path)])
+    assert result.exit_code == 0
+    assert "https://old/mcp" in result.output
+    assert "Bearer ***" in result.output
+    assert "old-token" not in result.output
+
+    result = runner.invoke(codex_typer, ["mcp", "install", "--config-file", str(path)])
+    assert result.exit_code == 0, result.output
+    servers = tomllib.loads(path.read_text())["mcp_servers"]
+    assert servers["octomate"]["url"] == "http://127.0.0.1:9999/mcp"
+    assert servers["logfire"] == {"url": "https://l/mcp"}
+
+    result = runner.invoke(
+        codex_typer, ["mcp", "uninstall", "--config-file", str(path)]
+    )
+    assert result.exit_code == 0
+    text = path.read_text()
+    assert "# machine prefs" in text
+    assert tomllib.loads(text) == tomllib.loads(logfire + prefs)
+
+
+@pytest.mark.parametrize("command", ["install", "uninstall"])
+def test_codex_mcp_preserves_comments_between_three_fragments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    gateway_ready(monkeypatch)
+    path = tmp_path / "config.toml"
+    prefs = '# local projects\n[projects."/work"]\ntrust_level = "trusted"\n'
+    other = '# tracing\n[mcp_servers.logfire]\nurl = "https://l/mcp"\n'
+    path.write_text(
+        '[mcp_servers.octomate]\nurl = "https://old/mcp"\n'
+        f"{prefs}"
+        '[mcp_servers.octomate.http_headers]\nAuthorization = "Bearer old-token"\n'
+        f"{other}"
+        '[mcp_servers.octomate.tools.old]\napproval_mode = "prompt"\n'
+    )
+
+    result = runner.invoke(codex_typer, ["mcp", command, "--config-file", str(path)])
+    assert result.exit_code == 0, result.output
+    text = path.read_text()
+    assert prefs in text
+    assert other in text
+    assert "old-token" not in text
+    config = tomllib.loads(text)
+    if command == "install":
+        entry = config["mcp_servers"].pop("octomate")
+        assert entry["url"] == "http://127.0.0.1:9999/mcp"
+        assert entry["tools"] == {"gateway_teleport": {"approval_mode": "prompt"}}
+    assert config == tomllib.loads(prefs + other)
+
+
+@pytest.mark.parametrize("inline_servers", [False, True])
+def test_codex_mcp_handles_inline_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inline_servers: bool
+) -> None:
+    gateway_ready(monkeypatch)
+    path = tmp_path / "config.toml"
+    other = 'logfire = { url = "https://l/mcp" }'
+    entry = (
+        'octomate = { url = "https://old/mcp", '
+        'http_headers = { Authorization = "Bearer old-token" } }'
+    )
+    prefs = "# machine prefs\n[features]\nx = true\n"
+    if inline_servers:
+        path.write_text(f"mcp_servers = {{ {entry}, {other} }}\n{prefs}")
+    else:
+        path.write_text(
+            f'[mcp_servers]\n{entry}\n{prefs}[mcp_servers.logfire]\nurl = "https://l/mcp"\n'
+        )
+
+    options = ["--config-file", str(path)]
+    result = runner.invoke(codex_typer, ["mcp", "show", *options])
+    assert result.exit_code == 0
+    assert "https://old/mcp" in result.output
+    assert "Bearer ***" in result.output
+    assert "old-token" not in result.output
+
+    result = runner.invoke(codex_typer, ["mcp", "install", *options])
+    assert result.exit_code == 0, result.output
+    servers = tomllib.loads(path.read_text())["mcp_servers"]
+    assert servers["octomate"]["url"] == "http://127.0.0.1:9999/mcp"
+    assert servers["octomate"]["tools"] == {
+        "gateway_teleport": {"approval_mode": "prompt"}
+    }
+    result = runner.invoke(codex_typer, ["mcp", "uninstall", *options])
+    assert result.exit_code == 0, result.output
+    text = path.read_text()
+    assert prefs in text
+    assert tomllib.loads(text) == {
+        "mcp_servers": tomllib.loads(other),
+        **tomllib.loads(prefs),
+    }
+
+
 def test_codex_mcp_show_masks_the_embedded_credential(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

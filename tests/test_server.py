@@ -223,19 +223,31 @@ async def test_bind_failure_does_not_enter_tentacles(
     assert not server.lifespan.error_occurred
 
 
-@pytest.mark.parametrize("reload", [True, False])
+def test_multiple_workers_are_rejected_before_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    config = uvicorn.Config("octomate.app:create_app", factory=True)
+    with (
+        patch.object(config, "bind_socket") as bind_socket,
+        pytest.raises(SystemExit, match="WEB_CONCURRENCY=1"),
+    ):
+        run(config)
+    bind_socket.assert_not_called()
+
+
+@pytest.mark.parametrize("workers", [1, 2])
 @pytest.mark.parametrize("interrupted", [False, True])
-def test_subprocesses_use_the_octomate_server(reload: bool, interrupted: bool) -> None:
+def test_reload_uses_the_octomate_server(workers: int, interrupted: bool) -> None:
     config = uvicorn.Config(
         "octomate.app:create_app",
         factory=True,
-        reload=reload,
-        workers=1 if reload else 2,
+        reload=True,
+        workers=workers,
     )
-    supervisor = "ChangeReload" if reload else "Multiprocess"
     with (
         patch("octomate.server.Server") as server_type,
-        patch(f"octomate.server.{supervisor}") as supervisor_type,
+        patch("octomate.server.ChangeReload", autospec=True) as supervisor_type,
         patch.object(config, "bind_socket") as bind_socket,
     ):
         if interrupted:

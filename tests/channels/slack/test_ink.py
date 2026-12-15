@@ -3,20 +3,29 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from io import BytesIO
+from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
+import httpx2
+import opendal
 import pytest
+from PIL import Image
 from pydantic import SecretStr
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_chat_stream import AsyncChatStream
 from slack_sdk.web.async_client import AsyncWebClient
+from sqlalchemy.ext.asyncio import AsyncEngine
 
+from octomate.managers.files import FileManager
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import FileData, FileSegment
+from octomate.schemas.segments import FileData, FileSegment, StoredFileData
+from octomate.schemas.user import UserProfile
 from octomate.tentacles.slack.ink import SLACK_MARKDOWN_TEXT_LIMIT, SlackInk
 from octomate.tentacles.slack.schema import SlackOutboundMessage
-from tests.channels.slack.fakes import FakeSlackClient
+from tests.channels.slack.fakes import FakeSlackClient, FakeSlackInk, slack_channel
+from tests.support.users import a_user
 
 
 @pytest.mark.parametrize("status", ["Thinking…", ""])
@@ -218,3 +227,73 @@ async def test_download_file_retains_platform_metadata(
         download.assert_awaited_once_with("https://files/private")
     finally:
         await upload.close()
+
+
+@pytest.mark.parametrize("preview", ["valid", "expired", "unreadable", "external"])
+async def test_slack_attachment_prefers_private_preview_and_falls_back_to_original(
+    preview: str,
+    tmp_path: Path,
+    in_memory_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    channel = slack_channel(FakeSlackInk())
+    channel.ink = SlackInk(SecretStr("test"))
+    files = FileManager(storage=opendal.AsyncOperator("fs", root=str(tmp_path)))
+    channel.octomate.files = files
+    user = await a_user("alice", profiles={channel.id: "U1"})
+    original = BytesIO()
+    Image.new("RGB", (160, 80), "red").save(original, "PNG")
+    supplied = BytesIO()
+    Image.new("RGB", (80, 40), "blue").save(supplied, "JPEG")
+    url = "https://files.slack.com/files-pri/photo.png"
+    thumb = "https://files.slack.com/files-tmb/photo.jpg"
+    if preview == "external":
+        thumb = "https://files.slack.com.example.org/photo.jpg"
+    get = AsyncMock(
+        side_effect=[
+            httpx2.Response(
+                200, content=original.getvalue(), request=httpx2.Request("GET", url)
+            ),
+            httpx2.Response(
+                403 if preview == "expired" else 200,
+                content=b"invalid" if preview == "unreadable" else supplied.getvalue(),
+                request=httpx2.Request("GET", thumb),
+            ),
+        ]
+    )
+    monkeypatch.setattr(httpx2.AsyncClient, "get", get)
+    event = await channel.chromo.sip(
+        {
+            "ts": "1710000000.000100",
+            "user": "U1",
+            "channel": "D1",
+            "files": [
+                {
+                    "url_private": url,
+                    "mimetype": "image/png",
+                    "name": "photo.png",
+                    "thumb_360": thumb,
+                    "thumb_80": "https://files.slack.com/files-tmb/tiny.jpg",
+                }
+            ],
+        }
+    )
+    assert event is not None
+    event.sender = UserProfile(channel_user_id="U1")
+    await channel.submerge(event)
+
+    segment = event.segments[0]
+    assert isinstance(segment, FileSegment)
+    assert isinstance(segment.data, StoredFileData)
+    stored = await files.get(segment.data.file_id, owner_id=user.id)
+    assert await files.read(stored.id, owner_id=user.id) == original.getvalue()
+    assert stored.thumbnail_id is not None
+    data = await files.read(stored.thumbnail_id, owner_id=user.id)
+    with Image.open(BytesIO(data)) as image:
+        assert image.format == "WEBP"
+        assert image.size == ((80, 40) if preview == "valid" else (160, 80))
+    urls = [url] if preview == "external" else [url, thumb]
+    assert get.await_args_list == [
+        call(address, headers={"Authorization": "Bearer test"}, follow_redirects=True)
+        for address in urls
+    ]

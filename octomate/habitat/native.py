@@ -33,7 +33,7 @@ class NativeHabitat(Habitat):
     """Native agent execution with an on-demand host REH filesystem service."""
 
     type: ClassVar[HabitatType] = HabitatType.native
-    config: NativeHabitatConfig = field(default_factory=NativeHabitatConfig)  # ty: ignore[incompatible-mutable-override]
+    config: NativeHabitatConfig = field(default_factory=NativeHabitatConfig)
 
     host_path: Path = field(default_factory=Path.cwd)
     runtime: TemporaryDirectory[str] | None = field(

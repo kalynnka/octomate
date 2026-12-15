@@ -92,6 +92,7 @@ class Workspace:
             backend,
             roots,
             max_message_bytes=habitat.config.rpc_max_message_bytes,
+            worktree=self.worktree,
         )
 
     @asynccontextmanager

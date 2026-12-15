@@ -42,7 +42,9 @@ def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatM
     manager = HabitatManager(
         SbxHabitatConfig(image=IMAGE, idle_timeout=0.01), Nerve(), a_workspace_manager()
     )
-    manager.residence(scope).habitat.mounts["home"] = PurePosixPath("/volumes/home")
+    manager.residence(scope).habitat.mounts["home"] = PurePosixPath(
+        "/volumes/profiles/sbx"
+    )
     monkeypatch.setattr(SbxHabitat, "preflight", AsyncMock())
     monkeypatch.setattr(
         SbxHabitat,
@@ -50,11 +52,17 @@ def manager(monkeypatch: pytest.MonkeyPatch, scope: InvocationScope) -> HabitatM
         AsyncMock(side_effect=AssertionError("acquisition must not launch an agent")),
     )
     names: set[str] = set()
+    mounts: dict[str, str] = {}
 
     async def command(*args: str, **options: Unpack[SbxOptions]) -> bytes:
         if args[0] == "create":
             assert "name" in options
             names.add(options["name"])
+            for mount in options["mount"]:
+                source, target = mount.rsplit(":", 1)
+                mounts[target] = source
+        if args[0] == "inspect":
+            return json.dumps({"mounts": mounts}).encode()
         if args[0] == "exec":
             assert args[2] == "python"
             assert isinstance(manager.config, SbxHabitatConfig)
@@ -195,8 +203,8 @@ async def test_cancel_scope_during_prepare_finishes_cleanup(
     ],
 )
 @pytest.mark.parametrize("internet_access", [True, False])
-@pytest.mark.parametrize("home", ["/volumes/home", "/volumes/profiles/agent"])
-async def test_create_mounts_only_the_owners_root_scoped_and_budgeted(
+@pytest.mark.parametrize("home", ["/volumes/profiles/sbx", "/volumes/profiles/agent"])
+async def test_create_mounts_only_shared_owner_directories(
     manager: HabitatManager,
     scope: InvocationScope,
     internet_access: bool,
@@ -235,7 +243,11 @@ async def test_create_mounts_only_the_owners_root_scoped_and_budgeted(
     root = manager.workspaces.root(scope.user_id)
     assert create.args[2:] == ()
     assert root.is_dir()
-    assert create.kwargs["mount"] == [f"{root}:/volumes"]
+    mounts = create.kwargs["mount"]
+    assert f"{root}:/volumes" not in mounts
+    assert f"{root}/projects:/volumes/projects" in mounts
+    assert f"{root}/profiles/sbx:{home}" in mounts
+    assert len(mounts) == 5
     assert not any(call.args[0] == "mount" for call in command.await_args_list)
     assert create.kwargs["kit_arg"] == [
         f"user_id={scope.user_id}",
@@ -334,7 +346,44 @@ async def test_reuse_does_not_create_or_replace_a_habitat(
     assert "exec" in [c.args[0] for c in command.await_args_list]
 
 
-@pytest.mark.parametrize("field", [0, 1, 2, 3, 4, 5, 6, 7])
+@pytest.mark.parametrize("whole_owner", [True, False])
+async def test_legacy_owner_mount_is_rejected_before_guest_execution(
+    manager: HabitatManager, scope: InvocationScope, whole_owner: bool
+) -> None:
+    command = SbxHabitat.control
+    assert isinstance(command, AsyncMock)
+    sandbox = manager.residence(scope).habitat
+    assert isinstance(sandbox, SbxHabitat)
+    legacy = (
+        {"/volumes": str(sandbox.host_path)}
+        if whole_owner
+        else sandbox.host_mounts(PurePosixPath("/volumes/home"))
+    )
+    command.side_effect = [
+        sandbox.id.encode(),
+        json.dumps({"mounts": legacy}).encode(),
+        b"",
+    ]
+    with pytest.raises(HabitatError, match="mounts differ"):
+        async with manager.enter(scope, uuid7()):
+            pytest.fail("Legacy VM was reused")
+    assert [call.args[0] for call in command.await_args_list] == ["ls", "inspect", "ls"]
+
+
+@pytest.mark.parametrize("source", ["profiles/sbx", "projects"])
+async def test_sbx_refuses_a_symlink_in_a_mount(
+    manager: HabitatManager, scope: InvocationScope, source: str
+) -> None:
+    root = manager.workspaces.root(scope.user_id)
+    path = root / source
+    path.parent.mkdir(parents=True)
+    path.symlink_to(root / "home")
+    with pytest.raises(HabitatError, match="symlinks"):
+        async with manager.enter(scope, uuid7()):
+            pytest.fail("Shared mount followed a symlink")
+
+
+@pytest.mark.parametrize("field", range(9))
 async def test_configuration_mismatch_stops_runtime_without_replacing_it(
     manager: HabitatManager, scope: InvocationScope, field: int
 ) -> None:
@@ -342,8 +391,11 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
     assert isinstance(command, AsyncMock)
     metadata = [
         str(scope.user_id).encode(),
-        str(manager.workspaces.root(scope.user_id)).encode(),
-        str(manager.workspaces.root(scope.user_id) / "home").encode(),
+        hashlib.sha256(str(manager.workspaces.root(scope.user_id)).encode())
+        .hexdigest()
+        .encode(),
+        b"/volumes",
+        b"/volumes/profiles/sbx",
         IMAGE.encode(),
         b"2",
         b"2048",
@@ -355,6 +407,12 @@ async def test_configuration_mismatch_stops_runtime_without_replacing_it(
     async def existing(*args: str, **options: Unpack[SbxOptions]) -> bytes:
         if args[0] == "ls":
             return manager.residence(scope).habitat.id.encode() + b"\n"
+        if args[0] == "inspect":
+            habitat = manager.residence(scope).habitat
+            assert isinstance(habitat, SbxHabitat)
+            return json.dumps(
+                {"mounts": habitat.host_mounts(PurePosixPath("/volumes/profiles/sbx"))}
+            ).encode()
         return b"\n".join(metadata)
 
     command.side_effect = existing
