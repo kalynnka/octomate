@@ -4,14 +4,19 @@ import { TextSwap } from './TextSwap'
 const variantClass: Record<string, string> = {
   outline: 'hov-panel',
   solid: 'hov-accent-fill',
-  accent: 'hov-panel',
+  accent: 'trk-accent-button',
   ghost: 'hov-wash',
 }
 
 const variantStyle: Record<string, CSSProperties> = {
   outline: { background: 'transparent', color: 'var(--fg-1)', borderColor: 'var(--color-ink)' },
   solid: { background: 'var(--panel)', color: 'var(--on-panel)', borderColor: 'var(--color-ink)' },
-  accent: { background: 'var(--color-accent)', color: '#fff', borderColor: 'var(--color-accent)' },
+  accent: {
+    background: 'linear-gradient(transparent, rgb(0 0 0 / .06)), var(--trk-action-fill, var(--color-accent))',
+    color: '#fff',
+    borderColor: 'var(--color-accent)',
+    boxShadow: 'inset 0 1px rgb(255 255 255 / .16), 0 1px 2px rgb(0 0 0 / .12)',
+  },
   ghost: { background: 'transparent', color: 'var(--fg-1)', borderColor: 'transparent' },
 }
 
@@ -52,6 +57,7 @@ export function Button({
         letterSpacing: '0.2em',
         padding: '9px 18px',
         border: '1px solid',
+        borderRadius: 'var(--radius-soft-sm)',
         cursor: disabled ? 'default' : 'pointer',
         opacity: disabled ? 0.55 : 1,
         transition: 'background var(--motion-fast) linear, color var(--motion-fast) linear, border-color var(--motion-fast) linear',

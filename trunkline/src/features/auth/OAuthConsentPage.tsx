@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/Button'
+import { Skeleton } from '@/components/Skeleton'
 import { label, mono, serif } from '@/components/text'
 import {
   ApiError,
@@ -65,7 +66,7 @@ export function OAuthConsentPage({ ticket }: { ticket: string }) {
 
   return (
     <AuthPage title={pending ? 'Authorize access' : 'Connecting application'} sub={pending ? 'Review this request before continuing.' : 'Verifying access to your account.'} width={480}>
-      {!pending && !error && <p role="status" style={{ ...serif(13), color: 'var(--fg-2)' }}>Loading request…</p>}
+      {!pending && !error && <Skeleton label="Loading request" lines={5} />}
       {pending && <>
         <dl className="trk-profile-info" style={{ marginTop: 16 }}>
           <div>

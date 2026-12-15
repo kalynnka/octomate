@@ -36,7 +36,7 @@ import type {
   ApiProject,
   ApiRoute,
 } from './events'
-import { channelMeta, liveThreadDetail, threadMetrics, type OlderPage, type ThreadRead } from './live'
+import { channelMeta, liveThreadDetail, threadMetrics, type OlderPage, type ThreadRead, type ThreadReads } from './live'
 import type { ChannelMeta, EffortStep, ThreadDetail } from './types'
 
 export interface RoutesResult {
@@ -50,6 +50,19 @@ export interface RoutesResult {
  */
 export function awaitingEndpoint<T>(): T | undefined {
   return undefined
+}
+
+async function latestMessages<T extends { id: string }>(
+  after: string | undefined,
+  load: (position?: { after: string }) => Promise<ApiPage<T> | null>,
+): Promise<(ApiPage<T> & { append?: boolean }) | null> {
+  if (!after) return load()
+  const page = await load({ after })
+  // A relay that ignored the filter already returned a newest-first snapshot.
+  if (!page || page.items.some(item => item.id <= after)) return page
+  // A filtered cursor cannot page back across a gap. Start a contiguous window instead.
+  if (page.has_more) return load()
+  return { ...page, append: true }
 }
 
 export const api = {
@@ -110,11 +123,13 @@ export const api = {
    * rather than one fat payload — the two pages are the only large ones, and they
    * come a page at a time.
    */
-  async getThreadDetail(id: string, conversationId?: string): Promise<ThreadDetail> {
+  async getThreadDetail(id: string, conversationId?: string, resume?: () => ThreadReads | undefined): Promise<ThreadDetail> {
+    const previous = resume?.()
     const [thread, model, unbound, conversations, projects, batches, usage] = await Promise.all([
       fetchThread(id),
-      queryClient.fetchQuery(modelMessagePage(id, undefined, conversationId)),
-      conversationId ? Promise.resolve({ items: [], total: 0, has_more: false, next_cursor: null }) : fetchThreadUnbound(id),
+      latestMessages(previous?.modelMessages.at(-1)?.id, position => queryClient.fetchQuery(modelMessagePage(id, position, conversationId))),
+      conversationId ? { items: [], total: 0, has_more: false, next_cursor: '', append: false }
+        : latestMessages(previous?.unbound.at(-1)?.id, position => fetchThreadUnbound(id, position)),
       queryClient.fetchQuery(threadConversations(id)),
       fetchThreadProjects(id),
       conversationId ? Promise.resolve([]) : fetchThreadBatches(id),
@@ -123,16 +138,32 @@ export const api = {
     if (thread === null || model === null || unbound === null) {
       throw new Error(`thread ${id} not found on the relay`)
     }
+    // An older page may have landed while the socket was catching up.
+    const current = resume?.() ?? previous
+    const priorModel = model.append && current
+    const priorChat = unbound.append && current
+    const modelMessages = priorModel ? priorModel.modelMessages.concat(model.items) : [...model.items].reverse()
+    let chat = priorChat ? priorChat.unbound.concat(unbound.items) : [...unbound.items].reverse()
+    let chatTotal = priorChat ? priorChat.totals.unbound + unbound.items.length : unbound.total
+    if (priorChat && model.items.length) {
+      const bound = new Set(model.items.flatMap(message => message.thread_messages.map(row => row.id)))
+      const remaining = chat.filter(row => !bound.has(row.id))
+      chatTotal -= chat.length - remaining.length
+      chat = remaining
+    }
     return liveThreadDetail({
       thread,
       conversationId,
-      modelMessages: [...model.items].reverse(),
-      unbound: [...unbound.items].reverse(),
+      modelMessages,
+      unbound: chat,
       cursors: {
-        model: model.has_more ? model.next_cursor : null,
-        unbound: unbound.has_more ? unbound.next_cursor : null,
+        model: priorModel ? priorModel.cursors.model : model.has_more ? model.next_cursor : null,
+        unbound: priorChat ? priorChat.cursors.unbound : unbound.has_more ? unbound.next_cursor : null,
       },
-      totals: { model: model.total, unbound: unbound.total },
+      totals: {
+        model: priorModel ? priorModel.totals.model + model.items.length : model.total,
+        unbound: chatTotal,
+      },
       conversations,
       projects: projects ?? [],
       batches: batches ?? [],

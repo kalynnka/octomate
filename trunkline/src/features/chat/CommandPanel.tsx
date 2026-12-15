@@ -1,4 +1,4 @@
-import { Fragment, useId, type CSSProperties } from 'react'
+import { Fragment, useId, type CSSProperties, type ReactNode } from 'react'
 import type { ApiAgentRoute } from '@/lib/api/events'
 import { ellipsis, label, mono } from '@/components/text'
 import { EffortSlider } from './GatewayRoute'
@@ -57,7 +57,7 @@ export function CommandPanel({ id, line, matches, offered, total, agent, nativeN
   /** the thread's agent, whose own commands follow the gateway's */
   agent: string
   /** how discovering the agent's commands went, when there is anything to say */
-  nativeNote: string | null
+  nativeNote: ReactNode
   /** The selected destination's refusal, shared with its operation menu. */
   argumentReason?: string
   /** why a gateway op cannot run; absent when it can */
@@ -120,7 +120,7 @@ export function CommandPanel({ id, line, matches, offered, total, agent, nativeN
           className="hov-border-line trk-gateway-close"
           style={{
             width: 22, height: 22, flexShrink: 0, boxSizing: 'border-box', padding: 0, cursor: 'pointer',
-            border: '1px solid transparent', borderRadius: 0, background: 'transparent', color: 'var(--fg-2)', fontSize: 13,
+            border: '1px solid transparent', background: 'transparent', color: 'var(--fg-2)', fontSize: 13,
           }}
         >
           ×
@@ -168,7 +168,7 @@ export function CommandPanel({ id, line, matches, offered, total, agent, nativeN
             {nativeNote && (
               <>
                 {!rows.at(-1)?.command.native && groupHead(`${agent} · native`, rows.length === 0)}
-                <span role="status" style={{ display: 'block', padding: '5px 24px 7px', ...mono(8.5), color: 'var(--fg-3)', lineHeight: 1.6 }}>{nativeNote}</span>
+                <span role={typeof nativeNote === 'string' ? 'status' : undefined} style={{ display: 'block', padding: '5px 24px 7px', ...mono(8.5), color: 'var(--fg-3)', lineHeight: 1.6 }}>{nativeNote}</span>
               </>
             )}
           </div>
@@ -194,7 +194,7 @@ export function CommandPanel({ id, line, matches, offered, total, agent, nativeN
                     title={argument.about}
                     onClick={() => onRun(index)}
                     style={{
-                      ...mono(10), lineHeight: '16px', padding: '1px 7px', cursor: 'pointer', whiteSpace: 'nowrap', borderRadius: 0,
+                      ...mono(10), lineHeight: '16px', padding: '1px 7px', cursor: 'pointer', whiteSpace: 'nowrap',
                       border: `1px solid ${on ? 'var(--color-accent)' : 'var(--line-divider)'}`,
                       background: on ? accent(10) : 'transparent',
                     }}
@@ -231,7 +231,7 @@ export function CommandPanel({ id, line, matches, offered, total, agent, nativeN
                     onClick={() => route.onModel(one.model)}
                     className="hov-border-accent"
                     style={{
-                      ...mono(10, 700), padding: '5px 10px', cursor: 'pointer', borderRadius: 0, minWidth: 0, overflowWrap: 'anywhere',
+                      ...mono(10, 700), padding: '5px 10px', cursor: 'pointer', minWidth: 0, overflowWrap: 'anywhere',
                       border: `1px solid ${on ? 'var(--color-accent)' : 'var(--line-divider)'}`,
                       color: on ? 'var(--color-accent)' : 'var(--fg-2)', background: on ? accent(10) : 'transparent',
                     }}
@@ -245,7 +245,7 @@ export function CommandPanel({ id, line, matches, offered, total, agent, nativeN
                   type="button"
                   onClick={() => route.onModel(route.route.model)}
                   className="hov-border-accent"
-                  style={{ ...mono(9), padding: '5px 10px', cursor: 'pointer', borderRadius: 0, border: '1px solid var(--line-divider)', color: 'var(--fg-2)', background: 'transparent' }}
+                  style={{ ...mono(9), padding: '5px 10px', cursor: 'pointer', border: '1px solid var(--line-divider)', color: 'var(--fg-2)', background: 'transparent' }}
                 >
                   Show all {route.routes.length} models…
                 </button>

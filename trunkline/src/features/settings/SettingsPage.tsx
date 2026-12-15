@@ -10,6 +10,7 @@ import { queryClient } from '@/lib/queryClient'
 import type { SettingsSection } from '@/state/console'
 import { Button } from '@/components/Button'
 import { BracketTabs } from '@/components/BracketTabs'
+import { Skeleton } from '@/components/Skeleton'
 import { Table } from '@/components/Table'
 import type { TableColumn } from '@/components/Table'
 import {
@@ -274,7 +275,7 @@ function McpConnection({ mcp, grant, loading, onConnect }: {
   const ready = mcp.enabled && (mcp.auth_kind !== 'oauth' || status === 'active')
   const unavailable = mcp.auth_kind === 'oauth' && !grant?.oauth
   const text = !mcp.enabled ? 'Disabled' : ready ? 'Ready'
-    : loading ? 'Loading…' : 'Unavailable'
+    : loading ? <Skeleton label="Loading connection" /> : 'Unavailable'
   const color = ready ? 'var(--color-teal)' : 'var(--fg-3)'
 
   const enable = async () => {
@@ -548,7 +549,7 @@ export function SettingsPage() {
       render: (tentacle) => {
         const mcps = servers?.filter((mcp) => mcp.tentacle_id === tentacle.id)
         return mcps === undefined ? (
-          <DotCell color="var(--fg-3)">{serversQuery.isPending ? 'Loading…' : 'Unavailable'}</DotCell>
+          serversQuery.isPending ? <Skeleton label="Loading installations" /> : <DotCell color="var(--fg-3)">Unavailable</DotCell>
         ) : mcps.length > 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}>
             {mcps.map((mcp) => (
@@ -593,7 +594,7 @@ export function SettingsPage() {
     <div className="trk-settings-page">
       <div id="trk-page" className="lt-entry trk-settings-card">
         <header className="trk-settings-header">
-          <Button onClick={goChat} style={{ padding: '4px 9px', fontSize: 9 }}>
+          <Button variant="ghost" onClick={goChat} style={{ padding: '4px 9px', fontSize: 9 }}>
             ← Back to chat
           </Button>
           <Masthead

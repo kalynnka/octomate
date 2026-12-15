@@ -153,7 +153,7 @@ for (const width of [1440, 390]) {
         const { useConsole } = await import(path)
         useConsole.getState().actions.setTheme(theme)
       }, theme)
-      const background = await page.locator('#trk-projstrip').evaluate(el => getComputedStyle(el).backgroundColor)
+      const background = await sidebar.evaluate(el => getComputedStyle(el).backgroundColor)
       await expect(panel.locator('[data-root]')).toHaveCSS('background-color', background)
       await page.screenshot({ path: `/private/tmp/inky-workbench-sidebar-${width}-${theme}.png` })
     }
@@ -206,7 +206,9 @@ for (const width of [1440, 390]) {
       expect(await gear.boundingBox()).toMatchObject(row)
       expect(await page.locator('#trk-thread-pane > :has([title="owning route"])').boundingBox()).toMatchObject(row)
       await gear.click()
-      await expect(page.locator('.trk-settings-page')).toBeVisible()
+      // Leave the expanding channel rail before targeting the narrow divider.
+      await page.locator('.trk-settings-page').hover()
+      await expect(page.locator('#trk-sb-panel')).not.toHaveAttribute('data-rail-expanded')
       const settingsResize = page.locator('#trk-mgmt-panel > .hov-resize')
       const shadow = await settingsResize.evaluate(el => getComputedStyle(el).boxShadow)
       await settingsResize.hover()

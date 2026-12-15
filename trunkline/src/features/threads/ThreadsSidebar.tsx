@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { useShallow } from 'zustand/react/shallow'
 import { Fold } from '@/components/Fold'
 import { Icon } from '@/components/Icon'
+import { Skeleton } from '@/components/Skeleton'
 import { ThreadActivity } from '@/components/ThreadActivity'
 import { TextSwap } from '@/components/TextSwap'
 import { display, ellipsis, label, mono } from '@/components/text'
@@ -35,6 +36,18 @@ interface ThreadRow {
   on: boolean
   running: boolean
   pick?: () => Promise<void>
+}
+
+function ThreadPlaceholders({ group }: { group: number }) {
+  const widths = group % 2
+    ? [[67, 38], [84, 54], [51, 41]]
+    : [[82, 46], [56, 34], [91, 61], [72, 39]]
+  return widths.map(([title, meta]) => (
+    <div key={title} className="trk-thread-pick trk-thread-loading" aria-hidden="true">
+      <span className="lt-skeleton" style={{ width: `${title}%` }} />
+      <span className="lt-skeleton" style={{ width: `${meta}%` }} />
+    </div>
+  ))
 }
 
 function ThreadCard({ row, brand, enabled, depth }: { row: ThreadRow; brand: string; enabled: boolean; depth?: number }) {
@@ -80,7 +93,7 @@ function ThreadNest({ threadId, nestedCount, enabled, on, running, pick, childre
   const [chosen, setChosen] = useState<boolean>()
   const [all, setAll] = useState(false)
   const open = chosen ?? (on || running)
-  const { data: sessions, hasData, loading } = useNestedSessions(threadId, enabled && open, running, open)
+  const { data: sessions, hasData, loading } = useNestedSessions(threadId, enabled && open, running, chosen ? 'history' : 'latest')
   const count = hasData ? sessions.length : nestedCount
   const earlier = all ? 0 : Math.max(0, count - NESTED_PAGE)
   return (
@@ -141,7 +154,7 @@ function ThreadNest({ threadId, nestedCount, enabled, on, running, pick, childre
   )
 }
 
-export function ThreadsSidebar() {
+export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   const channelsQuery = useChannels()
   const threadsQuery = useThreads()
   const connected = channelsQuery.data ?? []
@@ -319,7 +332,7 @@ export function ThreadsSidebar() {
             <button type="button" aria-label="Channels panel" aria-expanded={!sidebarFolded} aria-controls="trk-channel-list"
               onClick={toggleSidebar}
               title="Channels panel"
-              className="hov-ink-wash trk-nav-button"
+              className="trk-action hov-ink-wash trk-nav-button"
               style={{
                 width: 'var(--trk-btn, 22px)',
                 height: 'var(--trk-btn, 22px)',
@@ -341,7 +354,7 @@ export function ThreadsSidebar() {
           <button type="button" aria-label="Show channels" aria-expanded="false" aria-controls="trk-channel-list"
             onClick={toggleSidebar}
             title="Show channels"
-            className="hov-ink-wash trk-nav-button"
+            className="trk-action hov-ink-wash trk-nav-button"
             style={{
               width: 'var(--trk-btn, 22px)',
               height: 'var(--trk-btn, 22px)',
@@ -373,10 +386,10 @@ export function ThreadsSidebar() {
         />
       )}
       {!sidebarFolded && (
-        <button type="button" aria-label="New trunkline thread"
+        <button type="button" aria-label="New trunkline thread" disabled={!signedIn}
           onClick={() => startNewThread()}
           title="New trunkline thread"
-          className="hov-accent-border-wash trk-nav-button"
+          className="trk-action hov-accent-border-wash trk-nav-button"
           style={{
             display: 'grid',
             placeItems: 'center',
@@ -387,7 +400,8 @@ export function ThreadsSidebar() {
             border: '1px dashed color-mix(in srgb, var(--color-accent) 55%, transparent)',
             color: 'var(--color-accent)',
             ...label(8, '.14em'),
-            cursor: 'pointer',
+            cursor: signedIn ? 'pointer' : 'default',
+            opacity: signedIn ? undefined : 0.5,
           }}
         >
           <span style={{ lineHeight: 1, paddingLeft: '.14em', paddingTop: 1 }}>+ new</span>
@@ -400,7 +414,17 @@ export function ThreadsSidebar() {
         className="trk-quiet-scroll"
         style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: '4px 0 10px', position: 'relative' }}
       >
-          {orderedCh.map((c) => {
+          {loading && !sidebarFolded && !orderedCh.length && [58, 39, 50].map((width, index) => (
+            <div key={width} className="trk-channel-placeholder" aria-hidden="true">
+              <div className="trk-channel-placeholder-heading">
+                <span className="lt-skeleton" />
+                <span className="lt-skeleton" style={{ width }} />
+                <span className="lt-skeleton trk-channel-count-placeholder" />
+              </div>
+              <ThreadPlaceholders group={index} />
+            </div>
+          ))}
+          {orderedCh.map((c, index) => {
             const folded = !!chFold[c.id]
             const focused = focusId === c.id
             const pinned = chPins.includes(c.id)
@@ -520,7 +544,7 @@ export function ThreadsSidebar() {
                           flexShrink: 0,
                         }}
                       >
-                        <TextSwap>{(threadsByCh[c.id] ?? []).length}</TextSwap>
+                        {!threadsQuery.isPending && <TextSwap>{ths.length}</TextSwap>}
                       </span>
                     </span>
                   </button>
@@ -553,7 +577,7 @@ export function ThreadsSidebar() {
                   <span style={{ ...label(10, '.16em'), color: c.brand }}>{c.label}</span>
                   <span style={{ flex: 1, borderTop: '1px solid var(--line-color)' }} />
                   <span style={{ ...mono(8), color: 'var(--fg-3)', whiteSpace: 'nowrap' }}>
-                    <TextSwap>{`${ths.length} thr`}</TextSwap>
+                    {threadsQuery.isPending ? <span className="lt-skeleton trk-channel-count-placeholder" aria-hidden="true" /> : <TextSwap>{`${ths.length} thr`}</TextSwap>}
                   </span>
                   </button>
                   <button type="button" aria-label={`${pinned ? 'Unpin' : 'Pin'} ${c.label}`} aria-pressed={pinned}
@@ -602,6 +626,7 @@ export function ThreadsSidebar() {
                       </div>
                       </div>
                     ))}
+                    {threadsQuery.isPending && <ThreadPlaceholders group={index} />}
                     {rows.length > visibleCount && (
                       <button type="button"
                         onClick={() => reveal(c.id, rows.length)}
@@ -641,15 +666,16 @@ export function ThreadsSidebar() {
             whiteSpace: 'nowrap',
           }}
         >
-          <TextSwap>{loading ? 'Loading threads…' : failed ? 'Could not load threads' : `${threadTotal} thr · ${channels.length} ch`}</TextSwap>
+          {loading ? <Skeleton label="Loading threads" /> : <TextSwap>{failed ? 'Could not load threads' : `${threadTotal} thr · ${channels.length} ch`}</TextSwap>}
         </span>
         <span style={{ flex: 1 }} />
         <span style={{ ...mono(7.5), color: 'var(--fg-3)', ...ellipsis, minWidth: 0 }}>
-          <TextSwap>{loading ? '// loading index' : failed ? '// index unavailable' : '// end of index'}</TextSwap>
+          {!loading && <TextSwap>{failed ? '// index unavailable' : '// end of index'}</TextSwap>}
         </span>
       </div>
       <button
         type="button"
+        disabled={!signedIn}
         onClick={toggleSettings}
         title="Settings"
         aria-label="Settings"
@@ -671,7 +697,8 @@ export function ThreadsSidebar() {
           border: 0,
           background: 'var(--card-bg-hover)',
           color: mgmtOpen ? 'var(--color-accent)' : 'var(--fg-2)',
-          cursor: 'pointer',
+          cursor: signedIn ? 'pointer' : 'default',
+          opacity: signedIn ? undefined : 0.5,
         }}
       >
         <span style={{ width: 'var(--trk-rail-base-w, 26px)', flexShrink: 0, display: 'inline-flex', justifyContent: 'center' }}>

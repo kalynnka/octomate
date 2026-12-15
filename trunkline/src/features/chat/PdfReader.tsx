@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Document, Page } from 'react-pdf'
+import { Skeleton } from '@/components/Skeleton'
 import { pdfOptions } from './pdf'
 import 'react-pdf/dist/Page/TextLayer.css'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
@@ -28,9 +29,9 @@ export default function PdfReader({ url }: { url: string }) {
     </nav>
     <div className="trk-pdf-pages" ref={viewport}>
       <Document file={url} options={pdfOptions} suspense={false} onLoadSuccess={({ numPages }) => setPages(numPages)}
-        loading={<p role="status">Loading PDF…</p>} error={<p role="alert">Could not read this PDF. You can download it instead.</p>}
+        loading={<Skeleton label="Loading PDF" lines={6} style={{ width, padding: 24, background: 'var(--card-bg)' }} />} error={<p role="alert">Could not read this PDF. You can download it instead.</p>}
         onPassword={() => setProtectedFile(true)}>
-        <Page pageNumber={page} width={width} scale={scale} loading={<p role="status">Loading page…</p>} />
+        <Page pageNumber={page} width={width} scale={scale} loading={<Skeleton label="Loading page" lines={6} style={{ width, padding: 24, background: 'var(--card-bg)' }} />} />
       </Document>
     </div>
   </div>

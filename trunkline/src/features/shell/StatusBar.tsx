@@ -78,13 +78,15 @@ export function StatusBar() {
     }
   }
 
-  const connection: StatusChip = fetchStatus === 'paused' || health?.reachable === false
-    ? { t: 'API offline', dot: 'red', tip: 'The API is unreachable' }
-    : !health
-      ? { t: 'API checking…', dot: 'gold', tip: 'Checking API connectivity' }
-      : health.ok
-        ? { t: 'API connected', dot: 'teal', tip: 'The API health check passed' }
-        : { t: 'API degraded', dot: 'gold', tip: 'The API responded but failed its health check' }
+  const connection: StatusChip = !user
+    ? { t: 'Checking session…', dot: 'gold', tip: 'Checking your sign-in' }
+    : fetchStatus === 'paused' || health?.reachable === false
+      ? { t: 'API offline', dot: 'red', tip: 'The API is unreachable' }
+      : !health
+        ? { t: 'API checking…', dot: 'gold', tip: 'Checking API connectivity' }
+        : health.ok
+          ? { t: 'API connected', dot: 'teal', tip: 'The API health check passed' }
+          : { t: 'API degraded', dot: 'gold', tip: 'The API responded but failed its health check' }
 
   return (
     <div className="trk-sbar"
@@ -103,8 +105,8 @@ export function StatusBar() {
       }}
     >
       <span
-        onClick={toggleSettings}
-        title="Toggle settings rail"
+        onClick={user ? toggleSettings : undefined}
+        title={user ? 'Toggle settings rail' : undefined}
         className="hov-bright"
         style={{
           display: 'inline-flex',
@@ -112,7 +114,7 @@ export function StatusBar() {
           gap: 5,
           padding: '0 var(--sbar-pad, 10px)',
           flexShrink: 0,
-          cursor: 'pointer',
+          cursor: user ? 'pointer' : 'default',
           background: 'var(--color-accent)',
           color: 'var(--trk-on-fill)',
           fontWeight: 700,
@@ -127,10 +129,10 @@ export function StatusBar() {
         <span role="status">{connection.t}</span>
       </Chip>
       <LocalTime />
-      <button className="trk-habitat-chip hov-wash" onClick={() => openSettings('habitats')} title="View your habitat states">
+      {user && <button className="trk-habitat-chip hov-wash" onClick={() => openSettings('habitats')} title="View your habitat states">
         habitats
-      </button>
-      <span className="trk-sbar-meta">
+      </button>}
+      {user && <span className="trk-sbar-meta">
         {/* The signed-in account, opening its menu: Profile, and sign out. The
             bar clips its overflow, so the menu is fixed above it rather than
             absolute within it; the click-away sits under it, as the
@@ -138,11 +140,11 @@ export function StatusBar() {
         <span style={{ display: 'flex', minWidth: 0 }}>
           {menuOpen && <span onClick={() => setMenuOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 75 }} />}
           <Chip
-            tip={`${user?.name ?? ''} · account`}
+            tip={`${user.name} · account`}
             onClick={() => setMenuOpen((open) => !open)}
             style={{ minWidth: 0, flexShrink: 1, color: onAccount || menuOpen ? 'var(--color-accent)' : undefined }}
           >
-            <Dot tone="teal" /><TextSwap>{`@${user?.username ?? ''}`}</TextSwap>
+            <Dot tone="teal" /><TextSwap>{`@${user.username}`}</TextSwap>
             <span aria-hidden="true" style={{ fontSize: 7, lineHeight: 1 }}>▴</span>
           </Chip>
           <div
@@ -172,7 +174,7 @@ export function StatusBar() {
               }}
             >
               <Icon name="user" size={11} />
-              {user?.name}
+              {user.name}
             </div>
             <div
               onClick={() => {
@@ -210,7 +212,7 @@ export function StatusBar() {
             </div>
           </div>
         </span>
-      </span>
+      </span>}
     </div>
   )
 }

@@ -255,7 +255,7 @@ for (const width of [1440, 390]) {
     expect(workspace.searches).toEqual([{ query: 'answer', case_sensitive: true, include: ['*.ts', '*.tsx'], exclude: ['build/**'] }])
     await expect(panel.locator('summary')).toHaveCount(1)
     await expect(panel.locator('summary')).toContainText('kraken/src')
-    await expect(panel).toContainText('Searching…')
+    await expect(panel.getByRole('status', { name: 'Searching workspace' }).locator('.lt-skeleton')).toBeVisible()
     await input.press('Escape')
     await expect(panel.locator('mark')).toHaveCount(0)
     await expect.poll(() => workspace.requests.filter(request => request.kind === 103).length).toBe(1)

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react'
 import { Icon } from '@/components/Icon'
-import { ellipsis } from '@/components/text'
+import { display, ellipsis, mono } from '@/components/text'
 import { AttachmentTab } from '@/features/chat/FilePreview'
 import { useNestedSessions, useThreadSummary } from '@/lib/api/hooks'
 import { useThreadActivity } from '@/state/activity'
@@ -31,6 +31,19 @@ function activateThread(tab: Extract<WorkbenchTab, { kind: 'thread' }>) {
   else void state.actions.selectThread(tab.channelId, tab.threadId, 'down', tab.conversationId)
 }
 
+function EmptyThreadPane() {
+  const folded = useConsole(s => s.sbFold)
+  const { toggleSidebar, startNewThread } = useConsole(s => s.actions)
+  return <div className="trk-thread-empty lt-fade-in">
+    <div className="trk-thread-empty-mark" aria-hidden="true"><Icon name="comment" size={24} /></div>
+    <h2 style={{ ...display(18, 600), margin: 0 }}>No thread open</h2>
+    <div style={{ ...mono(10), lineHeight: 1.8, color: 'var(--fg-2)' }}>
+      {folded ? <button type="button" onClick={toggleSidebar}>Browse threads</button> : 'Choose a thread in the sidebar'}
+      {' or '}<button type="button" onClick={startNewThread}>start a new thread</button>.
+    </div>
+  </div>
+}
+
 function ThreadTab({ tab, active, focusable, before, onClose }: {
   tab: Extract<WorkbenchTab, { kind: 'thread' }>
   active: boolean
@@ -49,7 +62,7 @@ function ThreadTab({ tab, active, focusable, before, onClose }: {
   const title = tab.draft ? draftTitle || 'New thread'
     : tab.conversationId ? `Subagent ${tab.conversationId.slice(-6)}` : thread?.title || 'Untitled thread'
   const name = `${thread?.key || thread?.tag || tab.threadId} · ${title}`
-  return <div className="trk-workbench-tab" data-tab-id={tab.id} data-before={before || undefined} data-active={active || undefined} data-preview={preview || undefined} data-running={running || undefined}>
+  return <div className="trk-workbench-tab" data-tab-id={tab.id} data-draft={tab.draft && !draftTitle || undefined} data-before={before || undefined} data-active={active || undefined} data-preview={preview || undefined} data-running={running || undefined}>
     <button type="button" role="tab" draggable aria-selected={active} aria-controls="trk-thread-pane"
       aria-description={preview ? 'Preview thread. Double-click to keep open.' : undefined}
       tabIndex={active || focusable ? 0 : -1} title={name}
@@ -64,8 +77,9 @@ function ThreadTab({ tab, active, focusable, before, onClose }: {
   </div>
 }
 
-export function Workbench({ children }: { children: ReactNode }) {
+export function Workbench({ children, opening }: { children: ReactNode; opening: boolean }) {
   const threadId = useConsole(s => s.selThreadId)
+  const empty = useConsole(s => !s.selChannel)
   const conversationId = useConsole(s => s.selConversationId)
   const tabs = useWorkbench(s => s.tabs)
   const watchErrors = useFileChanges(tabs)
@@ -87,12 +101,12 @@ export function Workbench({ children }: { children: ReactNode }) {
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [selected, chatPane])
 
-  const closeTab = async (tab: WorkbenchTab) => {
+  const closeTab = (tab: WorkbenchTab) => {
     if (tab === current) {
       const index = threads.indexOf(tab)
       const next = threads[index + 1] ?? threads[index - 1]
-      if (next) await useConsole.getState().actions.selectThread(next.channelId, next.threadId, 'down', next.conversationId)
-      else useConsole.getState().actions.startNewThread()
+      if (next) activateThread(next)
+      else void useConsole.getState().actions.selectThread()
     }
     close(tab.id)
     requestAnimationFrame(() => {
@@ -134,7 +148,7 @@ export function Workbench({ children }: { children: ReactNode }) {
     const group = tabs.filter(tab => tabPane(tab) === pane)
     const chat = chatPane === pane
     const files = group.filter(tab => tab.kind !== 'thread')
-    const file = files.find(item => item.id === shownFile[pane]) ?? (!chat ? files[0] : undefined)
+    const file = files.find(item => item.id === shownFile[pane]) ?? (!chat || !current ? files[0] : undefined)
     const panel = left ? 'trk-left-file-panel' : 'trk-file-panel'
     return <section id={left ? undefined : 'trk-file-pane'} className={left ? 'trk-workbench-thread' : 'trk-workbench-files'} aria-label={left ? undefined : 'File pane'}>
       <div className="trk-workbench-tabbar">
@@ -159,7 +173,7 @@ export function Workbench({ children }: { children: ReactNode }) {
             if (index < 0) return
             if (event.key === 'Delete' && group[index]) {
               event.preventDefault()
-              void closeTab(group[index])
+              closeTab(group[index])
               return
             }
             const next = event.key === 'ArrowRight' ? (index + 1) % buttons.length
@@ -170,9 +184,10 @@ export function Workbench({ children }: { children: ReactNode }) {
             buttons[next].focus()
             buttons[next].click()
           }}>
+          {chat && opening && <div className="trk-tab-placeholder" aria-hidden="true"><span className="lt-skeleton" /></div>}
           {group.map(tab => tab.kind === 'thread'
             ? <ThreadTab key={tab.id} tab={tab} before={drop?.before === tab.id} active={!file && tab.id === selected}
-              focusable={!chat && !file && tab === group[0]} onClose={() => void closeTab(tab)} />
+              focusable={(!chat || !current) && !file && tab === group[0]} onClose={() => closeTab(tab)} />
             : <div key={tab.id} className="trk-workbench-tab" data-section={tab.kind === 'file' && tab.diff?.scope === 'section' || undefined} data-tab-id={tab.id} data-before={drop?.before === tab.id || undefined} data-active={tab === file || undefined} data-preview={tab.kind === 'attachment' || tab.id === previewFile || undefined}>
               <button type="button" role="tab" draggable tabIndex={tab === file ? 0 : -1} aria-selected={tab === file} aria-controls={panel} title={tab.kind === 'attachment' ? tab.name : tab.path}
                 aria-description={tab.kind === 'attachment' ? 'Temporary read-only attachment' : tab.id === previewFile ? 'Preview file. Double-click to keep open.' : undefined}
@@ -180,12 +195,15 @@ export function Workbench({ children }: { children: ReactNode }) {
                 {tab.kind === 'file' && tab.diff?.scope === 'section' ? <Icon name="fileDiff" /> : <FileIcon name={tab.name} />}
                 <span style={ellipsis}>{fileTitle(tab)}{tab.kind === 'file' && tab.diff?.scope === 'section' && <SectionCount threadId={tab.threadId} section={tab.diff} />}</span>
               </button>
-              <button type="button" className="trk-workbench-tab-close" aria-label={`Close ${fileTitle(tab)}`} onClick={() => void closeTab(tab)}><Icon name="close" size={10} /></button>
+              <button type="button" className="trk-workbench-tab-close" aria-label={`Close ${fileTitle(tab)}`} onClick={() => closeTab(tab)}><Icon name="close" size={10} /></button>
             </div>)}
         </div>
         {!left && <button type="button" className="trk-workbench-pane-action" aria-label="Close file pane" onClick={closePane}><Icon name="close" size={12} /></button>}
       </div>
-      {chat && <div hidden={!!file} id="trk-thread-pane" role="tabpanel" aria-label="Thread" className="trk-workbench-thread-body trk-dot-grid">{children}</div>}
+      {chat && <div hidden={!!file} id="trk-thread-pane" role="tabpanel" aria-label="Thread" className="trk-workbench-thread-body trk-dot-grid">
+        {(current || opening) && children}
+        {empty && !file && <EmptyThreadPane />}
+      </div>}
       {(file || !chat) && <div id={panel} role="tabpanel" aria-label={file ? fileTitle(file) : 'Files'} className="trk-workbench-file-panel trk-dot-grid">
         {file?.kind !== 'attachment' && watchErrors.length > 0 && <p role="alert" className="trk-workbench-empty">Live file updates stopped: {watchErrors.join('; ')}. Use Refresh to read the latest contents.</p>}
         {file?.kind === 'attachment' ? <AttachmentTab key={file.id} file={file} />

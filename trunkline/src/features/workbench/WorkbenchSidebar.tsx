@@ -81,7 +81,7 @@ export function WorkbenchSidebar() {
     <div className="trk-workbench-sidebar-head">
       {show && <SidebarToggle expanded />}
       <TextSwap className="trk-workbench-sidebar-title">{title}</TextSwap>
-      <TextSwap data-testid="timeline-thread-key" className="trk-workbench-sidebar-key">{threadKey}</TextSwap>
+      {threadId && <TextSwap data-testid="timeline-thread-key" className="trk-workbench-sidebar-key">{threadKey}</TextSwap>}
     </div>
     <div id="trk-sidebar-workspace" role="tabpanel" aria-labelledby="trk-sidebar-workspace-tab"
       className="trk-workbench-sidebar-content" hidden={sidebar !== 'workspace'}>

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useConsole } from '@/state/console'
 import { Icon } from '@/components/Icon'
+import { Skeleton } from '@/components/Skeleton'
 import { TextSwap } from '@/components/TextSwap'
 import { ellipsis, label, mono } from '@/components/text'
 
@@ -10,7 +11,7 @@ import { ellipsis, label, mono } from '@/components/text'
  * project holds still has somewhere to open, so the strip renders on the
  * directory rather than on the filing.
  */
-export function ProjectStrip() {
+export function ProjectStrip({ loading }: { loading: boolean }) {
   const current = useConsole(s => s.detail)
   const [shown, setShown] = useState(current)
   if (current !== null && current !== shown) setShown(current)
@@ -19,6 +20,9 @@ export function ProjectStrip() {
   const projects = detail?.reads?.projects
   const vscode = detail?.vscode
   const dir = detail?.cwd ?? vscode?.dir ?? project?.path
+  if (!dir && loading) return <div className="trk-workbench-breadcrumb-bar trk-project-placeholder">
+    <Skeleton label="Loading project" style={{ width: 100 }} />
+  </div>
   if (!dir) return null
   return (
     <div id="trk-projstrip" className="trk-workbench-breadcrumb-bar trk-header-roll" aria-busy={current === null}>
@@ -39,7 +43,7 @@ export function ProjectStrip() {
         style={{ ...(project ? { fontWeight: 700, color: 'var(--fg-1)' } : { ...label(8, '.12em'), color: 'var(--fg-3)' }), ...ellipsis, maxWidth: '50%', flexShrink: 0 }}
       >{project ? `${project.name}${projects && projects.length > 1 ? ` +${projects.length - 1}` : ''}` : 'no project'}</TextSwap>
       {project?.worktree && (
-        <span
+        <span className="trk-badge"
           title="Persistent Git worktree checkout"
           style={{
             display: 'inline-flex',

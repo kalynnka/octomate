@@ -10,7 +10,8 @@ import { useAddresses, useAgents, useChannels, useCommandCatalog, usePermissionM
 import type { CommandContextBody } from '@/lib/api/events'
 import { channelMeta } from '@/lib/api/live'
 import { Icon } from '@/components/Icon'
-import { ellipsis, fieldLabel, label, microSection, mono } from '@/components/text'
+import { Skeleton } from '@/components/Skeleton'
+import { ellipsis, fieldLabel, label, mono } from '@/components/text'
 import { CommandPanel } from './CommandPanel'
 import { ReplyPreview } from './cards'
 import { messageQuote } from './ledger'
@@ -52,6 +53,15 @@ const composerType = {
   fontSize: 12,
   lineHeight: 1.75,
   padding: 0,
+} as const
+
+const composerControl = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  boxSizing: 'border-box',
+  height: 20,
+  borderRadius: 'var(--radius-small)',
+  whiteSpace: 'nowrap',
 } as const
 
 interface RouteGroup {
@@ -113,18 +123,13 @@ function RouteSelector() {
           title="agent · model · effort — routes this session"
           className="hov-border"
           style={{
+            ...composerControl,
             ...label(8, '.06em'),
             background: 'var(--surface-raised)',
             border: `1px solid ${open ? 'var(--color-accent)' : 'var(--line-divider)'}`,
-            borderRadius: 2,
-            height: 20,
-            boxSizing: 'border-box',
             padding: '0 7px',
-            display: 'inline-flex',
-            alignItems: 'center',
             gap: 5,
             cursor: 'pointer',
-            whiteSpace: 'nowrap',
             minWidth: 0,
           }}
         >
@@ -190,7 +195,7 @@ function RouteSelector() {
                     borderBottom: '1px solid var(--line-color)',
                   }}
                 >
-                  <span
+                  <span className="trk-badge"
                     style={{
                       width: 20,
                       height: 20,
@@ -330,19 +335,14 @@ function PermissionChip() {
         title={nativeReadOnly ? 'Synced native sessions are read-only.' : selected?.description ?? 'Permission mode — ⇧⇥ to switch'}
         className={switchable ? 'hov-border' : undefined}
         style={{
+          ...composerControl,
           ...label(8, '.06em'),
           background: 'var(--surface-raised)',
           border: `1px solid ${open ? 'var(--color-accent)' : 'var(--line-divider)'}`,
-          borderRadius: 2,
-          height: 20,
-          boxSizing: 'border-box',
           padding: '0 7px',
-          display: 'inline-flex',
-          alignItems: 'center',
           gap: 5,
           cursor: switchable ? 'pointer' : 'default',
           opacity: switchable ? 1 : 0.55,
-          whiteSpace: 'nowrap',
           position: 'relative',
           zIndex: 76,
         }}
@@ -406,7 +406,7 @@ function PermissionChip() {
                   textAlign: 'left',
                 }}
               >
-                <span style={{ width: 20, height: 20, flexShrink: 0, boxSizing: 'border-box', border: `1px solid ${on ? 'var(--color-accent)' : 'var(--line-divider)'}`, color: on ? 'var(--color-accent)' : 'var(--fg-2)', ...mono(8, 700), display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                <span className="trk-badge" style={{ width: 20, height: 20, flexShrink: 0, boxSizing: 'border-box', border: `1px solid ${on ? 'var(--color-accent)' : 'var(--line-divider)'}`, color: on ? 'var(--color-accent)' : 'var(--fg-2)', ...mono(8, 700), display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
                   {option.name.slice(0, 2).toUpperCase()}
                 </span>
                 <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -606,7 +606,7 @@ export function Composer() {
     : nativeReadOnly ? 'Synced native sessions are read-only. Only gateway operations are available here.'
       : !context ? ntOn ? 'Choose an agent to discover its commands.' : waiting
         : catalog.isError ? catalog.error.message
-          : !catalog.data || catalog.data.status === 'loading' ? `discovering ${agentName} commands…`
+          : !catalog.data || catalog.data.status === 'loading' ? <Skeleton label={`Discovering ${agentName} commands`} style={{ width: 140 }} />
             : catalog.data.message ?? (catalog.data.limitations.join(' · ')
               || (catalog.data.status === 'ready' && !catalog.data.descriptors.length ? 'No native commands are available in this context.' : null))
   // `/effort` moves this conversation along the scale its route supports.
@@ -906,7 +906,7 @@ export function Composer() {
               className="hov-border-line trk-gateway-close"
               style={{
                 width: 22, height: 22, flexShrink: 0, boxSizing: 'border-box', padding: 0, cursor: 'pointer',
-                border: '1px solid transparent', borderRadius: 0, background: 'transparent', color: 'var(--fg-2)', fontSize: 13,
+                border: '1px solid transparent', background: 'transparent', color: 'var(--fg-2)', fontSize: 13,
               }}
             >
               ×
@@ -940,12 +940,6 @@ export function Composer() {
             <TextSwap style={{ color: 'var(--fg-2)' }}>{modelChip}</TextSwap>
           </span>
           <span style={{ flex: 1 }} />
-          <span
-            title="markdown renders live as you type"
-            style={{ ...microSection, color: 'var(--color-gold)', border: '1px solid var(--color-gold)', padding: '2px 6px', whiteSpace: 'nowrap' }}
-          >
-            MD·Live
-          </span>
           <button type="button" className="trk-copy-button trk-composer-expand" aria-label={expanded ? 'Collapse composer' : 'Expand composer'}
             title={expanded ? 'Collapse composer' : 'Expand composer'} aria-expanded={expanded} onClick={() => {
               setExpanded(!expanded)
@@ -1218,9 +1212,8 @@ export function Composer() {
                   className="trk-gateway-carry"
                   title="same agent and model travel with the chat"
                   style={{
-                    ...label(8, '.06em'), color: 'var(--fg-3)', border: '1px solid var(--line-divider)', borderRadius: 2,
-                    height: 20, boxSizing: 'border-box', padding: '0 7px', display: 'inline-flex', alignItems: 'center',
-                    gap: 5, whiteSpace: 'nowrap', flexShrink: 0,
+                    ...composerControl, ...label(8, '.06em'), color: 'var(--fg-3)', border: '1px solid var(--line-divider)',
+                    padding: '0 7px', gap: 5, flexShrink: 0,
                   }}
                 >
                   <span><TextSwap>{sesAgent || '—'}</TextSwap></span>
@@ -1265,10 +1258,10 @@ export function Composer() {
                 onClick={submitGateway}
                 className={ready ? 'hov-teal-ghost' : undefined}
                 style={{
-                  marginLeft: 8, flexShrink: 0, display: 'inline-flex', alignItems: 'center', ...label(8.5, '.16em'),
-                  height: 20, boxSizing: 'border-box', padding: '0 10px', border: '1px solid var(--color-teal)', borderRadius: 0, background: 'var(--color-teal)',
+                  ...composerControl, ...label(8.5, '.16em'), marginLeft: 8, flexShrink: 0,
+                  padding: '0 10px', border: '1px solid var(--color-teal)', background: 'var(--color-teal)',
                   color: 'var(--trk-on-fill)', cursor: ready ? 'pointer' : 'not-allowed', opacity: ready ? 1 : 0.45,
-                  whiteSpace: 'nowrap', transition: 'background var(--motion-fast) linear, color var(--motion-fast) linear',
+                  transition: 'background var(--motion-fast) linear, color var(--motion-fast) linear',
                 }}
               >
                 <TextSwap>{`${copy.title} ⌘↵`}</TextSwap>
@@ -1283,17 +1276,12 @@ export function Composer() {
             <span
               title="agent · model — routing of this session"
               style={{
+                ...composerControl,
                 ...label(8, '.06em'),
                 background: 'var(--surface-raised)',
                 border: '1px solid var(--line-divider)',
-                borderRadius: 2,
-                height: 20,
-                boxSizing: 'border-box',
                 padding: '0 7px',
-                display: 'inline-flex',
-                alignItems: 'center',
                 gap: 5,
-                whiteSpace: 'nowrap',
                 marginRight: 2,
                 minWidth: 0,
               }}
@@ -1319,13 +1307,11 @@ export function Composer() {
               title={canInterrupt ? harnessReady ? 'Stop the current run' : 'Waiting for the agent to start' : commandReason ?? (nativeReadOnly && !canSubmit ? 'Synced native sessions are read-only. Use gateway operations to continue elsewhere.' : undefined)}
               className="hov-panel"
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
+                ...composerControl,
                 justifyContent: 'center',
                 gap: 5,
                 ...label(8.5, '.16em'),
-                width: 62, height: 20, boxSizing: 'border-box', padding: '0 10px',
-                whiteSpace: 'nowrap',
+                width: 62, padding: '0 10px',
                 border: '1px solid var(--color-accent)',
                 background: 'var(--color-accent)',
                 color: '#fff',

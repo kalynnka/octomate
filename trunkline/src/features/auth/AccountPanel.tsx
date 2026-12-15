@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type SubmitEvent } from 'react'
 import { Button } from '@/components/Button'
 import { Brackets } from '@/components/Brackets'
+import { Skeleton } from '@/components/Skeleton'
 import { Table, type TableColumn } from '@/components/Table'
 import { chipLabel, display, fieldLabel, label, mono, serif } from '@/components/text'
 import {
@@ -397,7 +398,7 @@ const keyColumns: TableColumn<ApiApiKey>[] = [
     render: (item) => (
       <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 3 }}>
         {item.scopes.map((scope) => (
-          <span key={scope} style={{
+          <span key={scope} className="trk-badge" style={{
             ...chipLabel, color: 'var(--color-accent)',
             border: '1px solid var(--color-accent)', padding: '1px 4px',
           }}>{scope}</span>
@@ -696,7 +697,8 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
             )
           })}
           {profiles === undefined ? (
-            <p className="trk-settings-note" role="status">{profilesError ? 'Could not load channels.' : 'Loading channels…'}</p>
+            profilesError ? <p className="trk-settings-note" role="status">Could not load channels.</p>
+              : <Skeleton label="Loading channels" lines={2} style={{ padding: '8px 10px 8px 28px' }} />
           ) : profiles.length === 0 && (
             <p className="trk-settings-note">No channel identities are linked to your account.</p>
           )}
@@ -719,7 +721,7 @@ export function AccountPanel({ profiles, profilesError }: { profiles: ApiUserPro
                 </button>
               )
             })}
-            {authorizations.isPending && <p className="trk-settings-note" role="status">Loading sign-in options…</p>}
+            {authorizations.isPending && <Skeleton label="Loading sign-in options" lines={2} style={{ padding: '8px 10px' }} />}
             {authorizations.isError && <div role="alert"><Refusal>Could not load sign-in options. <button type="button" onClick={() => { void authorizations.refetch() }}>Retry</button></Refusal></div>}
             {authorizations.data?.length === 0 && <p className="trk-settings-note">No channel OAuth is configured. You can still ask the bot to link your profile in a DM.</p>}
             {connectError && <div role="alert"><Refusal>{connectError}</Refusal></div>}

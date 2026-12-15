@@ -12,7 +12,7 @@ import { ChatMain } from '@/features/chat/ChatMain'
 import { WorkbenchSidebar } from '@/features/workbench/WorkbenchSidebar'
 import { StatusBar } from './StatusBar'
 
-export function ConsoleShell() {
+export function ConsoleShell({ signedIn }: { signedIn: boolean }) {
   const [threadListError, setThreadListError] = useState<string | null>(null)
   const [reconnecting, setReconnecting] = useState(false)
   const [connected, setConnected] = useState(false)
@@ -22,6 +22,7 @@ export function ConsoleShell() {
   const actions = useConsole((s) => s.actions)
   const { applyViewport, closeOverlays, cyclePermissionMode, resumeLiveUpdates } = actions
   useEffect(() => {
+    if (!signedIn) return
     let disconnected = true
     let stop: (() => void) | undefined
     const resume = () => {
@@ -55,7 +56,7 @@ export function ConsoleShell() {
       window.removeEventListener('focus', resume)
       stop?.()
     }
-  }, [resumeLiveUpdates, connectionAttempt])
+  }, [signedIn, resumeLiveUpdates, connectionAttempt])
   useEffect(() => {
     if (!connected) return
     // Long enough to read, then for the banner's exit to play out.
@@ -68,7 +69,7 @@ export function ConsoleShell() {
   // Boot into what the address names, else the newest live thread; an empty or
   // unreachable relay opens the new-thread flow (the status bar carries the
   // offline state). Reattach when hot reload replaces the store's actions.
-  useEffect(() => followAddress(), [actions])
+  useEffect(() => signedIn ? followAddress() : undefined, [signedIn, actions])
   useEffect(() => {
     const measure = () => applyViewport(window.innerWidth)
     measure()
@@ -89,7 +90,7 @@ export function ConsoleShell() {
         requestAnimationFrame(() => document.querySelector<HTMLElement>(target)?.focus())
         return
       }
-      if (useConsole.getState().mgmtSec) return
+      if (!signedIn || useConsole.getState().mgmtSec) return
       if (event.key !== 'Tab' || !event.shiftKey) return
       if (event.ctrlKey || event.metaKey || event.altKey) return
       event.preventDefault()
@@ -97,7 +98,7 @@ export function ConsoleShell() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [cyclePermissionMode, closeOverlays, overlayOpen])
+  }, [signedIn, cyclePermissionMode, closeOverlays, overlayOpen])
   return (
     <div
       className="paper-texture"
@@ -130,9 +131,9 @@ export function ConsoleShell() {
         </div></div></div>
       )}
       <div className="trk-shell-row" style={{ display: 'flex', flex: 1, minHeight: 0, position: 'relative' }}>
-        <ThreadsSidebar />
-        <SettingsRail />
-        <ReviewPanel />
+        <ThreadsSidebar signedIn={signedIn} />
+        {signedIn && <SettingsRail />}
+        {signedIn && <ReviewPanel />}
         <ChatMain />
         <WorkbenchSidebar />
       </div>

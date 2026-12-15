@@ -289,6 +289,49 @@ const settle = async () => {
   for (let tick = 0; tick < 5; tick++) await new Promise((done) => setTimeout(done, 0))
 }
 
+test('catch-up keeps older pages that arrived in flight and counts newly bound chat only once', async () => {
+  let current = opened([said('m4')], 'c4')
+  mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://console.test')
+    if (url.pathname.endsWith('/conversations/messages')) {
+      const request = { id: 'm5', run_id: 'run', kind: 'request', timestamp: null, parts: [], thread_messages: [said('m4')] }
+      return Response.json({ items: [request], total: 1, has_more: false, next_cursor: '' })
+    }
+    if (url.pathname.endsWith('/messages')) {
+      assert.equal(url.searchParams.get('id'), '{"gt":"m4"}')
+      current = opened([said('m3'), said('m4')], 'c3')
+      return Response.json({ items: [said('m6'), said('m7')], total: 2, has_more: false, next_cursor: 'filtered' })
+    }
+    return Response.json(url.pathname.endsWith('/thread-a') ? thread : [])
+  })
+  const detail = await api.getThreadDetail(thread.id, undefined, () => current.reads)
+  assert.deepEqual(detail.reads?.unbound.map(row => row.id), ['m3', 'm6', 'm7'])
+  assert.equal(detail.reads?.cursors.unbound, 'c3')
+  assert.deepEqual(detail.reads?.totals, { model: 1, unbound: 5 })
+  assert.equal(detail.msgCount, 6)
+})
+
+test('a gap larger than one page restarts at the newest scoped page without walking the gap', async () => {
+  const previous = { ...opened([], null).reads!, conversationId: 'child', modelMessages: [
+    { id: 'm1', run_id: 'run', kind: 'request' as const, timestamp: null, parts: [], thread_messages: [] },
+  ] }
+  const queries: URLSearchParams[] = []
+  mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://console.test')
+    if (!url.pathname.endsWith('/messages')) return Response.json(url.pathname.endsWith('/thread-a') ? thread : [])
+    assert.equal(url.pathname, '/api/trunkline/threads/thread-a/conversations/child/messages')
+    queries.push(url.searchParams)
+    const filtered = url.searchParams.has('id')
+    const items = [{ ...previous.modelMessages[0], id: filtered ? 'm2' : 'm9' }]
+    return Response.json({ items, total: filtered ? 41 : 42, has_more: true, next_cursor: filtered ? 'filtered' : 'older' })
+  })
+  const detail = await api.getThreadDetail(thread.id, 'child', () => previous)
+  assert.deepEqual(queries.map(params => Object.fromEntries(params)), [{ id: '{"gt":"m1"}', order_by: '+id', limit: '40' }, { limit: '40' }])
+  assert.deepEqual(detail.reads?.modelMessages.map(row => row.id), ['m9'])
+  assert.equal(detail.reads?.cursors.model, 'older')
+  assert.equal(detail.msgCount, 42)
+})
+
 test('a thread opens on one page and reads older pages only when requested', async () => {
   const pages: Record<string, OlderPage> = { c4: older('m3', 'c3'), c3: older('m2', 'c2'), c2: older('m1', null) }
   const asked: string[] = []

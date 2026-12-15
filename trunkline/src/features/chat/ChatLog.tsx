@@ -193,7 +193,7 @@ export function ChatLog() {
           // start of thread
         </div>
       )}
-      {ledger.length > 0 && !ntOn && earlier && (
+      {!ntOn && earlier && (
         <button type="button" className="trk-nav-button" onClick={loadOlder}
           style={{ textAlign: 'center', ...statusNote, color: 'var(--fg-3)', padding: '2px 0' }}>
           ↑ load earlier messages
