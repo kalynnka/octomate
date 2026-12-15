@@ -63,6 +63,8 @@ for (const [url, signedIn] of [['/', true], ['/threads/new', true], ['/threads/n
       await expect(page.locator('.trk-thread-loading, .trk-timeline-placeholder, .trk-composer-placeholder')).toHaveCount(0)
       await expect(history).toHaveCount(0)
       expect(await mounted.evaluate(node => node.isConnected)).toBe(true)
+      // The sidebar and root share the first read. The second closes the gap while the socket opened.
+      expect(requests.filter(path => path === '/api/trunkline/threads')).toHaveLength(2)
       expect(requests).not.toContain('/api/artifacts/config')
     } else {
       await expect(page.getByRole('heading', { name: 'Sign in.' })).toBeVisible()

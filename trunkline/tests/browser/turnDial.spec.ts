@@ -281,7 +281,7 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
 
   // Zero /runs/briefs requests on initial load; only page 1 of model messages fetched.
   expect(briefFetches).toEqual([])
-  expect(modelFetches.every((search) => search === '')).toBe(true)
+  expect(modelFetches.every((search) => search === '?limit=40')).toBe(true)
   await expect(page.locator('#pm-turn-1-a-msg')).toHaveCount(0)
 
   // Moving across three uncached bars within one window batches their briefs.
@@ -321,7 +321,7 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
   await expect(firstCard).toContainText('First older prompt outside the initial page')
   await expect(firstCard).toContainText('first older reply')
   expect(briefFetches).toEqual([['run-2', 'run-3', 'run-4'], ['run-1']])
-  expect(modelFetches.every((search) => search === '')).toBe(true)
+  expect(modelFetches.every((search) => search === '?limit=40')).toBe(true)
 
   // Clicking the unloaded older bar lazily loads page 2, mounts the bubble, and flashes it.
   await ticks.nth(0).click()

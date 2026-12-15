@@ -251,6 +251,17 @@ export function fetchThreads(): Promise<ApiThread[]> {
   return getJson<ApiThread[]>('/api/trunkline/threads')
 }
 
+/** Share only the in-flight read between navigation and the sidebar. The live
+ *  subscription replaces the sidebar query without cancelling navigation. */
+export function fetchOpeningThreads() {
+  return queryClient.fetchQuery({
+    queryKey: ['opening-threads'],
+    queryFn: fetchThreads,
+    gcTime: 0,
+    networkMode: 'always',
+  })
+}
+
 /**
  * One read under a thread. Every /threads/{id} sub-resource 404s together —
  * an id the relay does not know is not an empty ledger — so a missing thread
@@ -266,28 +277,29 @@ async function threadRead<T>(id: string, suffix: string, request: ApiRequest = {
 
 export const fetchThread = (id: string) => threadRead<ApiThread>(id, '')
 
+const MESSAGE_PAGE_SIZE = 40
+
 /** A page of the model messages of the thread's own conversations, newest first,
  *  each with the chat rows bound to it; `cursor` reads on from a page's end. */
-export const modelMessagePage = (id: string, cursor?: string, conversationId?: string, limit?: number) => {
+export const modelMessagePage = (id: string, cursor?: string, conversationId?: string, limit = MESSAGE_PAGE_SIZE) => {
   const params = new URLSearchParams()
   if (cursor !== undefined) params.set('cursor', cursor)
-  if (limit !== undefined) params.set('limit', String(limit))
-  const query = params.size ? `?${params}` : ''
-  return {
+  params.set('limit', String(limit))
+  return queryOptions({
     queryKey: ['model-messages', id, conversationId, cursor, limit],
     queryFn: () => threadRead<ApiPage<ApiModelMessage>>(
       id,
-      `/conversations${conversationId === undefined ? '' : `/${encodeURIComponent(conversationId)}`}/messages${query}`,
+      `/conversations${conversationId === undefined ? '' : `/${encodeURIComponent(conversationId)}`}/messages?${params}`,
     ),
-  }
+  })
 }
 
 /** A page of the thread's chat rows no model message carries — its notices, or a
  *  chat room's talk — newest first. */
-export const fetchThreadUnbound = (id: string, cursor?: string, limit?: number) => {
+export const fetchThreadUnbound = (id: string, cursor?: string, limit = MESSAGE_PAGE_SIZE) => {
   const params = new URLSearchParams({ unbound: 'true' })
   if (cursor !== undefined) params.set('cursor', cursor)
-  if (limit !== undefined) params.set('limit', String(limit))
+  params.set('limit', String(limit))
   return threadRead<ApiPage<ApiThreadMessage>>(id, `/messages?${params}`)
 }
 

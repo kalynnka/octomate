@@ -8,7 +8,7 @@
  * into it only when the console mounts and when the browser moves through its
  * history.
  */
-import { fetchThread, fetchThreads } from '@/lib/api/client'
+import { fetchOpeningThreads, fetchThread } from '@/lib/api/client'
 import { settingsHints } from '@/features/settings/sections'
 import { useConsole, type SettingsSection } from '@/state/console'
 
@@ -29,7 +29,7 @@ export function pathOf(state: ConsoleState): string | null {
 /** The newest thread, or the new-thread flow on an empty or unreachable relay. */
 async function openNewest(signal?: AbortSignal) {
   const { selectThread, startNewThread } = useConsole.getState().actions
-  const first = (await fetchThreads().catch(() => []))[0]
+  const first = (await fetchOpeningThreads().catch(() => []))[0]
   if (signal?.aborted) return
   if (first) await selectThread(first.channel_tentacle_id, first.id)
   else startNewThread()

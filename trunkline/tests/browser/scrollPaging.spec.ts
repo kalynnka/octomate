@@ -23,6 +23,7 @@ for (const width of [1280, 390]) {
     let releaseOlder!: () => void
     const olderReady = new Promise<void>(resolve => { releaseOlder = resolve })
     const cursors: string[] = []
+    const limits = new Set<string | null>()
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
@@ -30,6 +31,7 @@ for (const width of [1280, 390]) {
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const url = new URL(route.request().url())
       const path = url.pathname
+      if (path.endsWith('/messages')) limits.add(url.searchParams.get('limit'))
       if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
@@ -60,6 +62,7 @@ for (const width of [1280, 390]) {
       await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished))
     })
     expect(cursors).toEqual(['120', '120'])
+    expect([...limits]).toEqual(['40'])
     // Still a viewport from the boundary: older history should be fetched
     // now, with the same message staying under the reader's eye.
     const anchor = await log.evaluate(el => {
@@ -139,10 +142,11 @@ for (const width of [1280, 390]) {
 
     // A page too short to scroll still waits for an explicit history request.
     const shortReads: (string | null)[] = []
+    let latest = messages[119]
     await page.route('**/api/trunkline/threads/thread-a/conversations/messages*', route => {
       const cursor = new URL(route.request().url()).searchParams.get('cursor')
       shortReads.push(cursor)
-      const items = cursor === null ? [{ ...messages[119], parts: [{ part_kind: 'text', content: 'Latest message.' }] }] : messages.slice(79, 119).reverse()
+      const items = cursor === null ? [latest] : messages.slice(79, 119).reverse()
       return route.fulfill({ json: { items, total: 120, has_more: cursor === null, next_cursor: cursor === null ? '119' : null } })
     })
     await page.reload()
@@ -151,8 +155,20 @@ for (const width of [1280, 390]) {
       await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished))
     })
     expect(shortReads).toEqual([null, null])
-    await log.getByRole('button', { name: '↑ load earlier messages', exact: true }).click()
+    const earlier = log.getByRole('button', { name: '↑ load earlier messages', exact: true })
+    await earlier.click()
     await expect(log.locator('.trk-agent-message')).toHaveCount(41)
+    expect(shortReads).toEqual([null, null, '119'])
+
+    // A tool result alone has no card until the page with its call is loaded.
+    latest = { ...latest, kind: 'request', parts: [{ part_kind: 'tool-return', tool_name: 'Read', tool_call_id: 'read', content: 'Done' }] }
+    shortReads.length = 0
+    await page.reload()
+    await expect.poll(() => shortReads).toEqual([null, null])
+    await expect(log.locator('.trk-agent-message')).toHaveCount(0)
+    await expect(earlier).toBeVisible()
+    await earlier.click()
+    await expect(log.locator('.trk-agent-message')).toHaveCount(40)
     expect(shortReads).toEqual([null, null, '119'])
     expect(errors).toEqual([])
   })
