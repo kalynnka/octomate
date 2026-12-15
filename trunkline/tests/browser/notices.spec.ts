@@ -105,7 +105,8 @@ for (const width of [1280, 390]) {
     ]
     for (const event of events) socket!.send(JSON.stringify(event))
     await expect(log.locator('.trk-md').getByText(failure, { exact: true })).toBeVisible()
-    await expect(log.locator('.trk-notice-trace code')).toHaveText(trace)
+    await expect(log.locator('.lt-error-notice')).toContainText(failure)
+    await expect(log.locator('.lt-error-notice + .trk-system-row .trk-notice-trace code')).toHaveText(trace)
     const copy = log.getByRole('button', { name: 'Copy trace ID' })
     await copy.press('Enter')
     await expect(page.locator('html')).toHaveAttribute('data-copied', trace)

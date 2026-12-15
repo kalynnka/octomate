@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, get_args
 
 import anyio
 from arcanus import BaseTransmuter, Identity
@@ -16,7 +16,7 @@ from uuid_utils.compat import uuid7
 from octomate.models import volumes as volume_models
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.volumes.storage import HostDirectory
-from octomate.types.volumes import VolumeUsage
+from octomate.types.volumes import HabitatUsage, ProtectedPath, VolumeUsage
 
 
 class UnregisteredProjectError(PermissionError):
@@ -46,7 +46,11 @@ class Volume(BaseTransmuter):
     usage: VolumeUsage | None = Field(
         default=None,
         frozen=True,
-        description="Optional application use: temporary chat directory, user memory, dependency environments, attachment copies or agent home.",
+        description="Application use or the provider that owns this habitat profile.",
+    )
+    protected_paths: list[ProtectedPath] = Field(
+        default_factory=list,
+        description="Home-relative paths that remain protected after the declaring agent is removed.",
     )
     ephemeral: bool = Field(
         default=False,
@@ -73,6 +77,10 @@ class Volume(BaseTransmuter):
         async with self.storage.acquire(ephemeral=self.ephemeral) as path:
             await anyio.Path(path).mkdir(parents=True, exist_ok=True)
             yield path
+
+    @property
+    def is_profile(self) -> bool:
+        return self.usage in get_args(HabitatUsage)
 
     @property
     def path(self) -> Path:

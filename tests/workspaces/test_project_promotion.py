@@ -159,7 +159,7 @@ async def test_promotion_refuses_foreign_missing_inactive_and_persistent_volumes
         assert not workspace.volume.storage.retained
     with pytest.raises(ValueError, match="active workspace"):
         await workspaces.projects.promote(owner.id, workspace.volume.id, name="gone")
-    home = await workspaces.volumes.slot(owner.id, "home")
+    home = await workspaces.volumes.slot(owner.id, "native")
     with pytest.raises(ValueError, match="temporary working volume"):
         await workspaces.projects.promote(owner.id, home.id, name="home")
     existing = await workspaces.projects.create(owner.id, name="existing")

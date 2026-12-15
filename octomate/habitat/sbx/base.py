@@ -41,6 +41,10 @@ class PublishedPort(BaseModel):
 published_ports_adapter = TypeAdapter(list[PublishedPort])
 
 
+class SbxInspection(BaseModel):
+    mounts: dict[str, str]
+
+
 class SbxKitArgs(TypedDict):
     """Inputs declared by the bundled sandbox kit's args block."""
 
@@ -71,8 +75,7 @@ class SbxOptions(TypedDict, total=False):
 @dataclass(kw_only=True)
 class SbxHabitat(HostedHabitat):
     mount_path: ClassVar[PurePosixPath] = PurePosixPath("/volumes")
-    config: SbxHabitatConfig  # ty: ignore[incompatible-mutable-override]
-    name: str = "default"  # Configured habitat name, independent of the owner.
+    config: SbxHabitatConfig
     managed: bool = field(default=False, init=False)  # Name found or create tried.
 
     @property
@@ -100,6 +103,7 @@ class SbxHabitat(HostedHabitat):
             raise HabitatError(
                 "Only the owner's own volumes are visible in their sandbox"
             )
+        self.mount_key(volume)  # Reject profiles belonging to another provider.
         return self.mount_path / source.relative_to(host_path)
 
     @asynccontextmanager
@@ -239,11 +243,32 @@ class SbxHabitat(HostedHabitat):
                 "ssh.agentForwardingEnabled false, then sbx daemon restart"
             )
 
+    def host_mounts(self, home: PurePosixPath) -> dict[str, str]:
+        """Export the guest's own home and the shared workspace volumes."""
+        root = self.host_path.resolve()
+        sources = {
+            self.mount_path / name: root / name for name in self.shared_directories
+        }
+        if (
+            not home.is_relative_to(self.mount_path)
+            or home == self.mount_path
+            or ".." in home.parts
+            or any(home.is_relative_to(path) for path in sources)
+        ):
+            raise HabitatError("Invalid SBX home path")
+        sources[home] = self.host_home
+        for source in sources.values():
+            if source.resolve() != source:
+                raise HabitatError("SBX mount sources must not be symlinks")
+            source.mkdir(parents=True, exist_ok=True)
+        return {str(target): str(source) for target, source in sources.items()}
+
     async def start_runtime(self) -> None:
         home = self.mounts["home"]
         if home is None:
             raise HabitatError("SBX requires an owner home volume before startup")
         await self.preflight()
+        mounts = await asyncio.to_thread(self.host_mounts, home)
         names = (await self.control("ls", quiet=True)).decode().splitlines()
         kit_args: SbxKitArgs = {
             "user_id": self.user_id,
@@ -260,7 +285,6 @@ class SbxHabitat(HostedHabitat):
         }
         self.managed = True
         if self.id not in names:
-            await anyio.Path(self.host_path).mkdir(parents=True, exist_ok=True)
             # sbx requires port-free IPv6 addresses in CIDR notation.
             denied_domains = [
                 f"{domain[1:-1]}/128" if domain.endswith("]") else domain
@@ -270,7 +294,7 @@ class SbxHabitat(HostedHabitat):
                 "create",
                 str(Path(__file__).parent),
                 kit_arg=[f"{key}={value}" for key, value in kit_args.items()],
-                mount=[f"{self.host_path}:{self.mount_path}"],
+                mount=[f"{source}:{target}" for target, source in mounts.items()],
                 deny_network=denied_domains if self.config.internet_access else ["**"],
                 name=self.id,
                 pull="missing",
@@ -278,6 +302,13 @@ class SbxHabitat(HostedHabitat):
                 no_progress=True,
             )
         else:
+            inspection = SbxInspection.model_validate_json(
+                await self.control("inspect", self.id, "--json")
+            )
+            if inspection.mounts != mounts:
+                raise HabitatError(
+                    "Existing sandbox mounts differ. Recreate the sandbox before reuse."
+                )
             metadata = await self.control(
                 "exec",
                 self.id,
@@ -410,3 +441,10 @@ class SbxHabitat(HostedHabitat):
             names = (await self.control("ls", quiet=True)).decode().splitlines()
             if self.id in names:
                 await self.control("stop", self.id)
+
+    async def remove(self) -> None:
+        # A sandbox can outlive core or fail validation before it becomes ready.
+        names = (await self.control("ls", quiet=True)).decode().splitlines()
+        if self.id in names:
+            await self.control("rm", "--force", self.id)
+        self.managed = False

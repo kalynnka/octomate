@@ -11,12 +11,16 @@ from shlex import quote
 
 import pytest
 from fastapi import UploadFile
+from fastmcp.exceptions import ToolError
 from httpx2 import URL
 from openai_codex import AsyncThread
 from openai_codex import CodexConfig as RuntimeConfig
 from openai_codex.api import ApprovalMode, Sandbox
-from openai_codex.generated.v2_all import FsReadFileResponse, Thread
-from pydantic import HttpUrl
+from openai_codex.generated.v2_all import (
+    FsReadFileResponse,
+    McpServerToolCallResponse,
+    Thread,
+)
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
@@ -26,13 +30,13 @@ from octomate.config import OctomateConfig
 from octomate.config.agents import CodexConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
+from octomate.managers.gateway import OctomateSession
 from octomate.managers.habitat import Invocation
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.habitat import InvocationScope
 from octomate.schemas.thread import ThreadKey
 from octomate.tentacles.codex import CodexTentacle
 from octomate.types.json import JsonObject
-from tests.agent.claude.test_driven_transcript import served
 from tests.integration.native_sandbox.matrix import ToolOutcome
 from tests.integration.native_sandbox.provider import (
     ProviderRequest,
@@ -84,7 +88,9 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
     state = ScriptedProvider("responses")
     host = Octomate(config=OctomateConfig(auth=auth_config()))
     host.habitats["native"].config = SbxHabitatConfig(image=image)
-    owner = await a_user("codex-owner")
+    owner = await a_user("codex-owner", profiles={"im": "codex-owner"})
+    profile = await host.users.profile("im", "codex-owner")
+    assert profile is not None
     project = await host.projects.create(owner.id, name="codex-habitat")
     thread = await host.threads.ensure(
         ThreadKey(
@@ -153,11 +159,22 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
         )
         host.connect(tentacle)
         await resources.enter_async_context(host.lifespan(host))
-        base = await resources.enter_async_context(served(host))
         await resources.enter_async_context(tentacle)
-        sandbox.config = sandbox.config.model_copy(
-            update={"core_address": HttpUrl(base)}
+        conversation = await tentacle.resolve_conversation(
+            thread_id, conversation_address=address
         )
+        session = OctomateSession(
+            nerves=host.nerves,
+            channel_routes={},
+            current_agent_id=tentacle.id,
+            conversation_id=conversation.id,
+            user_profile=profile,
+            users=host.users,
+            threads=host.threads,
+            workspaces=host.workspaces,
+        )
+        host.gateway.register(session)
+        resources.callback(host.gateway.unregister, session)
         previous = None
         pids = []
         external_id = None
@@ -180,12 +197,15 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
             state.tool = "exec_command"
             state.call_id = str(uuid7())
             state.outcome = None
-            async with invocation_for(
-                tentacle,
-                conversation_address=address,
-                thread_id=thread_id,
-                owner_id=owner.id,
-            ) as invocation:
+            async with (
+                invocation_for(
+                    tentacle,
+                    conversation_address=address,
+                    thread_id=thread_id,
+                    owner_id=owner.id,
+                ) as invocation,
+                host.gateway.bind_invocation(invocation),
+            ):
                 last_invocation = invocation
                 prompt = await host.threads.prepare_prompt(
                     "Execute the synthetic probe once.",
@@ -285,6 +305,22 @@ async def test_driven_turns_reuse_the_guest_client_and_native_session(
                 ).read_text() == "habitat-proof"
                 assert "octomate_driven" in await ink.mcp_status(
                     conversation.external_id
+                )
+                response = await client._client.request(
+                    "mcpServer/tool/call",
+                    {
+                        "threadId": conversation.external_id,
+                        "server": "octomate_driven",
+                        "tool": "projects_list",
+                        "arguments": {},
+                    },
+                    response_model=McpServerToolCallResponse,
+                )
+                assert "codex-habitat" in response.model_dump_json()
+            with pytest.raises(ToolError, match="No active Octomate invocation"):
+                await sandbox.reh.gateways[conversation.id].invoke(
+                    "callToolForServer",
+                    {"serverId": "octomate", "name": "projects_list", "args": {}},
                 )
             assert (
                 not host.habitats["native"]

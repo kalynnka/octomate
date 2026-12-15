@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { apiFetch } from '@/lib/api/auth'
+import { apiFetch, refuse } from '@/lib/api/auth'
 
 interface HabitatObservation {
   user_id: string
@@ -34,6 +34,22 @@ export const useHabitats = create<HabitatState>()(set => ({
   habitats: [], connection: 'connecting', attempt: 0,
   reconnect: () => set(state => ({ attempt: state.attempt + 1 })),
 }))
+
+function applyObservation(event: HabitatEvent) {
+  useHabitats.setState(state => {
+    const previous = state.habitats.find(row => row.name === event.name)
+    if (!previous || (previous.event?.sequence ?? -1) >= event.sequence) return state
+    return { habitats: state.habitats.map(row => row.name === event.name ? { ...row, event } : row) }
+  })
+}
+
+export async function releaseHabitat(name: string) {
+  const response = await apiFetch(`/api/habitats/${encodeURIComponent(name)}/runtime`, { method: 'DELETE' })
+  if (!response.ok) return refuse(response)
+  const event = await response.json() as HabitatEvent
+  applyObservation(event)
+  return event
+}
 
 /** Show the inventory immediately; read again after subscribing to close the event gap. */
 export function watchHabitats(): () => void {
@@ -87,11 +103,7 @@ export function watchHabitats(): () => void {
       const event = JSON.parse(String(message.data)) as HabitatEvent
       updates = updates.then(() => {
         if (stopped || socket !== current) return
-        useHabitats.setState(state => {
-          const previous = state.habitats.find(row => row.name === event.name)
-          if (!previous || (previous.event?.sequence ?? -1) >= event.sequence) return state
-          return { habitats: state.habitats.map(row => row.name === event.name ? { ...row, event } : row) }
-        })
+        applyObservation(event)
       }).catch(fail)
     }
     current.onerror = fail

@@ -28,7 +28,7 @@ async def project_session(
         await app.projects.create(owner.id, name=name)
         for name in ("primary", "additional")
     ]
-    home = await app.volumes.slot(owner.id, "home")
+    home = await app.volumes.slot(owner.id, "native")
     habitat = NativeHabitat()
     async with home():
         await habitat.prepare(home)
@@ -157,7 +157,7 @@ async def test_different_threads_get_independent_worktrees(
     assert len(volumes) == len(projects) + 3
     assert {volume.usage for volume in volumes} == {
         None,
-        "home",
+        "native",
         "environments",
         "attachments",
     }

@@ -2,9 +2,16 @@
 
 import asyncio
 from contextlib import suppress
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 
-from fastapi import APIRouter, Depends, Response, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from octomate_protocol.config import HabitatType
 from pydantic import UUID7, BaseModel, Field
 
@@ -12,9 +19,11 @@ from octomate.auth import current_user
 from octomate.dependencies import habitat_managers
 from octomate.dependencies import nerves as nervous_system
 from octomate.events import HabitatEvent, HabitatFailedEvent, HabitatProgressEvent
-from octomate.managers.habitat import HabitatManager
+from octomate.managers.habitat import HabitatError, HabitatManager
 from octomate.nerve import HabitatTopic, Nerves
+from octomate.schemas.habitat import HabitatScope
 from octomate.schemas.user import User
+from octomate.types.volumes import HabitatUsage
 
 habitat_router = APIRouter(prefix="/api/habitats", tags=["habitats"])
 
@@ -22,7 +31,7 @@ habitat_router = APIRouter(prefix="/api/habitats", tags=["habitats"])
 class HabitatStatus(BaseModel):
     name: str
     type: HabitatType
-    provider: Literal["native", "srt", "sbx"]
+    provider: HabitatUsage
     event: HabitatEvent | None = Field(
         description="Latest observation for this user; null before the first invocation or workspace connection."
     )
@@ -47,6 +56,26 @@ async def list_habitats(
 ) -> list[HabitatStatus]:
     response.headers["Cache-Control"] = "no-store"
     return [HabitatStatus.of(manager, user.id) for manager in managers.values()]
+
+
+@habitat_router.delete("/{name}/runtime")
+async def release_habitat(
+    name: str,
+    user: Annotated[User, Depends(current_user)],
+    managers: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
+) -> HabitatEvent:
+    """Release this user's idle workspace or delete their hosted sandbox."""
+    manager = managers.get(name)
+    if manager is None:
+        raise HTTPException(404, "Habitat not found")
+    if manager.config.type == HabitatType.native:
+        raise HTTPException(409, "Native execution has no sandbox to release.")
+    residence = manager.residence(HabitatScope(user_id=user.id))
+    try:
+        await manager.stop(residence, reason="release")
+    except HabitatError as error:
+        raise HTTPException(409, str(error)) from error
+    return residence.status
 
 
 @habitat_router.websocket("/live")

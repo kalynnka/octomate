@@ -118,8 +118,10 @@ from octomate.events import (
     ArtifactAvailableEvent,
     RunReadyEvent,
 )
+from octomate.habitat import HostedHabitat
 from octomate.managers.habitat import Invocation
-from octomate.mcp.server import OCTOMATE_MCP_PATH
+from octomate.mcp.reh import RehMcpGateway
+from octomate.mcp.server import OCTOMATE_MCP_PATH, octomate_instructions
 from octomate.nerve import Impulse
 from octomate.schemas.artifacts import (
     CapturedMcpAppSource,
@@ -1105,13 +1107,14 @@ class CodexTentacle(AgentTentacle[str, None]):
                     else Sandbox.workspace_write,
                 )
             )
-            api_key = await self.runtime_api_key(context.user_id)
+            gateway_url, api_key = await self.driven_mcp(invocation)
             codex_thread, _ = await self.ink.open_thread(
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.habitat.environment,
                 thread_id=thread_id,
                 conversation_id=conversation.id,
+                gateway_url=gateway_url,
                 api_key_id=api_key.runtime_nonce if api_key is not None else None,
                 mcp_bearer=api_key.bearer if api_key is not None else None,
                 cwd=str(invocation.cwd),
@@ -1128,6 +1131,10 @@ class CodexTentacle(AgentTentacle[str, None]):
                         self.config.developer_instructions,
                         invocation.project_context,
                         invocation.habitat.environment_instruction,
+                        octomate_instructions()
+                        if self.gateway
+                        and isinstance(invocation.habitat, HostedHabitat)
+                        else None,
                     )
                     if part
                 )
@@ -1331,6 +1338,15 @@ class CodexTentacle(AgentTentacle[str, None]):
         raise ValueError(
             "Choose a denial with /approve <review-id>: " + ", ".join(denials)
         )
+
+    async def driven_mcp(
+        self, invocation: Invocation
+    ) -> tuple[str | None, RuntimeApiKey | None]:
+        if isinstance(invocation.habitat, HostedHabitat):
+            if not self.gateway:
+                return None, None
+            return await RehMcpGateway.endpoint(self.octomate, invocation), None
+        return None, await self.runtime_api_key(invocation.owner_id)
 
     async def runtime_api_key(self, user_id: uuid.UUID | None) -> RuntimeApiKey | None:
         """Issue credentials only while the native runtime is available."""
@@ -1848,6 +1864,9 @@ class CodexTentacle(AgentTentacle[str, None]):
                     instructions if isinstance(instructions, str) else None,
                     invocation.project_context,
                     invocation.habitat.environment_instruction,
+                    octomate_instructions()
+                    if self.gateway and isinstance(invocation.habitat, HostedHabitat)
+                    else None,
                 )
                 if part
             )
@@ -1917,13 +1936,14 @@ class CodexTentacle(AgentTentacle[str, None]):
             environment = await resources.enter_async_context(
                 self.ink.workspace(invocation, sandbox)
             )
-            api_key = await self.runtime_api_key(invocation.owner_id)
+            gateway_url, api_key = await self.driven_mcp(invocation)
             codex_thread, model_name = await self.ink.open_thread(
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.habitat.environment,
                 thread_id=conversation.external_id,
                 conversation_id=conversation.id,
+                gateway_url=gateway_url,
                 api_key_id=api_key.runtime_nonce if api_key is not None else None,
                 mcp_bearer=api_key.bearer if api_key is not None else None,
                 cwd=run_cwd,

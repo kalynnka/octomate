@@ -92,7 +92,11 @@ async def workspace_client(
     )
     app.dependency_overrides[current_session] = lambda: principal
     guest = tmp_path / "guest"
-    root = guest / "volumes/project"
+    root = (
+        guest / "volumes/project"
+        if remote
+        else app.workspaces.root(user.id) / "projects/project"
+    )
     root.mkdir(parents=True)
     host = tmp_path / "host/project" if remote else root
     project = a_project(host, owner_id=user.id, name="project")
@@ -138,8 +142,8 @@ async def workspace_client(
     if remote:
         assert isinstance(residence.habitat, ManagedHabitat)
         residence.habitat.host_path = host.parent
-        residence.habitat.mounts["home"] = PurePosixPath("/volumes/home")
-        (guest / "volumes/home").mkdir()
+        residence.habitat.mounts["home"] = PurePosixPath("/volumes/profiles/sbx")
+        (guest / "volumes/profiles/sbx").mkdir(parents=True)
 
         async def prepare(*volumes: Volume) -> None:
             for volume in volumes:

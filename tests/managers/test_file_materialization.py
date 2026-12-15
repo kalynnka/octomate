@@ -161,8 +161,8 @@ async def destination(
         user_id=owner.id,
         host_path=host,
     )
-    remote.mounts["home"] = PurePosixPath("/volumes/home")
-    (guest / "volumes/home").mkdir()
+    remote.mounts["home"] = PurePosixPath("/volumes/profiles/sbx")
+    (guest / "volumes/profiles/sbx").mkdir(parents=True)
     remote.mounts["attachments"] = PurePosixPath("/volumes/attachments")
     remote.rpc = AsyncMock(return_value=client)
     yield (

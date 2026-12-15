@@ -6,7 +6,7 @@ import shutil
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import anyio
 from anyio import to_thread
@@ -19,6 +19,7 @@ from claude_agent_sdk.types import _configure_can_use_tool
 from opentelemetry import propagate
 from pydantic import TypeAdapter, ValidationError
 
+from octomate.config.agents.claude import CLAUDE_CREDENTIALS
 from octomate.fibers import MAX_FRAME_BYTES, FiberError
 from octomate.habitat import HabitatError
 from octomate.habitat.base import ManagedHabitat, WorkspaceHabitat
@@ -45,6 +46,7 @@ async def workspace(
             "Workspace-scoped Claude runs require an owner session directory"
         )
     state = Path(await anyio.Path(config).resolve())
+    credential = PurePosixPath(CLAUDE_CREDENTIALS)
     if options.cli_path is None:
         binary = await to_thread.run_sync(SubprocessCLITransport("", options)._find_cli)
     else:
@@ -57,11 +59,21 @@ async def workspace(
         additional_dirs=tuple(Path(path) for path in options.add_dirs),
         read_paths=(executable.parent,),
         state_paths=(state,),
+        # Claude authenticates inside the same boundary as its native tools.
+        required_credentials=frozenset({credential}),
     ) as habitat:
+        # SRT can block creation of .claude itself even when Claude can write inside it.
+        await anyio.Path(state).mkdir(mode=0o700, exist_ok=True)
         runtime = habitat.environment
         scoped = replace(
             options,
             cli_path=str(executable),
+            # Claude anchors absolute permission rules at //.
+            disallowed_tools=[
+                *options.disallowed_tools,
+                f"Read(/{state / credential.name})",
+                f"Edit(/{state / credential.name})",
+            ],
             env={
                 **options.env,
                 "HOME": runtime["HOME"],
