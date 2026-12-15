@@ -9,7 +9,7 @@
 import type { ApiUserProfile } from './events'
 
 export type ApiKeyScope = 'hooks' | 'mcp' | 'acp'
-export type OAuthScope = ApiKeyScope | 'api:read' | 'api:write' | 'habitat:connect'
+export type OAuthScope = ApiKeyScope | 'api:read' | 'api:write' | 'habitat:ssh'
 
 export interface ApiUser {
   id: string

@@ -15,7 +15,7 @@ import sys
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import ClassVar
@@ -23,10 +23,11 @@ from typing import ClassVar
 import anyio
 from anyio import to_thread
 from anyio.abc import ByteStream, SocketStream
+from pydantic import UUID7
 from pydantic_ai.workspaces import CommandResult, WorkspaceCommand
 
 from octomate.config.habitat import SrtHabitatConfig
-from octomate.habitat.base import HabitatError, RehPaths, WorkspaceHabitat
+from octomate.habitat.base import HabitatError, Mounts, RehPaths, WorkspaceHabitat
 from octomate.schemas.volumes import Volume
 
 logger = logging.getLogger(__name__)
@@ -47,12 +48,49 @@ class SrtHabitat(WorkspaceHabitat):
     scratch: Path | None = None
     # Writable harness state outside the workspace.
     state_paths: tuple[Path, ...] = ()
+    editor_runtime: Path | None = None  # Shared by SSH connections to one thread.
 
     settings: TemporaryDirectory[str] | None = field(default=None, init=False)
     executable: str | None = field(default=None, init=False)
     node: str | None = field(default=None, init=False)
     launcher: str = field(default="", init=False)
     processes: set[asyncio.subprocess.Process] = field(default_factory=set, init=False)
+
+    @asynccontextmanager
+    async def editor_scope(
+        self, thread_id: UUID7, primary: Volume, *additional: Volume
+    ) -> AsyncGenerator[SrtHabitat]:
+        """Keep the entire agent profile outside the editor's filesystem grants."""
+        if self.settings is None:
+            raise HabitatError("Prepare the habitat before attaching an editor")
+        for volume in (primary, *additional):
+            path = volume.path
+            if (
+                path.parent
+                not in (self.host_path / "projects", self.host_path / "tree")
+                or path != self.path(volume)
+                or path != await anyio.Path(path).resolve()
+            ):
+                raise HabitatError("Editor access requires a direct working volume")
+        home = self.host_path / ".editor" / thread_id.hex
+        if home != await anyio.Path(home).resolve():
+            raise HabitatError("Editor home must not use symlinks")
+        editor = replace(
+            self,
+            config=self.config.model_copy(update={"read_paths": [], "reh_dir": None}),
+            mounts=Mounts(
+                home=PurePosixPath(home),
+                environments=None,
+                attachments=None,
+                working={},
+            ),
+            editor_runtime=Path(await anyio.Path(self.settings.name).resolve())
+            / thread_id.hex,
+        )
+        async with editor.scope(
+            primary.path, additional_dirs=tuple(volume.path for volume in additional)
+        ) as scoped:
+            yield scoped
 
     @asynccontextmanager
     async def scope(
@@ -108,6 +146,7 @@ class SrtHabitat(WorkspaceHabitat):
                 read_only=read_only,
                 scratch=Path(await anyio.Path(scratch).resolve()),
                 state_paths=states,
+                editor_runtime=self.editor_runtime,
                 mounts={**self.mounts, "working": self.mounts["working"].copy()},
             )
             try:
@@ -301,15 +340,17 @@ class SrtHabitat(WorkspaceHabitat):
             "allowLocalBinding": False,
         }
         if reh_directory is not None:
-            state = Path(self.settings.name).resolve() / "reh"
-            state.mkdir(mode=0o700)
-            readable.extend((reh_directory, state))
+            readable.append(reh_directory)
+        if self.editor_runtime is not None or reh_directory is not None:
+            state = self.editor_runtime or Path(self.settings.name).resolve() / "reh"
+            state.mkdir(mode=0o700, exist_ok=self.editor_runtime is not None)
+            readable.append(state)
             writable.append(str(state))
             network["allowUnixSockets"] = [str(state)]
             network["allowMachLookup"] = ["com.apple.FSEvents"]
         policy = {
             "network": network,
-            "allowPty": reh_directory is not None,
+            "allowPty": self.editor_runtime is not None or reh_directory is not None,
             "filesystem": {
                 "denyRead": ["/"],
                 "allowRead": [
@@ -354,8 +395,11 @@ class SrtHabitat(WorkspaceHabitat):
         if not command:
             raise ValueError("Command must not be empty")
         cwd = await self.resolve_workdir(workdir)
-        if self.config.reh_dir is not None:
-            runtime = await anyio.Path(self.settings.name).resolve() / "reh"
+        if self.editor_runtime is not None or self.config.reh_dir is not None:
+            runtime = (
+                self.editor_runtime
+                or await anyio.Path(self.settings.name).resolve() / "reh"
+            )
             env = {"XDG_RUNTIME_DIR": str(runtime)} | (env or {})
         parent, child = socket.socketpair()
         with parent, child:

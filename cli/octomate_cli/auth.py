@@ -10,7 +10,7 @@ import secrets
 import tempfile
 import time
 import webbrowser
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -101,16 +101,17 @@ class LoginSession(BaseModel):
 
 
 class LoginStore:
-    def __init__(self, server: str) -> None:
+    def __init__(self, server: str, *, ssh: bool = False) -> None:
         self.server: str = origin(server)
+        self.ssh: bool = ssh
         self.path: Path = (
             user_config_path().parent
-            / "oauth"
+            / ("ssh" if ssh else "oauth")
             / (hashlib.sha256(self.server.encode()).hexdigest() + ".json")
         )
 
     @contextmanager
-    def lock(self) -> Iterator[None]:
+    def lock(self) -> Generator[None]:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self.path.with_suffix(".lock").open("a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
@@ -146,6 +147,8 @@ class LoginStore:
             session = self.read()
             if session is None:
                 return None
+            if self.ssh and session.scope != "habitat:ssh":
+                raise LoginRequired("Expected a dedicated habitat SSH authorization.")
             if session.expires_at > time.time() + 30:
                 return session.access_token
             with httpx2.Client(timeout=15) as client:
@@ -159,8 +162,9 @@ class LoginStore:
                     },
                 )
             if response.status_code in {400, 401}:
+                option = " --ssh" if self.ssh else ""
                 raise LoginRequired(
-                    "CLI authorization expired or was revoked. Run `octomate logout`, then `octomate login`."
+                    f"CLI authorization expired or was revoked. Run `octomate logout{option}`, then `octomate login{option}`."
                 )
             response.raise_for_status()
             tokens = TokenResponse.model_validate_json(response.content)
@@ -179,7 +183,7 @@ def bearer(url: str, api_key: str | None) -> SecretStr | None:
     return LoginStore(url).bearer()
 
 
-def authorize(server: str, *, open_browser: bool = True) -> None:
+def authorize(server: str, *, open_browser: bool = True, ssh: bool = False) -> None:
     if (
         urlsplit(server).path not in {"", "/"}
         or urlsplit(server).query
@@ -188,11 +192,12 @@ def authorize(server: str, *, open_browser: bool = True) -> None:
         raise ValueError(
             "The OAuth server URL must be an origin without a path, query, or fragment"
         )
-    store = LoginStore(server)
+    store = LoginStore(server, ssh=ssh)
+    scope = "habitat:ssh" if ssh else "hooks acp"
     with store.lock(), httpx2.Client(timeout=15) as client:
         if store.read() is not None:
             raise LoginRequired(
-                "A CLI login already exists for this server. Run `octomate logout` before signing in again."
+                f"A CLI login already exists for this server. Run `octomate logout{' --ssh' if ssh else ''}` before signing in again."
             )
         response = client.get(f"{store.server}/.well-known/oauth-authorization-server")
         response.raise_for_status()
@@ -245,9 +250,9 @@ def authorize(server: str, *, open_browser: bool = True) -> None:
             response = client.post(
                 metadata.registration_endpoint,
                 json={
-                    "client_name": "Octomate CLI",
+                    "client_name": "Octomate SSH" if ssh else "Octomate CLI",
                     "redirect_uris": [redirect],
-                    "scope": "hooks acp",
+                    "scope": scope,
                     "token_endpoint_auth_method": "none",
                     "grant_types": ["authorization_code", "refresh_token"],
                     "response_types": ["code"],
@@ -263,7 +268,7 @@ def authorize(server: str, *, open_browser: bool = True) -> None:
                         "client_id": registration.client_id,
                         "redirect_uri": redirect,
                         "response_type": "code",
-                        "scope": "hooks acp",
+                        "scope": scope,
                         "resource": f"{store.server}/api",
                         "state": state,
                         "code_challenge": base64.urlsafe_b64encode(
@@ -323,6 +328,9 @@ def login(
             "--browser/--no-browser", help="Open the authorization URL automatically."
         ),
     ] = True,
+    ssh: Annotated[
+        bool, typer.Option("--ssh", help="Request a separate habitat SSH grant.")
+    ] = False,
 ) -> None:
     """Authorize this CLI independently of each native harness's MCP login."""
     server = url or cli_settings().url
@@ -331,11 +339,13 @@ def login(
             "Provide --url or run `octomate configure --url <server>` first."
         )
     try:
-        authorize(server, open_browser=browser)
+        authorize(server, open_browser=browser, ssh=ssh)
     except (LoginRequired, ValueError, httpx2.HTTPError, OSError) as error:
         raise typer.BadParameter(str(error)) from None
-    typer.echo(f"Signed in to {origin(server)} for CLI hooks and ACP.")
-    if cli_settings().token:
+    typer.echo(
+        f"Signed in to {origin(server)} for {'habitat SSH' if ssh else 'CLI hooks and ACP'}."
+    )
+    if not ssh and cli_settings().token:
         typer.echo("The configured API key still takes precedence for requests.")
 
 
@@ -343,13 +353,16 @@ def logout(
     url: Annotated[
         str | None, typer.Option(help="Server origin; defaults to the configured URL.")
     ] = None,
+    ssh: Annotated[
+        bool, typer.Option("--ssh", help="Revoke the separate habitat SSH grant.")
+    ] = False,
 ) -> None:
     """Revoke this CLI's grant and remove its stored credentials."""
     server = url or cli_settings().url
     if server is None:
         raise typer.BadParameter("Provide --url or configure a server URL first.")
     try:
-        store = LoginStore(server)
+        store = LoginStore(server, ssh=ssh)
         with store.lock():
             session = store.read()
             if session is not None:
@@ -365,4 +378,4 @@ def logout(
                 store.path.unlink()
     except (ValueError, httpx2.HTTPError, OSError) as error:
         raise typer.BadParameter(str(error)) from None
-    typer.echo(f"Signed out of {origin(server)}.")
+    typer.echo(f"Signed out of {origin(server)}{' for habitat SSH' if ssh else ''}.")

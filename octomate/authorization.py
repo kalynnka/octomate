@@ -174,7 +174,7 @@ def resource_scopes(origin: str, resource: str) -> list[OAuthScope]:
     if resource == f"{origin}{OCTOMATE_MCP_PATH}":
         return ["mcp"]
     if resource == f"{origin}/api":
-        return ["hooks", "acp", "api:read", "api:write", "habitat:connect"]
+        return ["hooks", "acp", "api:read", "api:write", "habitat:ssh"]
     return []
 
 

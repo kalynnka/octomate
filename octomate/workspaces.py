@@ -136,7 +136,7 @@ async def owned_workspace_thread(
 async def connect_workspace_ssh(
     websocket: WebSocket,
     thread_id: UUID7,
-    user: Annotated[User, Security(current_user, scopes=["habitat:connect"])],
+    user: Annotated[User, Security(current_user, scopes=["habitat:ssh"])],
     threads: Annotated[ThreadManager, Depends(thread_manager)],
     habitats: Annotated[dict[str, HabitatManager], Depends(agent_habitat_managers)],
 ) -> None:

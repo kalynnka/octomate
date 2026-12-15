@@ -23,9 +23,7 @@ from tests.workspaces.test_workspace_files import workspace_client as workspace_
 
 
 @pytest.mark.parametrize("workspace_client", ["native"], indirect=True, ids=["srt"])
-async def test_workspace_stdio_round_trip(
-    workspace_client: WorkspaceClient, tmp_path: Path
-) -> None:
+async def test_workspace_stdio_round_trip(workspace_client: WorkspaceClient) -> None:
     c = workspace_client
     manager = HabitatManager(
         SrtHabitatConfig(
@@ -38,7 +36,6 @@ async def test_workspace_stdio_round_trip(
     residence = manager.residence(
         HabitatScope(user_id=c.user.id, thread_id=c.thread.id)
     )
-    residence.habitat.host_path = tmp_path
     payload = bytes(range(256)) * 128
     try:
         async with manager.connect_stdio(

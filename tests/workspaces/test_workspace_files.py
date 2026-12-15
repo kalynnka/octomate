@@ -92,7 +92,11 @@ async def workspace_client(
     )
     app.dependency_overrides[current_session] = lambda: principal
     guest = tmp_path / "guest"
-    root = guest / "volumes/project"
+    root = (
+        guest / "volumes/project"
+        if remote
+        else app.workspaces.root(user.id) / "projects/project"
+    )
     root.mkdir(parents=True)
     host = tmp_path / "host/project" if remote else root
     project = a_project(host, owner_id=user.id, name="project")
@@ -692,7 +696,7 @@ async def test_stdio_holds_the_owners_guest_worktree(
             launch.assert_called_once_with(
                 "cat",
                 workdir=f"/volumes/project/.worktrees/{thread.id}",
-                env={"HOME": "/volumes/home"},
+                env={"HOME": str(residence.habitat.mounts["home"])},
             )
             assert stream is process.__aenter__.return_value
             assert len(residence.connections) == 1

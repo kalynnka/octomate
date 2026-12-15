@@ -10,6 +10,7 @@ from anyio.abc import SocketStream
 from starlette.testclient import WebSocketDenialResponse
 from uuid_utils.compat import uuid7
 
+from octomate.config.habitat import SrtHabitatConfig
 from octomate.database import async_session
 from octomate.habitat.base import HabitatError
 from octomate.schemas.thread import Thread
@@ -25,7 +26,7 @@ PUBLIC_KEY = asyncssh.generate_private_key("ssh-ed25519").export_public_key().st
 
 @pytest.mark.parametrize(
     ("connected", "status"),
-    [("api:read api:write", 403), ("habitat:connect", 404)],
+    [("api:read api:write", 403), ("habitat:ssh", 404)],
     indirect=["connected"],
 )
 async def test_ssh_requires_dedicated_api_grant(
@@ -54,11 +55,17 @@ async def test_ssh_refuses_invalid_handshakes_before_starting_helper(
     workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = workspace_client
-    c.principal.scopes = ["habitat:connect"]
+    c.principal.scopes = ["habitat:ssh"]
     connect = Mock()
     monkeypatch.setattr(c.manager, "connect_ssh", connect)
     path = f"/api/threads/{c.thread.id}/workspace/ssh"
     valid = {"X-Octomate-SSH-Key": PUBLIC_KEY.decode()}
+    with (
+        pytest.raises(WebSocketDenialResponse) as unsupported,
+        c.http.websocket_connect(path, headers=valid),
+    ):
+        pass
+    assert unsupported.value.status_code == 409
     if c.remote:
         c.principal.user_id = (await a_user("other")).id
     for headers, expected in [
@@ -81,7 +88,7 @@ async def test_thread_participation_does_not_grant_shell_access(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    c.principal.scopes = ["habitat:connect"]
+    c.principal.scopes = ["habitat:ssh"]
     owner = await a_user("owner")
     async with async_session() as session:
         thread = await session.get(Thread, c.thread.id)
@@ -107,7 +114,8 @@ async def test_ssh_relay(
     workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
     c = workspace_client
-    c.principal.scopes = ["habitat:connect"]
+    c.principal.scopes = ["habitat:ssh"]
+    monkeypatch.setattr(c.manager, "config", SrtHabitatConfig())
     local, guest = socket.socketpair()
     async with (
         await SocketStream.from_socket(local) as stream,

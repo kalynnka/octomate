@@ -171,7 +171,7 @@ async def test_discovery_uses_configured_origin_not_host_header(
     assert data["token_endpoint_auth_methods_supported"] == ["none"]
     for path, scopes in [
         ("mcp", ["mcp"]),
-        ("api", ["hooks", "acp", "api:read", "api:write", "habitat:connect"]),
+        ("api", ["hooks", "acp", "api:read", "api:write", "habitat:ssh"]),
     ]:
         metadata = await browser.get(f"/.well-known/oauth-protected-resource/{path}")
         assert metadata.json()["resource"] == f"{ORIGIN}/{path}"
