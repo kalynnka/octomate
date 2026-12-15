@@ -340,36 +340,17 @@ class HabitatManager:
 
     @asynccontextmanager
     async def connect_stdio(
-        self,
-        thread: Thread,
-        owner_id: UUID7,
-        executable: str,
-        *args: str,
-        editor: bool = False,
+        self, thread: Thread, owner_id: UUID7, executable: str, *args: str
     ) -> AsyncGenerator[ByteStream]:
         """Run a core-selected transport helper in the owner's primary workspace."""
         if isinstance(self.config, NativeHabitatConfig):
             raise HabitatError("Workspace stdio requires a managed habitat")
-        async with (
-            self.connect(thread, owner_id) as (workspace, habitat),
-            AsyncExitStack() as resources,
-        ):
-            root = habitat.path(workspace.volume)
-            if editor:
-                if not isinstance(habitat, SrtHabitat):
-                    raise HabitatError(
-                        "This provider cannot isolate editor credentials"
-                    )
-                habitat = await resources.enter_async_context(
-                    habitat.editor_scope(
-                        thread.id, workspace.volume, *workspace.additional_volumes
-                    )
-                )
+        async with self.connect(thread, owner_id) as (workspace, habitat):
             # TODO: Support detached habitats via REH RPC when core cannot open provider stdio.
             async with habitat.bootstrap(
                 executable,
                 *args,
-                workdir=str(root / workspace.directory),
+                workdir=str(habitat.path(workspace.volume) / workspace.directory),
                 env=habitat.environment,
             ) as stream:
                 yield stream
@@ -381,14 +362,7 @@ class HabitatManager:
         """Authorize one public key for the lifetime of this SSH connection."""
         helper = anyio.Path(__file__).parents[1] / "habitat" / "ssh.py"
         async with self.connect_stdio(
-            thread,
-            owner_id,
-            "python",
-            "-I",
-            "-c",
-            await helper.read_text(),
-            public_key,
-            editor=True,
+            thread, owner_id, "python", "-I", "-c", await helper.read_text(), public_key
         ) as stream:
             yield stream
 

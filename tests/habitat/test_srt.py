@@ -433,38 +433,6 @@ async def test_workspace_scope_includes_only_selected_project_volumes(
         assert str(unrelated) not in writable
 
 
-@pytest.mark.parametrize("redirect", ["profile", "alias", "mount", "home"])
-async def test_editor_scope_rejects_redirected_volumes_and_home(
-    habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch, redirect: str
-) -> None:
-    monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
-    project = habitat.host_path / "projects" / "selected"
-    project.mkdir(parents=True)
-    primary = Volume(owner_id=habitat.user_id, storage=HostDirectory(project))
-    profile = habitat.host_path / "profiles" / "srt"
-    profile.mkdir(parents=True)
-    extra = habitat.host_path / "tree" / "second"
-    extra.parent.mkdir()
-    match redirect:
-        case "profile":
-            extra = profile
-        case "alias":
-            extra.symlink_to(profile)
-        case "mount":
-            habitat.mounts["working"][primary.id] = PurePosixPath(profile)
-        case "home":
-            (habitat.host_path / ".editor").symlink_to(profile)
-    additional = Volume(owner_id=habitat.user_id, storage=HostDirectory(extra))
-    await habitat.prepare()
-    try:
-        reason = "symlinks" if redirect == "home" else "working volume"
-        with pytest.raises(HabitatError, match=reason):
-            async with habitat.editor_scope(uuid7(), primary, additional):
-                pytest.fail("Editor admitted a redirected storage path")
-    finally:
-        await habitat.stop()
-
-
 async def test_workspace_scope_retains_mounted_home_and_cache(
     habitat: SrtHabitat,
     monkeypatch: pytest.MonkeyPatch,

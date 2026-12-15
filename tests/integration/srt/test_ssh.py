@@ -10,15 +10,20 @@ from pathlib import Path
 import anyio
 import asyncssh
 import pytest
-from uuid_utils.compat import uuid7
 
-from octomate.config.agents import CodexConfig
+from octomate.config.agents import (
+    AgentConfig,
+    ClaudeCodeConfig,
+    CodexConfig,
+    DeepseekConfig,
+)
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.dependencies import agent_habitat_managers
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import HabitatScope
 from tests.channels.trunkline.test_web_app import ConsoleSocket
+from tests.support.agents import FakeAgent
 from tests.workspaces.test_workspace_files import WorkspaceClient
 from tests.workspaces.test_workspace_files import workspace_client as workspace_client
 
@@ -29,20 +34,34 @@ async def test_workspace_ssh(
     workspace_client: WorkspaceClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = workspace_client
-    c.app.agents["inkling"].config = CodexConfig()
-    monkeypatch.setenv("OCTOMATE_OPERATOR_SECRET", "synthetic")
-    monkeypatch.setenv("OCTOMATE_CLI_TOKEN", "synthetic")
-    private = tmp_path / "operator"
-    private.mkdir()
-    (private / "secret").write_text("synthetic")
+    agent = c.app.agents["inkling"]
+    agent.config = AgentConfig(type="retired", protected_paths=(".retired/token",))
+    await c.app.volumes.slot(c.user.id, "srt")
+    agent.config = CodexConfig()
+    for config in (ClaudeCodeConfig(), DeepseekConfig()):
+        connected = FakeAgent(id=config.type, octomate=c.app)
+        connected.config = config
+        c.app.tentacles[config.type] = connected
+    for variable in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "OCTOMATE_CLI_TOKEN",
+    ):
+        monkeypatch.setenv(variable, "synthetic")
     sibling = c.root.parent / "unselected"
     sibling.mkdir()
-    (sibling / "data").write_text("synthetic")
+    (sibling / "data").write_text("other project\n")
+    operator = tmp_path / "operator" / ".codex/auth.json"
+    native = c.app.workspaces.root(c.user.id) / "profiles/native/.codex/auth.json"
+    sbx = c.app.workspaces.root(c.user.id) / "profiles/sbx/.codex/auth.json"
+    for path in (operator, native, sbx):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("synthetic")
     manager = HabitatManager(
         SrtHabitatConfig(
             executable=os.environ["SRT_TEST_EXECUTABLE"],
             reh_dir=Path(os.environ["SRT_TEST_REH"]),
-            read_paths=[private],
         ),
         c.app.nerves.events,
         c.app.workspaces,
@@ -62,27 +81,22 @@ async def test_workspace_ssh(
         resources.push_async_callback(manager.close)
         resources.enter_context(client)
         resources.enter_context(relay)
-        workspace, habitat = await resources.enter_async_context(
-            manager.connect(c.thread, c.user.id)
-        )
+        habitat = residence.habitat
         assert isinstance(habitat, SrtHabitat)
-        other = await resources.enter_async_context(
-            habitat.editor_scope(uuid7(), workspace.volume)
-        )
-        assert other.editor_runtime is not None
-        profile = Path(habitat.environment["HOME"])
-        credential = profile / ".codex/auth.json"
-        credential.parent.mkdir(parents=True, exist_ok=True)
+        profile = habitat.host_home
         hidden = [
-            credential,
-            profile / "undeclared",
-            Path(other.environment["HOME"]) / "editor-state",
-            other.editor_runtime / "private",
+            profile / ".codex/auth.json",
+            profile / ".codex/auth.lock",
+            profile / ".claude/.credentials.json",
+            profile / ".dsh/.credentials.yaml",
+            profile / ".retired/token",
         ]
         for target in hidden:
+            target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("synthetic")
+        (profile / "notes").write_text("profile\n")
         link = c.root / "linked"
-        link.symlink_to(credential)
+        link.symlink_to(hidden[0])
         ws = ConsoleSocket(
             c.app,
             path=f"/api/threads/{c.thread.id}/workspace/ssh",
@@ -113,14 +127,22 @@ async def test_workspace_ssh(
             ) as connection:
                 result = await connection.run("pwd", check=True)
                 assert result.stdout == f"{c.root}\n"
+                assert {profile / p for p in habitat.protected_paths} == set(hidden)
                 await connection.run(
-                    'test -z "$OCTOMATE_OPERATOR_SECRET$OCTOMATE_ENVIRONMENTS_DIR$OCTOMATE_CLI_TOKEN"'
+                    'test -z "$OPENAI_API_KEY$ANTHROPIC_API_KEY$DEEPSEEK_API_KEY$OCTOMATE_CLI_TOKEN"'
+                    ' && test -n "$OCTOMATE_ENVIRONMENTS_DIR"'
                     ' && touch "$HOME/editor-state" && echo saved > workspace-file',
                     check=True,
                 )
+                assert (profile / "editor-state").exists()
                 assert (c.root / "workspace-file").read_text() == "saved\n"
+                visible = await connection.run(
+                    shlex.join(["cat", str(profile / "notes"), str(sibling / "data")]),
+                    check=True,
+                )
+                assert visible.stdout == "profile\nother project\n"
                 await check_private_files(
-                    connection, *hidden, link, private / "secret", sibling / "data"
+                    connection, *hidden, link, operator, native, sbx
                 )
                 await check_socket_forwarding(connection)
     assert not residence.connections

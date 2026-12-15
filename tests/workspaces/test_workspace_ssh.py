@@ -10,7 +10,6 @@ from anyio.abc import SocketStream
 from starlette.testclient import WebSocketDenialResponse
 from uuid_utils.compat import uuid7
 
-from octomate.config.habitat import SrtHabitatConfig
 from octomate.database import async_session
 from octomate.habitat.base import HabitatError
 from octomate.schemas.thread import Thread
@@ -60,12 +59,6 @@ async def test_ssh_refuses_invalid_handshakes_before_starting_helper(
     monkeypatch.setattr(c.manager, "connect_ssh", connect)
     path = f"/api/threads/{c.thread.id}/workspace/ssh"
     valid = {"X-Octomate-SSH-Key": PUBLIC_KEY.decode()}
-    with (
-        pytest.raises(WebSocketDenialResponse) as unsupported,
-        c.http.websocket_connect(path, headers=valid),
-    ):
-        pass
-    assert unsupported.value.status_code == 409
     if c.remote:
         c.principal.user_id = (await a_user("other")).id
     for headers, expected in [
@@ -115,24 +108,22 @@ async def test_ssh_relay(
 ) -> None:
     c = workspace_client
     c.principal.scopes = ["habitat:ssh"]
-    monkeypatch.setattr(c.manager, "config", SrtHabitatConfig())
+    habitat = c.manager.residences[c.user.id].habitat
     local, guest = socket.socketpair()
     async with (
         await SocketStream.from_socket(local) as stream,
         await SocketStream.from_socket(guest) as peer,
     ):
-        connect = Mock(return_value=stream)
+        bootstrap = Mock(return_value=stream)
         if ending == "failure":
-            connect.side_effect = HabitatError("private provider details")
-        monkeypatch.setattr(c.manager, "connect_ssh", connect)
+            bootstrap.side_effect = HabitatError("private provider details")
+        monkeypatch.setattr(habitat, "bootstrap", bootstrap)
         ws = ConsoleSocket(
             c.app,
             path=f"/api/threads/{c.thread.id}/workspace/ssh",
             headers=[(b"x-octomate-ssh-key", PUBLIC_KEY + b" client")],
         )
         assert (await ws.outbound.get())["type"] == "websocket.accept"
-        thread, owner, key = connect.call_args.args
-        assert (thread.id, owner, key) == (c.thread.id, c.user.id, PUBLIC_KEY.decode())
         if ending == "failure":
             await ws.task
             assert ws.outbound.get_nowait() == {
@@ -144,6 +135,12 @@ async def test_ssh_relay(
         payload = bytes(range(256))
         ws.inbound.put_nowait({"type": "websocket.receive", "bytes": payload})
         assert await peer.receive() == payload
+        assert bootstrap.call_args.args[:3] == ("python", "-I", "-c")
+        assert bootstrap.call_args.args[-1] == PUBLIC_KEY.decode()
+        assert bootstrap.call_args.kwargs == {
+            "workdir": "/volumes/project",
+            "env": {"HOME": "/volumes/profiles/sbx"},
+        }
         await peer.send(payload[::-1])
         assert (await ws.outbound.get())["bytes"] == payload[::-1]
         match ending:
