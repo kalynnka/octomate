@@ -148,7 +148,7 @@ export function SummonRoute({ routes, route, efforts, effort, open, reason, onOp
         className={route ? 'hov-border' : undefined}
         style={{
           ...label(8, '.06em'), background: 'var(--surface-raised)', border: '1px solid var(--color-teal)',
-          borderRadius: 2, height: 20, boxSizing: 'border-box', padding: '0 7px', display: 'inline-flex',
+          height: 20, boxSizing: 'border-box', padding: '0 7px', display: 'inline-flex',
           alignItems: 'center', gap: 5, cursor: route ? 'pointer' : 'default', opacity: route ? 1 : 0.55,
           whiteSpace: 'nowrap', minWidth: 0, maxWidth: '100%', alignSelf: 'flex-start',
         }}
@@ -190,7 +190,7 @@ export function SummonRoute({ routes, route, efforts, effort, open, reason, onOp
                   onClick={() => onRoute(agent, offered.model)}
                   className="hov-border-accent"
                   style={{
-                    ...mono(10, 700), padding: '4px 10px', cursor: 'pointer', borderRadius: 0,
+                    ...mono(10, 700), padding: '4px 10px', cursor: 'pointer',
                     border: `1px solid ${on ? 'var(--color-accent)' : 'var(--line-divider)'}`,
                     color: on ? 'var(--color-accent)' : 'var(--fg-2)', background: on ? accent(10) : 'transparent',
                   }}
@@ -217,7 +217,7 @@ export function SummonRoute({ routes, route, efforts, effort, open, reason, onOp
                   onClick={() => onRoute(route.agent_id, one.model)}
                   className="hov-border-accent"
                   style={{
-                    ...mono(10, 700), padding: '5px 10px', cursor: 'pointer', borderRadius: 0, minWidth: 0, overflowWrap: 'anywhere', textAlign: 'left',
+                    ...mono(10, 700), padding: '5px 10px', cursor: 'pointer', minWidth: 0, overflowWrap: 'anywhere', textAlign: 'left',
                     border: `1px solid ${picked ? 'var(--color-accent)' : 'var(--line-divider)'}`,
                     color: picked ? 'var(--color-accent)' : 'var(--fg-2)', background: picked ? accent(10) : 'transparent',
                   }}

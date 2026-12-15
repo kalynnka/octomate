@@ -8,6 +8,7 @@ from asyncio import TaskGroup
 from datetime import UTC, datetime
 
 from arcanus import Cursor, Page, Relation
+from arcanus.criteria import Ordering
 from arcanus.expression import Expression
 from arcanus.materia.sqlalchemy import aliased, noload, selectinload
 from pydantic import UUID7, AwareDatetime
@@ -43,6 +44,7 @@ from octomate.schemas.commands import CommandOutcome
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
+from octomate.schemas.pagination import DEFAULT_MESSAGE_PAGE_SIZE, PagedCriteria
 from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.schemas.segments import MarkdownSegment, MessageSegment, TextSegment
@@ -1600,10 +1602,11 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         cursor: str | None = None,
         *,
         unbound: bool = False,
-        limit: int,
+        limit: int | None = DEFAULT_MESSAGE_PAGE_SIZE,
+        query: PagedCriteria[ThreadMessage] | None = None,
     ) -> Page[ThreadMessage]:
         """The rows the thread shows — its own ledger's, and a forked parent's up to
-        the cut — a page at a time, newest first, continued from an Arcanus
+        the cut — a page at a time, newest first by default, continued from an Arcanus
         `cursor`. Ids are uuid7 and a ledger is appended to, so id order is the
         order rows were written in.
 
@@ -1620,33 +1623,32 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     ModelMessage["run_id"].in_(own_runs(thread_id))
                 )
             )
-        bookmark = None if cursor is None else Cursor[ThreadMessage](cursor).bookmark
-        after = (
-            []
-            if bookmark is None or bookmark.expression is None
-            else [bookmark.expression]
-        )
-        newest_first = (ThreadMessage["id"].desc(),)
+        if query is None:
+            query = PagedCriteria[ThreadMessage].model_validate({"cursor": cursor})
+        scope.extend(query.filters)
+        bookmark = query.bookmark
+        orders = query.orders(Ordering[ThreadMessage])
         async with async_session() as session:
             rows = await session.list(
                 ThreadMessage,
-                limit=limit + 1,
-                order_bys=newest_first,
+                limit=None if limit is None else limit + 1,
+                offset=query.offset if query.cursor is None else None,
+                order_bys=orders,
                 options=[noload(ThreadMessage["model_messages"])],
-                expressions=[*scope, *after],
+                expressions=scope if bookmark is None else [*scope, bookmark],
             )
             total = await session.count(ThreadMessage, expressions=scope)
         items = tuple(rows[:limit])
-        last = ThreadMessage["id"] < items[-1].id if items else None
         return Page(
             items=items,
             total=total,
-            next_cursor=str(
-                Cursor[ThreadMessage].from_expressions(
-                    bookmark=last, order_bys=newest_first, limit=limit
-                )
+            next_cursor=query.next_cursor(
+                Cursor[ThreadMessage],
+                items[-1] if items else None,
+                order_bys=orders,
+                limit=limit,
             ),
-            has_more=len(rows) > limit,
+            has_more=len(rows) > len(items),
         )
 
     async def related_model_messages(

@@ -53,11 +53,12 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
     return () => { cancelAnimationFrame(frame); tree.close() }
   }, [tree])
   useEffect(() => {
+    if (!threadId) return
     const element = container.current!
     const observer = new ResizeObserver(() => setViewport({ top: element.scrollTop, height: element.clientHeight }))
     observer.observe(element)
     return () => observer.disconnect()
-  }, [])
+  }, [threadId])
 
   const focus = useCallback((index: number) => {
     const row = rows[index]

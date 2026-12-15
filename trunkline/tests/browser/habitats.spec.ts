@@ -14,6 +14,7 @@ for (const width of [1280, 390]) {
     const sockets: WebSocketRoute[] = []
     const requests: string[] = []
     const releases: string[] = []
+    let inventory = snapshot.slice(0, 1)
     let snapshotRead: Promise<void> | undefined
     let releaseSnapshot!: () => void
     page.on('pageerror', error => errors.push(error.message))
@@ -38,7 +39,7 @@ for (const width of [1280, 390]) {
       const user = { id: 'owner', username: 'owner', name: 'Owner', nickname: null }
       if (path === '/api/habitats') {
         await snapshotRead
-        return route.fulfill({ json: snapshot })
+        return route.fulfill({ json: inventory })
       }
       if (path === '/api/auth/me') return route.fulfill({ json: user })
       if (path === '/api/trunkline/profile') return route.fulfill({ json: { user, profiles: [], mcps: [] } })
@@ -56,11 +57,26 @@ for (const width of [1280, 390]) {
     await expect(page.locator('.trk-settings-header')).toContainText('Settings / Dashboard')
     await page.getByRole('button', { name: 'habitats', exact: true }).click()
     await expect(page).toHaveURL(/\/settings\/habitats$/)
+    const panel = page.getByRole('region', { name: 'Your habitats' })
+    await expect(panel.getByRole('article')).toHaveCount(1)
+    const singleWidth = (await panel.getByRole('article').boundingBox())!.width
+    inventory = snapshot
+    snapshotRead = new Promise(resolve => { releaseSnapshot = resolve })
     await page.reload()
     await expect(page).toHaveURL(/\/settings\/habitats$/)
-    const panel = page.getByRole('region', { name: 'Your habitats' })
     await expect(panel).toBeVisible()
+    const connecting = panel.getByRole('status', { name: 'Connecting to habitat updates' })
+    await expect(connecting.locator('.trk-habitat .lt-skeleton').first()).toBeVisible()
+    expect((await connecting.locator('.trk-habitat').first().boundingBox())!.width).toBeCloseTo(singleWidth, 0)
+    await expect(connecting).toHaveText('')
+    const motion = width === 1280
+    if (motion) await page.emulateMedia({ reducedMotion: 'no-preference' })
+    releaseSnapshot()
     await expect(panel.getByRole('article')).toHaveCount(4)
+    const placeholders = panel.locator('.trk-habitat-grid[role="status"]')
+    await expect(placeholders).toHaveCSS('animation-name', motion ? 'trk-habitats-out' : 'none')
+    await expect(panel.getByRole('article').first()).toHaveCSS('animation-name', motion ? 'lt-fade-in' : 'none')
+    await expect(placeholders).toBeHidden()
     const workspace = panel.getByRole('article', { name: 'Habitat workspace', exact: true })
     const sandbox = panel.getByRole('article', { name: 'Habitat sandbox', exact: true })
     const research = panel.getByRole('article', { name: 'Habitat research', exact: true })
@@ -96,7 +112,7 @@ for (const width of [1280, 390]) {
     snapshotRead = new Promise(resolve => { releaseSnapshot = resolve })
     await panel.getByRole('button', { name: 'Reconnect habitats' }).click()
     await expect.poll(() => sockets.length).toBe(connections + 1)
-    await expect(panel.getByRole('status')).toContainText('Connecting to habitat updates')
+    await expect(connecting.locator('.lt-skeleton')).toBeVisible()
     await expect(sandbox).toContainText('Environment failed')
     const preparing = events.find(message => message.name === 'workspace' && message.phase === 'preparing')!
     sockets.at(-1)!.send(JSON.stringify(preparing))

@@ -1,5 +1,7 @@
+import { useIsFetching } from '@tanstack/react-query'
 import { useAuth } from '@/state/auth'
-import { useConsole } from '@/state/console'
+import { detailKey, useConsole } from '@/state/console'
+import { pathOf } from '@/state/url'
 import { useThreadSummary } from '@/lib/api/hooks'
 import { markdownText } from '@/lib/markdown'
 import { answerText, botLabel } from '@/lib/api/fold'
@@ -202,6 +204,11 @@ export function useThreadTimeline() {
   const ntEffort = useConsole((s) => s.ntEffort)
   const ntPermissionMode = useConsole((s) => s.ntPermissionMode)
   const operator = useAuth((s) => s.user?.username ?? 'operator')
+  const unresolved = useConsole(s => pathOf(s) === null)
+  const openingThread = unresolved && (window.location.pathname === '/' || /^\/threads\/[^/]+/.test(window.location.pathname))
+  const fetching = useIsFetching({ queryKey: detailKey(selThreadId, selConversationId), exact: true })
+  const hasNotices = useConsole(s => s.notices.length > 0)
+  const loading = openingThread || (fetching > 0 && !ntOn && !detail && !live.length && !hasNotices)
 
   // A booted new thread indexes its live session; before boot the skeleton shows.
   // Its conversation row is the relay's and unknown here until the thread is
@@ -309,6 +316,8 @@ export function useThreadTimeline() {
 
   return {
     selThreadId,
+    opening: openingThread,
+    loading,
     threadKey,
     sessions,
     runsBySession,

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from 'react'
 import { AssistantRuntimeProvider } from '@assistant-ui/react'
+import { Skeleton } from '@/components/Skeleton'
 import { useConsole } from '@/state/console'
 import { threadTabId, useWorkbench } from '@/state/workbench'
 import { useTrunklineRuntime } from './runtime'
@@ -16,13 +17,28 @@ import { Workbench } from '@/features/workbench/Workbench'
 
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage').then(module => ({ default: module.SettingsPage })))
 
+const messageSkeleton = <div className="trk-messages-placeholder" role="status" aria-label="Loading thread">
+  {[['72%', '51%'], ['95%', '86%', '60%'], ['58%'], ['84%', '92%', '67%']].map((lines, index) => (
+    <div key={index}>
+      <span className="lt-skeleton" />
+      {lines.map(width => <span className="lt-skeleton" key={width} style={{ width }} />)}
+    </div>
+  ))}
+</div>
+
+const composerSkeleton = <div className="trk-composer-placeholder" aria-hidden="true">
+  <div><span className="lt-skeleton" /></div>
+  <div><span className="lt-skeleton" /></div>
+  <div><span className="lt-skeleton" /><span className="lt-skeleton" /><span className="lt-skeleton" /></div>
+</div>
+
 export function ChatMain() {
   const runtime = useTrunklineRuntime()
   const mgmtSec = useConsole((s) => s.mgmtSec)
   const ntOn = useConsole((s) => s.ntOn)
   const canAttach = useConsole(s => !s.running && !s.selConversationId && (s.ntOn || (!!s.detail?.sendKey && s.detail.kind !== 'native_thread' && s.gatewayMode?.threadId !== s.selThreadId)))
   const [dragging, setDragging] = useState(false)
-  const { selThreadId, dialRuns } = useThreadTimeline()
+  const { selThreadId, dialRuns, opening, loading } = useThreadTimeline()
   const showDial = !mgmtSec && dialRuns.length > 0
 
   const pinThread = () => {
@@ -70,21 +86,21 @@ export function ChatMain() {
       >
         {dragging && canAttach && !mgmtSec && <div className="trk-file-drop" role="status">Drop files to attach</div>}
         {mgmtSec ? (
-          <Suspense fallback={<div role="status" style={{ padding: 24 }}>Loading Settings…</div>}><SettingsPage /></Suspense>
+          <Suspense fallback={<Skeleton label="Loading settings" lines={5} style={{ padding: 24 }} />}><SettingsPage /></Suspense>
         ) : (
           <>
-            <ChatHeader />
-            <Workbench>
-              {ntOn ? <NewThreadStrip key={selThreadId} /> : <ProjectStrip />}
+            <ChatHeader loading={loading} />
+            <Workbench opening={opening}>
+              {ntOn ? <NewThreadStrip key={selThreadId} /> : <ProjectStrip loading={loading} />}
               <div className="trk-chat-workspace">
                 <div className="trk-chat-history" data-dial={showDial ? 'true' : undefined}>
-                  <ChatLog />
+                  {loading ? messageSkeleton : <ChatLog />}
                   <ActivityLine />
                   {showDial && <TurnDial threadId={selThreadId} runs={dialRuns} />}
                 </div>
-                <Composer />
+                {opening ? composerSkeleton : <Composer />}
               </div>
-              <SessionBar />
+              {opening ? <div className="trk-workbench-sidebar-footer"><Skeleton label="Loading session" style={{ width: '25%' }} /></div> : <SessionBar />}
             </Workbench>
           </>
         )}

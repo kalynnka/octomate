@@ -4,11 +4,8 @@ import { Brackets } from '@/components/Brackets'
 import { Disclose, Fold } from '@/components/Fold'
 import { Icon } from '@/components/Icon'
 import { cardKind, statusNote } from '@/components/text'
+import { ArtifactSkeleton } from './ArtifactSkeleton'
 import { fetchArtifact, type ArtifactView, type HtmlPreviewView } from './api'
-
-function ArtifactSkeleton() {
-  return <div className="trk-artifact-loading lt-skeleton" role="status" aria-label="Loading artifact" />
-}
 
 export function ArtifactFrame({ view }: { view: ArtifactView | HtmlPreviewView }) {
   const container = useRef<HTMLDialogElement>(null)

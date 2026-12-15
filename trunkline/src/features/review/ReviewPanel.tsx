@@ -323,7 +323,7 @@ export function ReviewPanel() {
             }}
           >
             <span
-              className="mdv-plus"
+              className="trk-action mdv-plus"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation()
@@ -454,7 +454,7 @@ export function ReviewPanel() {
           >
             <span
               onClick={queueComment}
-              className="hov-accent-ghost"
+              className="trk-action hov-accent-ghost"
               style={{
                 ...label(8, '.12em'),
                 color: 'var(--trk-on-fill)',
@@ -468,7 +468,7 @@ export function ReviewPanel() {
             </span>
             <span
               onClick={cancelDraft}
-              className="hov-ink-wash"
+              className="trk-action hov-ink-wash"
               style={{
                 ...label(8, '.12em'),
                 color: 'var(--fg-2)',
@@ -518,7 +518,7 @@ export function ReviewPanel() {
               {c.range} · {c.who} · {c.t}
             </span>
             <span style={{ flex: 1 }} />
-            <span
+            <span className="trk-badge"
               style={{
                 ...mono(7, 700),
                 letterSpacing: '.14em',
@@ -638,7 +638,7 @@ export function ReviewPanel() {
                   >
                     {name}
                   </span>
-                  <span
+                  <span className="trk-badge"
                     style={{
                       ...mono(6.5, 700),
                       letterSpacing: '.1em',
@@ -697,7 +697,7 @@ export function ReviewPanel() {
             flexShrink: 0,
           }}
         >
-          <span
+          <span className="trk-badge"
             style={{
               ...label(8, '.12em'),
               color: 'var(--color-accent)',
@@ -719,7 +719,7 @@ export function ReviewPanel() {
               : 'no notes yet'}
           </span>
           <span style={{ flex: 1 }} />
-          <span style={{ display: 'inline-flex', border: '1px solid var(--line-divider)' }}>
+          <span className="trk-action" style={{ overflow: 'hidden', display: 'inline-flex', border: '1px solid var(--line-divider)' }}>
             <span
               onClick={() => setView('diff')}
               style={{

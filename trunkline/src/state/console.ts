@@ -308,6 +308,8 @@ export const replayView = (direction = 'down') => {
 }
 
 export interface ConsoleActions {
+  /** Clear the selection without opening a replacement tab. */
+  selectThread(): Promise<void>
   selectThread(chId: string, thId: string, direction?: 'up' | 'down', conversationId?: string): Promise<void>
   resumeLiveUpdates(): Promise<void>
   refreshThreadProject(thId: string): Promise<void>
@@ -527,6 +529,9 @@ const nowClock = () =>
  *  the relay files its messages under. */
 const operator = () => useAuth.getState().user?.name ?? 'operator'
 
+export const detailKey = (threadId: string, conversationId?: string) => conversationId
+  ? ['thread-detail', threadId, conversationId] : ['thread-detail', threadId]
+
 export const useConsole = create<ConsoleState>()((set, get) => {
   const prefs = loadChannelPrefs()
   let threadSelection = 0
@@ -585,8 +590,6 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   const cmtsOf = (s: ConsoleState) => s.cmts ?? s.detail?.comments ?? []
 
   // Threads with a ledger page in flight; one page at a time for each.
-  const detailKey = (threadId: string, conversationId?: string) => conversationId
-    ? ['thread-detail', threadId, conversationId] : ['thread-detail', threadId]
   const paging = new Map<string, Promise<void>>()
   let olderFrame: number | undefined
 
@@ -734,8 +737,22 @@ export const useConsole = create<ConsoleState>()((set, get) => {
 
   /** The thread as the relay holds it now. A read already under way may have
    *  begun before what prompted this one, so it finishes and the thread is read again. */
-  const readThread = async (thId: string, conversationId?: string) => {
-    const query = { queryKey: detailKey(thId, conversationId), queryFn: () => api.getThreadDetail(thId, conversationId), staleTime: 0, retry: false }
+  const readThread = async (thId: string, conversationId?: string, catchUp = false) => {
+    const queryKey = detailKey(thId, conversationId)
+    const currentReads = () => {
+      // The opening query can finish before its result reaches the screen.
+      const cached = queryClient.getQueryData<ThreadDetail>(queryKey)?.reads
+      if (cached) return cached
+      const reads = get().detail?.reads
+      return reads?.thread.id === thId && reads.conversationId === conversationId ? reads : undefined
+    }
+    const queryFn = () => {
+      // A running turn or pending command can change rows already on screen.
+      const reads = catchUp && !get().running && currentReads()
+      if (!reads || reads.unbound.some(row => row.kind === 'command' && !row.outcome)) return api.getThreadDetail(thId, conversationId)
+      return api.getThreadDetail(thId, conversationId, currentReads)
+    }
+    const query = { queryKey, queryFn, staleTime: 0, retry: false }
     if (queryClient.isFetching({ queryKey: query.queryKey, exact: true })) await queryClient.fetchQuery(query)
     return queryClient.fetchQuery(query)
   }
@@ -748,13 +765,14 @@ export const useConsole = create<ConsoleState>()((set, get) => {
    *  to that read and the socket: a thread being opened is read while its socket
    *  opens, and one already shown may have lost its socket. A watch the relay
    *  closes is opened again that way shortly after. */
-  const watchOpen = async (thId: string, again = false) => {
+  const watchOpen = async (thId = '', again?: 'catch-up' | 'refresh') => {
     clearTimeout(rewatch)
     const conversationId = get().selConversationId
     if (viewing?.thId === thId && viewing.conversationId === conversationId) return
     if (viewing && !viewing.conversationId) setRunReady(viewing.thId, false)
     viewing?.close()
     viewing = undefined
+    if (!thId) return
     // A run this console started already carries the thread; its end watches it again.
     if (!conversationId && streamingOn.has(thId)) return
     if (!conversationId) setRunReady(thId, false)
@@ -786,12 +804,14 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     const reading = () => queryClient.isFetching({ queryKey: detailKey(thId, conversationId), exact: true }) > 0
     /** Read the thread again: the ledger takes over every card but the unfinished
      *  turn's and the artifacts, and those too where it holds the same card. */
-    const reload = async () => {
-      const detail = await readThread(thId, conversationId)
+    const reload = async (catchUp = false) => {
+      const detail = await readThread(thId, conversationId, catchUp)
       if (!shown()) return
       const saved = new Set(detail.ledger.map((item) => item.uid))
       set((s) => ({
         detail,
+        // Appending missed messages must not evict the row the reader is looking at.
+        ledgerN: catchUp && s.detail ? s.ledgerN + Math.max(0, detail.ledger.length - s.detail.ledger.length) : s.ledgerN,
         live: s.live.filter((item) => !saved.has(item.uid) && (turnItems.has(item.uid) || item.kind === 'artifact' || item.kind === 'notice')),
         running: fold !== undefined,
         readyThreads: fold ? s.readyThreads : s.readyThreads.filter(id => id !== thId),
@@ -881,7 +901,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       actions.reportThreadError(thId, `live updates did not connect — ${reason}`)
       return
     }
-    if (again) await reload()
+    if (again) await reload(again === 'catch-up')
   }
 
   /**
@@ -1112,7 +1132,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
           set((s) => ({ running: false, live: s.live.map((item) => item.kind === 'stream' && item.streaming ? { ...item, streaming: false } : item) }))
           // The run's socket is gone: a thread with a row is watched again, and
           // read again when the run is still going there.
-          if (!get().ntOn) void watchOpen(selId, outlived)
+          if (!get().ntOn) void watchOpen(selId, outlived ? 'refresh' : undefined)
         } else parked.delete(selId)
       }
       void queryClient.invalidateQueries({ queryKey: ['thread-operations', selId] })
@@ -1163,7 +1183,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   const actions: ConsoleActions = {
     async resumeLiveUpdates() {
       const { selThreadId, ntOn } = get()
-      if (selThreadId && !ntOn) await watchOpen(selThreadId, true)
+      if (selThreadId && !ntOn) await watchOpen(selThreadId, 'catch-up')
     },
     async refreshThreadProject(thId: string) {
       const queryKey = ['thread-detail', thId]
@@ -1185,7 +1205,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       if (get().selThreadId === thId) set(s => ({ detail: update(s.detail ?? undefined) ?? null }))
     },
     /* ---------------------------------------------------- selection ------ */
-    async selectThread(chId: string, thId: string, direction = 'down', conversationId?: string) {
+    async selectThread(chId: string = '', thId: string = '', direction: 'up' | 'down' = 'down', conversationId?: string) {
       const selection = ++threadSelection
       const previous = get()
       if (previous.ntOn && previous.selThreadId !== thId) {
@@ -1195,7 +1215,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const id = threadTabId(thId, conversationId)
       const tab = useWorkbench.getState().tabs.find(item => item.id === id)
       const draft = tab?.kind === 'thread' ? tab.draft : undefined
-      useWorkbench.getState().open(tab ?? { kind: 'thread', id, threadId: thId, channelId: chId, conversationId })
+      if (thId) useWorkbench.getState().open(tab ?? { kind: 'thread', id, threadId: thId, channelId: chId, conversationId })
       // A run still streaming into the thread left its overlay parked; it comes
       // back over the ledger it was built on, which a refetch would duplicate.
       const resuming = !conversationId && parked.has(thId) && queryClient.getQueryData(detailKey(thId, conversationId)) !== undefined
@@ -1208,7 +1228,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         selChannel: chId,
         selThreadId: thId,
         selConversationId: conversationId,
-        detail: queryClient.getQueryData<ThreadDetail>(detailKey(thId, conversationId)) ?? null,
+        detail: thId ? queryClient.getQueryData<ThreadDetail>(detailKey(thId, conversationId)) ?? null : null,
         running: !conversationId && streamingOn.has(thId),
         interruptingThreads: s.interruptingThreads.filter(id => id !== thId || streamingOn.has(thId)),
         ledgerN: LEDGER_PAGE,
@@ -1220,6 +1240,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         ntRouteId: null,
         ...draft,
         live,
+        mgmtOpen: false,
         mgmtSec: '',
         pvOpen: false,
         sbFold: s.pvOpen ? false : s.sbFold,
@@ -1239,13 +1260,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }))
       scrollChatBottom()
       replayView(direction)
-      if (draft) {
-        viewing?.close()
-        viewing = undefined
-        if (!draft.ntRouteId) seedRoutePicker()
+      if (!thId || draft) {
+        void watchOpen()
+        if (draft && !draft.ntRouteId) seedRoutePicker()
         return
       }
-      const watched = watchOpen(thId, true)
+      const watched = watchOpen(thId, 'catch-up')
       if (resuming) return
       // Read history while its live socket opens; a superseded selection cannot replace the current thread.
       const opened = readThread(thId, conversationId).then(detail => {
@@ -2174,6 +2194,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       clearTurnTimers()
       useWorkbench.getState().reset()
       set({
+        selChannel: 'trunkline',
         selThreadId: '',
         selConversationId: undefined,
         detail: null,

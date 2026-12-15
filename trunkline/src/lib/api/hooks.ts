@@ -1,20 +1,22 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchApiKeys, fetchProfileAuthorizations } from './auth'
-import { fetchAddresses, fetchCommandCatalog, fetchManagedProjects, runBrief, threadConversations, fetchThreadOperations, modelMessagePage } from './client'
-import type { CommandContextBody } from './events'
+import { fetchAddresses, fetchCommandCatalog, fetchManagedProjects, fetchOpeningThreads, runBrief, threadConversations, fetchThreadOperations, modelMessagePage } from './client'
+import type { ApiThread, CommandContextBody } from './events'
 import { api } from './index'
-import { groupLiveThreads, nestedSessions, resolveSpawnNames, type UnnamedSpawn } from './live'
+import { groupLiveThreads, liveThreadSummary, nestedSessions, resolveSpawnNames, type UnnamedSpawn } from './live'
 
 export const useChannels = () =>
   useQuery({ queryKey: ['channels'], queryFn: api.listChannels, staleTime: Infinity })
 
+const threadsQuery = { queryKey: ['threads'], queryFn: fetchOpeningThreads, staleTime: Infinity }
+
 export const useThreads = () =>
-  useQuery({ queryKey: ['threads'], queryFn: api.listThreads, select: groupLiveThreads, staleTime: Infinity })
+  useQuery({ ...threadsQuery, select: groupLiveThreads })
 
 /** The sessions nested under one thread's sidebar row. A running thread spawns
  *  and settles them as it goes, so it is asked again while it runs. */
-export function useNestedSessions(threadId: string, enabled: boolean, running: boolean, showNames = false) {
+export function useNestedSessions(threadId: string, enabled: boolean, running: boolean, lookup?: 'latest' | 'history') {
   const client = useQueryClient()
   const metadata = useQuery({
     ...threadConversations(threadId),
@@ -39,19 +41,23 @@ export function useNestedSessions(threadId: string, enabled: boolean, running: b
     }
     return missing
   }, [metadata.data])
-  const names = useQuery({
-    queryKey: ['subagent-titles', threadId, targets],
-    enabled: enabled && showNames && targets.length > 0,
+  const searchHistory = lookup === 'history'
+  const names = useQuery<Record<string, string>>({
+    queryKey: ['subagent-titles', threadId, targets, searchHistory],
+    enabled: enabled && !!lookup && targets.length > 0,
     staleTime: running ? 5_000 : Infinity,
-    refetchInterval: query => running && showNames && targets.some(target => !query.state.data?.[target.id]) ? 5_000 : false,
-    queryFn: async () => {
+    refetchInterval: query => running && lookup && targets.some(target => !query.state.data?.[target.id]) ? 5_000 : false,
+    queryFn: async ({ signal }) => {
       const titles: Record<string, string> = {}
       for (const scope of new Set(targets.map(target => target.scope))) {
         let pending = targets.filter(target => target.scope === scope)
         let cursor: string | undefined
-        while (pending.length) {
+        while (pending.length && !signal.aborted) {
           const query = modelMessagePage(threadId, cursor, scope)
-          const page = await client.fetchQuery({ ...query, staleTime: running && !cursor ? 5_000 : Infinity })
+          // Only explicit expansion may request older pages for legacy subagent names.
+          const page = cursor && !searchHistory
+            ? client.getQueryData(query.queryKey)
+            : await client.fetchQuery({ ...query, staleTime: running && !cursor ? 5_000 : Infinity })
           if (!page) break
           pending = resolveSpawnNames(page.items, pending, titles)
           if (!page.has_more) break
@@ -66,8 +72,11 @@ export function useNestedSessions(threadId: string, enabled: boolean, running: b
 }
 
 export function useThreadSummary(threadId: string) {
-  const { data } = useThreads()
-  return Object.values(data ?? {}).flat().find(thread => thread.id === threadId)
+  const select = useCallback((rows: ApiThread[]) => {
+    const thread = threadId && rows.find(row => row.id === threadId)
+    return thread ? liveThreadSummary(thread) : undefined
+  }, [threadId])
+  return useQuery({ ...threadsQuery, select }).data
 }
 
 /** Lazy agent-run briefs fetched only for the hovered dial bar or group. */
