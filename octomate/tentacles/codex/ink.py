@@ -72,7 +72,12 @@ from pydantic_ai.messages import BinaryContent, TextContent, UserContent
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import CodexConfig
-from octomate.habitat import HabitatError, ManagedHabitat, WorkspaceHabitat
+from octomate.habitat import (
+    HabitatError,
+    HostedHabitat,
+    ManagedHabitat,
+    WorkspaceHabitat,
+)
 from octomate.habitat.base import Habitat
 from octomate.managers.habitat import Invocation
 from octomate.mcp.gateway import CONVERSATION_HEADER
@@ -153,7 +158,7 @@ class CodexInk(AgentInk):
     handler: RequestHandler
     # TODO: Read applied MCP identity from the SDK when thread configuration is exposed.
     thread_bindings: dict[
-        str, tuple[uuid.UUID, uuid.UUID | None, str | None]
+        str, tuple[uuid.UUID, uuid.UUID | str | None, str | None]
     ]  # Conversation/key IDs and the mounted dependency runtime directory.
     releasing: dict[str, anyio.Event]  # The writer is free only after thread/closed.
 
@@ -415,6 +420,7 @@ class CodexInk(AgentInk):
         home: Path | PurePosixPath | None = None,
         env: dict[str, str] | None = None,
         conversation_id: uuid.UUID,
+        gateway_url: str | None = None,
         api_key_id: uuid.UUID | None,
         mcp_bearer: SecretStr | None,
         cwd: str,
@@ -445,7 +451,7 @@ class CodexInk(AgentInk):
             model_provider = settings.config.model_provider or "openai"
         binding = (
             conversation_id,
-            api_key_id,
+            gateway_url or api_key_id,
             (env or {}).get("OCTOMATE_ENVIRONMENTS_DIR"),
         )
         provider_changed = False
@@ -491,7 +497,7 @@ class CodexInk(AgentInk):
                     response_model=ThreadUnsubscribeResponse,
                 )
         thread_config = await self.thread_config(
-            cwd, mcp_bearer, conversation_id, client=client
+            cwd, mcp_bearer, conversation_id, client=client, gateway_url=gateway_url
         )
         if client is self.pool.core_client and not ephemeral and self.shared_home:
             thread_config["thread_unload_delay_secs"] = 0
@@ -618,6 +624,7 @@ class CodexInk(AgentInk):
         conversation_id: uuid.UUID | None,
         *,
         client: SharedCodex | None = None,
+        gateway_url: str | None = None,
     ) -> JsonObject:
         client = await self.pool.acquire() if client is None else client
         settings = await client._client.request(
@@ -655,25 +662,28 @@ class CodexInk(AgentInk):
                 }
                 for name, server in local_servers.items()
             }
-        if mcp_bearer is None:
+        if isinstance(client.habitat, HostedHabitat) and mcp_bearer is not None:
+            raise ValueError("A hosted Codex thread cannot receive a Core bearer")
+        if mcp_bearer is None and gateway_url is None:
             return {"mcp_servers": servers}
         if DRIVEN_MCP_SERVER_NAME in local_servers:
             raise ValueError(
                 f"MCP server name {DRIVEN_MCP_SERVER_NAME!r} is reserved for driven sessions"
             )
         # Keep the caller connection separate so no local transport or auth merges in.
-        mcp_url = (
-            URL(client.habitat.core_url).copy_with(path=self.mcp_url.path)
-            if client.habitat is not None
-            else self.mcp_url
-        )
+        if gateway_url is None and client.habitat is not None:
+            gateway_url = str(
+                URL(client.habitat.core_url).copy_with(path=self.mcp_url.path)
+            )
         servers[DRIVEN_MCP_SERVER_NAME] = {
             "enabled": True,
-            "url": str(mcp_url),
+            "url": gateway_url or str(self.mcp_url),
             "http_headers": {
                 "Authorization": f"Bearer {mcp_bearer.get_secret_value()}",
                 CONVERSATION_HEADER: str(conversation_id),
-            },
+            }
+            if mcp_bearer is not None
+            else {},
             "tools": {gateway_tool(GatewayTool.TELEPORT): {"approval_mode": "prompt"}},
         }
         return {"mcp_servers": servers}

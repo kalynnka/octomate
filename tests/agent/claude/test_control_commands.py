@@ -8,7 +8,6 @@ from pydantic_ai.workspaces import CommandResult as WorkspaceCommandResult
 
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.auth import AuthManager
 from octomate.schemas.commands import (
     CommandContext,
     CommandError,
@@ -33,7 +32,6 @@ from tests.agent.claude.test_command_execution import (
 )
 from tests.habitat.test_contracts import IMAGE
 from tests.support.invocations import prepare_mounts
-from tests.support.users import auth_config
 
 
 async def deliver(
@@ -67,7 +65,7 @@ async def test_fixed_command_reaches_the_configured_habitat(
 ) -> None:
     agent, context, client, host_options = execution
     agent.habitats.config = SbxHabitatConfig(image=IMAGE)
-    agent.auth = AuthManager(auth_config())
+    monkeypatch.setattr(agent, "retain_transcripts", AsyncMock())
     monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
     monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
     monkeypatch.setattr(
@@ -84,7 +82,6 @@ async def test_fixed_command_reaches_the_configured_habitat(
     try:
         outcome = await deliver(agent, context, command, arguments)
     finally:
-        await agent.revoke_runtime_keys()
         await agent.habitats.close()
     transport.assert_called_once()
     habitat, _ = transport.call_args.args

@@ -729,8 +729,8 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     ) -> AsyncGenerator[ByteStream]:
         if command[0] != "python":
             assert env is not None
-            assert env["OCTOMATE_CLI_URL"] == "http://host.docker.internal:8000"
-            assert env["OCTOMATE_CLI_TOKEN"]
+            assert "OCTOMATE_CLI_URL" not in env
+            assert "OCTOMATE_CLI_TOKEN" not in env
             executions.append(command)
         async with resident(
             habitat, *command, workdir=workdir, env=env, stderr=stderr
@@ -843,21 +843,6 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
         "autoMemoryDirectory": memory_dir,
         "autoMemoryEnabled": True,
         "sandbox": {"enabled": False},
-        "hooks": {
-            event: [
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": "octomate claude upload "
-                            f"--conversation {invocation.conversation.id}",
-                            "timeout": 60,
-                        }
-                    ]
-                }
-            ]
-            for event in ("SubagentStop", "Stop", "SessionEnd")
-        },
     }
     environments = invocation.workspace.environments
     assert environments is not None

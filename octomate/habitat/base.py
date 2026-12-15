@@ -1,5 +1,7 @@
 """Shared habitat lifecycle and managed runtime capabilities."""
 
+from __future__ import annotations
+
 import asyncio
 import secrets
 from abc import ABC, abstractmethod
@@ -8,7 +10,7 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontext
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path, PurePosixPath
-from typing import ClassVar, Literal, TypedDict
+from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict
 
 import anyio
 from anyio.abc import ByteStream
@@ -32,6 +34,9 @@ from octomate.habitat.reh.filesystem import FileType, RemoteFileSystem
 from octomate.habitat.reh.workspace import RehWorkspaceBackend
 from octomate.schemas.volumes import Volume
 from octomate.types.volumes import PROFILE_DIRECTORY
+
+if TYPE_CHECKING:
+    from octomate.mcp.reh import RehMcpGateway
 
 
 class HabitatError(RuntimeError):
@@ -59,6 +64,9 @@ class RehState:
     """Habitat-owned client and JS process state; lifecycle stays on the habitat."""
 
     client: RehClient | None = field(default=None, repr=False)
+    gateways: dict[UUID7, RehMcpGateway] = field(
+        default_factory=dict, init=False, repr=False
+    )
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     ready: asyncio.Future[str | Path] | None = field(default=None, repr=False)
     task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -548,7 +556,7 @@ class WorkspaceHabitat(ManagedHabitat):
         read_paths: tuple[Path, ...] = (),
         state_paths: tuple[Path, ...] = (),
         required_credentials: frozenset[PurePosixPath] = frozenset(),
-    ) -> AbstractAsyncContextManager["WorkspaceHabitat"]:
+    ) -> AbstractAsyncContextManager[WorkspaceHabitat]:
         """Prepare a workspace boundary and release its processes on context exit."""
 
     @abstractmethod

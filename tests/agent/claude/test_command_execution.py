@@ -39,6 +39,7 @@ from octomate.config import ChannelConfig
 from octomate.config.agents import ClaudeCodeConfig
 from octomate.database import async_session
 from octomate.events import RunActivityChangedEvent, RunReadyEvent
+from octomate.habitat.reh.client import RpcValue
 from octomate.habitat.sbx import SbxHabitat
 from octomate.schemas.commands import (
     CommandContext,
@@ -56,7 +57,7 @@ from octomate.tentacles.claude import ClaudeTentacle
 from octomate.tentacles.claude import ink as claude_ink
 from octomate.tentacles.claude.adapter import ClaudeRunAccumulator
 from octomate.types.json import JsonObject
-from tests.agent.claude.test_driven_transcript import AUTH, a_driven_turn
+from tests.agent.claude.test_driven_transcript import a_driven_turn
 from tests.agent.claude.test_tailer import prompt_record
 from tests.agent.claude.test_tentacle import KEY
 from tests.support.channels import FakeChannelTentacle
@@ -195,8 +196,8 @@ async def test_driven_compaction_reads_its_summary_from_sdk_history(
     )
 
 
-@pytest.mark.parametrize("finish", ["success", "stream_error", "no_upload"])
-async def test_managed_compactions_read_the_summaries_uploaded_at_stream_exit(
+@pytest.mark.parametrize("finish", ["success", "stream_error", "no_file"])
+async def test_managed_compactions_read_the_summaries_collected_at_stream_exit(
     in_memory_engine: AsyncEngine,
     streams: dict[str, list[JsonObject]],
     monkeypatch: pytest.MonkeyPatch,
@@ -248,7 +249,7 @@ async def test_managed_compactions_read_the_summaries_uploaded_at_stream_exit(
                 row,
             ]
         )
-    async with a_driven_turn() as (client, app, conversation, owner):
+    async with a_driven_turn() as (_, app, conversation, owner):
         agent = app.agents["claude"]
         assert isinstance(agent, ClaudeTentacle)
         finish_turn = asyncio.Event()
@@ -277,18 +278,42 @@ async def test_managed_compactions_read_the_summaries_uploaded_at_stream_exit(
                     [{**entry, "session_id": session_id} for entry in streams["skill"]]
                 ):
                     yield message
-            if finish != "no_upload":
-                url = f"/hooks/claude/transcripts/{conversation.id}"
-                uploaded = await client.post(
-                    url,
-                    params={"offset": 0, "transcript_id": str(conversation.id)},
-                    headers=AUTH,
-                    content="".join(json.dumps(row) + "\n" for row in records).encode(),
-                )
-                assert uploaded.status_code == 200
             if finish == "stream_error":
                 raise RuntimeError("Stream failed after compaction")
 
+        data = "".join(json.dumps(row) + "\n" for row in records).encode()
+
+        async def rpc(channel: str, method: str, args: list[RpcValue]) -> RpcValue:
+            assert channel == "remoteFilesystem"
+            assert finish_turn.is_set()
+            if finish == "no_file" or method == "readdir":
+                raise FileNotFoundError
+            match method:
+                case "stat" | "realpath":
+                    resource = args[0]
+                    assert isinstance(resource, dict)
+                    path = resource["path"]
+                    assert isinstance(path, str)
+                    if method == "realpath":
+                        return path
+                    return {
+                        "type": 1 if path.endswith(".jsonl") else 2,
+                        "size": len(data),
+                        "mtime": 0,
+                        "ctime": 0,
+                    }
+                case "open":
+                    return 1
+                case "read":
+                    return [data, len(data)]
+                case "close":
+                    return None
+                case _:
+                    raise AssertionError(method)
+
+        connection = AsyncMock(max_message_bytes=1024 * 1024)
+        connection.call.side_effect = rpc
+        monkeypatch.setattr(SbxHabitat, "rpc", AsyncMock(return_value=connection))
         monkeypatch.setattr(SbxHabitat, "prepare", prepare_mounts)
         monkeypatch.setattr(SbxHabitat, "stop", AsyncMock())
         monkeypatch.setattr(
@@ -328,7 +353,7 @@ async def test_managed_compactions_read_the_summaries_uploaded_at_stream_exit(
         rows = await app.conversations.native_compactions(conversation, session_id)
         assert {row.native_compaction_id for row in rows} == summaries.keys()
         for index, row in enumerate(sorted(rows)):
-            if finish == "no_upload":
+            if finish == "no_file":
                 assert not row.messages
                 continue
             [message] = row.messages
