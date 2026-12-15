@@ -13,7 +13,10 @@ from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.habitat import InvocationScope
 from tests.integration.sbx import remove_sandbox
-from tests.support.workspace_rpc import check_workspace_rpc_protocol
+from tests.support.workspace_rpc import (
+    check_workspace_rpc_protocol,
+    check_workspace_search,
+)
 from tests.workspaces.test_workspace_files import (
     WorkspaceClient,
     receive,
@@ -86,6 +89,9 @@ async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> Non
             c.principal.scopes = ["api:read"]
             with c.http.websocket_connect(c.url) as second:
                 assert receive(second) == ([200], None)
+                guest_file = habitat.path(c.project.volume.value) / "small.txt"
+                assert not await anyio.Path(guest_file).exists()
+                check_workspace_search(second, c.resource())
                 assert len(residence.connections) == 2
                 assert habitat.reh.client is client
                 assert portal.call(client.environment).pid == environment.pid

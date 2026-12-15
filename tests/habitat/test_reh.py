@@ -21,6 +21,7 @@ from octomate.habitat.base import ManagedHabitat, RehPaths
 from octomate.habitat.reh.client import (
     RehClient,
     RehError,
+    RehFailure,
     decode,
     encode,
 )
@@ -261,6 +262,13 @@ def test_client_payload_uses_upstream_json_serialization() -> None:
         encode({"remoteAuthority": "octomate"})
         == b'\x05\x1e{"remoteAuthority":"octomate"}'
     )
+
+
+def test_model_payload_decodes_as_a_json_object() -> None:
+    payload = RehFailure(name="Unavailable", message="Offline")
+    wire = encode(payload)
+    assert wire == encode({"name": "Unavailable", "message": "Offline"})
+    assert decode(wire) == ({"name": "Unavailable", "message": "Offline"}, len(wire))
 
 
 async def test_reh_startup_failure_is_reported_and_close_releases_attachment() -> None:

@@ -9,7 +9,6 @@ import pytest
 from uuid_utils.compat import uuid7
 
 from octomate.habitat.native import NativeHabitat
-from octomate.schemas.workspaces.git import git_call
 from tests.workspaces.test_workspace_files import WorkspaceClient, receive, send
 from tests.workspaces.test_workspace_files import workspace_client as workspace_client
 from tests.workspaces.test_worktree_preparation import git
@@ -325,17 +324,15 @@ async def test_review_uses_thread_checkout(workspace_client: WorkspaceClient) ->
         (c.root / "main").write_text("main only")
         (checkout / "thread").write_text("thread only")
         filesystem = await replace(workspace, worktree=True).filesystem(habitat)
-        result = await git_call(
-            filesystem, "changes", [str(c.project.volume_id)], worktree=True
-        )
+        result = await filesystem.git_call("changes", [str(c.project.volume_id)])
         assert isinstance(result, list)
         assert isinstance(result[0], dict)
         assert result[0]["files"] == [
             {"status": "??", "path": "thread", "original": None}
         ]
         (checkout / ".gitignore").write_text("thread\n")
-        assert await git_call(
-            filesystem, "ignored", [str(c.project.volume_id), "."], worktree=True
+        assert await filesystem.git_call(
+            "ignored", [str(c.project.volume_id), "."]
         ) == ["thread"]
 
 
@@ -353,9 +350,7 @@ async def test_root_and_nested_repository_statistics(
         await git(habitat, nested, "add", "--", name)
         (c.root / "root").write_text("root\n")
         filesystem = await workspace.filesystem(habitat)
-        result = await git_call(
-            filesystem, "changes", [str(c.project.volume_id)], worktree=False
-        )
+        result = await filesystem.git_call("changes", [str(c.project.volume_id)])
         assert isinstance(result, list)
         root, clone = result
         assert isinstance(root, dict)

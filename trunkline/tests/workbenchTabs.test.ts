@@ -57,6 +57,29 @@ test('resolved message references and tree selections reuse the same file tab an
   assert.deepEqual(useWorkbench.getState().tabs, [{ ...tree, line: undefined }])
 })
 
+test('search reuses a pinned reference and clears its match on ordinary navigation', () => {
+  const workbench = useWorkbench.getState()
+  const file = { kind: 'file', id: 'file', threadId: 'thread', path: '/volume/src/main.ts', name: 'main.ts' } as const
+  const match = { resource: { scheme: 'vscode-remote', authority: 'octomate', path: file.path },
+    line: 5, start: 2, end: 5, preview: '  map', preview_start: 0 } as const
+  workbench.open({ ...file, id: 'link', path: 'src/main.ts', reference: true, line: 2 })
+  workbench.resolveFile('link', file.path)
+  workbench.pin('link')
+  workbench.setSidebar('search')
+  workbench.open({ ...file, match })
+  assert.equal(useWorkbench.getState().activeFile, 'link')
+  assert.equal(useWorkbench.getState().previewFile, null)
+  assert.equal(useWorkbench.getState().sidebar, 'search')
+  assert.equal(useWorkbench.getState().tabs.length, 1)
+  workbench.open(file)
+  assert.equal('match' in useWorkbench.getState().tabs[0], false)
+  assert.equal(useWorkbench.getState().sidebar, 'workspace')
+  workbench.setSidebar('search')
+  workbench.open({ ...file, match })
+  workbench.close('link')
+  assert.equal(useWorkbench.getState().sidebar, 'search')
+})
+
 test('parent and child tabs keep distinct identities and drafts', () => {
   const workbench = useWorkbench.getState()
   const parent = { kind: 'thread', id: threadTabId('parent'), threadId: 'parent', channelId: 'trunkline' } as const
