@@ -3,6 +3,7 @@ import { useConsole } from '@/state/console'
 import { SidebarToggle } from '@/features/workbench/SidebarToggle'
 import { useNestedSessions, useThreadOperations, useThreadSummary } from '@/lib/api/hooks'
 import { Icon } from '@/components/Icon'
+import { Skeleton } from '@/components/Skeleton'
 import { TextSwap } from '@/components/TextSwap'
 import { ellipsis, label, mono } from '@/components/text'
 
@@ -13,7 +14,7 @@ const operations = {
 type Operation = keyof typeof operations
 const operationOrder: Operation[] = ['teleport', 'summon']
 
-export function ChatHeader() {
+export function ChatHeader({ loading }: { loading: boolean }) {
   const conversationId = useConsole(s => s.selConversationId)
   const selThreadId = useConsole((s) => s.selThreadId)
   const selChannel = useConsole((s) => s.selChannel)
@@ -102,8 +103,12 @@ export function ChatHeader() {
         </svg>
       </button>}
       <span className="trk-head-title">
-        <TextSwap style={{ ...label(10, '.14em'), color: 'var(--fg-1)', minWidth: 0, maxWidth: '100%', ...ellipsis }}>{title}</TextSwap>
-        <button
+        {loading && !title && <Skeleton label="Loading thread title" style={{ width: 'min(46%, 280px)' }} />}
+        {!selChannel && <span aria-hidden="true" style={{ ...mono(10, 700), color: 'var(--color-accent)' }}>//</span>}
+        {(selThreadId || !selChannel) && <TextSwap style={{ ...label(10, '.14em'), color: 'var(--fg-1)', minWidth: 0, maxWidth: '100%', ...ellipsis }}>
+          {selThreadId ? title : 'Threads'}
+        </TextSwap>}
+        {selThreadId && <button
           type="button"
           disabled={ntOn || !detail}
           className="trk-head-key"
@@ -117,9 +122,9 @@ export function ChatHeader() {
         >
           <TextSwap style={{ visibility: showingCopied ? 'hidden' : undefined }}>{threadKey}</TextSwap>
           {showingCopied && <span key={copied.version} role="status" className="trk-copy-confirm">✓ Copied</span>}
-        </button>
+        </button>}
       </span>
-      {!ntOn && <button
+      {selThreadId && !ntOn && <button
         type="button"
         className="trk-head-vscode hov-info-fill"
         aria-label={vsLaunch ? 'Opening in VS Code' : 'Open in VS Code'}
@@ -132,7 +137,7 @@ export function ChatHeader() {
         <Icon name="code" size={12} />
         <span>{vsLaunch ? 'Opening…' : 'VS Code'}</span>
       </button>}
-      <span
+      {selThreadId && <span
         onKeyDown={(event) => {
           if (event.key === 'Escape' && openMenu) {
             event.stopPropagation()
@@ -167,7 +172,7 @@ export function ChatHeader() {
             flexShrink: 0, justifyContent: 'center', whiteSpace: 'nowrap',
             ...label(8.5, '.1em'), color: 'var(--trk-on-fill)',
             background: 'var(--color-teal)', border: '1px solid var(--color-teal)',
-            padding: '0 9px', height: 'var(--trk-btn, 22px)', boxSizing: 'border-box',
+            padding: '0 9px', width: 'var(--trk-btn, 86px)', height: 'var(--trk-btn, 22px)', boxSizing: 'border-box',
             cursor: disabledReason ? 'not-allowed' : 'pointer',
             position: 'relative', zIndex: 60,
           }}
@@ -255,7 +260,7 @@ export function ChatHeader() {
             ))}
           </div>
         )}
-      </span>
+      </span>}
       <button type="button" title={themeLabel} aria-label={themeLabel} onClick={toggleTheme} className="hov-ink-wash trk-head-icon">
         <Icon name={isDark ? 'moon' : 'sun'} size={13} />
       </button>

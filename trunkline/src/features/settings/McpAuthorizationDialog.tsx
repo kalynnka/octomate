@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/Button'
+import { Skeleton } from '@/components/Skeleton'
 import { Field, Refusal } from '@/features/auth/parts'
 import { refusalText } from '@/lib/api/auth'
 import { cancelMcpAuthorization, connectMcp, confirmMcp, fetchMcpAuthorization } from '@/lib/api/client'
@@ -137,8 +138,8 @@ export function McpAuthorizationDialog({ mcp, onClose }: { mcp: ApiMcp; onClose:
                         {oauth.flows.map((kind) => <option key={kind} value={kind}>{kind === 'device' ? 'Device code' : 'Browser'}</option>)}
                       </select>
                     </Field>
-                  ) : <p className="trk-dialog-hint">{profile.isFetching ? 'Loading authorization methods…' : 'No authorization method is available.'}</p>}
-                  <p className="trk-dialog-hint">{authorizationQuery.isPending ? 'Loading authorization…' : 'Continue to authorize this MCP with your provider.'}</p>
+                  ) : <p className="trk-dialog-hint">{profile.isFetching ? <Skeleton label="Loading authorization methods" /> : 'No authorization method is available.'}</p>}
+                  <p className="trk-dialog-hint">{authorizationQuery.isPending ? <Skeleton label="Loading authorization" /> : 'Continue to authorize this MCP with your provider.'}</p>
                 </>
               )}
               {authorization && (

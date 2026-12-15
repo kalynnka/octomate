@@ -89,7 +89,7 @@ export function DestinationPicker({ threadId, sourceChannel, suggestions, routes
         className="hov-border"
         style={{
           ...label(8, '.06em'), background: 'var(--surface-raised)', border: '1px solid var(--color-teal)',
-          borderRadius: 2, height: 20, boxSizing: 'border-box', padding: '0 7px', display: 'inline-flex',
+          height: 20, boxSizing: 'border-box', padding: '0 7px', display: 'inline-flex',
           alignItems: 'center', gap: 6, cursor: 'pointer', whiteSpace: 'nowrap', maxWidth: 300, minWidth: 0,
           position: 'relative', zIndex: 76,
         }}
@@ -130,7 +130,7 @@ export function DestinationPicker({ threadId, sourceChannel, suggestions, routes
                 className="hov-accent-border-wash"
                 style={{
                   width: 20, height: 20, flexShrink: 0, boxSizing: 'border-box', padding: 0, cursor: 'pointer',
-                  border: '1px solid var(--line-divider)', borderRadius: 0, background: 'transparent',
+                  border: '1px solid var(--line-divider)', background: 'transparent',
                   fontFamily: 'var(--font-display)', fontSize: 10, color: 'var(--fg-2)',
                 }}
               >
@@ -206,7 +206,7 @@ export function DestinationPicker({ threadId, sourceChannel, suggestions, routes
                     background: on ? tint(7) : 'transparent', color: 'inherit',
                   }}
                 >
-                  <span style={{
+                  <span className="trk-badge" style={{
                     width: 20, height: 20, flexShrink: 0, boxSizing: 'border-box', ...mono(8, 700),
                     border: `1px solid ${row.brand ?? (on ? 'var(--color-accent)' : 'var(--line-divider)')}`,
                     color: row.brand ?? (row.open ? 'var(--fg-2)' : on ? 'var(--color-accent)' : 'var(--color-teal)'),
@@ -226,7 +226,7 @@ export function DestinationPicker({ threadId, sourceChannel, suggestions, routes
               )
             })}
             {loading && (
-              <span role="status">
+              <span role="status" aria-label={`Fetching ${noun} from ${crumbs[0].label}`}>
                 {['62%', '48%', '70%'].map((width) => (
                   <span key={width} style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '8px 12px', borderBottom: '1px solid var(--line-color)' }}>
                     <span className="lt-skeleton" style={{ display: 'block', width: 20, height: 20, flexShrink: 0 }} />
@@ -236,9 +236,6 @@ export function DestinationPicker({ threadId, sourceChannel, suggestions, routes
                     </span>
                   </span>
                 ))}
-                <span style={{ display: 'block', padding: '7px 12px', ...mono(8), color: 'var(--fg-3)', letterSpacing: '.06em' }}>
-                  fetching {noun} from {crumbs[0].label}…
-                </span>
               </span>
             )}
             {listing.isError && refused && (
@@ -258,7 +255,7 @@ export function DestinationPicker({ threadId, sourceChannel, suggestions, routes
                   className="hov-accent-fill"
                   style={{
                     ...label(8, '.14em'), color: 'var(--color-accent)', border: '1px solid var(--color-accent)',
-                    borderRadius: 0, background: 'transparent', padding: '3px 8px', cursor: 'pointer',
+                    background: 'transparent', padding: '3px 8px', cursor: 'pointer',
                   }}
                 >
                   Retry

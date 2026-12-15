@@ -51,7 +51,7 @@ export function SettingsRail() {
         <span
           onClick={toggleSettings}
           title="Collapse"
-          className="hov-border-line"
+          className="trk-action hov-border-line"
           style={{
             width: 20,
             height: 20,

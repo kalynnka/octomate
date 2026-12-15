@@ -64,9 +64,7 @@ for (const width of [1280, 390]) {
     await expect(page.locator('.trk-composer-toolbar')).toHaveCSS('padding-right', '8px')
     const sendBox = (await send.boundingBox())!
     const expandBox = (await collapse.boundingBox())!
-    const markdownBox = (await page.getByTitle('markdown renders live as you type', { exact: true }).boundingBox())!
-    expect(expandBox.x).toBeGreaterThan(markdownBox.x + markdownBox.width)
-    expect(expandBox.y + expandBox.height / 2).toBeCloseTo(markdownBox.y + markdownBox.height / 2, 0)
+    await expect(frame.getByText('MD·Live', { exact: true })).toHaveCount(0)
     expect(sendBox.x + sendBox.width).toBeCloseTo(expandBox.x + expandBox.width, 0)
     await expect(page.locator('.trk-composer-toolbar').getByRole('button').last()).toHaveText('Send ↵')
     const routeBox = (await page.getByTitle('agent · model — routing of this session', { exact: true }).boundingBox())!

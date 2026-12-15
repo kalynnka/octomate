@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/Button'
+import { Skeleton } from '@/components/Skeleton'
 import { Table } from '@/components/Table'
 import type { TableColumn } from '@/components/Table'
 import { Refusal } from '@/features/auth/parts'
@@ -32,7 +33,7 @@ function SkillDetails({ skill, onClose }: { skill: ApiSkill; onClose: () => void
   })
   const { frontmatter, files } = skill.manifest
   const close = () => void closeDialog(dialog.current, onClose)
-  const preview = contents.isPending ? <p className="trk-dialog-hint" role="status">Loading file…</p>
+  const preview = contents.isPending ? <Skeleton label="Loading file" lines={6} />
     : contents.isError ? <div role="alert"><Refusal>{refusalText(contents.error) ?? 'Could not load this file.'}</Refusal></div>
       : contents.data === null ? <p className="trk-dialog-hint">Binary file. Download it to inspect its contents.</p>
         : <SkillFilePreview key={path} path={path} text={contents.data} />

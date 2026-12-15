@@ -43,7 +43,14 @@ for (const width of [1280, 390]) {
     const trigger = page.getByRole('button', { name: 'Project', exact: true })
     const dismiss = page.getByRole('button', { name: 'Dismiss project', exact: true })
     await expect(trigger).toBeVisible()
-    const triggerWidth = await trigger.evaluate(element => element.getBoundingClientRect().width)
+    const strip = page.locator('#trk-ntstrip')
+    await expect(strip).toHaveText((await trigger.textContent())!)
+    const { width: triggerWidth, right } = await trigger.evaluate(element => element.getBoundingClientRect().toJSON())
+    const draft = page.getByRole('tab', { name: 'New thread' }).locator('..')
+    expect(Math.abs(await draft.evaluate(element => element.getBoundingClientRect().right) - right)).toBeLessThan(1)
+    const tabLabel = (await draft.getByText('New thread').boundingBox())!
+    const projectLabel = (await trigger.locator('[data-text-current]').boundingBox())!
+    expect(Math.abs(tabLabel.x - projectLabel.x)).toBeLessThan(1)
     await expect(dismiss).toHaveCount(0)
     await trigger.click()
     const menu = page.getByRole('group', { name: 'Project choices' })

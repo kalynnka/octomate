@@ -314,7 +314,7 @@
   /* A · Sharp (default) */
   --radius-large:  0px;
   --radius-medium: 0px;
-  --radius-small:  2px;     /* the few rounded-sm chips/tags only */
+  --radius-small:  2px;     /* compact controls and boxed labels */
   --radius-dot:    9999px;  /* status dots / 2px square stripes excepted */
 
   /* B · Soft (secondary) */
@@ -326,8 +326,8 @@
      7. ELEVATION & TEXTURE
      Cards float on paper with a deep, soft shadow — never a glossy one.
      ======================================================================== */
-  --shadow-card: 0 25px 50px -12px rgb(26 24 20 / 0.25);   /* shadow-2xl */
-  --shadow-soft: 0 4px 6px -1px rgb(26 24 20 / 0.10);      /* shadow-md  */
+  --shadow-card: 0 2px 5px rgb(26 24 20 / 0.08), 0 18px 42px -12px rgb(26 24 20 / 0.20);
+  --shadow-soft: 0 1px 2px rgb(26 24 20 / 0.06), 0 6px 16px -4px rgb(26 24 20 / 0.10);
   --paper-noise-opacity: 0.04; /* @kind other */   /* fractalNoise overlay strength */
   --watermark-opacity: 0.03; /* @kind other */     /* huge display watermark behind content */
 }
@@ -378,8 +378,8 @@
   --line-divider:  rgb(var(--ce-border) / 0.8);
   --line-color:    rgb(var(--ce-border) / 0.6);
 
-  --shadow-card: 0 25px 50px -12px rgb(0 0 0 / 0.55);
-  --shadow-soft: 0 4px 6px -1px rgb(0 0 0 / 0.40);
+  --shadow-card: 0 2px 5px rgb(0 0 0 / 0.25), 0 18px 42px -12px rgb(0 0 0 / 0.58), inset 0 1px rgb(255 255 255 / 0.06);
+  --shadow-soft: 0 1px 2px rgb(0 0 0 / 0.20), 0 6px 16px -4px rgb(0 0 0 / 0.36);
 }
 
 /* ============================================================================

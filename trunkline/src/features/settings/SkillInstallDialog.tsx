@@ -49,7 +49,7 @@ export function SkillInstallDialog({ onClose, onInstalled }: {
   }
 
   return (
-    <dialog ref={dialog} className="trk-dialog" aria-labelledby="skill-install-title" aria-describedby="skill-install-scope"
+    <dialog ref={dialog} className="trk-dialog trk-skill-install" aria-labelledby="skill-install-title" aria-describedby="skill-install-scope"
       onCancel={event => { event.preventDefault(); if (!busy) close() }}>
       <div className="trk-dialog-layout" {...drag}>
         <aside className="trk-dialog-panel">

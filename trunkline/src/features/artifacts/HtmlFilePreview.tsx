@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { readPreview } from '@/features/workbench/contents'
 import { attachmentTextQuery, fileQuery } from '@/lib/api/client'
+import { ArtifactSkeleton } from './ArtifactSkeleton'
 import { ArtifactFrame } from './ArtifactViewer'
 import { fetchArtifactConfig, type HtmlPreviewView } from './api'
 
@@ -21,10 +22,11 @@ export function HtmlFilePreview({ name, url, html, thumbnail = false }: {
   }, [config.data, content.data, name, thumbnail])
   if (thumbnail && (!view || content.error)) return content.isPending || config.isPending ? null : <span data-thumbnail-unavailable />
   return <section className="trk-html-preview" aria-label="HTML viewer">
-    {content.isPending ? <p role="status">Loading HTML…</p>
+    {content.isPending ? <ArtifactSkeleton label="Loading HTML" />
       : content.error ? <p role="alert">Could not load this HTML file. {content.error.message}</p>
         : view ? <ArtifactFrame view={view} />
-          : <p role={config.isPending ? 'status' : 'alert'}>{config.isPending ? 'Loading viewer…' : 'HTML preview is unavailable. Configure a separate artifact sandbox origin; source view and download are still available.'}</p>}
+          : config.isPending ? <ArtifactSkeleton label="Loading viewer" />
+            : <p role="alert">HTML preview is unavailable. Configure a separate artifact sandbox origin; source view and download are still available.</p>}
   </section>
 }
 
@@ -46,13 +48,13 @@ export function WorkspaceHtmlRoute({ threadId, path }: { threadId: string; path:
     },
   })
   if (file.isError) return <p role="alert">{file.error.message}</p>
-  if (file.isPending) return <p role="status">Loading HTML…</p>
+  if (file.isPending) return <ArtifactSkeleton label="Loading HTML" />
   return <HtmlFilePreview name={name} html={file.data} />
 }
 
 export function HtmlFileRoute({ fileId }: { fileId: string }) {
   const file = useQuery({ ...fileQuery(fileId), retry: false })
-  if (!file.data) return <p role={file.isError ? 'alert' : 'status'}>{file.isError ? 'File unavailable or access denied.' : 'Loading file…'}</p>
+  if (!file.data) return file.isError ? <p role="alert">File unavailable or access denied.</p> : <ArtifactSkeleton label="Loading file" />
   const { name, media_type: mediaType } = file.data
   const url = `/api/files/${encodeURIComponent(fileId)}/content`
   if (mediaType !== 'text/html' && mediaType !== 'application/xhtml+xml' && !/\.x?html?$/i.test(name)) {

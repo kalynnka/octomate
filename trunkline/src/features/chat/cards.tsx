@@ -20,6 +20,7 @@ import { CopyButton } from '@/components/CopyButton'
 import { toolHeader, toolSummary, type TraceGroup } from './trace'
 import { messageText, messageQuote, type ChatMessage } from './ledger'
 import { pathOf } from '@/state/url'
+import { ArtifactSkeleton } from '@/features/artifacts/ArtifactSkeleton'
 import { CommentNotes } from '@/features/workbench/changes/CommentNotes'
 import { mediaTypes } from '@/features/workbench/contents'
 import { AttachmentCard } from './AttachmentCard'
@@ -864,7 +865,7 @@ function ToolRow({ item, cardMax }: { item: Extract<LedgerItem, { kind: 'tool' }
         <Disclose open={open} />
         <span style={{ flex: 1 }} />
         {item.badge && item.badge.label !== 'failed' && (
-          <span
+          <span className="trk-badge"
             style={{
               ...sectionLabel,
               color: item.badge.tone === 'gold' ? 'var(--color-gold)' : 'var(--color-terra)',
@@ -913,7 +914,7 @@ function FileRow({ item, cardMax }: { item: Extract<LedgerItem, { kind: 'file' }
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px' }}>
         <Icon name="file" size={15} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
         <span style={{ ...mono(11.5, 700), color: 'var(--color-accent)', ...ellipsis, minWidth: 0 }}>{item.name}</span>
-        <span style={{ ...mono(7, 700), letterSpacing: '.1em', color: 'var(--fg-2)', border: '1px solid var(--line-divider)', padding: '1px 5px', flexShrink: 0 }}>
+        <span className="trk-badge" style={{ ...mono(7, 700), letterSpacing: '.1em', color: 'var(--fg-2)', border: '1px solid var(--line-divider)', padding: '1px 5px', flexShrink: 0 }}>
           {item.rev}
         </span>
         <span style={{ flex: 1 }} />
@@ -1024,14 +1025,14 @@ function ApprovalRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: '
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 10, flexWrap: 'wrap' }}>
           <span
             onClick={() => resolveApproval(item.uid, 'approved')}
-            className="hov-panel"
+            className="trk-action hov-panel"
             style={{ ...label(8.5, '.12em'), color: 'var(--trk-on-fill)', background: 'var(--color-accent)', padding: '4px 10px', cursor: 'pointer' }}
           >
             Approve
           </span>
           <span
             onClick={() => resolveApproval(item.uid, 'dismissed')}
-            className="hov-panel-full"
+            className="trk-action hov-panel-full"
             style={{ ...label(8.5, '.12em'), color: 'var(--fg-1)', border: '1px solid var(--line-divider)', padding: '3px 9px', cursor: 'pointer' }}
           >
             Dismiss
@@ -1253,7 +1254,7 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
                 style={{ borderBottom: '1px solid var(--line-divider)', cursor: 'pointer' }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 15px 8px 16px' }}>
-                  <span style={{ ...mono(8, 700), color: chosen ? 'var(--color-accent)' : 'var(--fg-2)', border: `1px solid ${chosen ? 'var(--color-accent)' : 'var(--line-divider)'}`, padding: '1px 5px', flexShrink: 0 }}>{q.multiSelect && chosen ? '✓' : idx + 1}</span>
+                  <span className="trk-badge" style={{ ...mono(8, 700), color: chosen ? 'var(--color-accent)' : 'var(--fg-2)', border: `1px solid ${chosen ? 'var(--color-accent)' : 'var(--line-divider)'}`, padding: '1px 5px', flexShrink: 0 }}>{q.multiSelect && chosen ? '✓' : idx + 1}</span>
                   <span style={{ fontSize: 12.5, color: 'var(--fg-1)', flexShrink: 0 }}>{o.label}</span>
                   <span style={{ flex: 1, minWidth: 0, ...mono(8), ...ghost3, ...ellipsis }}>{o.sum}</span>
                 </div>
@@ -1266,7 +1267,7 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
               className="hov-wash"
               style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 15px 8px 16px', cursor: 'pointer' }}
             >
-              <span style={{ ...mono(8, 700), color: typed ? 'var(--color-accent)' : 'var(--fg-2)', border: `1px solid ${typed ? 'var(--color-accent)' : 'var(--line-divider)'}`, padding: '1px 5px', flexShrink: 0 }}>0</span>
+              <span className="trk-badge" style={{ ...mono(8, 700), color: typed ? 'var(--color-accent)' : 'var(--fg-2)', border: `1px solid ${typed ? 'var(--color-accent)' : 'var(--line-divider)'}`, padding: '1px 5px', flexShrink: 0 }}>0</span>
               {typed ? (
                 <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: 'var(--fg-1)', ...ellipsis }}>{answer}</span>
               ) : (
@@ -1312,7 +1313,7 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
                   <span style={{ ...microMeta, color: 'var(--fg-3)' }}>{immediate ? '↩ send' : '↩ use'} · esc back to options</span>
                   <span style={{ flex: 1 }} />
-                  <span onClick={sendOther} className="hov-panel" style={{ ...label(8.5, '.12em'), color: 'var(--trk-on-fill)', background: 'var(--color-accent)', padding: '4px 10px', cursor: 'pointer' }}>
+                  <span onClick={sendOther} className="trk-action hov-panel" style={{ ...label(8.5, '.12em'), color: 'var(--trk-on-fill)', background: 'var(--color-accent)', padding: '4px 10px', cursor: 'pointer' }}>
                     {immediate ? 'Send' : 'Use'}
                   </span>
                 </div>
@@ -1352,7 +1353,7 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
           {!immediate && (
             <span
               onClick={submit}
-              className="hov-panel"
+              className="trk-action hov-panel"
               style={{ ...label(8.5, '.12em'), color: 'var(--trk-on-fill)', background: 'var(--color-accent)', padding: '4px 10px', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
             >
               Submit {answeredCount}/{item.questions.length}
@@ -1394,7 +1395,7 @@ function OAuthRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'oau
             href={item.uri}
             target="_blank"
             rel="noreferrer"
-            className="hov-panel"
+            className="trk-action hov-panel"
             style={{ ...label(8.5, '.12em'), color: 'var(--trk-on-fill)', background: 'var(--color-accent)', padding: '4px 10px', textDecoration: 'none' }}
           >
             Authorize ↗
@@ -1465,7 +1466,7 @@ export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }:
   switch (item.kind) {
     case 'artifact':
       return <div id={`pm-${item.uid}`} className="lt-entry trk-artifact-row">
-        <Suspense fallback={<div role="status" style={{ ...statusNote, color: 'var(--fg-3)' }}>Loading artifact…</div>}><ArtifactViewer artifactId={item.artifactId} messageId={item.uid} threadId={threadId} /></Suspense>
+        <Suspense fallback={<ArtifactSkeleton />}><ArtifactViewer artifactId={item.artifactId} messageId={item.uid} threadId={threadId} /></Suspense>
       </div>
     case 'divider':
       return (

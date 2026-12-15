@@ -324,7 +324,8 @@ for (const failed of [false, true]) {
     const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(SettingsPage)))
     assert.ok(html.includes('Change password'))
     assert.ok(html.includes(profile.user.id))
-    assert.ok(html.includes(failed ? 'Could not load channels.' : 'Loading channels…'))
+    assert.ok(html.includes(failed ? 'Could not load channels.' : 'aria-label="Loading channels"'))
+    assert.ok(html.includes('aria-label="Loading sign-in options"'))
   })
 }
 

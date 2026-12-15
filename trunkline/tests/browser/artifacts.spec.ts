@@ -242,7 +242,7 @@ async function contentFrame(page: Page, label = 'row-a'): Promise<Frame> {
 }
 
 for (const width of [1280, 390]) {
-  test(`artifact loading hints use the console status tokens at ${width}px`, async ({ page }) => {
+  test(`artifact skeleton precedes the lazy viewer at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     const errors: string[] = []
@@ -257,14 +257,11 @@ for (const width of [1280, 390]) {
     })
     try {
       await page.goto('/tests/browser/harness.html', { waitUntil: 'domcontentloaded' })
-      const hint = page.locator('#pm-row-a').getByRole('status')
-      await expect(hint).toHaveText('Loading artifact…')
-      await expect(hint).toHaveCSS('font-family', /Fira Code/)
-      await expect(hint).toHaveCSS('font-size', '8px')
-      await expect(hint).toHaveCSS('font-weight', '700')
-      await expect(hint).toHaveCSS('text-transform', 'uppercase')
-      await expect(hint).toHaveCSS('letter-spacing', '1.44px')
-      expect(await hint.evaluate(el => (el as HTMLElement).style.color)).toBe('var(--fg-3)')
+      const skeleton = page.locator('#pm-row-a').getByRole('status', { name: 'Loading artifact' })
+      await expect(skeleton).toBeVisible()
+      await expect(skeleton).toBeEmpty()
+      await expect(skeleton).toHaveCSS('height', '240px')
+      await expect(skeleton).toHaveClass(/lt-skeleton/)
       await page.screenshot({ path: `/private/tmp/trunkline-status/artifact-hint-${width}.png` })
       release()
       await contentFrame(page)
@@ -329,10 +326,9 @@ test('page refresh keeps an early-saved artifact after its originating tool card
   })
   try {
     await page.goto('/threads/thread', { waitUntil: 'domcontentloaded' })
-    const hint = page.locator('#pm-row-a').getByRole('status')
-    await expect(hint).toHaveText('Loading artifact…')
-    await expect(hint).toHaveCSS('font-family', /Fira Code/)
-    await expect(hint).toHaveCSS('text-transform', 'uppercase')
+    const skeleton = page.locator('#pm-row-a').getByRole('status', { name: 'Loading artifact' })
+    await expect(skeleton).toBeVisible()
+    await expect(skeleton).toHaveClass(/lt-skeleton/)
     await page.screenshot({ animations: 'disabled', path: '/private/tmp/trunkline-status/artifact-loading-console.png' })
   } finally {
     release()
@@ -404,6 +400,7 @@ for (const htmlArtifact of [false, true]) {
     try {
       await expect(skeleton).toBeVisible()
       await expect(skeleton).toHaveCSS('height', '240px')
+      await expect(skeleton).toHaveCSS('border-radius', '0px')
       await expect(card).toHaveCSS('width', '640px')
       await expect(card.locator('iframe')).toHaveCount(0)
       expect(await skeleton.evaluate(el => getComputedStyle(el, '::after').animationName)).toBe('lt-sheen')

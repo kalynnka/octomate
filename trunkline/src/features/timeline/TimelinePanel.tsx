@@ -2,6 +2,7 @@ import { Fragment, useRef, type ReactNode } from 'react'
 import { goLedgerTarget, syncRails, useConsole } from '@/state/console'
 import { chipLabel, ellipsis, label, microSection, mono, serif } from '@/components/text'
 import { Disclose, Fold } from '@/components/Fold'
+import { Skeleton } from '@/components/Skeleton'
 import { TextSwap } from '@/components/TextSwap'
 import { useAgents } from '@/lib/api/hooks'
 import { AgentLabel } from '@/features/chat/cards'
@@ -22,7 +23,7 @@ interface DotSpec {
 const KS: Record<TlKind, DotSpec> = {
   turn: { tag: 'trn', tagColor: 'var(--color-teal)', rad: '9999px', fill: 'var(--color-teal)', bd: 'var(--color-teal)', bs: 'solid', titleColor: 'var(--fg-1)' },
   msg: { tag: 'msg', tagColor: 'var(--fg-2)', rad: '9999px', fill: 'var(--fg-1)', bd: 'var(--fg-1)', bs: 'solid', titleColor: 'var(--fg-1)' },
-  think: { tag: 'thk', tagColor: 'var(--info-strong)', rad: '9999px', fill: 'var(--card-bg)', bd: 'var(--info)', bs: 'solid', titleColor: 'var(--info-strong)' },
+  think: { tag: 'thk', tagColor: 'var(--fg-3)', rad: '9999px', fill: 'var(--card-bg)', bd: 'var(--fg-3)', bs: 'solid', titleColor: 'var(--fg-2)' },
   plan: { tag: 'pln', tagColor: 'var(--fg-3)', rad: '9999px', fill: 'var(--card-bg)', bd: 'var(--fg-3)', bs: 'solid', titleColor: 'var(--fg-2)' },
   tool: { tag: 'tol', tagColor: 'var(--fg-3)', rad: '0', fill: 'var(--card-bg)', bd: 'var(--fg-3)', bs: 'solid', titleColor: 'var(--fg-2)' },
   write: { tag: 'wrt', tagColor: 'var(--color-gold)', rad: '0', fill: 'var(--color-gold)', bd: 'var(--color-gold)', bs: 'solid', titleColor: 'var(--fg-1)' },
@@ -38,7 +39,7 @@ const KS: Record<TlKind, DotSpec> = {
 const TICK: Partial<Record<TlKind, string>> = {
   turn: 'var(--color-teal)',
   msg: 'var(--fg-1)',
-  think: 'var(--info)',
+  think: 'var(--fg-3)',
   plan: 'var(--fg-3)',
   tool: 'var(--fg-3)',
   write: 'var(--color-gold)',
@@ -82,6 +83,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
   const { data: agents } = useAgents(true, false)
   const {
     selThreadId,
+    loading,
     sessions,
     runsBySession,
     route,
@@ -91,9 +93,11 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
     running,
   } = useThreadTimeline()
   const tlFold = useConsole((s) => s.tlFold)
+  const empty = useConsole(s => !s.selChannel)
   const ntOn = useConsole((s) => s.ntOn)
   const ntStarted = useConsole((s) => s.ntStarted)
   const { toggleTimelineFold, openFile } = useConsole((s) => s.actions)
+  const counts = selThreadId ? `${sessions.length} cnv · ${runCount} runs · ${eventTally} msg` : ''
   const opened = useRef({ thread: selThreadId, at: Date.now() })
   if (opened.current.thread !== selThreadId) opened.current = { thread: selThreadId, at: Date.now() }
 
@@ -109,36 +113,31 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
 
   return (
     <>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '4px 7px',
-          height: 34,
-          boxSizing: 'border-box',
-          padding: '0 8px',
-          borderBottom: '1px solid var(--line-divider)',
-          flexShrink: 0,
-          ...mono(8),
-          color: 'var(--fg-3)',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 7px', flex: 1, minWidth: 0, maxHeight: '100%', overflow: 'hidden' }}>
-          <TextSwap title={route} style={{ flex: '1 1 auto', minWidth: 0, color: 'var(--fg-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{route}</TextSwap>
-          <span style={{ whiteSpace: 'nowrap', flexShrink: 0, marginLeft: 'auto' }}>
-            <TextSwap>{`${sessions.length} cnv · ${runCount} runs · ${eventTally} msg`}</TextSwap>
-          </span>
-        </div>
+      <div className="trk-timeline-summary">
+        {loading ? <Skeleton label="Loading timeline" style={{ flex: 1, paddingRight: '15%' }} />
+          : <TextSwap title={counts} style={{ flex: 1, ...ellipsis }}>{counts}</TextSwap>}
         {actions}
       </div>
+      {(route !== '—' || loading) && (
+        <div className="trk-timeline-route trk-header-roll">
+          {route === '—' ? <span className="lt-skeleton" /> : <TextSwap title={route} style={ellipsis}>{route}</TextSwap>}
+        </div>
+      )}
       <div
         id="trk-timeline"
+        className="trk-quiet-scroll"
         onScroll={() => syncRails('timeline')}
-        // Folding a conversation can end the overflow; a reserved gutter keeps
-        // the rows from widening as the scrollbar goes and narrowing as it returns.
-        style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', minHeight: 0, padding: '0 0 12px' }}
+        style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0, padding: '0 0 12px' }}
       >
-        <div style={{ paddingTop: 4 }}>
+        {loading && <div className="trk-timeline-placeholder" aria-hidden="true">
+          <span className="lt-skeleton" />
+          <span className="lt-skeleton" />
+          {[72, 49, 86, 65, 47, 78, 55].map(width => <div key={width}>
+            <span className="lt-skeleton" style={{ width: width + '%' }} />
+            <span className="lt-skeleton" />
+          </div>)}
+        </div>}
+        <div>
           {sessions.map((ses, si) => {
             const kColor = KIND_COLOR[ses.kind]
             const runs = runsBySession[si]
@@ -174,7 +173,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                       <span title={ses.name ?? ses.id} style={{ ...mono(10, 700), color: 'var(--color-accent)', flex: 1, minWidth: 0, ...ellipsis }}>
                         <TextSwap>{ses.name ?? ses.id}</TextSwap>
                       </span>
-                      <span
+                      <span className="trk-badge"
                         style={{
                           ...chipLabel,
                           color: kColor,
@@ -319,7 +318,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                 {run.head?.title ?? (ses.hop ? 'brief' : 'agent')}
                               </span>
                               {chip && (
-                                <span
+                                <span className="trk-badge"
                                   style={{
                                     ...label(6.5, '.1em'),
                                     color: 'var(--color-terra)',
@@ -429,11 +428,11 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                     <span style={{ width: 28, flexShrink: 0, ...label(6.5, '.14em'), color: tone ?? ks.tagColor }}>
                                       {ks.tag}
                                     </span>
-                                    <span style={{ ...mono(9, 700), color: ks.titleColor, ...ellipsis, minWidth: 0 }}>
+                                    <span style={{ ...mono(9, ev.k === 'think' || ev.k === 'tool' ? 500 : 700), color: ks.titleColor, ...ellipsis, minWidth: 0 }}>
                                       {ev.k === 'msg' ? <AgentLabel label={ev.title} iconUrl={agents?.find(agent => agent.id === ev.agentId)?.icon_url} /> : <TextSwap style={{ ...ellipsis }}>{ev.title}</TextSwap>}
                                     </span>
                                     {ev.badge && (
-                                      <span
+                                      <span className="trk-badge"
                                         style={{
                                           ...label(6.5, '.08em'),
                                           color: badgeColor,
@@ -470,7 +469,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                   )}
                                 </button>
                                 {file && <button type="button" onClick={() => openFile(file)} title="Open in review panel"
-                                  aria-label={`Open ${file} in review panel`} className="trk-nav-button hov-border-accent"
+                                  aria-label={`Open ${file} in review panel`} className="trk-action trk-nav-button hov-border-accent"
                                   style={{ position: 'absolute', top: 4, right: 12, ...mono(9, 700), color: 'var(--color-accent)', padding: '0 4px', border: '1px solid transparent' }}>→</button>}
                                 </div>
                               )
@@ -499,7 +498,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
             )
           })}
         </div>
-        {ntOn && !ntStarted && (
+        {(empty || (ntOn && !ntStarted)) && (
           <div className="lt-fade-in">
             <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 7, padding: '12px 10px 8px 28px' }}>
               <i
@@ -515,9 +514,8 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                 }}
               />
               <span style={{ width: 11, flexShrink: 0 }} />
-              <span style={{ ...mono(10, 700), color: 'var(--fg-3)', letterSpacing: '.04em' }}>CNV-····</span>
-              <span style={{ flex: 1 }} />
-              <span
+              <span style={{ ...mono(10, 700), color: 'var(--fg-3)', letterSpacing: '.04em', flex: 1 }}>{empty ? 'Thread activity' : 'CNV-····'}</span>
+              {ntOn && <span className="trk-badge"
                 style={{
                   ...chipLabel,
                   color: 'var(--fg-3)',
@@ -527,11 +525,11 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                 }}
               >
                 entry
-              </span>
-              <span style={{ ...label(7.5, '.12em'), color: 'var(--fg-3)', flexShrink: 0 }}>○ pending</span>
+              </span>}
+              {ntOn && <span style={{ ...label(7.5, '.12em'), color: 'var(--fg-3)', flexShrink: 0 }}>○ pending</span>}
             </div>
-            <div style={{ padding: '2px 0 8px' }}>
-              <div style={{ position: 'relative', padding: '8px 12px 6px 48px', animation: 'trkPulse 2.4s ease-in-out infinite' }}>
+            <div className="trk-timeline-ghost" aria-hidden="true" style={{ padding: '2px 0 8px' }}>
+              <div style={{ position: 'relative', padding: '8px 12px 6px 48px' }}>
                 <span
                   style={{
                     position: 'absolute',
@@ -572,7 +570,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                     alignItems: 'center',
                     gap: 8,
                     padding: '6px 12px 6px 60px',
-                    animation: `trkPulse 2.4s ease-in-out ${b.delay} infinite`,
+                    animationDelay: b.delay,
                   }}
                 >
                   <span
@@ -609,11 +607,11 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
         )}
       </div>
       <div className="trk-workbench-sidebar-footer" style={{ gap: 8, padding: '0 14px' }}>
-        <span style={{ ...mono(8, 700), letterSpacing: '.1em', color: 'var(--fg-2)', whiteSpace: 'nowrap' }}>
+        {loading ? <span className="lt-skeleton" /> : <span style={{ ...mono(8, 700), letterSpacing: '.1em', color: 'var(--fg-2)', whiteSpace: 'nowrap' }}>
           {eventTally} messages indexed
-        </span>
+        </span>}
         <span style={{ flex: 1 }} />
-        <span style={{ ...mono(7.5), color: 'var(--fg-3)', ...ellipsis, minWidth: 0 }}>// end of timeline</span>
+        {!loading && <span style={{ ...mono(7.5), color: 'var(--fg-3)', ...ellipsis, minWidth: 0 }}>// end of timeline</span>}
       </div>
     </>
   )

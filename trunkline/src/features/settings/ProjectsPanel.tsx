@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { BracketTabs } from '@/components/BracketTabs'
 import { Button } from '@/components/Button'
 import { Icon } from '@/components/Icon'
+import { Skeleton } from '@/components/Skeleton'
 import { Table } from '@/components/Table'
 import type { TableColumn } from '@/components/Table'
 import { ellipsis, mono } from '@/components/text'
@@ -272,7 +273,7 @@ export function ProjectsPanel() {
                 onClick={() => void projectsQuery.fetchNextPage()}
                 style={{ padding: '6px 10px', ...mono(9, 700) }}
               >
-                {projectsQuery.isFetchingNextPage ? 'Loading…' : 'Load more projects'}
+                {projectsQuery.isFetchingNextPage ? <Skeleton label="Loading more projects" /> : 'Load more projects'}
               </Button>
             </div>
           )}

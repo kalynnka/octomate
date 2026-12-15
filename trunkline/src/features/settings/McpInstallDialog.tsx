@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type SubmitEvent } from 'react'
 import { Button } from '@/components/Button'
+import { Skeleton } from '@/components/Skeleton'
 import { Field, Refusal } from '@/features/auth/parts'
 import { refusalText } from '@/lib/api/auth'
 import { installMcp } from '@/lib/api/client'
@@ -112,7 +113,7 @@ export function McpInstallDialog({ preset, onClose, onInstalled }: {
                   {tentaclesQuery.data?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </select>
               </Field>
-              {tentaclesQuery.isPending && <p className="trk-dialog-hint" role="status">Loading configured tentacles…</p>}
+              {tentaclesQuery.isPending && <p className="trk-dialog-hint"><Skeleton label="Loading configured tentacles" /></p>}
               {tentaclesQuery.isError && <Refusal>Configured tentacles could not be loaded. You can still install a custom endpoint.</Refusal>}
               <Field name="Name">
                 <input className="trk-input" name="name" required maxLength={100} value={name} placeholder="Linear · Work" onChange={(event) => setName(event.target.value)} />

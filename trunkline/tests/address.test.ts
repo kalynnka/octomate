@@ -97,6 +97,18 @@ test('a settings reload opens immediately even when thread history cannot finish
   stop()
 })
 
+test('selecting the current or another thread closes the settings page and menu', async () => {
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', 'newest')
+  for (const thread of rows) {
+    actions.openSettings('agents')
+    assert.equal(useConsole.getState().mgmtOpen, true)
+    await actions.selectThread(thread.channel_tentacle_id, thread.id)
+    assert.equal(useConsole.getState().mgmtSec, '')
+    assert.equal(useConsole.getState().mgmtOpen, false)
+  }
+})
+
 test('settings deep links survive remounts and viewport changes', async () => {
   for (const section of ['dashboard', 'habitats', 'appearance']) {
     window.location.pathname = `/settings/${section}`
@@ -139,6 +151,25 @@ test('a reload opens what the address names, on its own channel', async () => {
   stop()
 })
 
+test('the empty workbench stays empty on reload and when leaving settings', async () => {
+  window.location.pathname = '/threads'
+  const stop = followAddress()
+  await settle()
+  const actions = useConsole.getState().actions
+  assert.equal(useConsole.getState().selThreadId, '')
+  assert.equal(useConsole.getState().ntOn, false)
+  assert.deepEqual(moves, [])
+  actions.openSettings('agents')
+  actions.goChat()
+  assert.equal(window.location.pathname, '/threads')
+  await actions.selectThread('slack', 'on-slack')
+  assert.equal(window.location.pathname, '/threads/on-slack')
+  await actions.selectThread()
+  assert.equal(useConsole.getState().detail, null)
+  assert.equal(window.location.pathname, '/threads')
+  stop()
+})
+
 test('the root, or a thread this account cannot open, lands on the newest thread', async () => {
   for (const start of ['/', '/threads/someone-elses']) {
     moves = []
@@ -149,6 +180,20 @@ test('the root, or a thread this account cannot open, lands on the newest thread
     stop()
     useConsole.getState().actions.signedOut()
   }
+})
+
+test('opening a draft supersedes a pending startup lookup immediately', async () => {
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { finish = resolve })
+  mock.method(globalThis, 'fetch', (url: string) => url.endsWith('/threads') ? pending : Promise.resolve(Response.json([])))
+  const stop = followAddress()
+  useConsole.getState().actions.startNewThread()
+  assert.equal(window.location.pathname, '/threads/new')
+  finish(Response.json(rows))
+  await settle()
+  assert.equal(useConsole.getState().ntOn, true)
+  assert.deepEqual(moves, ['replace /threads/new'])
+  stop()
 })
 
 test('each place opened is a step in history, and Back reopens the last one', async () => {

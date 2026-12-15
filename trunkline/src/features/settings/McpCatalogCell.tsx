@@ -1,5 +1,6 @@
 import { useIsMutating, useMutation, useMutationState, useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/Button'
+import { Skeleton } from '@/components/Skeleton'
 import { TextSwap } from '@/components/TextSwap'
 import { fetchMcpCatalog, refreshMcpCatalog } from '@/lib/api/client'
 import type { ApiMcp, ApiMcpCatalogSummary } from '@/lib/api/events'
@@ -32,9 +33,10 @@ export function McpCatalogCell({ mcp, connected }: { mcp: ApiMcp; connected: boo
   const catalog = catalogQuery.data
   const failed = catalog?.status === 'failure' || catalog?.status === 'partial_failure'
   const text = !mcp.enabled ? 'Disabled' : !connected ? 'Unlinked' : busy ? 'Refreshing'
-    : error ? 'Failed' : catalogQuery.isError ? 'Unknown' : !catalog ? 'Loading…'
+    : error ? 'Failed' : catalogQuery.isError ? 'Unknown' : !catalog ? null
       : catalog.status === 'success' && !catalog.available ? 'Stale' : statusText[catalog.status]
 
+  if (!text) return <Skeleton label="Loading catalog" />
   return (
     <div className="trk-mcp-catalog" data-busy={busy || undefined}
       data-state={!mcp.enabled || !connected ? 'unavailable' : busy ? 'refreshing'
