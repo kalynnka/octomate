@@ -27,12 +27,21 @@ for (const width of [1440, 390]) {
       })
     })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
+    const origin = 'https://api.octomate.test'
+    let scopes = ['api:read', 'habitat:ssh']
+    await page.route('**/.well-known/oauth-protected-resource/api', route => route.fulfill({ json: {
+      resource: `${origin}/api`, authorization_servers: [`${origin}/`], scopes_supported: scopes,
+    } }))
+    let editor: { provider: string; directory: string; os?: string } = {
+      provider: 'sbx', directory: '/volumes/projects/kraken/my branch #1', os: 'linux',
+    }
     await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
       socket.onMessage(message => {
         const { header, body } = decodeWorkspaceFrame(Uint8Array.from(message as Buffer).buffer)
         if (!Array.isArray(header)) return
         const [kind, id, , command] = header
         if (kind === 100 && command === 'roots') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], [])))
+        if (kind === 100 && command === 'editor') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], editor)))
         if (kind === 100 && command === 'watch') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], null)))
         if (kind === 100 && command === 'stat') {
           const resource = Array.isArray(body) ? body[0] : null
@@ -161,23 +170,57 @@ for (const width of [1440, 390]) {
       })).toBeNull()
     }
     await input.fill('Keep this draft for the registry migration.')
-    await page.evaluate(async () => {
-      const path = '/src/state/console.ts'
-      const { useConsole } = await import(path)
-      const actions = useConsole.getState().actions
-      useConsole.setState({ actions: { ...actions, vsOpen: () => {
-        sessionStorage.setItem('vscode-target', useConsole.getState().detail.vscode.folder)
-        useConsole.setState({ vsLaunch: true })
-      } } })
-    })
     await vscode.click()
-    expect(await page.evaluate(() => sessionStorage.getItem('vscode-target'))).toBe('vscode://file/volumes/fixture')
-    await expect(header.getByRole('button', { name: 'Opening in VS Code' })).toBeDisabled()
-    await page.evaluate(async () => {
-      const path = '/src/state/console.ts'
-      const { useConsole } = await import(path)
-      useConsole.setState({ vsLaunch: false })
-    })
+    const dialog = page.getByRole('dialog', { name: 'Open in VS Code' })
+    const sshHost = `${first.id}.30b91d027b6599c481e380b5c94f94ed.octomate.invalid`
+    await expect(dialog.getByRole('link', { name: 'Open in VS Code' })).toHaveAttribute('href',
+      `vscode://vscode-remote/ssh-remote+linux.${sshHost}/volumes/projects/kraken/my%20branch%20%231?windowId=_blank`)
+    await expect(dialog.getByText(/Sign in once on this computer/)).toBeVisible()
+    const setup = dialog.getByRole('button', { name: 'Set up Remote-SSH on this computer' })
+    const socketSetting = dialog.getByRole('button', { name: 'Copy VS Code socket setting' })
+    await expect(setup).toHaveAttribute('aria-expanded', 'false')
+    await expect(socketSetting).toBeHidden()
+    await setup.click()
+    await expect(setup).toHaveAttribute('aria-expanded', 'true')
+    await expect(dialog.getByRole('link', { name: 'Remote Server Listen On Socket' })).toHaveAttribute('href',
+      'vscode://settings/remote.SSH.remoteServerListenOnSocket')
+    await expect(socketSetting).toBeVisible()
+    await expect(dialog).toContainText('"remote.SSH.remoteServerListenOnSocket": true')
+    await expect(dialog.getByText(/Failed to parse remote port/)).toBeVisible()
+    await expect(dialog.getByText(/If prompted, choose/)).toContainText('Linux')
+    await expect(dialog.getByRole('button', { name: 'Copy VS Code platform rules' })).toBeVisible()
+    await expect(dialog).toContainText('"macos.*.octomate.invalid": "macOS"')
+    await expect(dialog).toContainText('"linux.*.octomate.invalid": "linux"')
+    await expect(dialog.getByRole('button', { name: 'Copy login command' })).toBeVisible()
+    await expect(dialog).toContainText(`octomate login --ssh --url '${origin}'`)
+    await expect(dialog).toContainText(`ssh -T linux.${sshHost} pwd`)
+    await expect(dialog).not.toContainText('habitat ssh-config')
+    await expect(dialog).not.toContainText('/volumes/fixture')
+    await setup.press('Enter')
+    await expect(socketSetting).toBeHidden()
+    await expect(dialog.getByRole('button', { name: 'Copy login command' })).toBeHidden()
+    await page.keyboard.press('Escape')
+    await expect(dialog).not.toBeVisible()
+    for (const os of ['macOS', 'linux']) {
+      editor = { provider: 'srt', directory: '/project', os }
+      await vscode.click()
+      await expect(dialog.getByRole('link', { name: 'Open in VS Code' })).toHaveAttribute('href',
+        `vscode://vscode-remote/ssh-remote+${os.toLowerCase()}.${sshHost}/project?windowId=_blank`)
+      await page.keyboard.press('Escape')
+      await expect(dialog).not.toBeVisible()
+    }
+    scopes = ['api:read']
+    await vscode.click()
+    await expect(dialog.getByRole('alert')).toContainText('does not support habitat SSH')
+    await expect(dialog.getByRole('link', { name: 'Open in VS Code' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(dialog).not.toBeVisible()
+    editor = { provider: 'native', directory: '/local/project' }
+    await vscode.click()
+    await expect(dialog.getByRole('link', { name: 'Open in VS Code' })).toHaveAttribute('href', 'vscode://file/local/project')
+    await expect(setup).toHaveCount(0)
+    await dialog.getByRole('button', { name: 'Close' }).click()
+    await expect(dialog).not.toBeVisible()
     await expect(vscode).toBeEnabled()
     await expect(vscode.locator('span')).toHaveText('VS Code')
     await page.mouse.move(0, 0)

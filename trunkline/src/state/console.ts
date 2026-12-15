@@ -1547,7 +1547,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
      */
     vsOpen() {
       const target = get().detail?.vscode
-      if (!target || get().vsLaunch) return
+      if (target?.kind !== 'local' || get().vsLaunch) return
       set({ vsLaunch: true })
       window.location.href = target.folder
       if (target.session) {

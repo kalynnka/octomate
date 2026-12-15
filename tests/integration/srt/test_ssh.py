@@ -144,6 +144,9 @@ async def test_workspace_ssh(
                 await check_private_files(
                     connection, *hidden, link, operator, native, sbx
                 )
+                await check_server_upload(
+                    connection, profile, *hidden, link, operator, native, sbx
+                )
                 await check_socket_forwarding(connection)
     assert not residence.connections
 
@@ -157,6 +160,20 @@ async def check_private_files(
         write = await connection.run(f"echo modified > {shlex.quote(str(target))}")
         assert write.exit_status != 0
         assert target.read_text() == "synthetic"
+
+
+async def check_server_upload(
+    connection: asyncssh.SSHClientConnection, profile: Path, *hidden: Path
+) -> None:
+    async with connection.start_sftp_client() as client:
+        server = profile / ".vscode-server"
+        await client.mkdir(server)
+        async with client.open(server / "server.tar.gz", "wb") as archive:
+            await archive.write(b"server archive")
+        assert (server / "server.tar.gz").read_bytes() == b"server archive"
+        for target in hidden:
+            with pytest.raises(asyncssh.SFTPError):
+                await client.open(target, "rb")
 
 
 async def check_socket_forwarding(connection: asyncssh.SSHClientConnection) -> None:

@@ -252,6 +252,15 @@ async def connect_workspace(
         result: RpcValue = None
         try:
             match channel, command, args:
+                case "workspace", "editor", None:
+                    result = {
+                        "provider": filesystem.habitat.config.provider,
+                        "directory": filesystem.roots[workspace.volume.id],
+                    }
+                    if filesystem.habitat.config.provider != "native":
+                        environment = await filesystem.backend.client.environment()
+                        # Code-OSS OperatingSystem values describe the guest running REH.
+                        result["os"] = {2: "macOS", 3: "linux"}.get(environment.os)
                 case "workspace", "roots", None:
                     projects = workspace.projects
                     result = [

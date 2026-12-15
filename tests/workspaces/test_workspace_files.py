@@ -159,6 +159,9 @@ async def workspace_client(
         )
 
     async def call(channel: str, command: str, args: RpcValue) -> RpcValue:
+        if channel == "remoteextensionsenvironment" and command == "getEnvironmentData":
+            assert remote
+            return {"pid": 123, "os": 3, "arch": "arm64"}
         assert channel == "remoteFilesystem"
         assert isinstance(args, list)
         if command == "open":
@@ -309,6 +312,23 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
         other = await a_user("other")
         c.principal.user_id = other.id
         assert (await client.get(f"{url}/1/content")).status_code == 404
+
+
+async def test_editor_target_uses_primary_habitat_directory(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    with c.http.websocket_connect(c.url) as socket:
+        assert receive(socket) == ([200], None)
+        send(socket, 1, "editor", channel="workspace")
+        assert receive(socket) == (
+            [201, 1],
+            {
+                "provider": "sbx" if c.remote else "native",
+                "directory": "/volumes/project" if c.remote else str(c.root),
+                **({"os": "linux"} if c.remote else {}),
+            },
+        )
 
 
 @pytest.mark.parametrize("browser", [False, True])

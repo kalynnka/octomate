@@ -1,9 +1,12 @@
 """OpenSSH client configuration and the authenticated workspace ProxyCommand."""
 
+import fcntl
 import os
 import shlex
 import subprocess
 import sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Thread
 from typing import Annotated
 from uuid import UUID
@@ -26,28 +29,40 @@ def ssh_config(
     if not server:
         raise typer.BadParameter("Provide --url or configure a server URL first.")
     try:
-        store = LoginStore(server, ssh=True)
-        identity = store.path.with_suffix(".ed25519")
-        with store.lock():
-            if not identity.exists():
-                subprocess.run(
-                    [
-                        "ssh-keygen",
-                        "-q",
-                        "-t",
-                        "ed25519",
-                        "-C",
-                        "octomate",
-                        "-N",
-                        "",
-                        "-f",
-                        identity,
-                    ],
-                    check=True,
-                    stdin=subprocess.DEVNULL,
-                )
+        typer.echo(host_config(LoginStore(server, ssh=True), thread))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise typer.BadParameter(str(error)) from None
+
+
+def host_suffix(store: LoginStore) -> str:
+    """Match Trunkline's first 128 bits of SHA-256 of the canonical API origin."""
+    return f".{store.path.stem[:32]}.octomate.invalid"
+
+
+def host_config(store: LoginStore, thread: UUID | None = None) -> str:
+    identity = store.path.with_suffix(".ed25519")
+    if any(char in str(identity) for char in '"\\\r\n$%*?[') or "\n" in sys.executable:
+        raise ValueError(
+            "The local installation path cannot be used in OpenSSH config."
+        )
+    with store.lock():
+        if not identity.exists():
+            subprocess.run(
+                [
+                    "ssh-keygen",
+                    "-q",
+                    "-t",
+                    "ed25519",
+                    "-C",
+                    "octomate",
+                    "-N",
+                    "",
+                    "-f",
+                    identity,
+                ],
+                check=True,
+                stdin=subprocess.DEVNULL,
+            )
     proxy = shlex.join(
         [
             sys.executable,
@@ -56,30 +71,67 @@ def ssh_config(
             "octomate_cli.main",
             "habitat",
             "ssh-proxy",
-            str(thread),
             "--url",
             store.server,
         ]
     )
-    typer.echo(f"""Host octomate-{thread}
+    # OpenSSH expands %n inside a shell command. Exclude single quotes from
+    # the match so the original host stays inside one single-quoted argument.
+    if thread is None:
+        host = f'Host *{host_suffix(store)} "!*\'*"'
+        target = "'%n'"
+    else:
+        host = f"Host octomate-{thread}\n    HostKeyAlias {store.path.stem}-{thread}"
+        target = str(thread)
+    return f"""{host}
     User octomate
     IdentityFile "{identity}"
     IdentitiesOnly yes
     IdentityAgent none
     ForwardAgent no
     BatchMode yes
-    HostKeyAlias {store.path.stem}-{thread}
     UserKnownHostsFile "{store.path.parent / "known_hosts"}"
     GlobalKnownHostsFile /dev/null
     StrictHostKeyChecking accept-new
     UpdateHostKeys no
-    ProxyCommand {proxy.replace("%", "%%")}""")
+    ProxyCommand {proxy.replace("%", "%%")} {target}"""
 
 
-def ssh_proxy(thread: UUID, url: Annotated[str, typer.Option()]) -> None:
+def install_ssh(store: LoginStore) -> None:
+    """Register this origin once, ahead of any user Host defaults."""
+    entry = host_config(store)
+    config = Path.home() / ".ssh" / "config"
+    config.parent.mkdir(mode=0o700, exist_ok=True)
+    directory = store.path.parent
+    include = f'Include "{directory}/*.conf"\n'.encode()
+    with (directory / "config.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        original = config.read_bytes() if config.exists() else b""
+        files = {store.path.with_suffix(".conf"): (entry + "\n").encode()}
+        if include not in original.splitlines(keepends=True):
+            if config.is_symlink():
+                raise ValueError(
+                    f"Cannot replace a symlink. Add {include.decode().strip()} at the top of {config}."
+                )
+            files[config] = include + original
+        for path, content in files.items():
+            with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+                temporary = Path(temp.name)
+                temp.write(content)
+            try:
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+
+def ssh_proxy(target: str, url: Annotated[str, typer.Option()]) -> None:
     """Carry OpenSSH stdin and stdout over an OAuth-authenticated WebSocket."""
     try:
         store = LoginStore(url, ssh=True)
+        name = target.removesuffix(host_suffix(store))
+        if name.startswith(("macos.", "linux.")):
+            name = name.partition(".")[2]
+        thread = UUID(name)
         bearer = store.bearer()
         if bearer is None:
             raise LoginRequired("Authorize habitat access with `octomate login --ssh`.")

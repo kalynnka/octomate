@@ -43,6 +43,12 @@ class HabitatServer(asyncssh.SSHServer):
         return path.parent == self.runtime and path.resolve().parent == self.runtime
 
 
+class HabitatSFTPServer(asyncssh.SFTPServer):
+    def exit(self) -> None:
+        # OpenSSH scp treats a missing subsystem exit status as a failed upload.
+        self.channel.exit(0)
+
+
 async def run_command(session: asyncssh.SSHServerProcess[bytes]) -> None:
     args = ("-c", session.command) if session.command is not None else ()
     child = await asyncio.create_subprocess_exec(
@@ -107,6 +113,7 @@ async def serve(key: asyncssh.SSHKey, runtime: Path) -> None:
                 server_factory=lambda: HabitatServer(key, runtime),
                 server_host_keys=[host_key()],
                 process_factory=run_command,
+                sftp_factory=HabitatSFTPServer,
                 encoding=None,
                 agent_forwarding=False,
                 allow_pty=False,

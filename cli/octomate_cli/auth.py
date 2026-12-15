@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import json
 import secrets
+import subprocess
 import tempfile
 import time
 import webbrowser
@@ -127,6 +128,8 @@ class LoginStore:
         return session
 
     def write(self, session: LoginSession) -> None:
+        if self.ssh and session.scope != "habitat:ssh":
+            raise LoginRequired("Expected a dedicated habitat SSH authorization.")
         document = session.model_dump(exclude={"access_token", "refresh_token"})
         document["access_token"] = session.access_token.get_secret_value()
         document["refresh_token"] = session.refresh_token.get_secret_value()
@@ -183,7 +186,9 @@ def bearer(url: str, api_key: str | None) -> SecretStr | None:
     return LoginStore(url).bearer()
 
 
-def authorize(server: str, *, open_browser: bool = True, ssh: bool = False) -> None:
+def authorize(
+    server: str, *, open_browser: bool = True, ssh: bool = False
+) -> LoginStore:
     if (
         urlsplit(server).path not in {"", "/"}
         or urlsplit(server).query
@@ -193,6 +198,8 @@ def authorize(server: str, *, open_browser: bool = True, ssh: bool = False) -> N
             "The OAuth server URL must be an origin without a path, query, or fragment"
         )
     store = LoginStore(server, ssh=ssh)
+    if ssh and store.bearer() is not None:
+        return store
     scope = "habitat:ssh" if ssh else "hooks acp"
     with store.lock(), httpx2.Client(timeout=15) as client:
         if store.read() is not None:
@@ -316,6 +323,7 @@ def authorize(server: str, *, open_browser: bool = True, ssh: bool = False) -> N
                     scope=tokens.scope,
                 )
             )
+    return store
 
 
 def login(
@@ -329,7 +337,11 @@ def login(
         ),
     ] = True,
     ssh: Annotated[
-        bool, typer.Option("--ssh", help="Request a separate habitat SSH grant.")
+        bool,
+        typer.Option(
+            "--ssh",
+            help="Authorize habitat SSH and install an Include in ~/.ssh/config.",
+        ),
     ] = False,
 ) -> None:
     """Authorize this CLI independently of each native harness's MCP login."""
@@ -339,8 +351,19 @@ def login(
             "Provide --url or run `octomate configure --url <server>` first."
         )
     try:
-        authorize(server, open_browser=browser, ssh=ssh)
-    except (LoginRequired, ValueError, httpx2.HTTPError, OSError) as error:
+        store = authorize(server, open_browser=browser, ssh=ssh)
+        if ssh:
+            # The SSH proxy imports LoginStore from this module.
+            from octomate_cli.ssh import install_ssh
+
+            install_ssh(store)
+    except (
+        LoginRequired,
+        ValueError,
+        httpx2.HTTPError,
+        OSError,
+        subprocess.CalledProcessError,
+    ) as error:
         raise typer.BadParameter(str(error)) from None
     typer.echo(
         f"Signed in to {origin(server)} for {'habitat SSH' if ssh else 'CLI hooks and ACP'}."
