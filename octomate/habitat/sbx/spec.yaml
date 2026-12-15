@@ -40,7 +40,19 @@ capabilities:
       memory: "${{ kit.args.memory_mib }}m"
   - type: com.docker.sandbox/host-mount@1
     config:
-      path: "${{ kit.args.mount_path }}"
+      path: "${{ kit.args.mount_path }}/tree"
+  - type: com.docker.sandbox/host-mount@1
+    config:
+      path: "${{ kit.args.mount_path }}/projects"
+  - type: com.docker.sandbox/host-mount@1
+    config:
+      path: "${{ kit.args.mount_path }}/attachments"
+  - type: com.docker.sandbox/host-mount@1
+    config:
+      path: "${{ kit.args.mount_path }}/environments"
+  - type: com.docker.sandbox/host-mount@1
+    config:
+      path: "${{ kit.args.home }}"
   - type: com.docker.sandbox/network-policy@1
     config:
       install:

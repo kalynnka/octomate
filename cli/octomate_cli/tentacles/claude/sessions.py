@@ -34,7 +34,7 @@ def relocate(
         forked_path.rename(destination / forked_path.name)
         typer.echo(forked)
         return
-    with TemporaryDirectory(dir=config) as directory:
+    with TemporaryDirectory(dir=destination.parent) as directory:
         staged = Path(directory) / project
         staged.mkdir(parents=True)
         with (staged / f"{session}.jsonl").open("wb") as output:

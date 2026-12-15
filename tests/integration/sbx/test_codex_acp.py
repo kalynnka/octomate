@@ -43,8 +43,8 @@ async def test_codex_acp_tools_and_fresh_process_resume(
     host = Octomate(config=OctomateConfig(auth=auth_config()))
     host.habitats["native"].config = SbxHabitatConfig(image=image)
     owner = await a_user("codex-acp-owner")
-    project_root = tmp_path / "project"
-    project_root.mkdir()
+    project_root = host.workspaces.root(owner.id) / "projects" / "project"
+    project_root.mkdir(parents=True)
     project = a_project(project_root, name="codex-acp-habitat", owner_id=owner.id)
     host.workspaces.projects = await a_registry(project)
     sandbox = (
@@ -55,8 +55,8 @@ async def test_codex_acp_tools_and_fresh_process_resume(
     assert isinstance(sandbox, SbxHabitat)
     sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
     sbx_cleanup.push_async_callback(host.habitats["native"].close)
-    sandbox.host_path.mkdir(parents=True, exist_ok=True)
-    adapter = sandbox.host_path / "codex-acp.mjs"
+    adapter = sandbox.host_path / "environments" / "codex-acp.mjs"
+    adapter.parent.mkdir(parents=True, exist_ok=True)
     await asyncio.to_thread(
         adapter.write_bytes, await asyncio.to_thread(Path(executable).read_bytes)
     )
@@ -119,7 +119,9 @@ async def test_codex_acp_tools_and_fresh_process_resume(
         address = thread.key.address(sender.channel_user_id)
         async with agent:
             # Catalog discovery runs on core; driven sessions use the guest copy.
-            agent.config.provider.args = [str(sandbox.mount_path / adapter.name)]
+            agent.config.provider.args = [
+                str(sandbox.mount_path / "environments" / adapter.name)
+            ]
             session_id = None
             boot = None
             for command in (

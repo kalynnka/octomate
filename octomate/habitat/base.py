@@ -1,5 +1,7 @@
 """Shared habitat lifecycle and managed runtime capabilities."""
 
+from __future__ import annotations
+
 import asyncio
 import secrets
 from abc import ABC, abstractmethod
@@ -8,7 +10,7 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontext
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path, PurePosixPath
-from typing import ClassVar, TypedDict
+from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict
 
 import anyio
 from anyio.abc import ByteStream
@@ -24,13 +26,17 @@ from pydantic_ai.workspaces import (
 from pydantic_core import to_json
 from yarl import URL
 
-from octomate.config.habitat import BaseHabitatConfig
+from octomate.config.habitat import HabitatConfig
 from octomate.habitat.local import LocalWorkspaceBackend
 from octomate.habitat.reh.client import RehClient, RehError
 from octomate.habitat.reh.commands import RemoteCommands
 from octomate.habitat.reh.filesystem import FileType, RemoteFileSystem
 from octomate.habitat.reh.workspace import RehWorkspaceBackend
 from octomate.schemas.volumes import Volume
+from octomate.types.volumes import PROFILE_DIRECTORY
+
+if TYPE_CHECKING:
+    from octomate.mcp.reh import RehMcpGateway
 
 
 class HabitatError(RuntimeError):
@@ -58,6 +64,9 @@ class RehState:
     """Habitat-owned client and JS process state; lifecycle stays on the habitat."""
 
     client: RehClient | None = field(default=None, repr=False)
+    gateways: dict[UUID7, RehMcpGateway] = field(
+        default_factory=dict, init=False, repr=False
+    )
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     ready: asyncio.Future[str | Path] | None = field(default=None, repr=False)
     task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -78,7 +87,7 @@ class Habitat(ABC):
     os_sandbox: ClassVar[bool] = (
         True  # Whether harnesses should install their own OS sandbox.
     )
-    config: BaseHabitatConfig  # This environment's settings, including core access.
+    config: HabitatConfig  # This environment's settings, including core access.
     host_path: Path  # Host storage root, also exported by hosted providers.
     reh: RehState = field(default_factory=RehState, init=False, repr=False)
 
@@ -165,20 +174,31 @@ class Habitat(ABC):
     async def mkdir(self, path: PurePosixPath, *, exist_ok: bool = False) -> None:
         """Create one directory. Only an existing non-symlink directory may be reused."""
 
+    def mount_key(
+        self, volume: Volume
+    ) -> Literal["home", "environments", "attachments"] | None:
+        if volume.is_profile:
+            if volume.usage != self.config.provider:
+                raise HabitatError("Profile belongs to another habitat provider")
+            return "home"
+        if volume.usage in ("environments", "attachments"):
+            return volume.usage
+        return None
+
     def path(self, volume: Volume) -> Path | PurePosixPath:
         """The volume location visible to the harness in this environment."""
-        usage = volume.usage
-        if usage in ("home", "environments", "attachments"):
-            return self.mounts[usage] or volume.path
+        key = self.mount_key(volume)
+        if key is not None:
+            return self.mounts[key] or volume.path
         return self.mounts["working"].get(volume.id, volume.path)
 
     async def prepare(self, *volumes: Volume) -> None:
         """Make the runtime and requested volume roots ready for an invocation."""
         for volume in volumes:
             path = PurePosixPath(self.path(volume))
-            usage = volume.usage
-            if usage in ("home", "environments", "attachments"):
-                self.mounts[usage] = path
+            key = self.mount_key(volume)
+            if key is not None:
+                self.mounts[key] = path
         await self.start()
         if not volumes:
             return
@@ -209,9 +229,9 @@ class Habitat(ABC):
             if result.exit_code != 0:
                 raise OSError(f"Could not mount volume directory: {result.stderr}")
             path = PurePosixPath(result.stdout.strip())
-            usage = volume.usage
-            if usage in ("home", "environments", "attachments"):
-                self.mounts[usage] = path
+            key = self.mount_key(volume)
+            if key is not None:
+                self.mounts[key] = path
             else:
                 self.mounts["working"][volume.id] = path
 
@@ -413,7 +433,39 @@ class Habitat(ABC):
 class ManagedHabitat(Habitat):
     """One registered user's storage and managed execution lifetime."""
 
+    shared_directories: ClassVar[tuple[str, ...]] = (
+        "tree",
+        "projects",
+        "attachments",
+        "environments",
+    )
+    name: str = "default"  # Configured habitat name, independent of the owner.
     user_id: UUID7  # The registered user whose private runtime this is.
+
+    @property
+    def host_home(self) -> Path:
+        return self.host_path.resolve() / PROFILE_DIRECTORY / self.config.provider
+
+    def prepare_profile(self, volume: Volume) -> None:
+        home = self.host_home
+        if (
+            volume.owner_id != self.user_id
+            or self.mount_key(volume) != "home"
+            or volume.path != home
+            or home.resolve() != home
+        ):
+            raise HabitatError("Profile must use its own directory without symlinks")
+        home.mkdir(parents=True, exist_ok=True)
+
+    async def prepare(self, *volumes: Volume) -> None:
+        shared: list[Volume] = []
+        for volume in volumes:
+            if not volume.is_profile:
+                shared.append(volume)
+                continue
+            await asyncio.to_thread(self.prepare_profile, volume)
+            self.mounts["home"] = PurePosixPath(self.path(volume))
+        await super().prepare(*shared)
 
     def workspace_backend(self, cwd: str) -> RehWorkspaceBackend:
         return RehWorkspaceBackend(self, cwd)
@@ -492,6 +544,7 @@ class WorkspaceHabitat(ManagedHabitat):
     """Owner storage with execution boundaries scoped to individual workspaces."""
 
     type: ClassVar[HabitatType] = HabitatType.workspace
+    protected_paths: frozenset[PurePosixPath] = frozenset()
 
     @abstractmethod
     def scope(
@@ -502,7 +555,8 @@ class WorkspaceHabitat(ManagedHabitat):
         read_only: bool = False,
         read_paths: tuple[Path, ...] = (),
         state_paths: tuple[Path, ...] = (),
-    ) -> AbstractAsyncContextManager["WorkspaceHabitat"]:
+        required_credentials: frozenset[PurePosixPath] = frozenset(),
+    ) -> AbstractAsyncContextManager[WorkspaceHabitat]:
         """Prepare a workspace boundary and release its processes on context exit."""
 
     @abstractmethod
@@ -521,6 +575,10 @@ class HostedHabitat(ManagedHabitat):
     """An owner's environment capable of hosting complete agent harnesses."""
 
     type: ClassVar[HabitatType] = HabitatType.hosted
+
+    @abstractmethod
+    async def remove(self) -> None:
+        """Delete the hosted runtime if present, preserving mounted volumes."""
 
     @abstractmethod
     def publish(self, port: int) -> AbstractAsyncContextManager[str]:

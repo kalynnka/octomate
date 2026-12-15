@@ -26,9 +26,7 @@ from tests.workspaces.test_workspace_files import workspace_client as workspace_
 
 @pytest.mark.parametrize("workspace_client", ["native"], indirect=True, ids=["srt"])
 @pytest.mark.timeout(120)
-async def test_live_workspace_sessions(
-    workspace_client: WorkspaceClient, tmp_path: Path
-) -> None:
+async def test_live_workspace_sessions(workspace_client: WorkspaceClient) -> None:
     executable = os.environ.get("SRT_TEST_EXECUTABLE")
     directory = os.environ.get("SRT_TEST_REH")
     if not executable or not directory:
@@ -49,7 +47,6 @@ async def test_live_workspace_sessions(
     )
     residence = manager.residence(scope)
     habitat = residence.habitat
-    habitat.host_path = Path(await anyio.Path(tmp_path).resolve())
     initial_client = habitat.reh.client
     initial_phase = residence.status.phase
     assert initial_client is None

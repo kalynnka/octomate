@@ -881,8 +881,9 @@ aside:is([data-dragging], :has(> .hov-resize:is(:hover, :focus-visible))) {
 .trk-copy-button:focus-visible, .trk-code-toggle:focus-visible { outline: 2px solid var(--fg-2); outline-offset: 2px; }
 .trk-copy-button[data-state='copied'] { color: var(--color-sage); }
 .trk-copy-button[data-state='failed'] { color: var(--color-red); }
-.trk-notice-trace { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 4px; text-transform: none; letter-spacing: normal; }
-.trk-notice-trace code { min-width: 0; overflow-wrap: anywhere; }
+.trk-system-row { display: flex; align-items: baseline; gap: 10px; }
+.trk-notice-trace { display: flex; align-items: center; gap: 6px; }
+.trk-notice-trace code { min-width: 0; overflow-wrap: anywhere; text-transform: none; letter-spacing: normal; }
 .trk-message-references { display: flex; flex-direction: column; width: 320px; max-width: 100%; margin-top: 8px; min-width: 0; white-space: normal; }
 .trk-message-references[data-position='before'] { margin: 0 0 10px; }
 .trk-user-message > .trk-message-references { max-width: 72%; margin: 0; }
@@ -1800,7 +1801,7 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
   .trk-skill-metadata > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 /* Shared environment observations belong to the account, not the selected run. */
-.trk-habitats p { color: var(--fg-3); font-size: 12px; line-height: 1.6; }
+.trk-habitats p:not(dialog *) { color: var(--fg-3); font-size: 12px; line-height: 1.6; }
 .trk-habitat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
 .trk-habitat { padding: 16px; border: 1px solid var(--line-color); min-width: 0; overflow-wrap: anywhere; }
 .trk-habitat header { display: flex; justify-content: space-between; gap: 12px; color: var(--fg-2); }

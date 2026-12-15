@@ -31,17 +31,11 @@ def complete_lines(path: Path, offset: int) -> bytes:
 
 async def upload_transcripts(
     conversation: UUID,
-    path: Path | None,
+    path: Path,
     *,
     hook_path: str,
-    subagents: dict[str, Path] | None = None,
 ) -> None:
-    """Upload each file's new complete lines, all files at once; silent on success.
-
-    `path` is the conversation's own transcript and `subagents` maps a subagent's
-    id to its file. One request asks where every file resumes, then each file
-    goes up in a request of its own.
-    """
+    """Upload the new complete lines of a session transcript."""
     settings = cli_settings()
     if settings.url is None or settings.token is None:
         raise typer.BadParameter(
@@ -49,36 +43,24 @@ async def upload_transcripts(
             "where Octomate is and who is uploading"
         )
     url = f"{settings.url.rstrip('/')}{hook_path}/transcripts/{conversation}"
-    children = subagents or {}
     try:
         async with httpx2.AsyncClient(
             headers={"Authorization": f"Bearer {settings.token}"},
             timeout=UPLOAD_TIMEOUT,
         ) as client:
-            response = await client.post(f"{url}/offsets", json=list(children))
+            response = await client.post(f"{url}/offsets", json=[])
             response.raise_for_status()
             kept = TranscriptOffsets.model_validate_json(response.content)
-            files = {
-                id_: children[name]
-                for id_, name in kept.subagents.items()
-                if name in children
-            }
-            if path is not None:
-                files[conversation] = path
-
-            async def upload(transcript_id: UUID, path: Path) -> None:
-                offset = kept.offsets[transcript_id]
-                data = await asyncio.to_thread(complete_lines, path, offset)
-                if data:
-                    response = await client.post(
-                        url,
-                        params={"offset": offset, "transcript_id": str(transcript_id)},
-                        headers={"Content-Type": "application/jsonl"},
-                        content=data,
-                    )
-                    response.raise_for_status()
-
-            await asyncio.gather(*(upload(id_, file) for id_, file in files.items()))
+            offset = kept.offsets[conversation]
+            data = await asyncio.to_thread(complete_lines, path, offset)
+            if data:
+                response = await client.post(
+                    url,
+                    params={"offset": offset, "transcript_id": str(conversation)},
+                    headers={"Content-Type": "application/jsonl"},
+                    content=data,
+                )
+                response.raise_for_status()
     except httpx2.HTTPStatusError as error:
         typer.secho(
             f"octomate: {error.request.url} refused the transcript: "

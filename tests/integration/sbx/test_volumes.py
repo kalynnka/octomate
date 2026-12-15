@@ -1,6 +1,5 @@
 """Explicit local VM acceptance of the owner's mounted storage root."""
 
-import json
 import os
 from contextlib import AsyncExitStack
 from shlex import quote
@@ -27,13 +26,13 @@ from octomate.tentacles.codex.ink import (
     DRIVEN_CONFIG_OVERRIDES,
     WORKSPACE_PROFILE_NAME,
 )
-from tests.integration.sbx import remove_sandbox
+from tests.integration.sbx import a_home_volume, remove_sandbox
 from tests.support.managers import a_thread, a_workspace_manager
 from tests.support.users import a_user
 
 
 @pytest.mark.timeout(600)
-async def test_memory_is_shared_across_named_habitats_and_survives_restart(
+async def test_memory_is_shared_by_sbx_names_and_survives_restart(
     in_memory_engine: AsyncEngine,
     sbx_cleanup: AsyncExitStack,
 ) -> None:
@@ -54,9 +53,11 @@ async def test_memory_is_shared_across_named_habitats_and_survives_restart(
         assert isinstance(sandbox, SbxHabitat)
         sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
         sbx_cleanup.push_async_callback(manager.close)
-    memories = (".claude/memory", ".codex/memories", ".codex/memories_v2")
+    memories = (".claude/memory", ".codex/memories", ".future-agent/state")
     boots: list[str] = []
-    async with workspaces.open(await a_thread("bob"), None, bob.id) as other:
+    async with workspaces.open(
+        await a_thread("bob"), None, bob.id, habitat="sbx"
+    ) as other:
         other_home = other.home
         assert other_home is not None
         canary = other_home.path / "private-note"
@@ -64,7 +65,12 @@ async def test_memory_is_shared_across_named_habitats_and_survives_restart(
         for turn, name in enumerate(("first", "second", "first")):
             manager = managers[name]
             async with (
-                workspaces.open(await a_thread(str(turn)), None, alice.id) as workspace,
+                workspaces.open(
+                    await a_thread(str(turn)),
+                    None,
+                    alice.id,
+                    habitat=manager.config.provider,
+                ) as workspace,
                 manager.enter(scope, uuid7(), *workspace.volumes) as residence,
             ):
                 habitat = residence.habitat
@@ -100,6 +106,72 @@ async def test_memory_is_shared_across_named_habitats_and_survives_restart(
 
 
 @pytest.mark.timeout(600)
+async def test_host_credentials_stay_private_during_install_use_and_restart(
+    sbx_cleanup: AsyncExitStack,
+) -> None:
+    image = os.environ.get("SBX_TEST_IMAGE")
+    if not image:
+        pytest.fail("Set SBX_TEST_IMAGE to the immutable SDK image reference")
+    manager = HabitatManager(
+        SbxHabitatConfig(image=image, internet_access=False),
+        Nerve(),
+        a_workspace_manager(),
+    )
+    scope = InvocationScope(user_id=uuid7(), conversation_id=uuid7())
+    residence = manager.residence(scope)
+    sandbox = residence.habitat
+    assert isinstance(sandbox, SbxHabitat)
+    sbx_cleanup.push_async_callback(remove_sandbox, sandbox)
+    sbx_cleanup.push_async_callback(manager.close)
+    home = a_home_volume(manager, scope)
+    home.protected_paths = [
+        ".codex/auth.json",
+        ".codex/auth.lock",
+        ".claude/.credentials.json",
+        ".dsh/.credentials.yaml",
+        ".extra/token",
+    ]
+    paths = [*home.protected_paths, ".codex/config.toml", ".future/undeclared"]
+    legacy_home = sandbox.host_path / "home"
+    srt_home = sandbox.host_path / "profiles/srt"
+    for name in paths:
+        path = legacy_home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("host-before-install")
+        (srt_home / name).parent.mkdir(parents=True, exist_ok=True)
+        (srt_home / name).write_text("host-srt")
+    for turn in ("install", "running", "restart"):
+        if turn == "restart":
+            await manager.stop(residence)
+        async with manager.enter(scope, uuid7(), home):
+            for name in paths:
+                path = legacy_home / name
+                assert path.read_text() == "host-before-install"
+                path.write_text("host-after-update")
+            result = await sandbox.run(
+                [
+                    "python",
+                    "-c",
+                    "from pathlib import Path; import sys\n"
+                    "for name in sys.argv[1:]:\n"
+                    "    path = Path(name)\n"
+                    "    if path.exists(): assert not path.read_bytes().startswith(b'host-')\n"
+                    "    path.parent.mkdir(parents=True, exist_ok=True)\n"
+                    "    path.write_text('guest-only')",
+                    *paths,
+                ],
+                workdir=str(sandbox.path(home)),
+            )
+            assert result.exit_code == 0, result.stderr
+            for name in paths:
+                path = legacy_home / name
+                assert (srt_home / name).read_text() == "host-srt"
+                assert (sandbox.host_home / name).read_text() == "guest-only"
+                assert path.read_text() == "host-after-update"
+                path.write_text("host-before-install")
+
+
+@pytest.mark.timeout(600)
 async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
     in_memory_engine: AsyncEngine,
     sbx_cleanup: AsyncExitStack,
@@ -116,24 +188,17 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
     try:
         async with (
             workspaces.open(await a_thread("theirs"), None, other.id) as theirs,
-            workspaces.open(await a_thread(), None, owner.id) as workspace,
+            workspaces.open(
+                await a_thread(), None, owner.id, habitat=manager.config.provider
+            ) as workspace,
             manager.enter(scope, uuid7(), *workspace.volumes),
         ):
             environments = workspace.environments
             home = workspace.home
-            mirror = await workspace.volume.mirror
             assert environments is not None
             assert home is not None
-            assert mirror is not None
-            # The kit puts the agent's credential file in the home volume,
-            # holding only the proxy's placeholder tokens.
-            credential = json.loads(
-                (home.path / ".claude" / ".credentials.json").read_text()
-            )
-            assert credential["claudeAiOauth"]["accessToken"] == (
-                "sk-ant-oat01-proxy-managed"
-            )
-            assert mirror.path.is_dir()
+            assert home.path == sandbox.host_home
+            assert home.path.is_dir()
             await sandbox.control(
                 "exec",
                 "--workdir",
@@ -156,7 +221,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
                     "assert os.readlink('/proc/self/cwd') == sys.argv[1]; "
                     "assert not Path(sys.argv[2]).exists(); "
                     "assert not os.access('/mnt/host' + sys.argv[3], os.R_OK); "
-                    "print('\\n'.join(line for line in Path('/proc/self/mountinfo').read_text().splitlines() if ' /volumes ' in line))",
+                    "print('\\n'.join(line for line in Path('/proc/self/mountinfo').read_text().splitlines() if ' /volumes' in line))",
                     cwd,
                     str(workspace.path),
                     str(theirs.path),
@@ -164,9 +229,11 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
                 workdir=cwd,
             )
             assert paths.exit_code == 0, paths.stderr
-            assert " /volumes " in paths.stdout
-            # VirtioFS retains its host source root even with a guest-local target.
-            assert str(sandbox.host_path) in paths.stdout
+            assert " /volumes " not in paths.stdout
+            assert " /volumes/profiles/sbx " in paths.stdout
+            assert " /volumes/profiles " not in paths.stdout
+            assert " /volumes/home " not in paths.stdout
+            assert " /volumes/tree " in paths.stdout
             invocation = Invocation(
                 id=uuid7(),
                 conversation=Conversation(
@@ -192,7 +259,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
                 )
                 assert started.thread.cwd.root == cwd
                 for directory in (".codex", ".agents"):
-                    (workspace.path / directory).mkdir()
+                    (workspace.path / directory).mkdir(exist_ok=True)
                 protected = await client._client.request(
                     "command/exec",
                     {
@@ -247,7 +314,7 @@ async def test_guest_writes_land_in_the_owners_volumes_and_nowhere_else(
                 sandbox.id,
                 "sh",
                 "-c",
-                f"test -e {quote(str(mirror.path))} || "
+                f"test -e {quote(str(home.path))} || "
                 f"test -e {quote(str(theirs.path))} || printf hidden",
             )
             assert hidden == b"hidden"

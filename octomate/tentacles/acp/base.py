@@ -52,10 +52,15 @@ from octomate.events import (
     ActionBatchEvent,
     RunReadyEvent,
 )
-from octomate.habitat.base import Habitat
+from octomate.habitat import HostedHabitat
 from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.mcp.gateway import CONVERSATION_HEADER
-from octomate.mcp.server import OCTOMATE_MCP_PATH, OCTOMATE_SERVER_NAME
+from octomate.mcp.reh import RehMcpGateway
+from octomate.mcp.server import (
+    OCTOMATE_MCP_PATH,
+    OCTOMATE_SERVER_NAME,
+    octomate_instructions,
+)
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, DeferredActionBatch
 from octomate.schemas.model import ModelMeta
@@ -431,12 +436,7 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             if client_workspace is not None:
                 client_workspace.session_id = conversation.external_id
             mcp_servers = await credentials.enter_async_context(
-                self.mcp_servers(
-                    client,
-                    invocation.owner_id,
-                    conversation.id,
-                    habitat=invocation.habitat,
-                )
+                self.mcp_servers(client, invocation)
             )
             if conversation.external_id is None:
                 native = await client.new_session(
@@ -503,6 +503,10 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         for part in (
                             invocation.project_context,
                             invocation.habitat.environment_instruction,
+                            octomate_instructions()
+                            if mcp_servers
+                            and isinstance(invocation.habitat, HostedHabitat)
+                            else None,
                         )
                         if part
                     ),
@@ -733,12 +737,9 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
     async def mcp_servers(
         self,
         client: NativeAcpClient,
-        user_id: UUID7,
-        conversation_id: UUID7,
-        *,
-        habitat: Habitat,
+        invocation: Invocation,
     ) -> AsyncGenerator[list[schema.HttpMcpServer]]:
-        """Supply remote Octomate MCP with the caller's shared runtime API key."""
+        """Supply the MCP endpoint reachable by this harness."""
         if not self.gateway:
             yield []
             return
@@ -749,6 +750,19 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             or not capabilities.mcp_capabilities.http
         ):
             raise ValueError("The ACP provider must support HTTP MCP servers")
+        habitat = invocation.habitat
+        if isinstance(habitat, HostedHabitat):
+            yield [
+                schema.HttpMcpServer(
+                    name=OCTOMATE_SERVER_NAME,
+                    type="http",
+                    url=await RehMcpGateway.endpoint(self.octomate, invocation),
+                    headers=[],
+                )
+            ]
+            return
+        user_id = invocation.owner_id
+        conversation_id = invocation.conversation.id
         auth = self.octomate.auth
         if auth is None or user_id is None:
             raise ValueError(

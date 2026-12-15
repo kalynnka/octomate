@@ -1,7 +1,10 @@
-import { useEffect } from 'react'
-import { useHabitats, watchHabitats, type HabitatStatus } from '@/state/habitats'
+import { useEffect, useRef, useState } from 'react'
+import { useMutation } from '@tanstack/react-query'
+import { releaseHabitat, useHabitats, watchHabitats, type HabitatStatus } from '@/state/habitats'
 import { Button } from '@/components/Button'
 import { mono } from '@/components/text'
+import { closeDialog } from '@/lib/dialog'
+import { useDialogDrag } from '@/lib/useDialogDrag'
 
 function habitatStatusText(habitat: HabitatStatus): string {
   if (habitat.type === 'native') return 'Native execution'
@@ -15,6 +18,73 @@ function habitatStatusText(habitat: HabitatStatus): string {
     stopped: `${subject} released`,
     failed: `${subject} failed`,
   }[habitat.event?.phase ?? 'unknown']
+}
+
+function DeleteSandboxDialog({ name, busy, onClose }: {
+  name: string
+  busy: boolean
+  onClose: (confirmed: boolean) => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const drag = useDialogDrag(dialog)
+  const close = (confirmed: boolean) => void closeDialog(dialog.current, () => onClose(confirmed))
+  useEffect(() => {
+    const element = dialog.current!
+    element.showModal()
+    return () => element.close()
+  }, [])
+
+  return (
+    <dialog ref={dialog} className="trk-dialog" aria-labelledby="delete-sandbox-title" aria-describedby="delete-sandbox-effect"
+      onCancel={event => { event.preventDefault(); close(false) }}>
+      <div className="trk-dialog-layout" {...drag}>
+        <aside className="trk-dialog-panel">
+          <span className="trk-dialog-index" aria-hidden="true">03</span>
+          <h2 id="delete-sandbox-title">Delete sandbox?</h2>
+          <p>The next run will create a new sandbox.</p>
+        </aside>
+        <div className="trk-dialog-main">
+          <header className="trk-dialog-header">
+            <span>Habitats</span>
+            <button type="button" className="trk-dialog-close hov-wash" aria-label="Close" onClick={() => close(false)}>×</button>
+          </header>
+          <div id="delete-sandbox-effect">
+            <p>This permanently deletes files and secrets stored only in <strong>“{name}”</strong>.</p>
+            <p>Mounted projects and agent profiles are kept.</p>
+          </div>
+          <div className="trk-dialog-actions">
+            <Button variant="ghost" onClick={() => close(false)}>Cancel</Button>
+            <Button disabled={busy} style={{ background: 'var(--color-red)', borderColor: 'var(--color-red)', color: 'var(--trk-on-fill)' }}
+              onClick={() => close(true)}>Delete</Button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+  )
+}
+
+function ReleaseHabitat({ habitat }: { habitat: HabitatStatus }) {
+  const [confirming, setConfirming] = useState(false)
+  const release = useMutation({ mutationFn: () => releaseHabitat(habitat.name) })
+  const sandbox = habitat.type === 'hosted'
+  const phase = habitat.event?.phase
+  if (!sandbox && (!phase || phase === 'unknown' || phase === 'stopped')) return null
+  const busy = release.isPending || phase === 'preparing' || phase === 'starting' || phase === 'stopping'
+  const removed = sandbox && phase === 'stopped' && release.data?.sequence === habitat.event?.sequence
+  return (
+    <div style={{ marginTop: 12 }}>
+      {removed ? <p role="status">Sandbox deleted. The next run will create a new one.</p> :
+        <Button disabled={busy} style={{ padding: '6px 10px', fontSize: 9 }}
+          onClick={() => sandbox ? setConfirming(true) : release.mutate()}>
+          {sandbox ? 'Delete' : 'Release workspace'}
+        </Button>}
+      {confirming && <DeleteSandboxDialog name={habitat.name} busy={busy} onClose={confirmed => {
+        setConfirming(false)
+        if (confirmed) release.mutate()
+      }} />}
+      {release.error && <p role="alert" className="trk-habitat-error">{release.error.message}</p>}
+    </div>
+  )
 }
 
 export function HabitatsPanel() {
@@ -36,6 +106,7 @@ export function HabitatsPanel() {
             ? 'Workspace operations are isolated. Harness services may run on the host.'
             : 'Harness processes run in your hosted environment.'}</p>
           {habitat.event?.thread_id && <a href={`/threads/${encodeURIComponent(habitat.event.thread_id)}`}>View triggering thread</a>}
+          {habitat.type !== 'native' && <ReleaseHabitat habitat={habitat} />}
         </article>)}
       </div>
       {connection === 'live' && habitats.length === 0 && <p>No habitats configured.</p>}

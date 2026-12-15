@@ -47,4 +47,4 @@ async def test_invalid_selection_fails_before_home_allocation(
         await manager.resolve(uuid7(), first, owner.id, additional_projects=[first])
     with pytest.raises(FileNotFoundError):
         await manager.resolve(uuid7(), first, owner.id, additional_projects=[foreign])
-    assert not manager.host_storage.slot(owner.id, "home").exists()
+    assert not manager.host_storage.slot(owner.id, "native").exists()

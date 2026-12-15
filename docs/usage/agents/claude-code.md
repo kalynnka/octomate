@@ -37,14 +37,28 @@ are unavailable.
 
 A driven turn launches `claude` with the SDK in the thread's
 [workspace](../workspaces.md), passing the project's `extra_roots` as additional
-directories. Local customisation is off: the CLI runs in safe mode, so user
-settings, hooks, plugins and skills do not load, and only the MCP servers Octomate
-passes are mounted. That is one server, Octomate's own, built in process for this
-turn, whose tools Claude lists as `mcp__octomate__<tool>`. Octomate's routing and
-history instructions are appended to the system prompt.
+directories. Octomate supplies its MCP tools in process for the turn. Claude
+lists them as `mcp__octomate__<tool>`. Octomate appends routing and history
+instructions to the system prompt.
 
-Driven commands use Claude's native sandbox and fail to start when it is
-unavailable. Requests for an unsandboxed retry do not bypass it. The normal
+In SRT and SBX, Claude runs inside the habitat and can load settings from its
+managed profile and project. Octomate collects transcripts from the habitat
+after the CLI closes. Claude needs no Octomate token for these operations.
+
+!!! warning "Claude subscription credentials in SRT"
+    Claude Code and its shell commands run inside the same SRT sandbox. When
+    Claude uses `~/.claude/.credentials.json` in its SRT profile, it needs
+    access to that file to sign in. Octomate blocks Claude's Read and Edit
+    tools from opening it, but a shell command can still read it. Review
+    commands before approving them. Automatic review cannot guarantee that
+    the file stays private.
+
+    If you need to keep those credentials out of reach of agent commands,
+    use SBX with its credential vault. SBX has a separate profile and does
+    not mount the SRT profile.
+
+Outside managed habitats, driven commands use Claude's native sandbox and fail
+to start when it is unavailable. Requests for an unsandboxed retry do not bypass it. The normal
 approval flow still applies, including the selected permission mode.
 
 Claude's native read restriction limits file tools and sandboxed commands from
@@ -67,21 +81,11 @@ Driven turns request summarized thinking for channels that display it.
 
 ## Runtime commands
 
-The command catalog reads Claude's SDK initialization metadata without sending a
-prompt. It preserves command names, descriptions and argument hints; aliases are
-retained as Claude-specific metadata. Native discovery requires an existing workspace
-and uses its model, permission mode, project directories and saved session ID.
-It does not create the workspace or persist an inspection session.
-
-Discovery uses the same safe mode and strict MCP configuration as driven turns.
-Only Octomate's tool-only MCP server can be mounted during a turn, so there are no
-MCP prompts to add to the command catalog. Local commands, skills and plugins stay
-disabled. With SDK 0.2.152 and bundled CLI 2.1.259, a test workspace command remained
-absent even with `setting_sources=["project"]`; it appeared when safe mode was
-removed. Omitting `setting_sources` uses the SDK's normal filesystem defaults;
-safe mode is the restriction here. Loading local commands would require a separate
-configuration opt-in for both discovery and execution, which Octomate does not yet
-expose. See the [SDK command guide](https://code.claude.com/docs/en/agent-sdk/slash-commands).
+Octomate reads the host CLI's built-in command catalog in safe mode without
+sending a prompt or saving an inspection session. This check runs outside the
+managed habitat. Commands from a project's settings or a managed profile may
+therefore be absent from the catalog. See the
+[SDK command guide](https://code.claude.com/docs/en/agent-sdk/slash-commands).
 
 The SDK caches initialization metadata per client. The host caches the catalog
 until refresh, context changes, eviction or invalidation when a driven turn starts

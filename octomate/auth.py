@@ -330,6 +330,20 @@ async def revoke_api_key(
         raise HTTPException(status_code=404, detail="API key not found") from error
 
 
+@auth_router.delete("/api-keys/revoked/{key_id}", status_code=204, response_model=None)
+async def delete_revoked_api_key(
+    key_id: UUID7,
+    user: Annotated[User, Depends(current_user)],
+    manager: Annotated[AuthManager, Depends(auth_manager)],
+) -> None:
+    try:
+        await manager.delete_revoked_api_key(user.id, key_id)
+    except InvalidCredentials as error:
+        raise HTTPException(
+            status_code=404, detail="Revoked API key not found"
+        ) from error
+
+
 @auth_router.delete("/profiles/{profile_id}", status_code=204, response_model=None)
 async def unlink_profile(
     profile_id: UUID7,

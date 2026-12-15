@@ -1,23 +1,33 @@
 """SRT policy and ownership checks without installing or launching a runtime."""
 
 import asyncio
+import importlib
 import json
 import signal
+from contextlib import AsyncExitStack
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import anyio
 import pytest
+from claude_agent_sdk import ClaudeAgentOptions
 from pydantic import ValidationError
 from pydantic_ai.workspaces import CommandResult
+from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
+from octomate import Octomate
+from octomate.config import AcpAgentConfig, CodexConfig, OctomateConfig
+from octomate.config.acp import AcpProvider
 from octomate.config.habitat import SrtHabitatConfig
 from octomate.habitat import HabitatError, WorkspaceHabitat
 from octomate.habitat.reh.client import RehClient
 from octomate.habitat.srt import SrtHabitat
+from octomate.schemas.habitat import HabitatScope, InvocationScope
 from octomate.schemas.volumes import Volume
 from octomate.schemas.volumes.storage import HostDirectory
+from octomate.tentacles.claude.transport import workspace as claude_workspace
+from tests.support.users import a_user
 
 
 @pytest.mark.parametrize("gone", [False, True])
@@ -344,8 +354,12 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
                 str(additional)
             ]
             assert str(habitat.host_path) not in writable
-            assert Path("/trusted-runtime") in scoped.config.read_paths
-            assert habitat.config.read_paths == []
+            assert scoped.config is habitat.config
+            assert "/trusted-runtime" in [
+                entry["path"] for entry in policy["filesystem"]["allowRead"]
+            ]
+            assert not habitat.read_paths
+            assert not habitat.config.read_paths
             assert habitat.settings is None
             raise RuntimeError("turn failed")
     assert settings is not None
@@ -353,6 +367,43 @@ async def test_workspace_scope_owns_policy_and_disposable_lifetime(
     assert not await anyio.Path(settings).exists()
     assert not await anyio.Path(temporary).exists()
     assert await anyio.Path(state / "history").read_text() == "retained"
+
+
+async def test_overlapping_scopes_share_configuration_and_own_their_runtime(
+    habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
+    work = habitat.host_path / "work"
+    work.mkdir(parents=True)
+    habitat.protected_paths = frozenset({PurePosixPath(".agent/token")})
+    await habitat.prepare()
+    try:
+        async with habitat.scope(work) as first:
+            assert first.config is habitat.config
+            assert first.protected_paths is habitat.protected_paths
+            assert first.reh is not habitat.reh
+            assert first.resources is not habitat.resources
+            assert first.processes is not habitat.processes
+            assert first.settings is not habitat.settings
+            habitat.mounts["working"][uuid7()] = PurePosixPath(work)
+            async with habitat.scope(
+                work, read_only=True, required_credentials=habitat.protected_paths
+            ) as second:
+                assert second.reh is not first.reh
+                assert second.scratch != first.scratch
+                assert not second.protected_paths
+                assert not first.mounts["working"]
+                assert second.mounts["working"] == habitat.mounts["working"]
+            assert second.reh.closed
+            assert second.settings is None
+            assert not first.reh.closed
+            assert first.settings is not None
+        assert first.reh.closed
+        assert first.settings is None
+        assert not habitat.reh.closed
+        assert habitat.settings is not None
+    finally:
+        await habitat.stop()
 
 
 @pytest.mark.parametrize("read_only", [False, True])
@@ -387,7 +438,7 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
-    workspace = habitat.host_path / "work"
+    workspace = habitat.host_path / "projects/work"
     workspace.mkdir(parents=True)
     home, environments = habitat.host_path / "home", habitat.host_path / "environments"
     habitat.mounts.update(
@@ -419,6 +470,173 @@ async def test_workspace_scope_retains_mounted_home_and_cache(
         assert str(habitat.host_path) not in writable
     assert home.is_dir()
     assert environments.is_dir()
+
+
+@pytest.mark.parametrize("connection", [False, True])
+async def test_srt_reloads_retained_paths_only_when_idle(
+    habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch, connection: bool
+) -> None:
+    monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
+    app = Octomate(config=OctomateConfig(habitats={"native": habitat.config}))
+    app.volumes.host_storage.root = habitat.host_path
+    manager = app.habitats["native"]
+    scope = (
+        HabitatScope(user_id=habitat.user_id)
+        if connection
+        else InvocationScope(user_id=habitat.user_id, conversation_id=uuid7())
+    )
+    owner = manager.residence(scope).habitat
+    assert isinstance(owner, SrtHabitat)
+    home = Volume(
+        owner_id=scope.user_id,
+        usage="srt",
+        storage=HostDirectory(owner.host_home),
+        protected_paths=[".old/token"],
+    )
+    monkeypatch.setattr(
+        owner,
+        "run",
+        AsyncMock(
+            return_value=CommandResult(
+                stdout=str(owner.path(home)), stderr="", exit_code=0
+            )
+        ),
+    )
+    try:
+        async with manager.enter(scope, uuid7(), home):
+            settings = owner.settings
+            assert settings is not None
+            assert owner.protected_paths == {PurePosixPath(".old/token")}
+            home.protected_paths = [".old/token", ".new/token"]
+            with pytest.raises(HabitatError, match="protections changed"):
+                async with manager.enter(scope, uuid7(), home):
+                    pytest.fail("Admitted with stale protections")
+            assert owner.settings is settings
+        async with manager.enter(scope, uuid7(), home):
+            assert owner.settings is not settings
+            settings = owner.settings
+            assert settings is not None
+            policy = json.loads((Path(settings.name) / "settings.json").read_text())
+            for rule in ("denyRead", "denyWrite"):
+                assert {
+                    entry["path"]
+                    for entry in policy["filesystem"][rule]
+                    if isinstance(entry, dict)
+                } == {str(owner.path(home) / path) for path in home.protected_paths}
+        async with manager.enter(scope, uuid7(), home):
+            assert owner.settings is settings
+    finally:
+        await manager.close()
+        await app.http_client.aclose()
+
+
+@pytest.mark.parametrize("path", ["", ".", "/outside", "../token", "dir/../token"])
+def test_protected_paths_must_stay_in_the_managed_home(path: str) -> None:
+    with pytest.raises(ValidationError, match="relative to the agent home"):
+        CodexConfig.model_validate({"protected_paths": [path]})
+
+
+@pytest.mark.parametrize("paths", [[], [".custom/token"]])
+def test_protected_paths_replace_the_harness_defaults(paths: list[str]) -> None:
+    config = CodexConfig.model_validate({"protected_paths": paths})
+    assert config.protected_paths == tuple(paths)
+
+
+@pytest.mark.parametrize("command", ["codex-acp", "/opt/bin/claude-agent-acp"])
+def test_acp_does_not_infer_protected_paths_from_the_command(command: str) -> None:
+    assert not AcpAgentConfig(provider=AcpProvider(command=command)).protected_paths
+
+
+async def test_agent_protected_paths_cover_shared_home_across_scopes(
+    habitat: SrtHabitat, monkeypatch: pytest.MonkeyPatch, in_memory_engine: AsyncEngine
+) -> None:
+    application = importlib.import_module("octomate.app")
+    config = OctomateConfig.model_validate(
+        {
+            "habitats": {"native": habitat.config},
+            "tentacles": {
+                "codex": {"type": "codex"},
+                "claude": {"type": "claude"},
+                "deepseek": {"type": "deepseek"},
+                "first": {
+                    "type": "acp_agent",
+                    "provider": {"command": "wrapper"},
+                    "protected_paths": [".first/token"],
+                },
+                "second": {
+                    "type": "acp_agent",
+                    "provider": {"command": "wrapper"},
+                    "protected_paths": [".second/token"],
+                },
+            },
+        }
+    )
+    monkeypatch.setattr(application, "config", config)
+    with patch("logfire.configure"), patch("logging.basicConfig"):
+        app = application.create_app()
+    monkeypatch.setattr("octomate.habitat.srt.base.platform.system", lambda: "Darwin")
+    app.volumes.host_storage.root = habitat.host_path
+    manager = app.habitats["native"]
+    scope = HabitatScope(user_id=(await a_user()).id)
+    owner = manager.residence(scope).habitat
+    assert isinstance(owner, SrtHabitat)
+    volume = await app.volumes.slot(scope.user_id, "srt")
+    home = Path(owner.path(volume))
+    work = owner.host_path / "projects" / "work"
+    work.mkdir(parents=True)
+    result = CommandResult(stdout=str(home), stderr="", exit_code=0)
+    monkeypatch.setattr(owner, "run", AsyncMock(return_value=result))
+    claude = home / ".claude/.credentials.json"
+    paths = {
+        home / name
+        for name in (
+            ".codex/auth.json",
+            ".codex/auth.lock",
+            ".dsh/.credentials.yaml",
+            ".first/token",
+            ".second/token",
+        )
+    }
+
+    def check_policy(runtime: WorkspaceHabitat, expected: set[Path]) -> None:
+        assert isinstance(runtime, SrtHabitat)
+        assert runtime.settings is not None
+        policy = json.loads((Path(runtime.settings.name) / "settings.json").read_text())
+        for rule in ("denyRead", "denyWrite"):
+            assert {
+                Path(entry["path"])
+                for entry in policy["filesystem"][rule]
+                if isinstance(entry, dict) and entry["literal"]
+            } == expected
+
+    async with app.http_client, AsyncExitStack() as stack:
+        stack.push_async_callback(manager.close)
+        await stack.enter_async_context(manager.enter(scope, uuid7(), volume))
+        check_policy(owner, paths | {claude})
+        (work / "alias").symlink_to(owner.host_path / "home")
+        with pytest.raises(HabitatError, match="habitat owner"):
+            async with owner.scope(work, state_paths=(work / "alias",)):
+                pytest.fail("A workspace granted access to the legacy home")
+        options = ClaudeAgentOptions(
+            cwd=work,
+            cli_path=owner.config.executable,
+            env={"CLAUDE_CONFIG_DIR": str(claude.parent)},
+            disallowed_tools=["WebFetch"],
+        )
+        assert not claude.parent.exists()
+        async with claude_workspace(owner, options) as (scoped, launch):
+            assert claude.parent.is_dir()
+            assert not claude.exists()
+            check_policy(scoped, paths)
+            assert launch.disallowed_tools == [
+                "WebFetch",
+                f"Read(/{claude.resolve()})",
+                f"Edit(/{claude.resolve()})",
+            ]
+        assert options.disallowed_tools == ["WebFetch"]
+        async with owner.scope(work, read_only=True) as peer:
+            check_policy(peer, paths | {claude})
+        check_policy(owner, paths | {claude})
 
 
 @pytest.mark.parametrize("escape", ["workspace", "state", "additional"])

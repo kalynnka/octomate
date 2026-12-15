@@ -37,7 +37,7 @@ async def mounted(
     owner = uuid7()
     source = Volume(owner_id=owner, storage=HostDirectory(tmp_path / "source"))
     home = Volume(
-        owner_id=owner, usage="home", storage=HostDirectory(tmp_path / "home")
+        owner_id=owner, usage="native", storage=HostDirectory(tmp_path / "home")
     )
     habitat = NativeHabitat()
     async with source(), home():
@@ -300,7 +300,7 @@ async def test_git_runs_with_guest_paths_and_the_mounted_owner_home(
     habitat.mounts["working"] = {
         source.id: PurePosixPath("/volumes/source"),
     }
-    habitat.mounts["home"] = PurePosixPath("/volumes/home")
+    habitat.mounts["home"] = PurePosixPath("/volumes/profiles/sbx")
     run = AsyncMock(
         return_value=CommandResult(
             stdout="/volumes/source/.git\n", stderr="", exit_code=0
@@ -317,5 +317,5 @@ async def test_git_runs_with_guest_paths_and_the_mounted_owner_home(
     ]
     assert call.kwargs == {
         "workdir": "/volumes/source",
-        "env": {"HOME": "/volumes/home"},
+        "env": {"HOME": "/volumes/profiles/sbx"},
     }

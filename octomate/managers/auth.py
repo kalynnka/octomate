@@ -496,6 +496,21 @@ class AuthManager(Manager, Locks[str]):
             key.revoked_at = datetime.now(UTC)
             await session.commit()
 
+    async def delete_revoked_api_key(self, user_id: UUID7, key_id: UUID7) -> None:
+        async with self.lock(f"api-key:{user_id}"), async_session() as session:
+            key = await session.one_or_none(
+                UserApiKey,
+                expressions=[
+                    UserApiKey["id"] == key_id,
+                    UserApiKey["user_id"] == user_id,
+                    UserApiKey["revoked_at"].is_not(None),
+                ],
+            )
+            if key is None:
+                raise InvalidCredentials
+            await session.delete(key)
+            await session.commit()
+
     async def register_oauth_client(self, client: OAuthClient) -> None:
         async with async_session() as session:
             session.add(client)

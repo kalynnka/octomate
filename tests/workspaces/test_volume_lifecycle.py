@@ -21,7 +21,9 @@ from octomate.types.volumes import VolumeUsage
 from tests.support.users import a_user
 
 
-@pytest.mark.parametrize("usage", ["environments", "attachments", "home"])
+@pytest.mark.parametrize(
+    "usage", ["environments", "attachments", "native", "srt", "sbx"]
+)
 async def test_loaded_volume_prepares_and_retains_its_storage(
     in_memory_engine: AsyncEngine, tmp_path: Path, usage: VolumeUsage
 ) -> None:
@@ -60,7 +62,7 @@ async def test_mounting_open_volumes_preserves_existing_state(
 ) -> None:
     owner_id = uuid7()
     home = Volume(
-        owner_id=owner_id, usage="home", storage=HostDirectory(tmp_path / "home")
+        owner_id=owner_id, usage="native", storage=HostDirectory(tmp_path / "home")
     )
     environments = Volume(
         owner_id=owner_id,
@@ -83,7 +85,9 @@ async def test_mounting_open_volumes_preserves_existing_state(
 async def test_volume_entry_reports_a_blocked_root(tmp_path: Path) -> None:
     obstruction = tmp_path / "home"
     obstruction.write_text("keep")
-    volume = Volume(owner_id=uuid7(), usage="home", storage=HostDirectory(obstruction))
+    volume = Volume(
+        owner_id=uuid7(), usage="native", storage=HostDirectory(obstruction)
+    )
 
     with pytest.raises(FileExistsError):
         async with volume():

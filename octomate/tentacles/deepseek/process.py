@@ -454,6 +454,8 @@ class DeepseekProcess:
             ]
         )
         if self.mcp is not None:
+            if isinstance(self.habitat, HostedHabitat) and self.mcp.bearer is not None:
+                raise ValueError("A hosted DSH process cannot receive a Core bearer")
             patch.root.append(
                 {
                     "insert": [
@@ -467,7 +469,9 @@ class DeepseekProcess:
                                 "headers": {
                                     "Authorization": f"Bearer {self.mcp.bearer.get_secret_value()}",
                                     CONVERSATION_HEADER: str(self.mcp.conversation_id),
-                                },
+                                }
+                                if self.mcp.bearer is not None
+                                else {},
                                 "failOnStartupError": True,
                             },
                         }
