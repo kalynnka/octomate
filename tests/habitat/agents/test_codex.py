@@ -41,7 +41,7 @@ from octomate.nerve import Nerve
 from octomate.schemas.habitat import InvocationScope
 from octomate.tentacles.codex import pool as codex_pool
 from octomate.tentacles.codex.client import SharedCodex
-from octomate.tentacles.codex.ink import CodexInk
+from octomate.tentacles.codex.ink import CodexInk, ThreadBinding
 from octomate.types.json import JsonObject
 from tests.habitat.test_contracts import IMAGE
 from tests.support.managers import a_workspace_manager
@@ -225,12 +225,12 @@ async def test_ink_reuses_and_isolates_habitat_clients(
         assert await ink.pool.acquire(thread_id=thread_id) is runtime
         with pytest.raises(ValueError, match="already open in another habitat"):
             await ink.pool.acquire(other, thread_id=thread_id)
-        ink.thread_bindings[thread_id] = (uuid7(), None, None)
+        ink.thread_bindings[thread_id] = ThreadBinding(uuid7())
         assert await ink.pool.acquire(sandbox, thread_id=thread_id) is runtime
         core_thread = str(uuid7())
-        ink.thread_bindings[core_thread] = (uuid7(), None, None)
+        ink.thread_bindings[core_thread] = ThreadBinding(uuid7())
         peer_thread = str(uuid7())
-        ink.thread_bindings[peer_thread] = (uuid7(), None, None)
+        ink.thread_bindings[peer_thread] = ThreadBinding(uuid7())
         assert await ink.pool.acquire(other, thread_id=peer_thread) is sibling
         with pytest.raises(ValueError, match="no thread in this habitat"):
             await sibling.transport.handler("approve", {"threadId": thread_id})
@@ -586,7 +586,7 @@ async def test_permission_updates_and_reviews_use_habitat_enforcement(
     client._client = AsyncMock()
     ink.pool.core_client = client
     conversation_id = uuid7()
-    ink.thread_bindings["thread"] = (conversation_id, None, None)
+    ink.thread_bindings["thread"] = ThreadBinding(conversation_id)
     await ink.set_permission_mode(
         "thread",
         conversation_id=conversation_id,

@@ -14,10 +14,13 @@ from rich.prompt import Confirm
 
 from octomate_cli import sbx
 from octomate_cli.credentials import setup as setup_credentials
+from octomate_cli.ssh import ssh_config, ssh_proxy
 
 console = Console(stderr=True)
 habitat_typer = typer.Typer(help="Prepare the service account's agent habitats.")
 habitat_typer.command("credentials")(setup_credentials)
+habitat_typer.command("ssh-config")(ssh_config)
+habitat_typer.command("ssh-proxy")(ssh_proxy)
 
 
 class HabitatProvider(StrEnum):

@@ -2365,6 +2365,14 @@ async def test_console_reads_never_load_the_model_ledger(
         [parts_read] = [s for s in selects if "model_messages.parts" in s]
         assert "LIMIT" in parts_read
 
+        selects.clear()
+        search = await client.post(f"{base}/messages/search", json={"query": "triage"})
+        assert search.status_code == 200
+        assert not any(
+            "model_messages.parts" in s or "thread_messages.segments" in s
+            for s in selects
+        )
+
         for url in (f"{base}/messages?unbound=true", f"{base}/usage"):
             selects.clear()
             assert (await client.get(url)).status_code == 200
@@ -2841,6 +2849,81 @@ async def test_native_history_endpoints_page_by_message_id() -> None:
                 "fixture",
             ]
             assert offset["total"] == end["total"] == 3
+
+
+async def test_timeline_search_scopes_and_pages_message_excerpts(
+    octomate: Octomate,
+) -> None:
+    agent, _ = build_scripted_agent(["a" * 400 + " Match%_ here", "match%_ other"])
+    await _register(octomate, agent)
+    async with (
+        listening(octomate),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=octomate),
+            base_url="http://testserver",
+            headers={"X-Octomate-Request": "1"},
+        ) as client,
+    ):
+        await _send(client, octomate, "search", {"text": "match%_ prompt"})
+        await _send(client, octomate, "other", {"text": "match%_ elsewhere"})
+        threads = (await client.get("/api/trunkline/threads")).json()
+        thread_id = next(
+            row["id"] for row in threads if row["channel_thread_id"] == "search"
+        )
+        base = f"/api/trunkline/threads/{thread_id}"
+        [parent] = (await client.get(f"{base}/conversations")).json()
+        child = await octomate.conversations.ensure(
+            uuid.UUID(thread_id),
+            agent_tentacle_id="inkling",
+            subagent_id="child",
+            parent_conversation_id=uuid.UUID(parent["id"]),
+        )
+        await octomate.conversations.record_external_run(
+            child,
+            run_id=str(uuid7()),
+            native_session_id="child",
+            messages=[
+                ModelRequest(parts=[UserPromptPart("match%_ child")]),
+                ModelResponse(parts=[TextPart("match_other")]),
+            ],
+        )
+        url = f"{base}/messages/search"
+        search = {"query": "MATCH%_", "limit": 1}
+        page = await client.post(url, json=search)
+        assert page.status_code == 200, page.text
+        first = page.json()
+        assert first["total"] == 2
+        assert first["has_more"]
+        [reply] = first["items"]
+        assert reply["role"] == "assistant"
+        assert reply["id"] == reply["model_id"]
+        assert reply["excerpt"].endswith("Match%_ here")
+        assert len(reply["excerpt"]) < 100
+        second = (
+            await client.post(url, json={**search, "cursor": first["next_cursor"]})
+        ).json()
+        assert not second["has_more"]
+        [prompt] = second["items"]
+        assert prompt["excerpt"] == "match%_ prompt"
+        assert prompt["role"] == "user"
+        assert prompt["model_id"] != prompt["id"]
+        window = await client.get(
+            f"{base}/conversations/messages",
+            params={"id": json.dumps({"le": prompt["model_id"]}), "limit": 6},
+        )
+        assert window.json()["items"][0]["thread_messages"][0]["id"] == prompt["id"]
+        earlier = await client.post(url, json={**search, "before": reply["id"]})
+        assert earlier.json()["items"] == [prompt]
+        scoped = await client.post(
+            url, json={**search, "conversation_id": str(child.id)}
+        )
+        assert scoped.json()["total"] == 1
+        assert scoped.json()["items"][0]["excerpt"] == "match%_ child"
+        missing = await client.post(
+            url, json={**search, "conversation_id": str(uuid7())}
+        )
+        assert missing.status_code == 404
+        assert (await client.post(url, json={"query": "  "})).status_code == 422
 
 
 async def test_thread_run_briefs_load_lazily_for_requested_runs_including_subagents(

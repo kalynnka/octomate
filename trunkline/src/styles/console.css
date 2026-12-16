@@ -365,6 +365,7 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 .trk-dialog-layout {
   display: grid;
   grid-template-columns: 228px minmax(0, 1fr);
+  min-height: min(384px, calc(100dvh / var(--trk-zoom) - 34px));
   max-height: inherit;
   cursor: default;
   user-select: none;
@@ -424,6 +425,8 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 .trk-dialog-panel .trk-dialog-caption { margin-top: auto; padding-top: 18px; overflow-wrap: anywhere; }
 .trk-dialog-caption > p { margin-top: 8px; font-family: var(--font-mono); font-size: 11px; }
 .trk-dialog-main { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 24px 22px; }
+.trk-dialog-main, .trk-dialog-main > form { display: flex; flex-direction: column; }
+.trk-dialog-main > form { flex: 1 0 auto; }
 .trk-dialog-header {
   display: flex;
   align-items: center;
@@ -438,21 +441,21 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
   width: 26px;
   height: 26px;
   padding: 0;
-  border: 1px solid var(--line-divider);
-  border-radius: var(--radius-soft-sm);
+  border: 0;
   background: transparent;
   color: var(--fg-1);
   font-size: 18px;
   cursor: pointer;
 }
+.trk-dialog .trk-dialog-close:is(:hover, :focus-visible) { outline: none; background: transparent; color: var(--color-accent); }
 .trk-dialog-close:disabled { opacity: .5; cursor: default; }
-.trk-dialog :is(.trk-dialog-close, .trk-dialog-actions button):focus-visible {
+.trk-dialog .trk-dialog-actions button:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
 .trk-dialog-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 .trk-dialog-hint { font-family: 'Noto Serif SC', serif; font-size: 12px; color: var(--fg-2); line-height: 1.6; margin: 8px 0 0; }
-.trk-dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 22px; }
+.trk-dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: auto; padding-top: 22px; }
 .trk-dialog-actions button { padding: 8px 12px !important; font-size: 9px !important; letter-spacing: .12em !important; }
 .trk-device-code :is(input, button) { box-sizing: border-box; height: 35px; }
 .trk-device-code button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
@@ -497,7 +500,7 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 }
 
 @media (max-width: 700px) {
-  .trk-dialog-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .trk-dialog-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
   .trk-dialog-panel { padding: 16px 20px; gap: 10px; box-shadow: none; }
   .trk-dialog-panel h2 { font-size: 25px; }
   .trk-dialog-summary, .trk-dialog-caption { display: none; }
@@ -725,8 +728,28 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 #trk-chathead { line-height: 16px; background-color: var(--card-bg); }
 .trk-head-key .lt-text-swap { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trk-head-vscode { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0; height: var(--trk-btn, 22px); padding: 0 8px; box-sizing: border-box; border: 1px solid var(--info); background: transparent; color: var(--info-strong); font: var(--meta); white-space: nowrap; cursor: pointer; }
-.trk-head-vscode:disabled { opacity: .5; cursor: default; }
+.trk-head-vscode:disabled { border-color: var(--line-divider); color: var(--fg-3); cursor: default; }
 .trk-head-vscode:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
+.trk-vscode code { font: 12px/1.55 var(--font-mono); overflow-wrap: anywhere; user-select: text; }
+.trk-vscode [role="alert"] {
+  padding: 10px 12px;
+  border-left: 3px solid var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 8%, transparent);
+  color: color-mix(in srgb, var(--color-red) 60%, var(--fg-1));
+  font: 600 13px/1.5 var(--font-sans);
+}
+.trk-vscode-folder { display: block; margin: 8px 0 18px; }
+.trk-vscode-setup { border-top: 1px solid var(--line-divider); padding-top: 14px; font: 13px/1.5 var(--font-sans); }
+.trk-vscode-setup > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.trk-vscode-setup > button:is(:hover, :focus-visible) { outline: none; color: var(--color-accent); }
+.trk-vscode-setup .lt-disclose { display: inline-flex; }
+.trk-vscode-setup > .lt-fold { padding-inline: 14px; }
+.trk-vscode-setup :is(.lt-fold, .lt-disclose) { transition-timing-function: var(--ease-in-out); }
+.trk-vscode-setup p { margin: 12px 0 6px; color: var(--fg-2); }
+.trk-vscode-setup a { color: var(--info-strong); }
+.trk-vscode-command { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--page-bg); border: 1px solid var(--line-divider); }
+.trk-vscode-command code { flex: 1; min-width: 0; }
+.trk-vscode .trk-dialog-actions a { background: var(--color-accent); color: white; text-transform: uppercase; text-decoration: none; font: 700 10px var(--font-mono); padding: 10px 14px; letter-spacing: .12em; }
 .trk-head-key, .trk-head-operation-toggle { display: inline-flex; align-items: center; justify-content: center; line-height: inherit; }
 #trk-chathead .trk-operation-label > span { display: inline-flex; align-items: center; line-height: inherit; }
 #trk-chathead svg { display: block; flex-shrink: 0; }
@@ -800,7 +823,7 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
   background: transparent;
   color: var(--color-teal);
 }
-.hov-info-fill:hover {
+.hov-info-fill:enabled:hover {
   background: var(--info);
   color: var(--trk-on-fill);
 }
@@ -1846,11 +1869,10 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
   .trk-skill-install .trk-dialog-fields label + label { padding-top: 10px; }
 }
 .trk-skill-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
-.trk-skill-dialog { width: min(1200px, calc(100vw / var(--trk-zoom) - 32px)); height: min(720px, calc(72dvh / var(--trk-zoom))); min-width: min(620px, calc(100vw / var(--trk-zoom) - 32px)); min-height: min(440px, calc(100dvh / var(--trk-zoom) - 32px)); max-width: calc(100vw / var(--trk-zoom) - 32px); resize: both; }
+.trk-skill-dialog { width: min(1200px, calc(100vw / var(--trk-zoom) - 32px)); height: min(720px, calc(80dvh / var(--trk-zoom))); min-width: min(620px, calc(100vw / var(--trk-zoom) - 32px)); min-height: min(440px, calc(100dvh / var(--trk-zoom) - 32px)); max-width: calc(100vw / var(--trk-zoom) - 32px); resize: both; }
 .trk-skill-dialog .trk-dialog-layout { height: 100%; min-height: 0; }
 .trk-skill-dialog .trk-dialog-panel { min-height: 0; gap: 16px; }
 .trk-skill-dialog .trk-dialog-panel > :not(.trk-skill-navigation) { flex-shrink: 0; }
-.trk-skill-dialog .trk-dialog-main { display: flex; flex-direction: column; }
 .trk-skill-dialog .trk-dialog-header { cursor: move; }
 .trk-skill-dialog .trk-dialog-main > :not(.trk-skill-preview, .trk-skill-manifest) { flex-shrink: 0; }
 .trk-skill-dialog .trk-dialog-main > .trk-skill-preview { flex: 1; min-height: 120px; max-height: none; margin: 12px 0; }
