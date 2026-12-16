@@ -2,6 +2,7 @@ import { WorkspaceClient, WorkspaceError, type WorkspaceResource, type Workspace
 
 export type TreeNode = { resource: WorkspaceResource; name: string; type: number; ignored?: boolean }
 export type TreeFolder = { entries: TreeNode[]; git?: boolean; expanded: boolean; loading: boolean; error: string | null; watchError: string | null }
+export type TreeLayout = { roots: string[]; expanded: string[]; selected: string }
 export type TreeSnapshot =
   | { status: 'loading' }
   | { status: 'error'; message: string }
@@ -35,17 +36,20 @@ export function treeRows(snapshot: TreeSnapshot, filter: string, directory?: str
 /** Owns the expanded folders and their requests for one mounted browsing surface. */
 export class WorkspaceTree {
   private snapshot: TreeSnapshot = { status: 'loading' }
+  private lastReady?: Extract<TreeSnapshot, { status: 'ready' }>
   private readonly listeners = new Set<() => void>()
   private readonly folders = new Map<string, FolderScope>()
   private lifetime = new AbortController()
   private client: WorkspaceClient | null = null
   private refreshing: AbortController | null = null
   private readonly directory?: WorkspaceRoot
+  private readonly layout?: TreeLayout
   readonly threadId: string
 
-  constructor(threadId: string, cached?: TreeSnapshot, directory?: WorkspaceRoot) {
+  constructor(threadId: string, cached?: TreeSnapshot, directory?: WorkspaceRoot, layout?: TreeLayout) {
     this.threadId = threadId
     this.directory = directory
+    this.layout = layout
     if (cached?.status !== 'ready') return
     if (!directory) { this.snapshot = cached; return }
     const folder = cached.folders.get(directory.path)
@@ -57,6 +61,7 @@ export class WorkspaceTree {
     return () => { this.listeners.delete(listener) }
   }
   private publish(snapshot: TreeSnapshot): void {
+    if (snapshot.status === 'ready') this.lastReady = snapshot
     this.snapshot = snapshot
     this.listeners.forEach(listener => listener())
   }
@@ -87,11 +92,18 @@ export class WorkspaceTree {
       const roots = this.directory ? [this.directory] : await client.roots(lifetime.signal)
       if (lifetime.signal.aborted) return
       this.client = client
-      const cached = this.snapshot.status === 'ready' ? this.snapshot : null
-      const folders = new Map([...cached?.folders ?? []].filter(([path]) => roots.some(root => path === root.path || path.startsWith(`${root.path}/`))))
+      const cached = this.snapshot.status === 'ready' ? this.snapshot : this.lastReady
+      const folders = new Map(cached?.folders)
+      for (const path of cached ? [] : this.layout?.expanded ?? []) {
+        folders.set(path, { entries: [], expanded: true, loading: false, error: null, watchError: null })
+      }
+      for (const path of folders.keys()) {
+        if (!roots.some(root => path === root.path || path.startsWith(`${root.path}/`))) folders.delete(path)
+      }
       this.publish({ status: 'ready', roots, folders })
       for (const root of roots) if (folders.get(root.path)?.expanded) this.expand(root)
-      if (!cached?.roots.some(old => roots.some(root => root.path === old.path)) && roots[0]) this.expand(roots[0])
+      const previous = cached?.roots.map(root => root.path) ?? this.layout?.roots
+      if (roots[0] && !roots.some(root => previous?.includes(root.path))) this.expand(roots[0])
     } catch (error) {
       if (!lifetime.signal.aborted) this.fail(error)
     }

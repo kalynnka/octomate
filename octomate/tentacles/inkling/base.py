@@ -40,7 +40,12 @@ from pydantic_ai.capabilities import Capability, Toolset
 from pydantic_ai.conversation import ConversationTypeAdapter
 from pydantic_ai.exceptions import RunCancelled
 from pydantic_ai.mcp import MCPToolset
-from pydantic_ai.messages import ModelRequest, UserContent, UserPromptPart
+from pydantic_ai.messages import (
+    InstructionPart,
+    ModelRequest,
+    UserContent,
+    UserPromptPart,
+)
 from pydantic_ai.models import KnownModelName, Model
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings, ThinkingEffort, merge_model_settings
@@ -465,7 +470,10 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 [
                     Capability[None](
                         id="dependency-environments",
-                        instructions=invocation.habitat.environment_instruction,
+                        instructions=InstructionPart(
+                            invocation.habitat.environment_instruction,
+                            on_change="append",
+                        ),
                     )
                 ]
                 if invocation.habitat.mounts["environments"] is not None
@@ -474,7 +482,10 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             *(
                 [
                     Capability[None](
-                        id="workspace-projects", instructions=invocation.project_context
+                        id="workspace-projects",
+                        instructions=InstructionPart(
+                            invocation.project_context, on_change="append"
+                        ),
                     )
                 ]
                 if invocation.project_context

@@ -1333,8 +1333,26 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             event = ClaudeHookInput.model_validate(hook_input)
             if not event.prompt_id:
                 raise ValueError("Claude's prompt hook did not provide a prompt_id")
+            first = prompt_id is None
             prompt_id = event.prompt_id
-            return {}
+            if not first or command is not None:
+                return {}
+            workspace = "\n\n".join(
+                part
+                for part in (
+                    invocation.project_context,
+                    invocation.habitat.environment_instruction,
+                )
+                if part
+            )
+            if not workspace:
+                return {}
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": workspace,
+                }
+            }
 
         async def subagent_activity(
             hook_input: HookInput, tool_use_id: str | None, context: HookContext
@@ -1370,8 +1388,6 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             part
             for part in (
                 instructions if isinstance(instructions, str) else None,
-                invocation.project_context,
-                invocation.habitat.environment_instruction,
                 octomate_instructions() if octomate_session is not None else None,
             )
             if part

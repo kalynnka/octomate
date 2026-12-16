@@ -209,7 +209,7 @@ export function Workbench({ children, opening }: { children: ReactNode; opening:
         {file?.kind === 'attachment' ? <AttachmentTab key={file.id} file={file} />
           : file?.diff?.scope === 'section' ? <WorkspaceSection key={file.id} file={file} section={file.diff} />
           : file?.diff ? <WorkspaceDiff key={file.id} file={file} target={file.diff} /> : file ? <WorkspaceFile
-            key={`${file.id}:${file.match?.line ?? file.line ?? ''}:${file.match?.start ?? ''}`} file={file} /> : <p className="trk-workbench-empty">{group.length ? 'Select a thread' : 'No file selected'}</p>}
+            key={`${file.id}:${file.match?.line ?? file.line ?? ''}:${file.match?.start ?? ''}`} file={file} watchFailed={watchErrors.length > 0} /> : <p className="trk-workbench-empty">{group.length ? 'Select a thread' : 'No file selected'}</p>}
       </div>}
     </section>
   }

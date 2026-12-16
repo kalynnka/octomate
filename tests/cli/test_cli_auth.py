@@ -86,13 +86,16 @@ def server(auth: AuthManager, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     return server
 
 
-@pytest.mark.parametrize("approve", [True, False])
+@pytest.mark.parametrize(
+    ("approve", "ssh"), [(True, False), (True, True), (False, False)]
+)
 async def test_login_callback_refresh_and_logout(
     server: FastAPI,
     auth: AuthManager,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     approve: bool,
+    ssh: bool,
 ) -> None:
     threads: list[Thread] = []
     failures: list[BaseException] = []
@@ -155,18 +158,21 @@ async def test_login_callback_refresh_and_logout(
             await asyncio.to_thread(cli_auth.authorize, ORIGIN)
         assert not cli_auth.LoginStore(ORIGIN).path.exists()
     else:
-        await asyncio.to_thread(cli_auth.authorize, ORIGIN)
-        store = cli_auth.LoginStore(ORIGIN)
+        await asyncio.to_thread(cli_auth.authorize, ORIGIN, ssh=ssh)
+        store = cli_auth.LoginStore(ORIGIN, ssh=ssh)
+        assert not cli_auth.LoginStore(ORIGIN, ssh=not ssh).path.exists()
         session = store.read()
         assert session is not None
-        assert session.scope == "acp hooks"
+        assert session.scope == ("habitat:ssh" if ssh else "acp hooks")
         assert store.path.stat().st_mode & 0o777 == 0o600
         assert store.path.parent.stat().st_mode & 0o777 == 0o700
         assert session.access_token.get_secret_value() not in repr(session)
         assert session.refresh_token.get_secret_value() not in repr(session)
         assert (
             await auth.authenticate_oauth_token(
-                session.access_token, resource=f"{ORIGIN}/api", scope="hooks"
+                session.access_token,
+                resource=f"{ORIGIN}/api",
+                scope="habitat:ssh" if ssh else "hooks",
             )
         ) is not None
         original_refresh = session.refresh_token
@@ -180,14 +186,14 @@ async def test_login_callback_refresh_and_logout(
         assert rotated.refresh_token != original_refresh
         assert (
             await auth.authenticate_oauth_token(
-                bearer, resource=f"{ORIGIN}/api", scope="acp"
+                bearer, resource=f"{ORIGIN}/api", scope="habitat:ssh" if ssh else "acp"
             )
         ) is not None
-        await asyncio.to_thread(cli_auth.logout, ORIGIN)
+        await asyncio.to_thread(cli_auth.logout, ORIGIN, ssh=ssh)
         assert not store.path.exists()
         assert (
             await auth.authenticate_oauth_token(
-                bearer, resource=f"{ORIGIN}/api", scope="acp"
+                bearer, resource=f"{ORIGIN}/api", scope="habitat:ssh" if ssh else "acp"
             )
         ) is None
         output = capsys.readouterr()
@@ -204,8 +210,10 @@ async def test_login_callback_refresh_and_logout(
     assert failures == []
 
 
-def saved_login(*, expires_at: float = 0, server: str = ORIGIN) -> cli_auth.LoginStore:
-    store = cli_auth.LoginStore(server)
+def saved_login(
+    *, expires_at: float = 0, server: str = ORIGIN, ssh: bool = False
+) -> cli_auth.LoginStore:
+    store = cli_auth.LoginStore(server, ssh=ssh)
     metadata = cli_auth.OAuthMetadata(
         issuer=f"{server}/",
         authorization_endpoint=f"{server}/oauth/authorize",
@@ -223,7 +231,7 @@ def saved_login(*, expires_at: float = 0, server: str = ORIGIN) -> cli_auth.Logi
                 access_token=SecretStr("old-access"),
                 refresh_token=SecretStr("old-refresh"),
                 expires_at=expires_at,
-                scope="hooks acp",
+                scope="habitat:ssh" if ssh else "hooks acp",
             )
         )
     return store
@@ -347,7 +355,7 @@ def test_emit_uses_saved_cli_login(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_cli_commands_are_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
     monkeypatch.setattr(
-        cli_auth, "authorize", lambda url, *, open_browser: calls.append(url)
+        cli_auth, "authorize", lambda url, *, open_browser, ssh: calls.append(url)
     )
     result = CliRunner().invoke(cli, ["login", "--no-browser"])
     assert result.exit_code == 0, result.output

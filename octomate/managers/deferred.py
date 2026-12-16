@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from arcanus import RelationCollection
-from arcanus.materia.sqlalchemy import lazyload, noload
+from arcanus.materia.sqlalchemy import lazyload
 from pydantic import UUID7
 from pydantic_ai.tools import DeferredToolRequests
 from sqlalchemy import select, true
@@ -104,32 +104,33 @@ class DeferredActionManager(Manager):
             async with async_session() as session:
                 return await session.one(DeferredActionBatch, id=batch.id)
 
-    async def pending_for_thread(
+    async def for_thread(
         self,
         thread_id: UUID7,
+        *,
+        include_decisions: bool = False,
     ) -> list[DeferredActionBatch]:
-        """The thread's unanswered batches, oldest first, so a channel can
-        re-present waiting questions and approvals when the thread is reloaded."""
+        """Pending batches and, for history readers, past approval decisions."""
         async with async_session() as session:
-            conversations = await session.list(
-                Conversation,
-                # Only the ids are wanted; leave runs unloaded.
-                options=[
-                    noload(Conversation["runs"]),
-                ],
-                expressions=[Conversation["thread_id"] == thread_id],
+            conversation_ids = select(Conversation["id"]).where(
+                Conversation["thread_id"] == thread_id
             )
-            conversation_ids = [conversation.id for conversation in conversations]
-            if not conversation_ids:
-                return []
+            visible = DeferredActionBatch["status"] == "pending"
+            if include_decisions:
+                visible |= DeferredActionBatch["id"].in_(
+                    select(DeferredApproval["batch_id"]).where(
+                        DeferredApproval["status"].in_(("approved", "denied"))
+                    )
+                )
             # questions/approvals are lazy="selectin": the list query loads them
             # in one batched pass, so no per-row loading is needed here.
             batches = await session.list(
                 DeferredActionBatch,
+                limit=None,
                 order_bys=[DeferredActionBatch["id"]],
                 expressions=[
                     DeferredActionBatch["conversation_id"].in_(conversation_ids),
-                    DeferredActionBatch["status"] == "pending",
+                    visible,
                 ],
             )
         return list(batches)
@@ -170,6 +171,8 @@ class DeferredActionManager(Manager):
             batch, permitted = result
             if not permitted:
                 raise PermissionError("Only the thread owner may answer this request")
+            if not isinstance(batch, DeferredActionBatch):
+                raise TypeError("Expected a deferred action batch")
             await batch.questions
             await batch.approvals
             return batch

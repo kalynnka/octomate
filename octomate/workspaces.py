@@ -1,14 +1,15 @@
-"""Authenticated workspace RPC connections, owned by the core service."""
+"""Authenticated workspace RPC and SSH connections, owned by the core service."""
 
 import asyncio
 import errno
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from typing import Annotated
+from typing import Annotated, Literal, TypedDict
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import anyio
+import asyncssh
 from anyio.abc import TaskGroup
 from fastapi import (
     APIRouter,
@@ -16,9 +17,11 @@ from fastapi import (
     HTTPException,
     Security,
     WebSocket,
+    WebSocketDisconnect,
 )
 from pydantic import UUID7, JsonValue, validate_call
 from pydantic_ai.workspaces import WorkspaceUnavailableError
+from starlette.websockets import WebSocketState
 
 from octomate.auth import current_session, current_user
 from octomate.dependencies import agent_habitat_managers, thread_manager
@@ -58,10 +61,10 @@ async def receive_workspace_frames(
             return
         frame = message.get("bytes")
         if frame is None:
-            await websocket.close(1003, "Workspace RPC requires binary frames")
+            await websocket.close(1003, "Workspace connections require binary frames")
             return
         if len(frame) > max_message_bytes:
-            await websocket.close(1009, "Workspace RPC frame is too large")
+            await websocket.close(1009, "Workspace frame is too large")
             return
         yield frame
 
@@ -119,6 +122,132 @@ def workspace_event(event: str, value: RpcPayload) -> RpcPayload:
     return failure
 
 
+async def owned_workspace_thread(
+    threads: ThreadManager, thread_id: UUID7, user: User
+) -> Thread:
+    thread = await threads.get(thread_id, with_messages=False, user_id=user.id)
+    if thread is None:
+        raise HTTPException(404, "Thread not found")
+    if thread.owner_id != user.id:
+        raise HTTPException(403, "Only the thread owner may connect to its workspace")
+    return thread
+
+
+class WorkspaceEditor(TypedDict):
+    directory: str
+    os: Literal["macOS", "linux"]
+
+
+@workspace_router.post("/editor")
+async def prepare_workspace_editor(
+    thread_id: UUID7,
+    user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    threads: Annotated[ThreadManager, Depends(thread_manager)],
+    habitats: Annotated[dict[str, HabitatManager], Depends(agent_habitat_managers)],
+) -> WorkspaceEditor:
+    """Resolve the owner's remote folder and platform before launching the editor."""
+    thread = await owned_workspace_thread(threads, thread_id, user)
+    agent_id = thread.active_agent_tentacle_id
+    if thread.kind == "native_thread" or agent_id is None:
+        raise HTTPException(409, "This thread has no managed workspace")
+    if thread.project_id is None:
+        raise HTTPException(
+            409, "SSH access denied because no project is assigned to this chat."
+        )
+    manager = habitats.get(agent_id)
+    if manager is None:
+        raise HTTPException(409, "The workspace agent for this thread is unavailable.")
+    if manager.config.provider == "native":
+        raise HTTPException(403, "Remote editor access is disabled for this workspace.")
+
+    try:
+        async with manager.connect(thread, user.id) as (workspace, habitat):
+            client = await habitat.rpc()
+            environment = await client.environment()
+            # Code-OSS OperatingSystem values describe the guest running REH.
+            if environment.os not in (2, 3):
+                raise HTTPException(
+                    409, "Remote-SSH requires a macOS or Linux workspace."
+                )
+            return {
+                "directory": str(habitat.path(workspace.volume) / workspace.directory),
+                "os": "macOS" if environment.os == 2 else "linux",
+            }
+    except (HabitatError, RehError, WorkspaceUnavailableError, OSError) as error:
+        raise HTTPException(
+            503, "Could not prepare this workspace for the editor."
+        ) from error
+
+
+@workspace_router.websocket("/ssh")
+async def connect_workspace_ssh(
+    websocket: WebSocket,
+    thread_id: UUID7,
+    user: Annotated[User, Security(current_user, scopes=["habitat:ssh"])],
+    threads: Annotated[ThreadManager, Depends(thread_manager)],
+    habitats: Annotated[dict[str, HabitatManager], Depends(agent_habitat_managers)],
+) -> None:
+    """Relay one SSH connection from the owner's native proxy to guest stdio."""
+    if "origin" in websocket.headers:
+        raise HTTPException(403, "SSH requires a native client")
+    public_key = websocket.headers.get("X-Octomate-SSH-Key", "")
+    if not public_key.startswith("ssh-ed25519 ") or len(public_key) > 128:
+        raise HTTPException(400, "Expected an Ed25519 public key")
+    try:
+        key = asyncssh.import_public_key(public_key)
+    except asyncssh.KeyImportError as error:
+        raise HTTPException(400, "Invalid SSH public key") from error
+    key.set_comment(None)
+    thread = await owned_workspace_thread(threads, thread_id, user)
+    agent_id = thread.active_agent_tentacle_id
+    if thread.kind == "native_thread" or agent_id is None:
+        raise HTTPException(409, "This thread has no managed workspace")
+    if thread.project_id is None:
+        raise HTTPException(
+            409, "SSH access denied because no project is assigned to this chat."
+        )
+    manager = habitats.get(agent_id)
+    if manager is None:
+        raise HTTPException(409, "The workspace agent for this thread is unavailable.")
+    if manager.config.provider == "native":
+        raise HTTPException(403, "Remote editor access is disabled for this workspace.")
+
+    await websocket.accept()
+    close_code = 1000
+    try:
+        async with (
+            manager.connect_ssh(
+                thread, user.id, key.export_public_key().decode().strip()
+            ) as stream,
+            anyio.create_task_group() as tasks,
+        ):
+
+            async def send() -> None:
+                async for data in stream:
+                    await websocket.send_bytes(data)
+                tasks.cancel_scope.cancel()
+
+            tasks.start_soon(send)
+            async for frame in receive_workspace_frames(websocket, 65536):
+                await stream.send(frame)
+            tasks.cancel_scope.cancel()
+    except* WebSocketDisconnect:
+        pass
+    except* (
+        HabitatError,
+        WorkspaceUnavailableError,
+        OSError,
+        anyio.BrokenResourceError,
+    ):
+        close_code = 1011
+    if (
+        websocket.client_state
+        == websocket.application_state
+        == WebSocketState.CONNECTED
+    ):
+        await websocket.close(close_code)
+
+
 @workspace_router.websocket("/rpc")
 async def connect_workspace(
     websocket: WebSocket,
@@ -137,11 +266,7 @@ async def connect_workspace(
         expected_scheme = "https" if websocket.url.scheme == "wss" else "http"
         if parsed.scheme != expected_scheme or parsed.netloc != websocket.url.netloc:
             raise HTTPException(403, "Workspace connections require the same origin")
-    thread = await threads.get(thread_id, with_messages=False, user_id=user.id)
-    if thread is None:
-        raise HTTPException(404, "Thread not found")
-    if thread.owner_id != user.id:
-        raise HTTPException(403, "Only the thread owner may connect to its workspace")
+    thread = await owned_workspace_thread(threads, thread_id, user)
     # Browsers hide HTTP denial details, so send workspace reasons after authorization.
     await websocket.accept()
     if thread.kind == "native_thread":

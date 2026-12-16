@@ -72,6 +72,8 @@ for (const streaming of [false, true]) {
     await expect(composer).toBeVisible()
     await expect(page.locator('#trk-projstrip')).toContainText('no project')
     await expect(page.locator('#trk-projstrip')).toContainText('/volumes/projects/project')
+    const vscode = page.getByRole('button', { name: 'Open in VS Code', exact: true })
+    await expect(vscode).toBeDisabled()
     const log = page.locator('#trk-chatlog')
     let reply: ElementHandle<HTMLElement | SVGElement> | null = null
     if (streaming) {
@@ -91,7 +93,7 @@ for (const streaming of [false, true]) {
     await expect(strip.getByTitle('/volumes/projects/project', { exact: true })).toBeVisible()
     await expect(strip).not.toContainText(project.root)
     await expect(strip).not.toContainText('↳')
-    await expect(page.locator('#trk-chathead').getByTitle(`Open ${project.root} in VS Code`)).toBeVisible()
+    await expect(vscode).toBeEnabled()
     expect(historyReads).toBe(reads)
     if (streaming) {
       expect(await reply!.evaluate(element => element.isConnected)).toBe(true)

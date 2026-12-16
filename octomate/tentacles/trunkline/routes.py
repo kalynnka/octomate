@@ -9,7 +9,7 @@ permission. Both credentials use the same ownership and operation checks.
 
 Read `/threads` for accessible sessions and `/threads/{id}/conversations` for
 their `external_id` values, matching native sessions already observed locally. `/threads/{id}/batches`
-exposes pending questions and approvals to the owner. `/live/user` announces
+exposes pending actions and approval decisions to the owner. `/live/user` announces
 thread changes; `/live/activity` accepts `thread_ids` subscriptions and sends
 status and attention changes. `/live?thread_id=...` exposes execution details to
 the owner only. Shared-session readers retain the browser's ledger and activity
@@ -74,7 +74,7 @@ from arcanus import Page
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import UUID7, BaseModel, Field, ValidationError
+from pydantic import UUID7, BaseModel, Field, StringConstraints, ValidationError
 from pydantic_ai.usage import RequestUsage
 
 from octomate.auth import current_user
@@ -112,6 +112,7 @@ from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRunBrief
 from octomate.schemas.segments import ReplyData
 from octomate.schemas.thread import (
+    MessageSearchHit,
     Thread,
     ThreadArtifact,
     ThreadCommand,
@@ -139,6 +140,16 @@ class ThreadMessageQuery(MessageQuery[ThreadMessage]):
     unbound: bool = Field(
         default=False, description="Only chat rows not bound to a model message."
     )
+
+
+class TimelineSearch(BaseModel):
+    query: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
+    ]
+    conversation_id: UUID7 | None = None
+    before: UUID7 | None = None
+    cursor: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
 
 
 class RouteInfo(BaseModel):
@@ -294,7 +305,7 @@ async def thread_gateway(
         raise HTTPException(409, "This thread has no active agent.")
     if any(gateway.get(c.id) is not None for c in thread.conversations):
         raise HTTPException(409, "Wait for the active turn to finish.")
-    if await actions.pending_for_thread(thread.id):
+    if await actions.for_thread(thread.id):
         raise HTTPException(409, "Resolve the pending questions or approvals first.")
     native = thread.kind == "native_thread"
     channel = app.channels.get(thread.channel_tentacle_id)
@@ -570,6 +581,26 @@ def build_trunkline_router(
         except ValidationError as error:
             raise RequestValidationError(error.errors()) from error
 
+    @router.post("/threads/{thread_id}/messages/search")
+    async def search_timeline(
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
+        threads: Annotated[ThreadManager, Depends(thread_manager)],
+        conversations: Annotated[ConversationManager, Depends(conversation_manager)],
+        body: TimelineSearch,
+    ) -> Page[MessageSearchHit]:
+        if body.conversation_id is not None:
+            await accessible_conversation_id(
+                body.conversation_id, thread, conversations
+            )
+        return await threads.search_timeline(
+            thread.id,
+            body.query,
+            conversation_id=body.conversation_id,
+            before=body.before,
+            offset=body.cursor,
+            limit=body.limit,
+        )
+
     @router.get(
         "/threads/{thread_id}/conversations/messages",
         summary="The model messages of the thread's own conversations, newest first",
@@ -685,7 +716,7 @@ def build_trunkline_router(
 
     @router.get(
         "/threads/{thread_id}/batches",
-        summary="Unanswered action batches, oldest first",
+        summary="Pending actions and approval decisions, oldest first",
         response_model_exclude={"__all__": {"requests"}},
     )
     async def thread_batches(
@@ -694,10 +725,9 @@ def build_trunkline_router(
             DeferredActionManager, Depends(deferred_action_manager)
         ],
     ) -> list[DeferredActionBatch]:
-        """The waiting questions and approvals, so a reload re-renders the
-        feelers a run is blocked on. `requests` stays behind: it is the agent's
-        own tool-call payload, and the actions carry what a reader asks."""
-        return await deferred_actions.pending_for_thread(thread.id)
+        """Restore waiting actions and past decisions without exposing the
+        agent's internal tool-call requests."""
+        return await deferred_actions.for_thread(thread.id, include_decisions=True)
 
     @router.post(
         "/threads/{thread_key}/messages",

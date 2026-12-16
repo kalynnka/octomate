@@ -97,12 +97,10 @@ const scrollChatBottom = (smooth?: boolean) => {
   })
 }
 
-/** Whether the reader is pinned near the ledger's tail (measured pre-commit,
- * so streaming growth follows only while they haven't scrolled away). */
-export const nearChatBottom = () => {
+export const nearChatBottom = (distance = 120) => {
   if (jumpMotion && !jumpMotion.signal.aborted) return false
   const el = document.getElementById('trk-chatlog')
-  return el === null || el.scrollHeight - el.scrollTop - el.clientHeight < 120
+  return el === null || el.scrollHeight - el.scrollTop - el.clientHeight < distance
 }
 
 /** Where a synced row lands under its pane's header — the offset ledger jumps
@@ -123,6 +121,14 @@ export const syncRails = (source: 'chat' | 'timeline') => {
   const log = document.getElementById('trk-chatlog')
   const rail = document.getElementById('trk-timeline')
   if (log === null || rail === null) return
+  // Filtered results scroll independently until the reader picks a message.
+  if (rail.hasAttribute('data-searching')) {
+    cancelAnimationFrame(railFrame ?? 0)
+    cancelAnimationFrame(railMotion ?? 0)
+    railMotion = undefined
+    railFollower = undefined
+    return
+  }
   const [from, to] = source === 'chat' ? [log, rail] : [rail, log]
 
   // Ignore only the position we wrote. Real input in either pane takes over
@@ -170,7 +176,7 @@ export const syncRails = (source: 'chat' | 'timeline') => {
       before = point
     }
     const progress = Math.max(0, Math.min(1, (position - before.from) / (after.from - before.from)))
-    const top = before.to + (after.to - before.to) * progress
+    const top = position >= fromMax ? toMax : before.to + (after.to - before.to) * progress
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
     if (railMotion !== undefined && railFollower?.pane === to && !reduced) {
       railFollower.target = top
@@ -180,9 +186,13 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     railMotion = undefined
     const follower = { pane: to, top: to.scrollTop, target: top, position: to.scrollTop, velocity: 0 }
     railFollower = follower
-    if (reduced || Math.abs(top - follower.top) < 1) {
-      to.scrollTo({ top, behavior: 'instant' })
+    const move = (next: number, maximum: number) => {
+      // At fractional zoom WebKit can round the computed maximum short of the bottom.
+      to.scrollTo({ top: next >= maximum ? to.scrollHeight : next, behavior: 'instant' })
       follower.top = to.scrollTop
+    }
+    if (reduced || Math.abs(top - follower.top) < 1) {
+      move(top, toMax)
       return
     }
     const frequency = 8 / parseFloat(getComputedStyle(to).getPropertyValue('--motion-entry'))
@@ -190,7 +200,8 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     const follow = (now: number) => {
       railMotion = undefined
       if (!from.isConnected || !to.isConnected || Math.abs(to.scrollTop - follower.top) >= 1) return
-      const target = Math.min(follower.target, to.scrollHeight - to.clientHeight)
+      const maximum = to.scrollHeight - to.clientHeight
+      const target = Math.min(follower.target, maximum)
       const elapsed = Math.min(now - at, 64)
       const offset = follower.position - target
       const decay = Math.exp(-frequency * elapsed)
@@ -200,8 +211,7 @@ export const syncRails = (source: 'chat' | 'timeline') => {
       follower.position = target + (offset + impulse) * decay
       follower.velocity = (follower.velocity - frequency * impulse) * decay
       const settled = Math.abs(target - follower.position) < 0.5 && Math.abs(follower.velocity) < 0.01
-      to.scrollTo({ top: settled ? target : follower.position, behavior: 'instant' })
-      follower.top = to.scrollTop
+      move(settled ? target : follower.position, maximum)
       at = now
       if (!settled) railMotion = requestAnimationFrame(follow)
     }
@@ -270,8 +280,10 @@ export const goLedgerTarget = async (tgt?: string) => {
         const bounds = pane.getBoundingClientRect()
         const row = el.getBoundingClientRect()
         const zoom = bounds.height / pane.clientHeight
-        if (row.top < bounds.top) pane.scrollTop += (row.top - bounds.top) / zoom
-        else if (row.bottom > bounds.bottom) pane.scrollTop += (row.bottom - bounds.bottom) / zoom
+        const gap = row.top < bounds.top || row.height > bounds.height
+          ? row.top - bounds.top : Math.max(0, row.bottom - bounds.bottom)
+        // WebKit can round a subpixel correction in the opposite direction under CSS zoom.
+        if (Math.abs(gap) >= 1) pane.scrollBy(0, gap / zoom)
       }
       const viewport = log.getBoundingClientRect()
       const target = log.scrollTop + (el.getBoundingClientRect().top - viewport.top) / (viewport.height / log.clientHeight) - RAIL_LEAD
@@ -410,6 +422,8 @@ interface ConsoleState {
   interruptingThreads: string[]
   /** how many trailing ledger items are rendered; scroll-top reveals more */
   ledgerN: number
+  /** A bounded window around an older search hit, separate from the continuous history. */
+  searchContext?: ChatMessage[]
   notices: LocalNotice[]
 
   // theme
@@ -555,18 +569,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     const withUid = { ...item, uid: item.uid ?? nextUid() } as LedgerItem
     if (withUid.kind === 'user' && withUid.userId === undefined) withUid.userId = useAuth.getState().user?.id
     if (get().detail?.ledger.some(item => item.uid === withUid.uid)) return withUid.uid
-    const follow = nearChatBottom()
     set((s) => ({ live: [...s.live, withUid] }))
-    if (follow) scrollChatBottom(true)
     return withUid.uid
   }
 
   const patchLive = (fn: (item: LedgerItem) => LedgerItem) => {
-    const follow = nearChatBottom()
     set((s) => ({ live: s.live.map(fn) }))
-    // Streaming grows cards through patches, not pushes; keep the tail in
-    // view unless the reader has scrolled up.
-    if (follow) scrollChatBottom()
   }
 
   const stream = (text: string, done?: () => void) => {
@@ -967,12 +975,16 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       },
       patch: (uid, patchObj) => {
         const patched = (x: LedgerItem) => (x.uid === uid ? ({ ...x, ...patchObj } as LedgerItem) : x)
-        if (here()) patchLive(patched)
-        else edit((live) => live.map(patched))
+        if (joinsAwake && 'status' in patchObj && here() && get().detail?.ledger.some(item => item.uid === uid)) {
+          set(s => ({ detail: s.detail && { ...s.detail, ledger: s.detail.ledger.map(patched) } }))
+        } else edit(live => live.map(patched))
       },
       // The graph releases its active turn after the result, before stream EOF.
       done: () => {},
-    }, get().ntOn ? get().ntAgent : get().detail?.sessions.at(-1)?.agent)
+    },
+      get().ntOn ? get().ntAgent : get().detail?.sessions.at(-1)?.agent,
+      joinsAwake && here() ? [...(get().detail?.ledger ?? []), ...get().live] : [],
+    )
     let fold = turnFold()
     const feed = (event: CommandStreamEvent) => {
       if (event.event_kind === 'run_ready') {
@@ -1215,7 +1227,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const id = threadTabId(thId, conversationId)
       const tab = useWorkbench.getState().tabs.find(item => item.id === id)
       const draft = tab?.kind === 'thread' ? tab.draft : undefined
-      if (thId) useWorkbench.getState().open(tab ?? { kind: 'thread', id, threadId: thId, channelId: chId, conversationId })
+      useWorkbench.getState().open(thId ? tab ?? { kind: 'thread', id, threadId: thId, channelId: chId, conversationId } : null)
       // A run still streaming into the thread left its overlay parked; it comes
       // back over the ledger it was built on, which a refetch would duplicate.
       const resuming = !conversationId && parked.has(thId) && queryClient.getQueryData(detailKey(thId, conversationId)) !== undefined
@@ -1232,6 +1244,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         running: !conversationId && streamingOn.has(thId),
         interruptingThreads: s.interruptingThreads.filter(id => id !== thId || streamingOn.has(thId)),
         ledgerN: LEDGER_PAGE,
+        searchContext: undefined,
         notices: [],
         gatewayMode: null,
         ntOn: Boolean(draft),
@@ -1349,7 +1362,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         const count = Math.min(current.ledgerN + LEDGER_PAGE, current.detail.ledger.length)
         const held = ['trk-chatlog', 'trk-timeline'].flatMap(id => {
           const pane = document.getElementById(id)
-          if (!pane) return []
+          if (!pane || pane.hasAttribute('data-searching')) return []
           const anchor = pane.style.overflowAnchor
           pane.style.overflowAnchor = 'none'
           return [{ pane, height: pane.scrollHeight, top: pane.scrollTop, anchor }]
@@ -1374,7 +1387,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       // puts the timeline at the tail when a thread opens there.
       syncRails('chat')
       const s = get()
-      if (s.ntOn) return
+      if (s.ntOn || s.searchContext) return
       const log = document.getElementById('trk-chatlog')
       if (log !== null && !nearChatBottom() && scrollTop < log.clientHeight * 2) actions.loadOlder()
     },
@@ -1567,7 +1580,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
      */
     vsOpen() {
       const target = get().detail?.vscode
-      if (!target || get().vsLaunch) return
+      if (target?.kind !== 'local' || get().vsLaunch) return
       set({ vsLaunch: true })
       window.location.href = target.folder
       if (target.session) {

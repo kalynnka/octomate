@@ -31,6 +31,7 @@ import { queryClient } from '../queryClient'
 import type { HealthState } from './client'
 import type {
   ApiConversation,
+  ApiMessageSearchHit,
   ApiPage,
   ApiPermissionModes,
   ApiProject,
@@ -119,7 +120,7 @@ export const api = {
   /**
    * One thread, read as the relay shapes it: the row, the latest page of its own
    * model messages and of the chat rows none of them carries, its conversations,
-   * its project, its waiting feelers and what it cost. Seven requests in parallel
+   * its project, its action batches and what it cost. Seven requests in parallel
    * rather than one fat payload — the two pages are the only large ones, and they
    * come a page at a time.
    */
@@ -132,7 +133,7 @@ export const api = {
         : latestMessages(previous?.unbound.at(-1)?.id, position => fetchThreadUnbound(id, position)),
       queryClient.fetchQuery(threadConversations(id)),
       fetchThreadProjects(id),
-      conversationId ? Promise.resolve([]) : fetchThreadBatches(id),
+      fetchThreadBatches(id),
       fetchThreadUsage(id, conversationId),
     ])
     if (thread === null || model === null || unbound === null) {
@@ -169,6 +170,28 @@ export const api = {
       batches: batches ?? [],
       usage: usage ?? {},
     })
+  },
+
+  /** Read a small window around a search hit without moving either history cursor. */
+  async searchContext(reads: ThreadReads, hit: ApiMessageSearchHit) {
+    const id = reads.thread.id
+    const anchor = hit.model_id ?? hit.id
+    const [before, after, chatBefore, chatAfter] = await Promise.all([
+      queryClient.fetchQuery(modelMessagePage(id, { through: anchor }, reads.conversationId, 6)),
+      queryClient.fetchQuery(modelMessagePage(id, { after: anchor }, reads.conversationId, 5)),
+      reads.conversationId ? null : fetchThreadUnbound(id, { through: anchor }, 6),
+      reads.conversationId ? null : fetchThreadUnbound(id, { after: anchor }, 5),
+    ])
+    if (!before || !after || (!reads.conversationId && (!chatBefore || !chatAfter))) {
+      throw new Error('This thread is no longer available.')
+    }
+    return liveThreadDetail({
+      ...reads,
+      modelMessages: [...before.items].reverse().concat(after.items),
+      unbound: [...(chatBefore?.items ?? [])].reverse().concat(chatAfter?.items ?? []),
+      cursors: { model: null, unbound: null },
+      batches: [],
+    }).ledger
   },
 
   /** The next page of one of a thread's reads; `withOlderPage` folds it on. */

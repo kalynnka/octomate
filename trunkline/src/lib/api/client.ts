@@ -22,6 +22,7 @@ import type {
   ApiMcpAuthorizationResult,
   ApiMcpCatalogSummary,
   ApiMcpTentacle,
+  ApiMessageSearchHit,
   ApiModelMessage,
   ApiPage,
   ApiPermissionModes,
@@ -277,14 +278,23 @@ async function threadRead<T>(id: string, suffix: string, request: ApiRequest = {
 
 export const fetchThread = (id: string) => threadRead<ApiThread>(id, '')
 
+export async function searchTimeline(id: string, conversationId: string | undefined, query: string, before: string, cursor: string, signal: AbortSignal) {
+  const page = await threadRead<ApiPage<ApiMessageSearchHit>>(id, '/messages/search', {
+    method: 'POST', json: { conversation_id: conversationId, query, before, cursor }, signal,
+  })
+  if (!page) throw new Error('This conversation is no longer available.')
+  return page
+}
+
 const MESSAGE_PAGE_SIZE = 40
 
-type MessagePosition = string | { after: string }
+type MessagePosition = string | { after: string } | { through: string }
 
 /** A cursor already carries its filters and ordering. Only a new catch-up read starts at +id. */
 function messageParams(position: MessagePosition | undefined, limit: number, unbound = false) {
   const params = new URLSearchParams(unbound ? { unbound: 'true' } : {})
   if (typeof position === 'string') params.set('cursor', position)
+  else if (position && 'through' in position) params.set('id', JSON.stringify({ le: position.through }))
   else if (position) {
     params.set('id', JSON.stringify({ gt: position.after }))
     params.set('order_by', '+id')
@@ -371,7 +381,7 @@ export function invalidateThreadConversations(id: string, refetchType: 'none' | 
 export const fetchThreadProjects = (id: string) =>
   threadRead<ApiProject[]>(id, '/projects')
 
-/** Feelers the thread is still blocked on. */
+/** Pending actions and recorded approval decisions. */
 export const fetchThreadBatches = (id: string) =>
   threadRead<ApiDeferredBatch[]>(id, '/batches')
 

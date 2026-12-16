@@ -46,6 +46,16 @@ test('an imported session displays its conversation agent without a handoff', ()
   assert.equal(liveThreadSummary(imported).agentLabel, 'codex')
 })
 
+test('a project thread can open its habitat without a recorded run or local extension', () => {
+  const detail = liveThreadDetail({
+    thread: { ...thread, kind: 'thread', project_id: 'project', active_agent_tentacle_id: 'inkling' },
+    conversations: [], modelMessages: [], unbound: [], cursors: { model: null, unbound: null },
+    totals: { model: 0, unbound: 0 }, projects: [], batches: [], usage: {},
+  })
+  assert.equal(detail.vscode?.kind, 'workspace')
+  assert.equal(detail.vscode.threadId, thread.id)
+})
+
 for (const root of [null, '/volumes/tree/host/projects/project', '/volumes']) {
   test(`the latest run supplies an absolute working directory with project root ${root}`, () => {
     const source: ApiConversation = {
@@ -88,7 +98,9 @@ for (const owner of ['codex', 'coding']) {
     assert.equal(liveThreadSummary(native).agentLabel, owner)
     assert.equal(detail.channel, owner)
     assert.equal(detail.sendKey, undefined)
-    assert.equal(detail.vscode?.session, 'vscode://openai.chatgpt/local/native-session')
+    assert.equal(detail.vscode?.kind, 'local')
+    assert.equal(detail.vscode.folder, 'vscode://file/workspace')
+    assert.equal(detail.vscode.session, 'vscode://openai.chatgpt/local/native-session')
     assert.equal(liveThreadSummary({ ...native, kind: 'thread' }).tone, 'active')
   })
 }

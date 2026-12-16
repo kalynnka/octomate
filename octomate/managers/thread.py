@@ -3,6 +3,7 @@ handoffs, and history search."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from asyncio import TaskGroup
 from datetime import UTC, datetime
@@ -19,7 +20,18 @@ from pydantic_ai.messages import (
     TextPart,
     UserContent,
 )
-from sqlalchemy import ColumnElement, and_, func, or_, select, true, tuple_, union
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    case,
+    func,
+    or_,
+    select,
+    true,
+    tuple_,
+    union,
+    union_all,
+)
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.database import async_session
@@ -55,6 +67,7 @@ from octomate.schemas.thread import (
     KickOutcome,
     MessageBinding,
     MessageBindingKind,
+    MessageSearchHit,
     Thread,
     ThreadArtifact,
     ThreadCommand,
@@ -1617,6 +1630,97 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             assistant_replies[-1].id,
             kind="assistant_reply",
             run_id=run_id,
+        )
+
+    async def search_timeline(
+        self,
+        thread_id: UUID7,
+        query: str,
+        *,
+        conversation_id: UUID7 | None = None,
+        before: UUID7 | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> Page[MessageSearchHit]:
+        """Search the same human prompts and spoken replies as the timeline.
+
+        A bound prompt uses its chat text, a delivered reply its model text.
+        The English FTS index misses model-only rows and literal substrings.
+        """
+        runs = own_runs(thread_id, conversation_id)
+        binding = (
+            select(MessageBinding["model_message_id"])
+            .where(
+                MessageBinding["thread_message_id"] == ThreadMessage["id"],
+                MessageBinding["run_id"].in_(runs),
+            )
+            .order_by(MessageBinding["model_message_id"])
+            .limit(1)
+            .scalar_subquery()
+        )
+        inbound = ThreadMessage["direction"] == "inbound"
+        chat = select(
+            ThreadMessage["id"].label("id"),
+            binding.label("model_id"),
+            case(
+                (and_(inbound, ThreadMessage["actor_kind"] == "human"), "user"),
+                else_="assistant",
+            ).label("role"),
+            ThreadMessage["message_text"].label("body"),
+        ).where(
+            in_ledger(thread_id),
+            ThreadMessage["actor_kind"] != "system",
+            ThreadMessage["kind"] != "artifact",
+            ThreadMessage["message_text"].icontains(query, autoescape=True),
+            or_(inbound, binding.is_(None))
+            if conversation_id is None
+            else and_(inbound, binding.is_not(None)),
+        )
+        model = select(
+            ModelMessage["id"].label("id"),
+            ModelMessage["id"].label("model_id"),
+            ModelMessage["role"].label("role"),
+            ModelMessage["message_text"].label("body"),
+        ).where(
+            ModelMessage["run_id"].in_(runs),
+            ModelMessage["message_text"].icontains(query, autoescape=True),
+            or_(
+                ModelMessage["role"] == "assistant",
+                ~ModelMessage["thread_messages"].any(inbound),
+            ),
+        )
+        hits = union_all(chat, model).subquery()
+        statement = select(hits, func.count().over())
+        if before is not None:
+            statement = statement.where(
+                or_(hits.c.id < before, hits.c.model_id < before)
+            )
+        async with async_session() as session:
+            rows = (
+                await session.execute(
+                    statement.order_by(hits.c.id.desc()).limit(limit).offset(offset)
+                )
+            ).all()
+        items: list[MessageSearchHit] = []
+        total = rows[0][-1] if rows else 0
+        pattern = re.compile(f"({re.escape(query)})", re.IGNORECASE)
+        for uid, model_id, role, body, _ in rows:
+            left, match, right = pattern.split(body, maxsplit=1)
+            items.append(
+                MessageSearchHit(
+                    id=uid,
+                    model_id=model_id,
+                    role=role,
+                    excerpt=("…" if len(left) > 32 else "")
+                    + left[-32:]
+                    + match
+                    + right[:56]
+                    + ("…" if len(right) > 56 else ""),
+                )
+            )
+        end = offset + len(items)
+        return Page(
+            items=tuple(items), total=total, has_more=end < total, next_cursor=str(end)
         )
 
     async def search_chat_messages(
