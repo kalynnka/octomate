@@ -300,14 +300,14 @@ for (const width of [1440, 390]) {
       await expect(firstTab).toBeVisible()
     }
     const log = await page.locator('#trk-chatlog').elementHandle()
-    await page.evaluate(async () => {
+    await page.evaluate(async threadId => {
       const path = '/src/state/workbench.ts'
       const { useWorkbench } = await import(path)
       for (const name of ['README.md', 'config.toml']) {
-        useWorkbench.getState().open({ kind: 'file', id: `file:${name}`, threadId: 'fixture', path: `/fixture/${name}`, name })
+        useWorkbench.getState().open({ kind: 'file', id: `file:${name}`, threadId, path: `/fixture/${name}`, name })
         useWorkbench.getState().pin(`file:${name}`)
       }
-    })
+    }, first.id)
     await expect(page.getByRole('region', { name: 'File pane' })).toBeVisible()
     await expect(page.locator('.trk-workbench-thread .trk-workbench-pane-action')).toHaveCount(0)
     const divider = page.getByRole('separator', { name: 'Resize workbench panes' })

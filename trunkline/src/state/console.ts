@@ -1215,7 +1215,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const id = threadTabId(thId, conversationId)
       const tab = useWorkbench.getState().tabs.find(item => item.id === id)
       const draft = tab?.kind === 'thread' ? tab.draft : undefined
-      if (thId) useWorkbench.getState().open(tab ?? { kind: 'thread', id, threadId: thId, channelId: chId, conversationId })
+      useWorkbench.getState().open(thId ? tab ?? { kind: 'thread', id, threadId: thId, channelId: chId, conversationId } : null)
       // A run still streaming into the thread left its overlay parked; it comes
       // back over the ledger it was built on, which a refetch would duplicate.
       const resuming = !conversationId && parked.has(thId) && queryClient.getQueryData(detailKey(thId, conversationId)) !== undefined

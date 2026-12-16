@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import { threadTabId, useWorkbench } from '../src/state/workbench.ts'
 
-beforeEach(() => useWorkbench.getState().reset())
+beforeEach(() => useWorkbench.setState({ ...useWorkbench.getInitialState(), threadId: 'thread' }))
 
 test('attachments use a temporary preview without disturbing pinned files or the sidebar', () => {
   const workbench = useWorkbench.getState()
@@ -95,7 +95,7 @@ test('parent and child tabs keep distinct identities and drafts', () => {
   assert.deepEqual(useWorkbench.getState().drafts, { parent: 'Parent draft' })
 })
 
-test('new previews replace the first tab while pinned threads and files stay open', () => {
+test('thread previews replace each other while pinned threads share the tab bar and files stay with their owner', () => {
   const workbench = useWorkbench.getState()
   const first = { kind: 'thread', id: 'first', threadId: 'first', channelId: 'trunkline' } as const
   const second = { ...first, id: 'second', threadId: 'second' }
@@ -107,21 +107,86 @@ test('new previews replace the first tab while pinned threads and files stay ope
   assert.deepEqual(useWorkbench.getState().tabs, [second])
   assert.deepEqual(useWorkbench.getState().drafts, {})
   workbench.pin(second.id)
-  workbench.open(file)
   workbench.open(first)
+  workbench.open(file)
+  workbench.pin(file.id)
   workbench.open(third)
-  assert.deepEqual(useWorkbench.getState().tabs, [third, second, file])
+  assert.deepEqual(useWorkbench.getState().tabs, [third, second])
   assert.equal(useWorkbench.getState().previewThread, third.id)
-  assert.equal(useWorkbench.getState().activeFile, file.id)
+  assert.equal(useWorkbench.getState().activeFile, null)
   workbench.open(second)
-  assert.deepEqual(useWorkbench.getState().tabs, [third, second, file])
+  assert.deepEqual(useWorkbench.getState().tabs, [third, second])
   assert.equal(useWorkbench.getState().previewThread, third.id)
   workbench.pin(third.id)
   workbench.open(first)
   assert.deepEqual(useWorkbench.getState().tabs, [first, third, second, file])
+  assert.equal(useWorkbench.getState().activeFile, file.id)
+  assert.equal(useWorkbench.getState().previewFile, null)
+  workbench.open(second)
   workbench.close(first.id)
   assert.equal(useWorkbench.getState().previewThread, null)
-  assert.deepEqual(useWorkbench.getState().tabs, [third, second, file])
+  assert.deepEqual(useWorkbench.getState().tabs, [third, second])
+})
+
+test('same-path files restore independent previews, active tabs and split visibility across thread switches', () => {
+  const workbench = useWorkbench.getState()
+  const a = { kind: 'thread', id: 'a', threadId: 'a', channelId: 'trunkline' } as const
+  const b = { ...a, id: 'b', threadId: 'b' }
+  const file = { kind: 'file', id: 'a:main', threadId: 'a', path: '/main.ts', name: 'main.ts' } as const
+  const other = { ...file, id: 'b:main', threadId: 'b' }
+  workbench.open(a)
+  workbench.pin(a.id)
+  workbench.open(file)
+  workbench.pin(file.id)
+  workbench.open({ ...file, id: 'a:test', path: '/test.ts', name: 'test.ts' })
+  workbench.open(file)
+  workbench.setSplit(false)
+  workbench.open(b)
+  assert.deepEqual(useWorkbench.getState().shownFile, { left: null, right: null })
+  assert.equal(useWorkbench.getState().previewFile, null)
+  workbench.open(other)
+  workbench.open(file)
+  workbench.revealFolder('a', '/src')
+  assert.deepEqual(useWorkbench.getState().tabs, [b, a, other])
+  assert.equal(useWorkbench.getState().folder, null)
+  workbench.open(a)
+  const restored = useWorkbench.getState()
+  assert.deepEqual(restored.tabs.map(tab => tab.id), ['b', 'a', 'a:test', 'a:main'])
+  assert.equal(restored.activeFile, file.id)
+  assert.equal(restored.previewFile, 'a:test')
+  assert.equal(restored.shownFile.right, file.id)
+  assert.equal(restored.split, false)
+  workbench.open(b)
+  assert.equal(useWorkbench.getState().shownFile.right, other.id)
+  assert.equal(useWorkbench.getState().previewFile, other.id)
+  assert.equal(useWorkbench.getState().split, true)
+  workbench.close(other.id)
+  workbench.open(a)
+  workbench.open(b)
+  assert.deepEqual(useWorkbench.getState().tabs, [b, a])
+  assert.equal(useWorkbench.getState().split, false)
+  workbench.reset()
+  workbench.open(a)
+  assert.deepEqual(useWorkbench.getState().tabs, [a])
+})
+
+test('nested conversations share workspace tabs and temporary attachment previews expire on a thread switch', () => {
+  const workbench = useWorkbench.getState()
+  const parent = { kind: 'thread', id: 'a', threadId: 'a', channelId: 'trunkline' } as const
+  const child = { ...parent, id: threadTabId('a', 'child'), conversationId: 'child' }
+  const file = { kind: 'file', id: 'a:file', threadId: 'a', path: '/a', name: 'a' } as const
+  workbench.open(parent)
+  workbench.open(file)
+  workbench.open(child)
+  assert.equal(useWorkbench.getState().shownFile.right, file.id)
+  workbench.pin(file.id)
+  workbench.open({ kind: 'attachment', id: 'attachment', url: 'blob:draft', name: 'notes', mediaType: 'text/plain' })
+  workbench.open({ ...parent, id: 'b', threadId: 'b' })
+  assert.equal(useWorkbench.getState().split, false)
+  workbench.open(parent)
+  assert.deepEqual(useWorkbench.getState().tabs, [parent, file])
+  assert.equal(useWorkbench.getState().previewFile, null)
+  assert.equal(useWorkbench.getState().shownFile.right, file.id)
 })
 
 test('closing an active file selects its neighbor and closes the last file pane', () => {

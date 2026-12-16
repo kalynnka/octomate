@@ -5,7 +5,7 @@ import type { WorkspaceRoot } from '@/lib/api/workspace'
 import { useWorkbench } from '@/state/workbench'
 import { FileIcon } from './FileIcon'
 import { SidebarOutline } from './SymbolOutline'
-import { WorkspaceTree, treeRows, type TreeRow, type TreeSnapshot } from './tree'
+import { WorkspaceTree, treeRows, type TreeLayout, type TreeRow, type TreeSnapshot } from './tree'
 
 const rowHeight = 26
 
@@ -14,14 +14,15 @@ type Picker = { directory: WorkspaceRoot; selected: string; pick: (row: TreeRow)
 export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: string; actions?: ReactNode; picker?: Picker }) {
   const queryClient = useQueryClient()
   const cached = useQuery<TreeSnapshot>({ queryKey: ['workspace-tree', threadId], queryFn: skipToken })
-  const [tree] = useState(() => new WorkspaceTree(threadId, cached.data, picker?.directory))
+  const layout = useQuery<TreeLayout>({ queryKey: ['workspace-tree-layout', threadId], queryFn: skipToken, gcTime: Infinity, subscribed: false })
+  const [tree] = useState(() => new WorkspaceTree(threadId, cached.data, picker?.directory, picker ? undefined : layout.data))
   const snapshot = useSyncExternalStore(tree.subscribe, tree.getSnapshot)
   const [refreshing, setRefreshing] = useState(false)
   const [draft, setDraft] = useState<{ kind: 'file' | 'folder'; parent: TreeRow } | null>(null)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('')
-  const [selected, setSelected] = useState(picker?.selected ?? '')
+  const [selected, setSelected] = useState(() => picker?.selected ?? layout.data?.selected ?? '')
   const folder = useWorkbench(s => picker ? null : s.folder)
   const [viewport, setViewport] = useState({ top: 0, height: 600 })
   const container = useRef<HTMLDivElement>(null)
@@ -45,6 +46,14 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
   useEffect(() => {
     if (!directory && snapshot.status === 'ready') queryClient.setQueryData(['workspace-tree', threadId], snapshot)
   }, [queryClient, threadId, snapshot, directory])
+  useEffect(() => {
+    if (directory || !threadId || snapshot.status !== 'ready') return
+    queryClient.setQueryData<TreeLayout>(['workspace-tree-layout', threadId], {
+      roots: snapshot.roots.map(root => root.path),
+      expanded: [...snapshot.folders].filter(([, folder]) => folder.expanded).map(([path]) => path),
+      selected,
+    })
+  }, [queryClient, threadId, snapshot, directory, selected])
   useEffect(() => {
     // Paint the tree before starting the first workspace connection.
     let frame = requestAnimationFrame(() => {
@@ -71,12 +80,12 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
     else if (bottom > element.scrollTop + element.clientHeight) element.scrollTop = bottom - element.clientHeight
     setViewport({ top: element.scrollTop, height: element.clientHeight })
   }, [rows, pinned, picker])
-  const initialSelection = useRef(Boolean(picker))
+  const initialSelection = useRef(Boolean(selected))
   useLayoutEffect(() => {
     if (directory) container.current?.focus({ preventScroll: true })
   }, [directory])
   useLayoutEffect(() => {
-    if (!initialSelection.current || !rows.length) return
+    if (!initialSelection.current || rows[active]?.resource.path !== selected) return
     focus(active)
     initialSelection.current = false
   }, [rows, active, focus, selected])

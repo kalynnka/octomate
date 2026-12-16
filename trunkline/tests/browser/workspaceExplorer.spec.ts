@@ -1102,6 +1102,48 @@ test('cached trees reopen immediately, preserve expansion, and refresh changes m
   await expect(tree.getByRole('treeitem', { name: 'kraken', exact: true })).toHaveCount(0)
 })
 
+for (const cached of [true, false]) {
+  test(`thread switches restore file panes and tree selection with a ${cached ? 'warm' : 'discarded'} directory cache`, async ({ page, workspace }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+    await page.goto(`/threads/${first}`)
+    await expect(page).toHaveTitle('Trunkline · Octomate')
+    await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+    const tree = page.getByRole('tree', { name: 'Workspace files' })
+    const tabs = page.getByRole('tablist', { name: 'File tabs' })
+    const panel = page.locator('#trk-file-panel')
+    const main = tree.getByRole('treeitem', { name: 'main.ts', exact: true })
+    await tree.getByRole('treeitem', { name: 'README.md' }).dblclick()
+    await expect(panel.getByRole('heading', { name: 'Project notes' })).toBeVisible()
+    await tree.getByRole('treeitem', { name: 'src', exact: true }).click()
+    await tree.getByRole('treeitem', { name: 'nested', exact: true }).click()
+    await main.click()
+    await expect(panel).toContainText('export const answer = 42')
+    await page.locator(`#trk-sb-panel [data-thread-id="${second}"]`).click()
+    await expect(tree).toContainText('This thread has no workspace.')
+    await expect(page.locator('#trk-file-pane')).toHaveCount(0)
+    await expect(tree).not.toContainText('main.ts')
+    if (!cached) await page.evaluate(async id => {
+      const path = '/src/lib/queryClient.ts'
+      const { queryClient } = await import(path)
+      queryClient.removeQueries({ queryKey: ['workspace-tree', id] })
+    }, first)
+    workspace.files.set(`${root.path}/src/main.ts`, new TextEncoder().encode('export const answer = 1234\n'))
+    await page.locator(`#trk-sb-panel [data-thread-id="${first}"]`).click()
+    await expect(page).toHaveURL(new RegExp(first + '$'))
+    await expect(tabs.getByRole('tab', { name: 'README.md' })).toHaveCSS('font-style', 'normal')
+    await expect(tabs.getByRole('tab', { name: 'main.ts' })).toHaveAttribute('aria-selected', 'true')
+    await expect(panel).toContainText('export const answer = 1234')
+    await expect(tree.getByRole('treeitem', { name: 'deep.ts' })).toBeVisible()
+    await expect(main).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+}
+
 test('collapsed folder listings are cached and directory notifications invalidate deleted subtrees', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`/threads/${first}`)
@@ -1154,6 +1196,9 @@ test('large directories render a bounded window and keyboard navigation reaches 
   await tree.focus()
   await tree.press('End')
   await expect(tree.getByRole('treeitem', { name: 'file-9999.ts', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await page.getByRole('tab', { name: 'Timeline', exact: true }).click()
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  await expect(tree.getByRole('treeitem', { name: 'file-9999.ts', exact: true })).toBeInViewport()
   await tree.press('Enter')
   await expect(page.getByRole('tablist', { name: 'File tabs' }).getByRole('tab', { name: 'file-9999.ts', exact: true })).toBeVisible()
   await page.getByRole('navigation', { name: 'File path' }).getByRole('button', { name: 'file-9999.ts' }).click()

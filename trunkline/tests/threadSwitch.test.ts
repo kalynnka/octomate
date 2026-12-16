@@ -94,6 +94,21 @@ test('a first visit selects the thread without waiting for data', async () => {
   assert.deepEqual(useConsole.getState().detail, detail)
 })
 
+test('clearing the thread hides workspace files and ignores late opens until the thread returns', async () => {
+  mock.method(api, 'getThreadDetail', async () => detail)
+  const { selectThread } = useConsole.getState().actions
+  const file = { kind: 'file', threadId: 'thread-a', id: 'thread-a:/a', path: '/a', name: 'a' } as const
+  await selectThread('codex', file.threadId)
+  useWorkbench.getState().open(file)
+  await selectThread()
+  useWorkbench.getState().open({ ...file, id: 'thread-a:/b', path: '/b', name: 'b' })
+  assert.equal(useWorkbench.getState().activeFile, null)
+  assert.equal(useWorkbench.getState().split, false)
+  await selectThread('codex', file.threadId)
+  assert.equal(useWorkbench.getState().shownFile.right, file.id)
+  assert.equal(useWorkbench.getState().split, true)
+})
+
 test('a thread is shown while its socket opens, and read again once the socket is held', async () => {
   LiveSocket.autoOpen = false
   const id = 'opening-socket'
@@ -215,6 +230,7 @@ test('a new thread adopts its saved identity without a transition or replacing i
   assert.equal(transition.mock.callCount(), 0)
   assert.equal(useConsole.getState().ntOn, false)
   assert.equal(useConsole.getState().selThreadId, saved.id)
+  assert.equal(useWorkbench.getState().threadId, saved.id)
   assert.equal(sendKey, draft)
   assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), ['preview', saved.id])
   assert.equal(useWorkbench.getState().tabs[1]?.pane, 'right')
@@ -268,6 +284,7 @@ test('a draft saved in the background keeps its tab without taking focus from an
   for (let at = 0; at < 200 && !socket.closed; at++) await tick()
   assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), [thread.id, next])
   assert.equal(useConsole.getState().selThreadId, next)
+  assert.equal(useWorkbench.getState().threadId, next)
   assert.equal(useConsole.getState().ntEffort, 'high')
   assert.deepEqual(useConsole.getState().live, [])
 })
