@@ -26,7 +26,12 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.function import (
+    AgentInfo,
+    DeltaToolCall,
+    DeltaToolCalls,
+    FunctionModel,
+)
 from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.settings import ThinkingLevel
 from pydantic_ai.tools import DeferredToolRequests
@@ -57,6 +62,7 @@ from octomate.schemas.model import ModelMeta
 from octomate.schemas.oauth import OAuthConnection
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import (
+    FileData,
     FileSegment,
     MessageSegment,
     ReplyData,
@@ -909,6 +915,44 @@ async def test_directive_records_chat_ledger(
     assert [message.message_text for message in inbound] == ["hi there"]
     assert [message.message_text for message in outbound] == ["all done!"]
     assert thread.active_agent_tentacle_id == "inkling"
+
+
+async def test_final_reply_preserves_workspace_paths_even_when_missing(
+    octomate: Octomate, tmp_path: Path
+) -> None:
+    project = a_project(tmp_path, owner_id=CONSOLE_USER_ID)
+    octomate.workspaces.projects = await a_registry(project)
+    (tmp_path / "welcome.txt").write_bytes(b"welcome")
+
+    async def respond(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[DeltaToolCalls]:
+        args = json.dumps(
+            {
+                "response": [
+                    {"type": "text", "data": {"text": "Files"}},
+                    {"type": "file", "data": {"file": "welcome.txt"}},
+                    {"type": "file", "data": {"file": "missing.txt"}},
+                ]
+            }
+        )
+        yield {0: DeltaToolCall(name=info.output_tools[0].name, json_args=args)}
+
+    agent: Agent[None, InklingOutput] = Agent(
+        FunctionModel(stream_function=respond, model_name="scripted"),
+        output_type=[str, list[MessageSegment], DeferredToolRequests],
+    )
+    channel = await _register(octomate, agent)
+    await _post(channel, "send files", projects=[project.id])
+    thread = await a_loaded_thread(octomate.threads, _console_address())
+    [reply] = [m for m in thread.messages if m.direction == "outbound"]
+    _, sent, missing = reply.segments
+    assert isinstance(sent, FileSegment)
+    assert isinstance(sent.data, FileData)
+    assert sent.data.file == "welcome.txt"
+    assert isinstance(missing, FileSegment)
+    assert isinstance(missing.data, FileData)
+    assert missing.data.file == "missing.txt"
 
 
 @pytest.mark.parametrize(
@@ -2583,6 +2627,14 @@ async def test_batch_resolve_resolves_and_streams(
             json={"approvals": {str(approval_id): True}},
         )
         assert again.status_code == 409
+        [saved] = (
+            await client.get(f"/api/trunkline/threads/{thread.id}/batches")
+        ).json()
+        assert saved["id"] == str(batch.id)
+        assert saved["approvals"][0]["status"] == "approved"
+        assert saved["approvals"][0]["resolved_at"]
+        assert "requests" not in saved
+        assert not await octomate.deferred_actions.for_thread(thread.id)
 
     resolved = await octomate.deferred_actions.get_batch(batch.id)
     assert next(iter(resolved.approvals)).status == "approved"

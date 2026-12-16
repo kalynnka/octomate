@@ -119,7 +119,7 @@ export const api = {
   /**
    * One thread, read as the relay shapes it: the row, the latest page of its own
    * model messages and of the chat rows none of them carries, its conversations,
-   * its project, its waiting feelers and what it cost. Seven requests in parallel
+   * its project, its action batches and what it cost. Seven requests in parallel
    * rather than one fat payload — the two pages are the only large ones, and they
    * come a page at a time.
    */
@@ -132,7 +132,7 @@ export const api = {
         : latestMessages(previous?.unbound.at(-1)?.id, position => fetchThreadUnbound(id, position)),
       queryClient.fetchQuery(threadConversations(id)),
       fetchThreadProjects(id),
-      conversationId ? Promise.resolve([]) : fetchThreadBatches(id),
+      fetchThreadBatches(id),
       fetchThreadUsage(id, conversationId),
     ])
     if (thread === null || model === null || unbound === null) {

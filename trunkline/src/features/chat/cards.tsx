@@ -17,6 +17,7 @@ import { Icon } from '@/components/Icon'
 import { Disclose, Fold } from '@/components/Fold'
 import { Markdown } from '@/components/Markdown'
 import { CopyButton } from '@/components/CopyButton'
+import { FileReference } from '@/components/FileReference'
 import { toolHeader, toolSummary, type TraceGroup } from './trace'
 import { messageText, messageQuote, type ChatMessage } from './ledger'
 import { pathOf } from '@/state/url'
@@ -25,7 +26,7 @@ import { CommentNotes } from '@/features/workbench/changes/CommentNotes'
 import { mediaTypes } from '@/features/workbench/contents'
 import { AttachmentCard } from './AttachmentCard'
 import { MessageReferences } from './MessageReferences'
-import { StoredAttachment } from './StoredAttachment'
+import { StoredAttachment, UnavailableAttachment } from './StoredAttachment'
 import { cardKind, display, ellipsis, fieldLabel, label, metaLine, microMeta, microSection, mono, sectionLabel, serif, statusNote } from '@/components/text'
 
 const ArtifactViewer = lazy(() => import('@/features/artifacts/ArtifactViewer').then(module => ({ default: module.ArtifactViewer })))
@@ -268,14 +269,22 @@ function AgentRow({ item, cardMax, showAgentLabel, children }: { item: Extract<L
       <div style={{ minWidth: 0, ...serif(14.5), lineHeight: 1.75, color: 'var(--fg-1)', textWrap: 'pretty' }}>
         {item.reply && <ReplyPreview reply={item.reply} />}
         {item.blocks.map((b, i) => {
+          if (b.type === 'workspace-file')
+            return <span key={i} className="trk-message-attachments">
+              <FileReference path={b.path} chip />
+            </span>
+          if (b.type === 'unavailable-file')
+            return <div key={i} className="trk-message-attachments"><UnavailableAttachment name={b.name} /></div>
           if (b.type === 'stored-file')
             return <div key={i} className="trk-message-attachments"><StoredAttachment id={b.fileId} /></div>
           if (b.type === 'live-file') {
+            const messageId = b.messageId ?? item.messageId
+            if (!messageId) return null
             const extension = b.name.split('.').at(-1)?.toLowerCase() ?? ''
             const mediaType = Object.hasOwn(mediaTypes, extension) ? mediaTypes[extension] : 'application/octet-stream'
             return <div key={i} className="trk-message-attachments">
               <AttachmentCard name={b.name} mediaType={mediaType}
-                url={`/api/files/messages/${encodeURIComponent(b.messageId)}/${b.index}/content`} />
+                url={`/api/files/messages/${encodeURIComponent(messageId)}/${b.index}/content`} />
             </div>
           }
           if (b.type === 'p')
@@ -974,54 +983,107 @@ function SubRow({ item, cardMax }: { item: Extract<LedgerItem, { kind: 'sub' }>;
   )
 }
 
+function RequestRow({ item, cardMax, i, preview, children }: {
+  item: Extract<LedgerItem, { kind: 'approval' | 'ask' }>
+  cardMax: string
+  i?: number
+  preview?: string
+  children: ReactNode
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const operator = useAuth((s) => s.user?.username ?? 'operator')
+  const row = useRef<HTMLDivElement>(null)
+  const pendingHeight = useRef(0)
+  const settled = item.kind === 'approval' ? item.state !== 'waiting' : item.state === 'answered'
+
+  useLayoutEffect(() => {
+    const el = row.current!
+    if (!settled) {
+      const observer = new ResizeObserver(() => { pendingHeight.current = el.offsetHeight })
+      observer.observe(el)
+      return () => observer.disconnect()
+    }
+    const from = pendingHeight.current
+    pendingHeight.current = 0
+    if (!from || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const style = getComputedStyle(el)
+    const timing = { duration: parseFloat(style.getPropertyValue('--motion-base')), easing: style.getPropertyValue('--ease-out').trim() }
+    el.animate([{ minHeight: `${from}px` }, { minHeight: `${el.offsetHeight}px` }], timing)
+    el.querySelector('button')!.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], timing)
+  }, [settled])
+
+  const name = item.kind === 'approval' ? item.tool : expanded ? item.title : item.questions[0].body
+  const native = item.kind === 'ask' && item.nativeAgent
+  return (
+    <div ref={row} id={`pm-${item.uid}`} className={`trk-trace-row trk-request${settled ? '' : ' lt-entry'}`}
+      data-state={item.state} data-expanded={settled && expanded ? '' : undefined}
+      style={{ '--i': i ?? 0, '--trk-trace-max': cardMax } as CSSProperties}>
+      {!settled ? children : <>
+        {expanded && <Brackets />}
+        <button type="button" className="trk-tool-toggle hov-wash" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {!expanded && <span className="trk-trace-hover-brackets" aria-hidden="true"><Brackets size={6} /></span>}
+          <Icon name={item.state === 'closed' ? 'circleDot' : item.state === 'dismissed' ? 'close' : 'check'} />
+          <span className="trk-tool-name" title={name}>{name}</span>
+          <Disclose open={expanded} />
+          <span className="trk-request-preview">{!expanded && preview}</span>
+          {!expanded && item.kind === 'ask' && item.questions.length > 1 && <span>+{item.questions.length - 1}</span>}
+          <span className="trk-request-meta">
+            <strong>{item.state === 'closed' ? 'Request closed' : item.state}</strong>
+            {item.state !== 'closed' && <span className="trk-request-by">{native ? `in ${native}` : `by ${operator}`}</span>}
+            {item.resolvedT && <time>{item.resolvedT}</time>}
+          </span>
+        </button>
+        <Fold open={expanded}>
+          <div className="trk-request-details" inert={!expanded}>{children}</div>
+        </Fold>
+      </>}
+    </div>
+  )
+}
+
 function ApprovalRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'approval' }>; cardMax: string; i?: number }) {
   const { resolveApproval } = useConsole((s) => s.actions)
   // The thread is private to the signed-in account, so its feelers wait on —
   // and were answered by — nobody else.
   const operator = useAuth((s) => s.user?.username ?? 'operator')
   if (item.state !== 'waiting') {
-    const approved = item.state === 'approved'
-    const color = approved ? 'var(--color-sage)' : 'var(--fg-3)'
+    const fields = Object.entries(item.args).map(([key, value]) => ({
+      key, text: typeof value === 'string' && value.trim() ? value : JSON.stringify(value, null, 2),
+    }))
+    const primary = fields.find(field => field.key === 'command' || field.key === 'cmd')
+      ?? fields.find(field => field.key === 'path' || field.key === 'file_path') ?? fields[0]
+    const title = item.title.toLowerCase() !== 'permission required' && item.title !== item.tool ? item.title : ''
+    const preview = primary?.key === 'path' && primary.text === '.' ? 'Current directory' : primary?.text || title || item.desc
     return (
-      <div id={`pm-${item.uid}`} className="lt-entry" style={{ '--i': i ?? 0, maxWidth: cardMax } as CSSProperties}>
-        <div
-          className="lt-fade-in"
-          style={{
-            border: '1px solid var(--line-divider)',
-            borderLeft: `3px solid ${color}`,
-            background: 'var(--card-bg)',
-            display: 'flex',
-            alignItems: 'baseline',
-            gap: 9,
-            padding: '7px 12px',
-          }}
-        >
-          <span style={{ ...mono(10, 700), color, lineHeight: 1 }}>{approved ? '✓' : '○'}</span>
-          <span style={{ ...label(8.5, '.12em'), color: 'var(--fg-1)' }}>
-            {item.state === 'closed' ? `request closed — ${item.tool}` : approved
-              ? `approved by ${operator} — ${item.tool} dispatched`
-              : `dismissed by ${operator} — ${item.tool} dropped, run resumes`}
-          </span>
-          <span style={{ flex: 1, minWidth: 0, ...serif(12), fontStyle: 'italic', ...ghost3, ...ellipsis }}>
-            {item.title.toLowerCase()}
-          </span>
-          <span style={{ ...mono(8), ...ghost3, flexShrink: 0 }}>{item.resolvedT}</span>
-        </div>
-      </div>
+      <RequestRow item={item} cardMax={cardMax} preview={preview}>
+        {(title || item.desc) && <div style={serif(12.5)}>
+          {title && <strong>{title}</strong>}{title && item.desc && ' — '}{item.desc}
+        </div>}
+        {fields.length === 0 ? 'No arguments' : <dl>
+          {fields.map(({ key, text }) => <Fragment key={key}>
+            <dt>{key}</dt>
+            <dd><code>{text}</code></dd>
+          </Fragment>)}
+        </dl>}
+      </RequestRow>
     )
   }
   return (
-    <div id={`pm-${item.uid}`} className="lt-entry" style={{ '--i': i ?? 0, maxWidth: cardMax } as CSSProperties}>
-      <div style={{ border: '1px solid var(--line-divider)', borderLeft: '3px solid var(--color-gold)', background: 'var(--card-bg)', padding: '11px 15px 11px 16px' }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
-          <div style={{ ...display(14, 600), lineHeight: 1.2, letterSpacing: '-.01em', textTransform: 'uppercase', color: 'var(--fg-1)' }}>{item.title}</div>
-          <span style={{ flex: 1 }} />
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 1, ...microSection, color: 'var(--color-gold)', whiteSpace: 'nowrap' }}>
-            <i style={{ width: 5, height: 5, borderRadius: 9999, background: 'var(--color-gold)', animation: 'trkPulse 1.2s infinite' }} />
-            {item.tool} · waiting · {operator}
-          </span>
+    <RequestRow item={item} cardMax={cardMax} i={i}>
+      <div style={{ padding: '11px 15px 11px 16px' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+          <span style={{ ...cardKind, color: 'var(--color-gold)' }}>{item.title}</span>
+          <span style={{ ...microMeta, color: 'var(--fg-3)' }}>Waiting on {operator}</span>
         </div>
-        <p style={{ margin: '5px 0 0', ...serif(12.5), lineHeight: 1.65, color: 'var(--fg-2)' }}>{item.desc}</p>
+        <h3 style={{ ...mono(16, 600), color: 'var(--fg-1)', margin: '6px 0', lineHeight: 1.35, display: 'flex', alignItems: 'baseline', gap: 7 }}>
+          <Icon name="wrench" size={14} style={{ flexShrink: 0 }} />
+          {item.tool}
+        </h3>
+        {item.desc && <p style={{ margin: '6px 0', ...serif(12.5), lineHeight: 1.65, color: 'var(--fg-1)' }}>{item.desc}</p>}
+        <div style={{ color: 'var(--fg-2)' }}>
+          <span style={{ ...label(9, '.12em'), marginRight: 8 }}>Arguments</span>
+          <code style={{ ...mono(12), whiteSpace: 'pre-wrap' }}>{JSON.stringify(item.args)}</code>
+        </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 10, flexWrap: 'wrap' }}>
           <span
             onClick={() => resolveApproval(item.uid, 'approved')}
@@ -1038,9 +1100,8 @@ function ApprovalRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: '
             Dismiss
           </span>
         </div>
-        <div style={{ marginTop: 9, ...microMeta, color: 'var(--fg-3)' }}>{item.meta}</div>
       </div>
-    </div>
+    </RequestRow>
   )
 }
 
@@ -1067,7 +1128,6 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
   const [otherText, setOtherText] = useState<string[]>(() => item.questions.map(q => typeof q.answer === 'string' ? q.answer : ''))
   const [picked, setPicked] = useState<(AskAnswer | undefined)[]>(() => item.questions.map(q => q.answer))
   const [previousQuestions, setPreviousQuestions] = useState(item.questions)
-  const [ansOpen, setAnsOpen] = useState(false)
   const operator = useAuth((s) => s.user?.username ?? 'operator')
   if (previousQuestions !== item.questions) {
     setPreviousQuestions(item.questions)
@@ -1081,76 +1141,30 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
     return <div className="lt-entry" style={{ maxWidth: cardMax, ...microMeta }}>Request closed · {item.title}</div>
   }
 
-  if (item.nativeCallId) {
+  if (item.nativeCallId || item.state === 'answered') {
+    const answered = item.state === 'answered'
+    const first = item.questions[0].answer
     return (
-      <div id={`pm-${item.uid}`} className="lt-entry" style={{ '--i': i ?? 0, maxWidth: cardMax } as CSSProperties}>
-        <div style={{ border: '1px solid var(--line-divider)', borderLeft: `3px solid var(--color-${item.state === 'answered' ? 'sage' : 'gold'})`, background: 'var(--card-bg)', padding: '11px 16px' }}>
-          <div style={{ ...cardKind, color: 'var(--fg-1)' }}>{item.title} · {item.nativeAgent}</div>
+      <RequestRow item={item} cardMax={cardMax} i={i} preview={first === undefined ? '' : answerText(first) || 'Skipped'}>
+        <div style={answered ? undefined : { padding: '11px 16px' }}>
+          {!answered && <div style={{ ...cardKind, color: 'var(--fg-1)' }}>{item.title} · {item.nativeAgent}</div>}
           {item.questions.map((question, index) => (
-            <div key={index} style={{ marginTop: 8 }}>
+            <div key={index} style={{ marginTop: answered && index === 0 ? 0 : 8, whiteSpace: 'pre-wrap' }}>
               <p style={{ margin: 0, ...serif(13), lineHeight: 1.7, color: 'var(--fg-1)' }}>{question.body}</p>
-              {question.options.length > 0 && (
+              {item.nativeCallId && question.options.length > 0 && (
                 <ul style={{ margin: '5px 0', paddingLeft: 20, ...serif(12.5), color: 'var(--fg-2)' }}>
                   {question.options.map((option, optionIndex) => <li key={optionIndex}>{option.label}{option.desc && ` — ${option.desc}`}</li>)}
                 </ul>
               )}
-              {question.answer !== undefined && <p style={{ margin: '5px 0 0', ...serif(13), color: 'var(--color-sage)' }}>Answer: {answerText(question.answer) || 'Skipped'}</p>}
+              {question.answer !== undefined && <p style={{ margin: '2px 0 0', ...serif(13), color: 'var(--color-sage)' }}>
+                {item.nativeCallId ? `Answer: ${answerText(question.answer) || 'Skipped'}` : `“${answerText(question.answer)}”`}
+              </p>}
             </div>
           ))}
-          <div style={{ marginTop: 8, ...microMeta, color: 'var(--fg-3)' }}>{item.state === 'answered' ? `Answered in ${item.nativeAgent}` : item.state === 'failed' ? `Not answered: ${item.meta}` : item.meta}</div>
+          {!answered && <div style={{ marginTop: 8, ...microMeta, color: 'var(--fg-3)' }}>{item.state === 'failed' ? `Not answered: ${item.meta}` : item.meta}</div>}
+          {answered && item.via && <div style={{ marginTop: 8, ...microMeta, color: 'var(--fg-3)' }}>{item.via}</div>}
         </div>
-      </div>
-    )
-  }
-
-  if (item.state === 'answered') {
-    const answers = item.questions.map((q) => (q.answer === undefined ? '' : answerText(q.answer)))
-    return (
-      <div id={`pm-${item.uid}`} className="lt-entry" style={{ '--i': i ?? 0, maxWidth: cardMax } as CSSProperties}>
-        {!ansOpen ? (
-          <button
-            type="button"
-            aria-expanded={false}
-            onClick={() => setAnsOpen(true)}
-            className="lt-fade-in hov-card-hover"
-            style={{
-              width: '100%',
-              textAlign: 'left',
-              border: '1px solid var(--line-divider)',
-              borderLeft: '3px solid var(--color-sage)',
-              background: 'var(--card-bg)',
-              display: 'flex',
-              alignItems: 'baseline',
-              gap: 9,
-              padding: '8px 12px',
-              cursor: 'pointer',
-            }}
-          >
-            <span style={{ ...label(9, '.12em'), color: 'var(--color-sage)', flexShrink: 0 }}>✓ answered · {operator}</span>
-            <span style={{ flex: 1, minWidth: 0, ...serif(12.5), fontStyle: 'italic', color: 'var(--fg-1)', ...ellipsis }}>
-              {item.questions.map((question, qi) => `${question.body} — “${answers[qi]}”`).join(' · ')}
-            </span>
-            <span style={{ ...mono(10), ...ghost3, flexShrink: 0 }}>▸</span>
-            <span style={{ ...mono(8), ...ghost3, flexShrink: 0 }}>{item.resolvedT}</span>
-          </button>
-        ) : (
-          <div className="lt-fade-in" style={{ border: '1px solid var(--line-divider)', borderLeft: '3px solid var(--color-sage)', background: 'var(--card-bg)', padding: '9px 12px 10px' }}>
-            <button type="button" aria-expanded={true} onClick={() => setAnsOpen(false)} style={{ display: 'flex', alignItems: 'baseline', gap: 9, width: '100%', padding: 0, border: 0, background: 'transparent', textAlign: 'left', cursor: 'pointer' }}>
-              <span style={{ ...label(9, '.12em'), color: 'var(--color-sage)' }}>✓ answered · {operator}</span>
-              <span style={{ flex: 1 }} />
-              <span style={{ ...mono(10), ...ghost3 }}>▾</span>
-              <span style={{ ...mono(8), ...ghost3 }}>{item.resolvedT}</span>
-            </button>
-            {item.questions.map((q, qi) => (
-              <div key={qi} style={{ marginTop: 6 }}>
-                <div style={{ ...serif(12), lineHeight: 1.6, color: 'var(--fg-2)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{q.body}</div>
-                <p style={{ margin: '2px 0 0', ...serif(13), lineHeight: 1.7, fontStyle: 'italic', color: 'var(--fg-1)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>“{answers[qi]}”</p>
-              </div>
-            ))}
-            <div style={{ marginTop: 8, ...microMeta, color: 'var(--fg-3)' }}>{item.via}</div>
-          </div>
-        )}
-      </div>
+      </RequestRow>
     )
   }
 
@@ -1201,10 +1215,10 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
   })
 
   return (
-    <div id={`pm-${item.uid}`} className="lt-entry" style={{ '--i': i ?? 0, maxWidth: cardMax } as CSSProperties}>
-      <div style={{ border: '1px solid var(--line-divider)', borderLeft: '3px solid var(--color-gold)', background: 'var(--card-bg)', paddingTop: 12 }}>
+    <RequestRow item={item} cardMax={cardMax} i={i}>
+      <div style={{ paddingTop: 12 }}>
         <div style={{ padding: '0 15px 0 16px' }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap' }}>
             <div style={{ ...display(16, 600), lineHeight: 1.2, letterSpacing: '-.01em', textTransform: 'uppercase', color: 'var(--fg-1)' }}>{item.title}</div>
             <span style={{ flex: 1 }} />
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 2, ...sectionLabel, color: 'var(--color-gold)', whiteSpace: 'nowrap' }}>
@@ -1255,7 +1269,7 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 15px 8px 16px' }}>
                   <span className="trk-badge" style={{ ...mono(8, 700), color: chosen ? 'var(--color-accent)' : 'var(--fg-2)', border: `1px solid ${chosen ? 'var(--color-accent)' : 'var(--line-divider)'}`, padding: '1px 5px', flexShrink: 0 }}>{q.multiSelect && chosen ? '✓' : idx + 1}</span>
-                  <span style={{ fontSize: 12.5, color: 'var(--fg-1)', flexShrink: 0 }}>{o.label}</span>
+                  <span style={{ fontSize: 12.5, color: 'var(--fg-1)' }}>{o.label}</span>
                   <span style={{ flex: 1, minWidth: 0, ...mono(8), ...ghost3, ...ellipsis }}>{o.sum}</span>
                 </div>
               </div>
@@ -1361,7 +1375,7 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
           )}
         </div>
       </div>
-    </div>
+    </RequestRow>
   )
 }
 

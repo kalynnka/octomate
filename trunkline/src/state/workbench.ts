@@ -39,6 +39,7 @@ interface WorkbenchState extends FileView {
   tabs: WorkbenchTab[]
   previewThread: string | null
   threadId: string | null
+  workspaceRevision: number
   parkedFiles: Record<string, FileView & { tabs: Extract<WorkbenchTab, { kind: 'file' }>[] }>
   outline: { fileId: string; symbols: DocumentSymbol[]; current?: DocumentSymbol; through?: number; jump: (symbol: DocumentSymbol) => void } | null
   ratio: number
@@ -49,6 +50,7 @@ interface WorkbenchState extends FileView {
   updateReview(threadId: string, remove: CommentNote[], add?: CommentNote): void
   open(tab: WorkbenchTab | null): void
   registerThread(key: string, threadId: string): void
+  resumeWorkspace(): void
   move(id: string, pane: Pane, before: string | null): void
   resolveFile(id: string, path: string): void
   pin(id: string): void
@@ -95,6 +97,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   tabs: [],
   previewThread: null,
   threadId: null,
+  workspaceRevision: 0,
   parkedFiles: {},
   outline: null,
   ratio: 50,
@@ -169,6 +172,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
       drafts,
     }
   }),
+  resumeWorkspace: () => set(state => ({ workspaceRevision: state.workspaceRevision + 1 })),
   move: (id, pane, before) => set(state => {
     const tab = state.tabs.find(item => item.id === id)
     if (!tab || before === id) return state

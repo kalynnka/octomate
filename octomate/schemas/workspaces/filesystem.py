@@ -451,6 +451,9 @@ class WorkspaceFileSystem:
                 ],
             )
             self.watches.add((session, request))
+            # The listener may have closed while REH was registering the watch.
+            if session not in self.changes:
+                await self.watch_call("unwatch", [session, request])
 
     async def aclose(self) -> None:
         with anyio.CancelScope(shield=True):

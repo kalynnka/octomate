@@ -36,6 +36,7 @@ export function treeRows(snapshot: TreeSnapshot, filter: string, directory?: str
 /** Owns the expanded folders and their requests for one mounted browsing surface. */
 export class WorkspaceTree {
   private snapshot: TreeSnapshot = { status: 'loading' }
+  private lastReady?: Extract<TreeSnapshot, { status: 'ready' }>
   private readonly listeners = new Set<() => void>()
   private readonly folders = new Map<string, FolderScope>()
   private lifetime = new AbortController()
@@ -60,6 +61,7 @@ export class WorkspaceTree {
     return () => { this.listeners.delete(listener) }
   }
   private publish(snapshot: TreeSnapshot): void {
+    if (snapshot.status === 'ready') this.lastReady = snapshot
     this.snapshot = snapshot
     this.listeners.forEach(listener => listener())
   }
@@ -90,7 +92,7 @@ export class WorkspaceTree {
       const roots = this.directory ? [this.directory] : await client.roots(lifetime.signal)
       if (lifetime.signal.aborted) return
       this.client = client
-      const cached = this.snapshot.status === 'ready' ? this.snapshot : null
+      const cached = this.snapshot.status === 'ready' ? this.snapshot : this.lastReady
       const folders = new Map(cached?.folders)
       for (const path of cached ? [] : this.layout?.expanded ?? []) {
         folders.set(path, { entries: [], expanded: true, loading: false, error: null, watchError: null })

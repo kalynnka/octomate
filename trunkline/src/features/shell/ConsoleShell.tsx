@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/Button'
 import { TextSwap } from '@/components/TextSwap'
 import { useConsole } from '@/state/console'
+import { useWorkbench } from '@/state/workbench'
 import { followAddress } from '@/state/url'
 import { watchThreads } from '@/state/threads'
 import { resumeActivity } from '@/state/activity'
@@ -47,13 +48,16 @@ export function ConsoleShell({ signedIn }: { signedIn: boolean }) {
       }
       resumeActivity()
       void resumeLiveUpdates()
+      useWorkbench.getState().resumeWorkspace()
     }
     resume()
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('focus', resume)
+    window.addEventListener('online', resume)
     return () => {
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('focus', resume)
+      window.removeEventListener('online', resume)
       stop?.()
     }
   }, [signedIn, resumeLiveUpdates, connectionAttempt])

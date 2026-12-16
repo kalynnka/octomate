@@ -2,11 +2,12 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type R
 import { createPortal } from 'react-dom'
 import { useConsole } from '@/state/console'
 import { useWorkbench } from '@/state/workbench'
-import { WorkspaceClient } from '@/lib/api/workspace'
+import { WorkspaceClient, WorkspaceError } from '@/lib/api/workspace'
 import { Icon } from './Icon'
 import { FileReferenceLocation } from './fileReferenceContext'
 
 let opening: AbortController | undefined
+let closeTooltip: (() => void) | undefined
 
 export function FileReference({ path, label = path, chip = false, target, children }: { path: string; label?: string; chip?: boolean; target?: HTMLElement; children?: ReactNode }) {
   const location = useContext(FileReferenceLocation)
@@ -59,7 +60,8 @@ export function FileReference({ path, label = path, chip = false, target, childr
       } finally { client.close() }
     } catch (error) {
       if (controller.signal.aborted) return
-      setError(error instanceof Error ? error.message : 'Could not open this path.')
+      const missing = error instanceof WorkspaceError && error.code === 'EntryNotFound'
+      setError(error instanceof Error && !missing ? error.message : '')
       setUnavailable(true)
       setOpen(true)
     } finally { if (request.current === controller) setLoading(false) }
@@ -78,6 +80,9 @@ export function FileReference({ path, label = path, chip = false, target, childr
   useEffect(() => stay, [])
   useLayoutEffect(() => {
     if (!shown) return
+    closeTooltip?.()
+    const close = () => setOpen(false)
+    closeTooltip = close
     const button = trigger.current!
     const popup = tooltip.current!
     const bounds = button.getBoundingClientRect()
@@ -86,10 +91,13 @@ export function FileReference({ path, label = path, chip = false, target, childr
     const top = bounds.top >= size.height + 8 ? bounds.top - size.height - 6 : bounds.bottom + 6
     popup.style.left = `calc(${left}px / var(--trk-zoom, 1))`
     popup.style.top = `calc(${top}px / var(--trk-zoom, 1))`
-    const close = () => setOpen(false)
+    const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
+    window.addEventListener('keydown', dismiss)
     window.addEventListener('scroll', close, true)
     window.addEventListener('resize', close)
     return () => {
+      if (closeTooltip === close) closeTooltip = undefined
+      window.removeEventListener('keydown', dismiss)
       window.removeEventListener('scroll', close, true)
       window.removeEventListener('resize', close)
     }
@@ -111,7 +119,6 @@ export function FileReference({ path, label = path, chip = false, target, childr
       onFocus={() => setOpen(true)}
       onBlur={() => { if (!tooltip.current?.matches(':hover')) setOpen(false) }}
       onKeyDown={event => {
-        if (event.key === 'Escape') setOpen(false)
         // Without an address it is a button, which the keyboard presses itself.
         if (!href && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault()

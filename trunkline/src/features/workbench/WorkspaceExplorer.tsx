@@ -24,6 +24,7 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState(() => picker?.selected ?? layout.data?.selected ?? '')
   const folder = useWorkbench(s => picker ? null : s.folder)
+  const revision = useWorkbench(s => s.workspaceRevision)
   const [viewport, setViewport] = useState({ top: 0, height: 600 })
   const container = useRef<HTMLDivElement>(null)
   const id = useId()
@@ -60,7 +61,7 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
       frame = requestAnimationFrame(() => void tree.start())
     })
     return () => { cancelAnimationFrame(frame); tree.close() }
-  }, [tree])
+  }, [tree, revision])
   useEffect(() => {
     if (!threadId) return
     const element = container.current!
@@ -115,6 +116,10 @@ export function WorkspaceExplorer({ threadId, actions, picker }: { threadId: str
   }
 
   const refresh = async () => {
+    if (snapshot.status === 'error') {
+      useWorkbench.getState().resumeWorkspace()
+      return
+    }
     setRefreshing(true)
     try {
       // Keep the skeleton visible for one entry animation even on a local connection.

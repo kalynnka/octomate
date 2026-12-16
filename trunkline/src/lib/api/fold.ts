@@ -11,6 +11,7 @@ import type {
   CommandStreamEvent,
   ModelResponsePart,
   ModelRequestPart,
+  NativeToolCallPart,
   NativeToolReturnPart,
   RetryPromptPart,
   ThinkingPart,
@@ -230,10 +231,9 @@ export function batchFeelers(
     items.push({
       kind: 'approval',
       title: a.args.title || 'Permission required',
-      // A description says what the request risks; it never stands in for the request.
-      desc: [a.args.description, JSON.stringify(a.args.args ?? {})].filter(Boolean).join(' '),
+      desc: a.args.description ?? '',
       tool: a.args.tool_name,
-      meta: `${a.args.tool_name} · approval resumes the run`,
+      args: a.args.args ?? {},
       state: a.status === 'approved' ? 'approved' : a.status === 'denied' ? 'dismissed' : closed ? 'closed' : 'waiting',
       batchId,
       actionId: a.id,
@@ -261,11 +261,15 @@ export function sentBlocks(segments: WireSegment[], messageId?: string | null): 
     if (type === 'reply') return []
     if (type === 'at') return [{ type: 'p', text: `@${data.name || data.user_id}` }]
     if (type !== 'file') return [{ type: 'p', text: segmentText(segment) }]
-    if (typeof data.file_id === 'string') return [{ type: 'stored-file', fileId: data.file_id }]
-    if (messageId && typeof data.relative_path === 'string') {
+    if (typeof data.file_id === 'string' && data.file_id) return [{ type: 'stored-file', fileId: data.file_id }]
+    if (typeof data.relative_path === 'string' && data.relative_path) {
       return [{ type: 'live-file', messageId, index, name: data.relative_path.split('/').at(-1)! }]
     }
-    return [{ type: 'p', text: 'Attachment unavailable' }]
+    // The workspace resolves agent paths and checks access when opened.
+    if (typeof data.file === 'string' && data.file && !/^\w+:/.test(data.file) && !data.file.split('/').includes('..')) {
+      return [{ type: 'workspace-file', path: data.file }]
+    }
+    return [{ type: 'unavailable-file', name: typeof data.name === 'string' ? data.name : undefined }]
   })
 }
 
@@ -423,6 +427,29 @@ export function botLabel(id?: string | null): string {
   return `Octomate(${name})`
 }
 
+/** A deferred result can arrive in another run. Pair it with the preceding
+ * call in its conversation, keeping repeated IDs in later turns independent. */
+export function toolReturns(messages: ApiModelMessage[], conversations?: Map<string, { id: string }>) {
+  const pending = new Map<string, ToolCallPart | NativeToolCallPart>()
+  const returns = new Map<ToolCallPart | NativeToolCallPart, ReturnType<typeof toolOutcome>>()
+  for (const message of messages.toSorted((a, b) => a.id.localeCompare(b.id))) {
+    const scope = conversations?.get(message.run_id)?.id ?? message.run_id
+    for (const part of message.parts) {
+      if (part.part_kind === 'tool-call' || part.part_kind === 'builtin-tool-call') {
+        pending.set(`${scope}:${part.tool_call_id}`, part)
+        continue
+      }
+      if (part.part_kind !== 'tool-return' && part.part_kind !== 'builtin-tool-return' && part.part_kind !== 'retry-prompt') continue
+      const key = `${scope}:${part.tool_call_id}`
+      const call = pending.get(key)
+      if (!call) continue
+      returns.set(call, toolOutcome(part))
+      pending.delete(key)
+    }
+  }
+  return returns
+}
+
 /**
  * A finished run's thinking, text, and tool cards, rebuilt from the model
  * messages the run recorded. This is the reload path: what a live stream showed
@@ -444,24 +471,11 @@ export function replayRun(
   agent: string,
   children?: Map<string, ReplayChild>,
   native = false,
+  returns = toolReturns(messages),
 ): ReplayCard[] {
-  const returns = new Map<string, ReturnType<typeof toolOutcome>>()
-  for (const message of messages) {
-    for (const part of message.parts) {
-      // A function tool answers in the next request; a native one answers in the
-      // same response it was called from.
-      if (part.part_kind === 'tool-return' || part.part_kind === 'builtin-tool-return' || part.part_kind === 'retry-prompt') {
-        returns.set(part.tool_call_id, toolOutcome(part))
-      }
-    }
-  }
-
-  const toolCard = (
-    callId: string,
-    name: string,
-    args: string | Record<string, unknown> | null,
-  ): LedgerItemDraft => {
-    const settled = returns.get(callId)
+  const toolCard = (part: ToolCallPart | NativeToolCallPart): LedgerItemDraft => {
+    const { tool_call_id: callId, tool_name: name, args } = part
+    const settled = returns.get(part)
     const question = native ? nativeQuestion(callId, name, args, agent) : null
     if (question) return settled ? nativeQuestionResult(question, settled.result, settled.failed) : question
     const clipped = clip(argsText(args))
@@ -471,6 +485,7 @@ export function replayRun(
         name,
         ...toolPresentation(name, args),
         status: 'run',
+        toolCallId: callId,
         detail: { type: 'plain', args: clipped, res: '' },
       }
     }
@@ -479,6 +494,7 @@ export function replayRun(
       name,
       ...toolPresentation(name, args),
       status: 'done',
+      toolCallId: callId,
       edit: settled.edit,
       badge: settled.failed ? { label: 'failed', tone: 'terra' } : undefined,
       detail: {
@@ -489,13 +505,9 @@ export function replayRun(
     }
   }
 
-  const subCard = (
-    callId: string,
-    name: string,
-    args: string | Record<string, unknown> | null,
-    child: ReplayChild,
-  ): LedgerItemDraft => {
-    const settled = returns.get(callId)
+  const subCard = (part: ToolCallPart | NativeToolCallPart, child: ReplayChild): LedgerItemDraft => {
+    const { tool_name: name, args } = part
+    const settled = returns.get(part)
     const said = (key: string) =>
       typeof args === 'object' && args !== null && typeof args[key] === 'string' ? args[key] : undefined
     // A harness may hand prose back as a list of text blocks.
@@ -558,11 +570,7 @@ export function replayRun(
         case 'tool-call':
         case 'builtin-tool-call': {
           const child = children?.get(part.tool_call_id)
-          push(
-            child === undefined
-              ? toolCard(part.tool_call_id, part.tool_name, part.args)
-              : subCard(part.tool_call_id, part.tool_name, part.args, child),
-          )
+          push(child === undefined ? toolCard(part) : subCard(part, child))
           break
         }
         case 'builtin-tool-return':
@@ -610,6 +618,9 @@ export class TurnFold {
     this.sink = sink
     this.nativeAgent = nativeAgent
     for (const item of history) {
+      if (item.kind === 'tool' && item.status === 'waiting' && item.toolCallId && item.detail.type === 'plain' && item.agentId === nativeAgent) {
+        this.toolUids.set(item.toolCallId, { uid: item.uid, args: item.detail.args })
+      }
       if (item.kind === 'sub' && item.invocationId) this.subUids.set(item.invocationId, item.uid)
       if (item.kind === 'ask' && item.nativeCallId) this.questions.set(item.nativeCallId, item)
     }
@@ -693,6 +704,11 @@ export class TurnFold {
   private openTool(callId: string, name: string, args: ToolCallPart['args']) {
     // Reply text after the tool belongs to a new block, not the pre-tool one.
     this.closeStream()
+    const existing = this.toolUids.get(callId)
+    if (existing) {
+      this.sink.patch(existing.uid, { status: 'run' })
+      return
+    }
     const question = this.nativeAgent !== undefined ? nativeQuestion(callId, name, args, this.nativeAgent) : null
     if (question) {
       const uid = this.sink.push(question)
@@ -706,6 +722,7 @@ export class TurnFold {
       name,
       ...toolPresentation(name, args),
       status: 'run',
+      toolCallId: callId,
       detail: { type: 'plain', args: clipped, res: '' },
     })
     this.toolUids.set(callId, { uid, args: clipped })
@@ -839,6 +856,7 @@ export class TurnFold {
         this.settleTool(event.part)
         break
       case 'result_segment':
+        if (event.segment.type === 'file') break
         this.appendReply(
           (this.streamUid !== null ? '\n\n' : '') + segmentText(event.segment),
         )
@@ -874,6 +892,10 @@ export class TurnFold {
       case 'action_batch':
         this.closeStream()
         this.closeThink()
+        for (const action of [...event.approvals, ...event.questions]) {
+          const tool = this.toolUids.get(action.tool_call_id)
+          if (tool) this.sink.patch(tool.uid, { status: 'waiting' })
+        }
         for (const item of batchFeelers(
           event.batch_id,
           event.questions,
@@ -934,7 +956,12 @@ export class TurnFold {
       case 'run_result': {
         if (this.ended) break
         this.closeThink()
-        if (!this.sawReply && event.output !== null) {
+        if (Array.isArray(event.output) && event.output.some(segment => segment.type === 'file')) {
+          // Render file links alongside the final text. run_ended supplies the message id.
+          const reply = { kind: 'agent' as const, agentId: this.nativeAgent, label: botLabel(this.nativeAgent), blocks: sentBlocks(event.output) }
+          if (this.streamUid) this.sink.patch(this.streamUid, reply)
+          else this.lastTextUid = this.sink.push(reply)
+        } else if (!this.sawReply && event.output !== null) {
           const text =
             typeof event.output === 'string'
               ? event.output

@@ -119,7 +119,9 @@ export interface DiffCard {
 export type AgentBlock =
   | { type: 'p'; text: string; annotations?: MessageAnnotations | null }
   | { type: 'stored-file'; fileId: string }
-  | { type: 'live-file'; messageId: string; index: number; name: string }
+  | { type: 'live-file'; messageId?: string | null; index: number; name: string }
+  | { type: 'workspace-file'; path: string }
+  | { type: 'unavailable-file'; name?: string }
   | { type: 'ul'; items: string[] }
   | { type: 'diff'; diff: DiffCard }
 
@@ -207,7 +209,9 @@ export type LedgerItem =
       name: string
       icon: 'search' | 'file-diff' | 'summon' | 'send' | 'file' | 'code' | 'terminal' | 'wrench'
       dur?: string
-      status: 'run' | 'done'
+      status: 'run' | 'waiting' | 'done'
+      /** A deferred call can resume on a later run or socket. */
+      toolCallId?: string
       badge?: { label: string; tone: 'gold' | 'terra' }
       detail: ToolDetail
       edit?: RecordedEdit
@@ -241,8 +245,7 @@ export type LedgerItem =
       desc: string
       /** the tool the approval is for — "Edit", "Bash" */
       tool: string
-      /** e.g. "Edit · approval resumes the run" */
-      meta: string
+      args: Record<string, unknown>
       state: 'waiting' | 'approved' | 'dismissed' | 'closed'
       resolvedT?: string
       /** live deferred-action ids; present when the card answers a real batch */
