@@ -485,7 +485,8 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
               flushSync(() => { setRowCount(nearest + 1); setDragHeight(null) })
               pane.scrollTop = pane.scrollHeight
               pinned.current = { top: pane.scrollTop, maximum: pane.scrollHeight - pane.clientHeight }
-              log.scrollTop += Math.max(0, pane.getBoundingClientRect().bottom - log.getBoundingClientRect().bottom + 8) / zoom
+              const overflow = pane.getBoundingClientRect().bottom - log.getBoundingClientRect().bottom + 8
+              if (overflow > 0) log.scrollTop += overflow / zoom
               current.cancel()
             }, cancel() {
               cancelAnimationFrame(frame)
@@ -515,7 +516,9 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
               if (drag.current !== current) return
               pane.scrollTop = pane.scrollHeight
               pinned.current = { top: pane.scrollTop, maximum: pane.scrollHeight - pane.clientHeight }
-              log.scrollTop += Math.max(0, pane.getBoundingClientRect().bottom - bounds.bottom + 8) / zoom
+              // Even writing the same scrollTop can move WebKit a pixel per frame at fractional zoom.
+              const overflow = pane.getBoundingClientRect().bottom - bounds.bottom + 8
+              if (overflow > 0) log.scrollTop += overflow / zoom
               last = now
               frame = requestAnimationFrame(resize)
             }

@@ -45,7 +45,9 @@ export function ChatLog() {
     opened.current = null
     const log = logRef.current!
     let ledgerHeight = 0  // The ledger's height as last laid out, to tell what a swap took away.
-    const observer = new ResizeObserver(() => {
+    let resizeFrame: number | undefined
+    const followResize = () => {
+      resizeFrame = undefined
       if (following.current && log.scrollHeight > log.clientHeight) {
         // Following never carries a card the reader just opened off the top: once it
         // would, the card's header is held there and the tail is theirs to return to.
@@ -59,6 +61,10 @@ export function ChatLog() {
       }
       dimensions.current = { height: log.scrollHeight, viewport: log.clientHeight }
       ledgerHeight = ledgerRef.current!.offsetHeight
+    }
+    const observer = new ResizeObserver(() => {
+      // Measuring animated rows during resize delivery can trigger another layout in WebKit.
+      resizeFrame ??= requestAnimationFrame(followResize)
     })
     observer.observe(log)
     observer.observe(ledgerRef.current!)
@@ -105,6 +111,7 @@ export function ChatLog() {
     return () => {
       approval.current?.abort()
       observer.disconnect()
+      if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
       arrivals.disconnect()
       log.removeEventListener('ledger-jump', selectHistory)
     }

@@ -178,7 +178,7 @@ export const syncRails = (source: 'chat' | 'timeline') => {
       before = point
     }
     const progress = Math.max(0, Math.min(1, (position - before.from) / (after.from - before.from)))
-    const top = before.to + (after.to - before.to) * progress
+    const top = position >= fromMax ? toMax : before.to + (after.to - before.to) * progress
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
     if (railMotion !== undefined && railFollower?.pane === to && !reduced) {
       railFollower.target = top
@@ -188,9 +188,13 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     railMotion = undefined
     const follower = { pane: to, top: to.scrollTop, target: top, position: to.scrollTop, velocity: 0 }
     railFollower = follower
-    if (reduced || Math.abs(top - follower.top) < 1) {
-      to.scrollTo({ top, behavior: 'instant' })
+    const move = (next: number, maximum: number) => {
+      // At fractional zoom WebKit can round the computed maximum short of the bottom.
+      to.scrollTo({ top: next >= maximum ? to.scrollHeight : next, behavior: 'instant' })
       follower.top = to.scrollTop
+    }
+    if (reduced || Math.abs(top - follower.top) < 1) {
+      move(top, toMax)
       return
     }
     const frequency = 8 / parseFloat(getComputedStyle(to).getPropertyValue('--motion-entry'))
@@ -198,7 +202,8 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     const follow = (now: number) => {
       railMotion = undefined
       if (!from.isConnected || !to.isConnected || Math.abs(to.scrollTop - follower.top) >= 1) return
-      const target = Math.min(follower.target, to.scrollHeight - to.clientHeight)
+      const maximum = to.scrollHeight - to.clientHeight
+      const target = Math.min(follower.target, maximum)
       const elapsed = Math.min(now - at, 64)
       const offset = follower.position - target
       const decay = Math.exp(-frequency * elapsed)
@@ -208,8 +213,7 @@ export const syncRails = (source: 'chat' | 'timeline') => {
       follower.position = target + (offset + impulse) * decay
       follower.velocity = (follower.velocity - frequency * impulse) * decay
       const settled = Math.abs(target - follower.position) < 0.5 && Math.abs(follower.velocity) < 0.01
-      to.scrollTo({ top: settled ? target : follower.position, behavior: 'instant' })
-      follower.top = to.scrollTop
+      move(settled ? target : follower.position, maximum)
       at = now
       if (!settled) railMotion = requestAnimationFrame(follow)
     }
@@ -278,8 +282,10 @@ export const goLedgerTarget = async (tgt?: string) => {
         const bounds = pane.getBoundingClientRect()
         const row = el.getBoundingClientRect()
         const zoom = bounds.height / pane.clientHeight
-        if (row.top < bounds.top) pane.scrollTop += (row.top - bounds.top) / zoom
-        else if (row.bottom > bounds.bottom) pane.scrollTop += (row.bottom - bounds.bottom) / zoom
+        const gap = row.top < bounds.top || row.height > bounds.height
+          ? row.top - bounds.top : Math.max(0, row.bottom - bounds.bottom)
+        // WebKit can round a subpixel correction in the opposite direction under CSS zoom.
+        if (Math.abs(gap) >= 1) pane.scrollBy(0, gap / zoom)
       }
       const viewport = log.getBoundingClientRect()
       const target = log.scrollTop + (el.getBoundingClientRect().top - viewport.top) / (viewport.height / log.clientHeight) - RAIL_LEAD
