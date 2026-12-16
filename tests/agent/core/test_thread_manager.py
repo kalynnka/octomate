@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 from arcanus.materia.sqlalchemy import selectinload
+from pydantic import ValidationError
 from pydantic_ai.messages import ModelRequest as RawModelRequest
 from pydantic_ai.messages import ModelResponse as RawModelResponse
 from pydantic_ai.messages import TextPart, UserPromptPart
@@ -250,6 +251,11 @@ async def test_inbound_batch_preserves_order_and_reuses_deliveries(
     thread = await manager.get(existing.thread_id)
     assert thread is not None
     assert len(thread.messages) == 5
+    async with async_session() as session:
+        entries = await session.list(ThreadMessageFTS, limit=None)
+    assert sorted(entry.message_id for entry in entries) == sorted(
+        message.id for message in thread.messages
+    )
     assert await manager.record_inbounds([]) == []
 
 
@@ -326,6 +332,8 @@ async def test_inbound_batch_rolls_back_all_rows_when_a_later_insert_fails(
         )
     assert await manager.find_message(thread.id, "first", "inbound") is None
     assert await manager.find_message(thread.id, "reject", "inbound") is None
+    async with async_session() as session:
+        assert await session.list(ThreadMessageFTS) == []
     stored = await manager.get(thread.id, with_messages=False)
     assert stored is not None
     assert stored.title == thread.title
@@ -720,32 +728,29 @@ async def test_chinese_history_ranking_and_actor_scope() -> None:
     assert [row.id for row in hits] == [newer.id, older.id]
 
 
-async def test_chinese_index_tracks_sql_updates_and_rollback(
-    in_memory_engine: AsyncEngine,
-) -> None:
+async def test_message_text_is_immutable_after_recording() -> None:
     manager = a_thread_manager(nerve=Nerve(), users=UserManager())
     [hit] = await manager.record_inbounds([event("m1", "alice", "今天部署完成")])
-    alice = await manager.users.profile("slack", "alice")
-    assert alice is not None
-    async with in_memory_engine.begin() as connection:
-        await connection.exec_driver_sql(
-            "UPDATE thread_messages SET message_text = ? WHERE id = ?",
-            ("今天修复配置", hit.id.hex),
-        )
-    assert await manager.search_chat_messages(alice, "部署") == []
-    assert [row.id for row in await manager.search_chat_messages(alice, "配置")] == [
-        hit.id
-    ]
     async with async_session() as session:
         stored = await session.get(ThreadMessage, hit.id)
         assert stored is not None
-        stored.message_text = "已经删除"
-        await session.flush()
-        await session.rollback()
-    assert await manager.search_chat_messages(alice, "删除") == []
-    assert [row.id for row in await manager.search_chat_messages(alice, "配置")] == [
-        hit.id
-    ]
+        with pytest.raises(ValidationError, match="frozen_field"):
+            stored.message_text = "已经删除"
+        assert stored.message_text == "今天部署完成"
+
+
+async def test_history_indexes_fork_notices() -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    [opening] = await manager.record_inbounds([event("m1", "alice", "original")])
+    source = await ConversationManager().ensure(
+        opening.thread_id, agent_tentacle_id="inkling"
+    )
+    target = await manager.ensure(replace(address(), channel_thread_id="fork"))
+    alice = await manager.users.profile("slack", "alice")
+    assert alice is not None
+    await manager.record_fork(source, target, sender=alice, title="今天部署完成")
+    [notice] = await manager.search_chat_messages(alice, "部署", actor_kind="system")
+    assert notice.thread_id == target.id
 
 
 async def test_chat_history_actor_filter_is_applied_before_limit() -> None:
@@ -782,7 +787,7 @@ async def test_message_and_fts_index_write_share_a_transaction(
 
 
 @pytest.mark.parametrize("initial_text", ["original marker", None, ""])
-async def test_history_index_follows_arcanus_message_writes(
+async def test_history_indexes_only_nonempty_messages(
     initial_text: str | None, in_memory_engine: AsyncEngine
 ) -> None:
     manager = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
@@ -799,30 +804,14 @@ async def test_history_index_follows_arcanus_message_writes(
         segments=[],
         message_text=initial_text,
     )
-    # These writes bypass ThreadManager.store_messages entirely.
+    await manager.store_messages([message], thread)
     async with async_session() as session:
-        session.add(message)
-        await session.commit()
-    assert [
-        row.id for row in await manager.search_chat_messages(sender, "original")
-    ] == ([message.id] if initial_text else [])
-
-    for replacement in ("replacement marker", "", "another marker", None):
-        async with async_session() as session:
-            stored = await session.get(ThreadMessage, message.id)
-            assert stored is not None
-            stored.message_text = replacement
-            await session.commit()
-        assert [
-            row.id for row in await manager.search_chat_messages(sender, "marker")
-        ] == ([message.id] if replacement else [])
-        assert await manager.search_chat_messages(sender, "original") == []
-
-    async with async_session() as session:
+        entries = await session.list(ThreadMessageFTS, limit=None)
+        assert [entry.message_id for entry in entries] == (
+            [message.id] if initial_text else []
+        )
         stored = await session.get(ThreadMessage, message.id)
         assert stored is not None
-        stored.message_text = "deleted marker"
-        await session.commit()
         await session.delete(stored)
         await session.commit()
     # Inspect the index itself: a join could hide orphaned index entries.
@@ -846,23 +835,6 @@ async def test_history_index_is_mapped_through_arcanus() -> None:
     assert hit.message_text == "mapped marker"
     assert hit.rank is not None
     assert hit.rank < 0
-
-
-async def test_history_index_rolls_back_with_message_changes() -> None:
-    manager = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
-    [message] = await manager.record_inbounds([event("m1", "alice", "original marker")])
-    sender = await manager.users.profile("slack", "alice")
-    assert sender is not None
-    async with async_session() as session:
-        stored = await session.get(ThreadMessage, message.id)
-        assert stored is not None
-        stored.message_text = "replacement marker"
-        await session.flush()
-        await session.rollback()
-    assert [
-        row.id for row in await manager.search_chat_messages(sender, "original")
-    ] == [message.id]
-    assert await manager.search_chat_messages(sender, "replacement") == []
 
 
 async def test_history_index_follows_database_cascade(

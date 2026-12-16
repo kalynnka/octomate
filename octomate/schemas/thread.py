@@ -25,6 +25,7 @@ from pydantic import (
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import AgentRouteModelName
+from octomate.history_search import history_search_text
 from octomate.models import thread as thread_models
 from octomate.schemas.artifacts import Artifact
 from octomate.schemas.base import sqlalchemy_materia
@@ -95,7 +96,7 @@ class ThreadMessageFTS(BaseTransmuter):
 
     model_config = ConfigDict(from_attributes=True)
 
-    rowid: Annotated[int, Identity]
+    rowid: Annotated[int | None, Identity] = None
     message_id: UUID7
     message_text: str
     rank: float | None = None
@@ -155,11 +156,18 @@ class ThreadMessage(BaseTransmuter):
     )
     sender: Relation[UserProfile] = Field(default_factory=Relation, frozen=True)
     segments: list[MessageSegment] = Field(default_factory=list)
-    message_text: str | None = None
+    message_text: str | None = Field(default=None, frozen=True)
     raw: str = ""
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
     model_messages: RelationCollection[ModelRequest | ModelResponse] = Relationships()
+
+    def search_entry(self) -> ThreadMessageFTS | None:
+        if not self.message_text:
+            return None
+        return ThreadMessageFTS(
+            message_id=self.id, message_text=history_search_text(self.message_text)
+        )
 
     def render_prompt(self, *, ceiling: int = 0) -> str:
         """Render segments and the loaded sender for an agent's input or recap."""

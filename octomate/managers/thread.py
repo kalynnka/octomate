@@ -682,6 +682,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             return
         async with async_session() as session:
             session.add_all(messages)
+            session.add_all(
+                entry for message in messages if (entry := message.search_entry())
+            )
             row = await session.get(Thread, thread.id)
             if row is None:
                 raise ValueError(f"unknown thread {thread.id}")
@@ -1076,6 +1079,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 message_text=text,
             )
             session.add(notice)
+            if entry := notice.search_entry():
+                session.add(entry)
             previous_title = thread.title
             thread.title = title
             thread.updated_at = notice.happened_at
