@@ -74,7 +74,7 @@ from arcanus import Page
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import UUID7, BaseModel, Field, ValidationError
+from pydantic import UUID7, BaseModel, Field, StringConstraints, ValidationError
 from pydantic_ai.usage import RequestUsage
 
 from octomate.auth import current_user
@@ -112,6 +112,7 @@ from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRunBrief
 from octomate.schemas.segments import ReplyData
 from octomate.schemas.thread import (
+    MessageSearchHit,
     Thread,
     ThreadArtifact,
     ThreadCommand,
@@ -139,6 +140,16 @@ class ThreadMessageQuery(MessageQuery[ThreadMessage]):
     unbound: bool = Field(
         default=False, description="Only chat rows not bound to a model message."
     )
+
+
+class TimelineSearch(BaseModel):
+    query: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
+    ]
+    conversation_id: UUID7 | None = None
+    before: UUID7 | None = None
+    cursor: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
 
 
 class RouteInfo(BaseModel):
@@ -569,6 +580,26 @@ def build_trunkline_router(
             )
         except ValidationError as error:
             raise RequestValidationError(error.errors()) from error
+
+    @router.post("/threads/{thread_id}/messages/search")
+    async def search_timeline(
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
+        threads: Annotated[ThreadManager, Depends(thread_manager)],
+        conversations: Annotated[ConversationManager, Depends(conversation_manager)],
+        body: TimelineSearch,
+    ) -> Page[MessageSearchHit]:
+        if body.conversation_id is not None:
+            await accessible_conversation_id(
+                body.conversation_id, thread, conversations
+            )
+        return await threads.search_timeline(
+            thread.id,
+            body.query,
+            conversation_id=body.conversation_id,
+            before=body.before,
+            offset=body.cursor,
+            limit=body.limit,
+        )
 
     @router.get(
         "/threads/{thread_id}/conversations/messages",

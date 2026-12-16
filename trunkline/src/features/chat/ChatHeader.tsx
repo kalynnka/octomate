@@ -6,6 +6,7 @@ import { Icon } from '@/components/Icon'
 import { Skeleton } from '@/components/Skeleton'
 import { TextSwap } from '@/components/TextSwap'
 import { ellipsis, label, mono } from '@/components/text'
+import { VsCodeButton } from './VsCodeButton'
 
 const operations = {
   teleport: { label: 'Teleport', description: 'Carry this chat to another destination with the same agent and history.' },
@@ -19,8 +20,6 @@ export function ChatHeader({ loading }: { loading: boolean }) {
   const selThreadId = useConsole((s) => s.selThreadId)
   const selChannel = useConsole((s) => s.selChannel)
   const detail = useConsole((s) => s.detail)
-  const vscode = detail?.vscode
-  const vsLaunch = useConsole(s => s.vsLaunch)
   const ntOn = useConsole((s) => s.ntOn)
   const ntTitle = useConsole((s) => s.ntTitle)
   const pending = useConsole((s) => s.gatewayPending)
@@ -29,7 +28,7 @@ export function ChatHeader({ loading }: { loading: boolean }) {
   const theme = useConsole((s) => s.theme)
   const sysDark = useConsole((s) => s.sysDark)
   const gatewayMode = useConsole((s) => s.gatewayMode)
-  const { toggleTheme, setGatewayMode, vsOpen } = useConsole((s) => s.actions)
+  const { toggleTheme, setGatewayMode } = useConsole((s) => s.actions)
   const eligibility = useThreadOperations(selThreadId, Boolean(selThreadId && detail && !ntOn && !running && !pending && !conversationId))
   // The op the composer is expanded for, when it was opened on this thread.
   const expanded = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
@@ -124,19 +123,7 @@ export function ChatHeader({ loading }: { loading: boolean }) {
           {showingCopied && <span key={copied.version} role="status" className="trk-copy-confirm">✓ Copied</span>}
         </button>}
       </span>
-      {selThreadId && !ntOn && <button
-        type="button"
-        className="trk-head-vscode hov-info-fill"
-        aria-label={vsLaunch ? 'Opening in VS Code' : 'Open in VS Code'}
-        disabled={!detail?.vscode || vsLaunch}
-        onClick={vsOpen}
-        title={vscode
-          ? `Open ${vscode.dir} in VS Code${vscode.session ? ' and reopen this session in its extension' : ''}`
-          : 'No folder is available to open in VS Code'}
-      >
-        <Icon name="code" size={12} />
-        <span>{vsLaunch ? 'Opening…' : 'VS Code'}</span>
-      </button>}
+      {selThreadId && !ntOn && <VsCodeButton key={selThreadId} target={detail?.vscode} />}
       {selThreadId && <span
         onKeyDown={(event) => {
           if (event.key === 'Escape' && openMenu) {

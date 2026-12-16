@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, ConfigDict, Field, SecretStr, TypeAdapter
 
 ApiKeyScope = Literal["hooks", "mcp", "acp"]
-OAuthScope = Literal[ApiKeyScope, "api:read", "api:write"]
+OAuthScope = Literal[ApiKeyScope, "api:read", "api:write", "habitat:ssh"]
 
 
 def validate_password_complexity(password: SecretStr) -> SecretStr:

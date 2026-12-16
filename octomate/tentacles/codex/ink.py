@@ -9,7 +9,7 @@ import os
 import uuid
 from base64 import b64decode, b64encode
 from collections.abc import AsyncGenerator, Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -144,6 +144,18 @@ DRIVEN_CONFIG_OVERRIDES = (
 )
 
 
+@dataclass(frozen=True)
+class ThreadBinding:
+    """Settings applied when starting or resuming a native Codex thread."""
+
+    conversation_id: uuid.UUID
+    mcp_identity: uuid.UUID | str | None = None
+    environment_dir: str | None = None
+    cwd: str | None = None
+    additional_dirs: tuple[str, ...] = ()
+    developer_instructions: str | None = None
+
+
 class CodexInk(AgentInk):
     """Own reusable app-server clients and isolate SDK operations from the tentacle.
 
@@ -157,9 +169,7 @@ class CodexInk(AgentInk):
     mcp_url: URL
     handler: RequestHandler
     # TODO: Read applied MCP identity from the SDK when thread configuration is exposed.
-    thread_bindings: dict[
-        str, tuple[uuid.UUID, uuid.UUID | str | None, str | None]
-    ]  # Conversation/key IDs and the mounted dependency runtime directory.
+    thread_bindings: dict[str, ThreadBinding]
     releasing: dict[str, anyio.Event]  # The writer is free only after thread/closed.
 
     @staticmethod
@@ -435,7 +445,7 @@ class CodexInk(AgentInk):
         environment: TurnEnvironmentParams | None = None,
         additional_dirs: list[str] | None = None,
     ) -> tuple[AsyncThread, str | None]:
-        """Read native liveness and apply the calling conversation's MCP identity."""
+        """Reuse a loaded thread only while its workspace and MCP identity match."""
         if not self.running:
             raise RuntimeError("Codex runtime is not running")
         client = await self.pool.acquire(
@@ -449,10 +459,13 @@ class CodexInk(AgentInk):
                 response_model=ConfigReadResponse,
             )
             model_provider = settings.config.model_provider or "openai"
-        binding = (
-            conversation_id,
-            gateway_url or api_key_id,
-            (env or {}).get("OCTOMATE_ENVIRONMENTS_DIR"),
+        binding = ThreadBinding(
+            conversation_id=conversation_id,
+            mcp_identity=gateway_url or api_key_id,
+            environment_dir=(env or {}).get("OCTOMATE_ENVIRONMENTS_DIR"),
+            cwd=cwd,
+            additional_dirs=tuple(additional_dirs or ()),
+            developer_instructions=developer_instructions,
         )
         provider_changed = False
         if thread_id is not None:
@@ -464,7 +477,7 @@ class CodexInk(AgentInk):
             )
             loaded = not isinstance(metadata.thread.status.root, NotLoadedThreadStatus)
             # TODO: Use stable runtime authentication and resolve the current caller
-            # and conversation in Octomate so thread reuse depends only on thread_id.
+            # and conversation in Octomate instead of binding MCP credentials here.
             if (
                 loaded
                 and self.thread_bindings.get(thread_id) == binding
@@ -484,7 +497,7 @@ class CodexInk(AgentInk):
                 return thread, model or metadata.thread.model
             if loaded and not isinstance(metadata.thread.status.root, IdleThreadStatus):
                 raise RuntimeError(
-                    "Codex thread must be idle to change MCP identity or provider"
+                    "Codex thread must be idle to change its workspace, MCP identity or provider"
                 )
             # An interrupted reconfiguration must not leave the old identity trusted.
             if not provider_changed:
@@ -962,7 +975,7 @@ class CodexInk(AgentInk):
         Unbound threads receive their settings when opened for the next run.
         """
         binding = self.thread_bindings.get(thread_id)
-        if binding is None or binding[0] != conversation_id:
+        if binding is None or binding.conversation_id != conversation_id:
             return
         approval_policy, reviewer = (
             _approval_mode_settings(approval_mode)

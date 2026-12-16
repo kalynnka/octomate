@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 import anyio
+from anyio.abc import ByteStream
 from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
@@ -185,7 +186,7 @@ class Residence:
     invocations: set[UUID7] = field(default_factory=set)
     connections: set[UUID7] = field(
         default_factory=set
-    )  # Open workspace RPC connections.
+    )  # Open workspace RPC and stdio connections.
     # How many of the invocations inside belong to each conversation.
     conversations: Counter[UUID7] = field(default_factory=Counter)
     needs_cleanup: bool = False  # Preparation began and shutdown has not completed.
@@ -297,7 +298,7 @@ class HabitatManager:
     async def connect(
         self, thread: Thread, owner_id: UUID7
     ) -> AsyncGenerator[tuple[Workspace, Habitat]]:
-        """Hold a thread's workspace and habitat for a complete RPC connection."""
+        """Hold a thread's workspace and habitat for the lifetime of a connection."""
         if thread.owner_id != owner_id:
             raise PermissionError("Only the thread owner may connect to its workspace")
         if thread.kind == "native_thread":
@@ -336,6 +337,34 @@ class HabitatManager:
                         self.workspaces.worktree(habitat, volume, thread.id)
                     )
             yield workspace, habitat
+
+    @asynccontextmanager
+    async def connect_stdio(
+        self, thread: Thread, owner_id: UUID7, executable: str, *args: str
+    ) -> AsyncGenerator[ByteStream]:
+        """Run a core-selected transport helper in the owner's primary workspace."""
+        if isinstance(self.config, NativeHabitatConfig):
+            raise HabitatError("Workspace stdio requires a managed habitat")
+        async with self.connect(thread, owner_id) as (workspace, habitat):
+            # TODO: Support detached habitats via REH RPC when core cannot open provider stdio.
+            async with habitat.bootstrap(
+                executable,
+                *args,
+                workdir=str(habitat.path(workspace.volume) / workspace.directory),
+                env=habitat.environment,
+            ) as stream:
+                yield stream
+
+    @asynccontextmanager
+    async def connect_ssh(
+        self, thread: Thread, owner_id: UUID7, public_key: str
+    ) -> AsyncGenerator[ByteStream]:
+        """Authorize one public key for the lifetime of this SSH connection."""
+        helper = anyio.Path(__file__).parents[1] / "habitat" / "ssh.py"
+        async with self.connect_stdio(
+            thread, owner_id, "python", "-I", "-c", await helper.read_text(), public_key
+        ) as stream:
+            yield stream
 
     def residence(self, scope: HabitatScope) -> Residence:
         """Internal lookup; callers must supply a core-authorized owner."""

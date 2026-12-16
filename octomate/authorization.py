@@ -174,7 +174,7 @@ def resource_scopes(origin: str, resource: str) -> list[OAuthScope]:
     if resource == f"{origin}{OCTOMATE_MCP_PATH}":
         return ["mcp"]
     if resource == f"{origin}/api":
-        return ["hooks", "acp", "api:read", "api:write"]
+        return ["hooks", "acp", "api:read", "api:write", "habitat:ssh"]
     return []
 
 
@@ -198,7 +198,7 @@ async def metadata(origin: Annotated[str, Depends(issuer)]) -> OAuthMetadata:
         token_endpoint=AnyHttpUrl(f"{origin}/oauth/token"),
         registration_endpoint=AnyHttpUrl(f"{origin}/oauth/register"),
         revocation_endpoint=AnyHttpUrl(f"{origin}/oauth/revoke"),
-        scopes_supported=["mcp", "hooks", "acp", "api:read", "api:write"],
+        scopes_supported=["mcp", *resource_scopes(origin, f"{origin}/api")],
         grant_types_supported=["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported=["none"],
         revocation_endpoint_auth_methods_supported=["none"],

@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { useIsFetching } from '@tanstack/react-query'
 import { useAuth } from '@/state/auth'
 import { detailKey, useConsole } from '@/state/console'
@@ -5,9 +6,10 @@ import { pathOf } from '@/state/url'
 import { useThreadSummary } from '@/lib/api/hooks'
 import { markdownText } from '@/lib/markdown'
 import { answerText, botLabel } from '@/lib/api/fold'
+import { messageText } from '@/features/chat/ledger'
 import { toolHeader } from '@/features/chat/trace'
 import type { ApiAgentRun, ApiConversation } from '@/lib/api/events'
-import type { LedgerItem, SessionInfo, ToolDetail } from '@/lib/api/types'
+import type { LedgerItem, SessionInfo, ThreadDetail, ToolDetail } from '@/lib/api/types'
 
 export type TlKind =
   | 'turn'
@@ -97,7 +99,7 @@ function toolSub(detail: ToolDetail): string {
 /** Map one ledger/live item to a timeline event; null = not indexed. The uid is
  *  the item's own, and the caller stamps it. `operator` is who the thread's
  *  feelers wait on — the signed-in account, the thread being theirs alone. */
-export function eventOf(item: LedgerItem, operator: string, agent?: string): Omit<TlEvent, 'uid'> | null {
+export function eventOf(item: LedgerItem, operator: string, agent?: string, searching = false): Omit<TlEvent, 'uid'> | null {
   const tgt = `pm-${item.uid}`
   switch (item.kind) {
     case 'user':
@@ -113,7 +115,7 @@ export function eventOf(item: LedgerItem, operator: string, agent?: string): Omi
         k: 'msg',
         agentId: item.agentId ?? agent,
         title: item.label.split(' · ')[0],
-        sub: markdownText(item.blocks.find((b) => b.type === 'p')?.text ?? ''),
+        sub: markdownText(searching ? messageText(item) : item.blocks.find((b) => b.type === 'p')?.text ?? ''),
         t: item.label.match(/\d\d:\d\d/)?.[0] ?? '',
         tgt,
       }
@@ -179,7 +181,7 @@ export function eventOf(item: LedgerItem, operator: string, agent?: string): Omi
         k: 'msg',
         agentId: item.agentId ?? agent,
         title: item.label ?? botLabel(agent),
-        sub: item.streaming ? 'reply streaming…' : markdownText(item.text),
+        sub: item.streaming && !searching ? 'reply streaming…' : markdownText(item.text),
         t: '',
         tgt,
       }
@@ -188,7 +190,7 @@ export function eventOf(item: LedgerItem, operator: string, agent?: string): Omi
   }
 }
 
-export function useThreadTimeline() {
+export function useThreadTimeline(searching = false) {
   const selThreadId = useConsole((s) => s.selThreadId)
   const selConversationId = useConsole((s) => s.selConversationId)
   const detail = useConsole((s) => s.detail)
@@ -213,7 +215,7 @@ export function useThreadTimeline() {
   // A booted new thread indexes its live session; before boot the skeleton shows.
   // Its conversation row is the relay's and unknown here until the thread is
   // reopened, so the id stays empty and the posture is the one the console holds.
-  const sessions: SessionInfo[] = ntOn
+  const sessions = useMemo<SessionInfo[]>(() => ntOn
     ? ntStarted
       ? [
           {
@@ -233,77 +235,13 @@ export function useThreadTimeline() {
           },
         ]
       : []
-    : (detail?.sessions ?? [])
+    : (detail?.sessions ?? []), [ntOn, ntStarted, ntAgent, ntModel, ntPermissionMode, ntEffort, detail?.sessions])
   const route = ntOn ? `${ntAgent} · ${ntModel}` : sessions.at(-1)?.route ?? thread?.agentLabel ?? '—'
 
-  const buckets: TlEvent[][] = sessions.map(() => [])
-  let indexed = 0
-  if (detail && buckets.length) {
-    // The index follows the chat's window. The chat renders the ledger's last
-    // `ledgerN` cards and pages back from there, so a row outside that window
-    // points at a card that is not in the document — nothing to jump to, and
-    // nothing for the rails to line up on. A thread of a thousand turns then
-    // costs a page of rows rather than a thousand of them.
-    const page = Math.max(0, detail.ledger.length - ledgerN)
-    // The ledger in hand may open mid-thread, after sessions whose cards are all
-    // on older relay pages; it opens in the first session it holds a card of.
-    let si = Math.max(0, sessions.findIndex((session) => session.anchor !== undefined))
-    detail.ledger.forEach((item, index) => {
-      const isOpen = item.kind === 'session-open'
-      // A session starts at its own first card, whatever kind that is: the claim
-      // that opened it, or — for a session nothing claimed — its first turn. The
-      // walk covers the whole ledger, so a window opening mid-thread still knows
-      // which session it opened in.
-      const next = sessions.findIndex((session, k) => k > si && session.anchor === item.uid)
-      const opening = next >= 0
-      if (opening) si = next
-      const e = isOpen ? null : eventOf(item, operator, sessions[si]?.route.split(' ')[0])
-      // A turn heads its run rather than being one of its messages.
-      if (e && e.k !== 'turn') indexed++
-      if (index < page) return
-      if (opening && isOpen && item.tone === 'summon') {
-        const from = sessions[si - 1].route.split(' ')[0]
-        buckets[si].push({
-          k: 'turn',
-          title: from,
-          chip: 'brief',
-          sub: 'findings so far + plan · thread ledger shared',
-          t: sessions[si].t,
-          uid: item.uid,
-          tgt: `pm-${item.uid}`,
-        })
-      }
-      if (e) buckets[si].push({ ...e, uid: item.uid })
-    })
-  }
-  if (buckets.length) {
-    const agent = sessions[sessions.length - 1]?.route.split(' ')[0]
-    for (const item of live) {
-      const e = eventOf(item, operator, agent)
-      if (e) {
-        buckets[buckets.length - 1].push({ ...e, uid: item.uid })
-        if (e.k !== 'turn') indexed++
-      }
-    }
-  }
-  const eventCount = buckets.reduce((n, b) => n + b.filter((ev) => ev.k !== 'turn').length, 0)
-  // What the window holds, over what the thread has, when they differ — an index
-  // that silently showed 40 of a thousand would read as a short thread. Pages not
-  // read off the relay yet are more again.
-  const more = detail?.earlier ? '+' : ''
-  const eventTally =
-    eventCount === indexed && !more ? `${eventCount}` : `${eventCount}/${indexed}${more}`
-  const runsBySession = buckets.map((events) => {
-    const runs: TlRun[] = []
-    for (const ev of events) {
-      if (ev.k === 'turn') runs.push({ head: ev, events: [] })
-      else if (runs.length) runs[runs.length - 1].events.push(ev)
-      else runs.push({ events: [ev] })
-    }
-    return runs
-  })
-  const runCount = runsBySession.reduce((n, runs) => n + runs.length, 0)
-
+  const { runsBySession, runCount, eventCount, eventTally } = useMemo(
+    () => indexTimeline(sessions, detail, live, ledgerN, operator, searching),
+    [sessions, detail, live, ledgerN, operator, searching],
+  )
   const dialRuns = projectTimelineRuns({
     runsBySession,
     sessions,
@@ -328,6 +266,81 @@ export function useThreadTimeline() {
     runCount,
     running,
   }
+}
+
+function indexTimeline(
+  sessions: SessionInfo[], detail: ThreadDetail | null, live: LedgerItem[],
+  ledgerN: number, operator: string, searching: boolean,
+) {
+  const buckets: TlEvent[][] = sessions.map(() => [])
+  let indexed = 0
+  if (detail && buckets.length) {
+    // The index follows the chat's window. The chat renders the ledger's last
+    // `ledgerN` cards and pages back from there, so a row outside that window
+    // points at a card that is not in the document — nothing to jump to, and
+    // nothing for the rails to line up on. A thread of a thousand turns then
+    // costs a page of rows rather than a thousand of them.
+    // Search can reveal a loaded card outside the window on selection.
+    const page = searching ? 0 : Math.max(0, detail.ledger.length - ledgerN)
+    // The ledger in hand may open mid-thread, after sessions whose cards are all
+    // on older relay pages; it opens in the first session it holds a card of.
+    let si = Math.max(0, sessions.findIndex((session) => session.anchor !== undefined))
+    detail.ledger.forEach((item, index) => {
+      const isOpen = item.kind === 'session-open'
+      // A session starts at its own first card, whatever kind that is: the claim
+      // that opened it, or — for a session nothing claimed — its first turn. The
+      // walk covers the whole ledger, so a window opening mid-thread still knows
+      // which session it opened in.
+      const next = sessions.findIndex((session, k) => k > si && session.anchor === item.uid)
+      const opening = next >= 0
+      if (opening) si = next
+      const e = isOpen ? null : eventOf(item, operator, sessions[si]?.route.split(' ')[0], searching)
+      // A turn heads its run rather than being one of its messages.
+      if (e && e.k !== 'turn') indexed++
+      if (index < page) return
+      if (opening && isOpen && item.tone === 'summon') {
+        const from = sessions[si - 1].route.split(' ')[0]
+        buckets[si].push({
+          k: 'turn',
+          title: from,
+          chip: 'brief',
+          sub: 'findings so far + plan · thread ledger shared',
+          t: sessions[si].t,
+          uid: item.uid,
+          tgt: `pm-${item.uid}`,
+        })
+      }
+      if (e) buckets[si].push({ ...e, uid: item.uid })
+    })
+  }
+  if (buckets.length) {
+    const agent = sessions[sessions.length - 1]?.route.split(' ')[0]
+    for (const item of live) {
+      const e = eventOf(item, operator, agent, searching)
+      if (e) {
+        buckets[buckets.length - 1].push({ ...e, uid: item.uid })
+        if (e.k !== 'turn') indexed++
+      }
+    }
+  }
+  const eventCount = buckets.reduce((n, b) => n + b.filter((ev) => ev.k !== 'turn').length, 0)
+  // What the window holds, over what the thread has, when they differ — an index
+  // that silently showed 40 of a thousand would read as a short thread. Pages not
+  // read off the relay yet are more again.
+  const more = detail?.earlier ? '+' : ''
+  const eventTally =
+    eventCount === indexed && !more ? `${eventCount}` : `${eventCount}/${indexed}${more}`
+  const runsBySession = buckets.map((events) => {
+    const runs: TlRun[] = []
+    for (const ev of events) {
+      if (ev.k === 'turn') runs.push({ head: ev, events: [] })
+      else if (runs.length) runs[runs.length - 1].events.push(ev)
+      else runs.push({ events: [ev] })
+    }
+    return runs
+  })
+  const runCount = runsBySession.reduce((n, runs) => n + runs.length, 0)
+  return { runsBySession, runCount, eventCount, eventTally }
 }
 
 function clockOf(iso: string | null | undefined): string {

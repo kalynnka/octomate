@@ -147,6 +147,58 @@ for (const width of [1280, 390]) {
     expect(errors).toEqual([])
     await page.screenshot({ path: `/private/tmp/inky-scroll-paging-${width}.png` })
 
+    // Searching past the loaded page leaves chat in place until a result is selected.
+    const searches: string[] = []
+    await page.route('**/thread-a/messages/search', route => {
+      const { query, before, cursor } = route.request().postDataJSON()
+      expect(before).toBe('history-080')
+      searches.push(query)
+      if (query === 'earlier history') {
+        const id = cursor === '0' ? 'history-079' : 'history-078'
+        const items = [{ id, model_id: id, role: 'assistant', excerpt: 'Reading earlier history.' }]
+        return route.fulfill({ json: { items, total: 2, has_more: cursor === '0', next_cursor: '1' } })
+      }
+      const items = query === 'Message 12.' ? [
+        { id: 'history-012', model_id: 'history-012', role: 'assistant', excerpt: 'Message 12. Reading earlier history.' },
+      ] : []
+      return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: '' } })
+    })
+    const context: string[] = []
+    await page.route('**/thread-a/conversations/messages?*', route => {
+      const params = new URL(route.request().url()).searchParams
+      const id = params.get('id')
+      if (!id?.includes('history-012')) return route.fallback()
+      context.push(id)
+      const items = params.get('order_by') === '+id' ? messages.slice(13, 18) : messages.slice(7, 13).reverse()
+      expect(Number(params.get('limit'))).toBe(items.length)
+      return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: '' } })
+    })
+    await page.reload()
+    await expect(log.locator('.trk-agent-message')).toHaveCount(40)
+    const pages = [...cursors]
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+    const search = page.getByRole('searchbox', { name: 'Search messages' })
+    const rail = page.locator('#trk-timeline')
+    await search.fill('earlier history')
+    await expect(rail.locator('mark').first()).toBeInViewport()
+    await page.getByRole('button', { name: 'More results' }).click()
+    await expect(rail.locator('.trk-timeline-earlier mark')).toHaveCount(2)
+    await rail.evaluate(el => { el.scrollTop = el.scrollHeight / 2 })
+    await search.fill('Message 12.')
+    const result = rail.locator('mark')
+    await expect(result).toHaveText('Message 12.')
+    expect(searches.at(-1)).toBe('Message 12.')
+    expect(context).toEqual([])
+    await expect(log.locator('.trk-agent-message')).toHaveCount(40)
+    expect(await log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
+    await result.click()
+    await expect(log.locator('.trk-agent-message').filter({ hasText: 'Message 12.' })).toBeFocused()
+    expect(context.sort()).toEqual(['{"gt":"history-012"}', '{"le":"history-012"}'])
+    expect(cursors).toEqual(pages)
+    await expect(log.getByRole('region', { name: 'Search context' })).toContainText('Message 13.')
+    await log.getByRole('button', { name: 'Return to latest messages' }).click()
+    await expect(log.locator('.trk-agent-message')).toHaveCount(40)
+
     // A page too short to scroll still waits for an explicit history request.
     const shortReads: (string | null)[] = []
     let latest = messages[119]

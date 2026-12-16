@@ -83,6 +83,7 @@ from octomate.schemas.deferred import (
     DeferredApproval,
     DeferredQuestion,
 )
+from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import TeleportDecision
 from octomate.schemas.user import UserProfile
 from octomate.schemas.volumes.storage import HostDirectory
@@ -111,6 +112,8 @@ from tests.support.managers import (
     FakeConversationManager,
     FakePresentedBatch,
     RecordingSuspender,
+    a_project,
+    a_registry,
     a_thread,
 )
 from tests.support.nerve import kick_and_wait, unwired
@@ -2342,6 +2345,53 @@ async def test_mount_change_reconfigures_a_warm_threads_dependency_access(
     )
 
 
+async def test_warm_thread_refreshes_instructions_and_access_on_project_changes(
+    monkeypatch: pytest.MonkeyPatch, in_memory_engine: AsyncEngine, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
+    reset_fake_codex(text_script("done", thread_id="thread-new"))
+    owner = await a_user()
+    tentacle = _tentacle(FakeConversationManager())
+    primary = a_project(tmp_path / "primary", owner_id=owner.id)
+    extra = a_project(tmp_path / "extra", owner_id=owner.id)
+    tentacle.workspaces.projects = await a_registry(primary, extra)
+    thread = await tentacle.threads.ensure(
+        ThreadKey(channel_tentacle_id="im", chat_type="thread", chat_id="alice"),
+        project=primary,
+        owner_id=owner.id,
+    )
+    async with tentacle:
+        for selected in ([], [extra], [extra], []):
+            thread = await tentacle.threads.set_additional_projects(thread, selected)
+            FakeCodex.script = text_script("done", thread_id="thread-new")
+            async with invocation_for(
+                tentacle,
+                conversation_address=KEY,
+                thread_id=thread.id,
+                owner_id=owner.id,
+            ) as invocation:
+                await tentacle.run(
+                    "go", conversation_address=KEY, invocation=invocation
+                )
+
+    assert [call.kind for call in FakeCodex.thread_calls] == [
+        "start",
+        "resume",
+        "resume",
+    ]
+    for index, call in enumerate(FakeCodex.thread_calls):
+        assert call.developer_instructions is not None
+        assert ('"name": "extra"' in call.developer_instructions) == (index == 1)
+        assert call.config is not None
+        permissions = call.config["permissions"]
+        assert isinstance(permissions, dict)
+        profile = permissions["octomate-workspace"]
+        assert isinstance(profile, dict)
+        filesystem = profile["filesystem"]
+        assert isinstance(filesystem, dict)
+        assert filesystem.get(str(extra.root)) == ("write" if index == 1 else None)
+
+
 @pytest.mark.parametrize("loaded", [False, True])
 @pytest.mark.parametrize("failed", [False, True])
 async def test_provider_change_forks_history_and_only_persists_a_successful_fork(
@@ -2363,13 +2413,13 @@ async def test_provider_change_forks_history_and_only_persists_a_successful_fork
     )
     conversations.store[(_THREAD, "codex", "")] = conversation
     tentacle = _tentacle(conversations)
-    binding = (conversation.id, None, None)
     async with (
         tentacle,
         invocation_for(
             tentacle, conversation_address=KEY, thread_id=_THREAD
         ) as invocation,
     ):
+        binding = codex_ink.ThreadBinding(conversation.id, cwd=str(invocation.cwd))
         tentacle.ink.thread_bindings["source"] = binding
         if failed:
             with pytest.raises(RuntimeError, match="fork failed"):
@@ -2976,11 +3026,10 @@ async def test_expired_user_key_is_replaced_once_and_applied_to_each_thread(
         for thread_id, environment in zip(thread_ids, environments, strict=True):
             stored = await conversations.ensure(thread_id, agent_tentacle_id="codex")
             assert stored.external_id is not None
-            assert tentacle.ink.thread_bindings[stored.external_id] == (
-                stored.id,
-                current.runtime_nonce,
-                environment,
-            )
+            applied = tentacle.ink.thread_bindings[stored.external_id]
+            assert applied.conversation_id == stored.id
+            assert applied.mcp_identity == current.runtime_nonce
+            assert applied.environment_dir == environment
     assert (
         await octomate.auth.authenticate_api_key(current.bearer, scope="mcp")
         is not None
@@ -3085,10 +3134,11 @@ async def test_cached_binding_reconfigures_a_changed_caller(
         assert session.conversation_id is not None
         stored = await conversations.get(session.conversation_id, with_runs=False)
         assert stored.external_id == "thread-new"
-        assert tentacle.ink.thread_bindings[stored.external_id] == (
-            stored.id,
-            key.runtime_nonce,
-            invocation.habitat.environment.get("OCTOMATE_ENVIRONMENTS_DIR"),
+        applied = tentacle.ink.thread_bindings[stored.external_id]
+        assert applied.conversation_id == stored.id
+        assert applied.mcp_identity == key.runtime_nonce
+        assert applied.environment_dir == invocation.habitat.environment.get(
+            "OCTOMATE_ENVIRONMENTS_DIR"
         )
 
 

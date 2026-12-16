@@ -18,6 +18,7 @@ export function ChatLog() {
   const running = useConsole((s) => s.running)
   const notices = useConsole((s) => s.notices)
   const ledgerN = useConsole((s) => s.ledgerN)
+  const searchContext = useConsole(s => s.searchContext)
   const ntOn = useConsole((s) => s.ntOn)
   const ntAgent = useConsole((s) => s.ntAgent)
   const ntModel = useConsole((s) => s.ntModel)
@@ -29,9 +30,14 @@ export function ChatLog() {
   const logRef = useRef<HTMLDivElement>(null)
   const ledgerRef = useRef<HTMLDivElement>(null)
   const following = useRef(true)
+  const approval = useRef<AbortController | null>(null)
   const revealing = useRef<HTMLElement | null>(null)
   const opened = useRef<HTMLElement | null>(null)
   const dimensions = useRef({ height: 0, viewport: 0 })
+
+  useLayoutEffect(() => {
+    if (!running) approval.current?.abort()
+  }, [running])
 
   useLayoutEffect(() => {
     following.current = true
@@ -43,7 +49,9 @@ export function ChatLog() {
     let ledgerHeight = 0  // The ledger's height as last laid out, to tell what a swap took away.
     let width = log.clientWidth
     let first = column.firstElementChild
-    const observer = new ResizeObserver(() => {
+    let resizeFrame: number | undefined
+    const followResize = () => {
+      resizeFrame = undefined
       if (width !== log.clientWidth || first !== column.firstElementChild) track.style.minHeight = ''
       first = column.firstElementChild
       const height = column.offsetHeight
@@ -68,6 +76,10 @@ export function ChatLog() {
       ledgerHeight = height
       width = log.clientWidth
       dimensions.current = { height: log.scrollHeight, viewport: log.clientHeight }
+    }
+    const observer = new ResizeObserver(() => {
+      // Measuring animated rows during resize delivery can trigger another layout in WebKit.
+      resizeFrame ??= requestAnimationFrame(followResize)
     })
     observer.observe(log)
     observer.observe(column)
@@ -106,12 +118,15 @@ export function ChatLog() {
     })
     arrivals.observe(column, { childList: true, subtree: true })
     const selectHistory = () => {
+      approval.current?.abort()
       following.current = false
       revealing.current = null
     }
     log.addEventListener('ledger-jump', selectHistory)
     return () => {
+      approval.current?.abort()
       observer.disconnect()
+      if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
       arrivals.disconnect()
       track.style.minHeight = ''
       log.removeEventListener('ledger-jump', selectHistory)
@@ -130,6 +145,7 @@ export function ChatLog() {
   const items = chatRows(visible, live.filter(item => !saved.has(item.uid)), notices
     .filter(notice => notice.position >= hidden)
     .map(notice => ({ ...notice, position: notice.position - hidden })))
+  const context = searchContext?.filter(row => !items.some(item => item.uid === row.uid))
   const renderedRows = traceRows(items, running)
   const earlier = visible.length < ledger.length || detail?.earlier === true
   const blank = ntOn && live.length === 0
@@ -141,7 +157,20 @@ export function ChatLog() {
       ref={logRef}
       className="lt-entry"
       onClickCapture={(event) => {
-        const toggle = event.target instanceof Element ? event.target.closest<HTMLElement>('button[aria-expanded], summary') : null
+        if (!(event.target instanceof Element)) return
+        if (event.target.closest('[data-approval-actions] .trk-action') && nearChatBottom()) {
+          // A collapsing approval can restore an old scroll offset during the reply.
+          // Keep following until the reader takes over in either pane.
+          approval.current?.abort()
+          const input = new AbortController()
+          approval.current = input
+          for (const type of ['wheel', 'pointerdown', 'keydown']) {
+            window.addEventListener(type, () => input.abort(), { capture: true, passive: true, signal: input.signal })
+          }
+          opened.current = null
+          return
+        }
+        const toggle = event.target.closest<HTMLElement>('button[aria-expanded], summary')
         if (!toggle) return
         revealing.current = null
         const card = toggle.closest<HTMLElement>('.trk-trace-row, details.trk-trace-group')
@@ -186,6 +215,7 @@ export function ChatLog() {
         const log = e.currentTarget
         // Layout can fire a scroll before ResizeObserver updates the anchor.
         if (!log.hasAttribute('data-resizing-trace') && log.scrollHeight === dimensions.current.height && log.clientHeight === dimensions.current.viewport) {
+          if (following.current && approval.current?.signal.aborted === false && !nearChatBottom(2)) log.scrollTop = log.scrollHeight
           following.current = nearChatBottom(2)
           const track = ledgerRef.current!.parentElement!
           // Don't subtract fractional scroll rounding on every animation frame.
@@ -208,6 +238,13 @@ export function ChatLog() {
         } as CSSProperties
       }
     >
+      {!!context?.length && <div className="trk-ledger-col" aria-label="Search context" role="region">
+        {context.map(item => <LedgerRow key={item.uid} item={item} cardMax={CARD_MAX} />)}
+        <button type="button" className="trk-nav-button" style={{ ...statusNote, textAlign: 'center', color: 'var(--color-accent)' }}
+          onClick={() => { useConsole.setState({ searchContext: undefined }); logRef.current?.scrollTo({ top: logRef.current.scrollHeight }) }}>
+          Return to latest messages ↓
+        </button>
+      </div>}
       {ledger.length > 0 && !ntOn && !earlier && (
         <div style={{ textAlign: 'center', ...label(8.5), color: 'var(--fg-3)', padding: '2px 0' }}>
           // start of thread
