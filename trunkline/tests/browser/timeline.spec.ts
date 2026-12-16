@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 import type { ApiConversation, ApiModelMessage, ApiThread, ApiThreadMessage } from '../../src/lib/api/events'
 
 for (const width of [1280, 390]) {
-  test(`header controls work by keyboard and timeline previews stay readable at ${width}px`, async ({ page }) => {
+  test(`header controls work by keyboard and timeline previews stay readable at ${width}px`, async ({ page, browserName }) => {
     await page.setViewportSize({ width, height: 900 })
     const timestamp = '2026-10-31T02:00:00Z'
     let showThreads!: () => void
@@ -15,7 +15,7 @@ for (const width of [1280, 390]) {
     const conversation: ApiConversation = {
       id: 'conversation', external_id: null, thread_id: thread.id, agent_tentacle_id: 'codex', subagent_id: '',
       parent_conversation_id: null, name: null, status: 'active', permission_mode: null, effort: null, allowed_tools: [],
-      runs: [{ id: 'run', kind: width === 1280 ? 'external' : 'octomate', conversation_id: 'conversation', name: null, model_name: null,
+      runs: [{ id: 'run', kind: width === 1280 ? 'external' : 'octomate', conversation_id: 'conversation', name: null, model_name: 'gpt-6.1-sol',
         permission_mode: null, cwd: '/work/chat/thread-a', parent_run_id: null, parent_tool_call_id: null, started_at: timestamp }],
     }
     const prompt: ApiThreadMessage = {
@@ -69,11 +69,12 @@ for (const width of [1280, 390]) {
     await expect(page).toHaveTitle('Trunkline · Octomate')
     if (width === 390) await page.getByRole('button', { name: 'Show channels', exact: true }).first().press('Enter')
     const sidebar = page.locator('#trk-sb-panel')
-    await expect(sidebar).toContainText('Loading threads…')
+    const loadingThreads = sidebar.getByRole('status', { name: 'Loading threads' })
+    await expect(loadingThreads.locator('.lt-skeleton')).toBeVisible()
     await expect(sidebar).not.toContainText('0 thr · 0 ch')
     showThreads()
     await expect(page.locator('[id="pm-reply.2"]')).toBeAttached()
-    await expect(sidebar).not.toContainText('Loading threads…')
+    await expect(loadingThreads).toHaveCount(0)
     const channel = page.getByRole('button', { name: 'Trunkline threads', exact: true })
     await channel.press('Space')
     await expect(channel).toHaveAttribute('aria-expanded', 'false')
@@ -89,7 +90,8 @@ for (const width of [1280, 390]) {
       await expect(page.getByRole('button', { name: 'Show channels', exact: true }).last()).toBeFocused()
     }
     await page.getByRole('button', { name: 'Choose thread operation', exact: true }).focus()
-    await page.keyboard.press('Tab')
+    const tab = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
+    await page.keyboard.press(tab)
     const theme = page.getByRole('button', { name: /^Switch to (light|dark)$/ })
     await expect(theme).toBeFocused()
     await expect(theme).toHaveAttribute('aria-label', 'Switch to dark')
@@ -102,7 +104,7 @@ for (const width of [1280, 390]) {
     await page.keyboard.press('Space')
     await expect(page.locator('html')).not.toHaveAttribute('data-theme')
     await expect(theme).toHaveAttribute('aria-label', 'Switch to dark')
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tab)
     const toggle = page.getByRole('button', { name: 'Timeline panel', exact: true })
     await expect(toggle).toBeFocused()
     await expect(toggle).toHaveAttribute('aria-controls', 'trk-trace-panel')
@@ -119,8 +121,22 @@ for (const width of [1280, 390]) {
     await page.keyboard.press('Enter')
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
     await expect(panel).not.toHaveAttribute('data-folded')
+    const model = panel.locator('.trk-timeline-route')
+    await expect(model).toHaveText('codex · gpt-6.1-sol')
+    await expect(panel.locator('.trk-timeline-summary')).toContainText('1 cnv · 1 runs')
+    const { y, height } = (await page.locator('#trk-projstrip').boundingBox())!
+    expect(await model.boundingBox()).toMatchObject({ y, height })
     const timeline = page.locator('#trk-timeline')
     const conversationFold = timeline.getByTitle('Fold / unfold conversation', { exact: true })
+    await expect(conversationFold).toHaveCSS('border-radius', '0px')
+    await expect(conversationFold.locator('.trk-badge')).toHaveCSS('border-radius', '2px')
+    const gaps = await conversationFold.evaluate(el => {
+      const card = el.getBoundingClientRect()
+      const viewport = el.closest('#trk-timeline')!.getBoundingClientRect()
+      return { top: card.top - viewport.top, right: viewport.right - card.right }
+    })
+    expect(gaps.top).toBeCloseTo(0, 0)
+    expect(gaps.right).toBeCloseTo(0, 0)
     if (width === 1280) {
       await expect(conversationFold).toContainText('ingest')
       await expect(conversationFold).not.toContainText('ingested')
@@ -133,6 +149,20 @@ for (const width of [1280, 390]) {
     await expect(conversationFold).toHaveAttribute('aria-expanded', 'true')
     const runFold = timeline.getByTitle('Fold / unfold run', { exact: true })
     await runFold.press('Enter')
+    await expect(runFold).toHaveAttribute('aria-expanded', 'false')
+    const search = panel.getByRole('searchbox', { name: 'Search messages' })
+    await search.fill('WORKspace')
+    await expect(timeline.locator('mark')).toHaveText(['workspace', 'workspace'])
+    await expect(timeline.locator('[data-uid="reply.0"] mark')).toBeVisible()
+    await expect(timeline.locator('[data-uid="reply.1"]')).toHaveCount(0)
+    await expect(panel.getByRole('status')).toHaveText('2 results')
+    await search.fill('**')
+    await expect(timeline.locator('mark')).toHaveText(['**', '**'])
+    await search.fill('not in this conversation')
+    await expect(panel.getByRole('status')).toHaveText('No matches')
+    await search.press('Escape')
+    await expect(search).toHaveValue('')
+    await expect(timeline.locator('mark')).toHaveCount(0)
     await expect(runFold).toHaveAttribute('aria-expanded', 'false')
     await runFold.press('Space')
     await expect(runFold).toHaveAttribute('aria-expanded', 'true')

@@ -4,7 +4,7 @@ for (const zoom of [0.9, 1.3]) {
   for (const source of ['chat', 'timeline'] as const) {
     test(`scroll sync follows between rows from ${source} at ${zoom} zoom`, async ({ page }) => {
       await page.goto('/tests/browser/markdown.html')
-      await page.evaluate(async zoom => {
+      const offset = await page.evaluateHandle(async zoom => {
         const modulePath = '/src/state/console.ts'
         const { syncRails } = await import(modulePath)
         document.documentElement.style.zoom = String(zoom)
@@ -29,8 +29,11 @@ for (const zoom of [0.9, 1.3]) {
           pane.addEventListener('scroll', () => syncRails(source))
           host.append(pane)
         }
+        // WebKit rounds both the requested scroll and the scrollTop readback at fractional zoom.
+        // Compare the rendered offsets so a short row's rounding error isn't amplified in the other pane.
+        return (pane: Element) => (pane.getBoundingClientRect().top - pane.firstElementChild!.getBoundingClientRect().top) / zoom
       }, zoom)
-      const motion = await page.evaluate(async source => {
+      const motion = await offset.evaluate(async (top, source) => {
         const from = document.getElementById(source === 'chat' ? 'trk-chatlog' : 'trk-timeline')!
         const to = document.getElementById(source === 'chat' ? 'trk-timeline' : 'trk-chatlog')!
         const fromHeight = source === 'chat' ? 300 : 80
@@ -41,7 +44,7 @@ for (const zoom of [0.9, 1.3]) {
         let retargeted = false
         await new Promise<void>(resolve => {
           const sample = (now: number) => {
-            samples.push({ elapsed: now - start, top: to.scrollTop, source: from.scrollTop })
+            samples.push({ elapsed: now - start, top: top(to), source: top(from) })
             if (!retargeted && now - start > 120) {
               retargeted = true
               from.scrollTop = 54 + 12 * fromHeight
@@ -51,7 +54,7 @@ for (const zoom of [0.9, 1.3]) {
           }
           requestAnimationFrame(sample)
         })
-        return { samples, first: 54 + 8 * toHeight, last: 54 + 12 * toHeight, source: 54 + 12 * fromHeight }
+        return { samples, first: 54 + 8 * toHeight, last: 54 + (top(from) - 54) * toHeight / fromHeight, source: 54 + 12 * fromHeight }
       }, source)
       expect(motion.samples.filter(sample => sample.top > 2 && sample.top < motion.first - 2).length).toBeGreaterThan(3)
       expect(motion.samples.filter((sample, i) => i && sample.top < motion.samples[i - 1]!.top - 1)).toHaveLength(0)
@@ -60,7 +63,7 @@ for (const zoom of [0.9, 1.3]) {
 
       // Interrupt an unfinished follow animation from the other pane. It must
       // yield to the reader instead of writing over their new position.
-      const interrupted = await page.evaluate(async source => {
+      const interrupted = await offset.evaluate(async (top, source) => {
         const from = document.getElementById(source === 'chat' ? 'trk-chatlog' : 'trk-timeline')!
         const to = document.getElementById(source === 'chat' ? 'trk-timeline' : 'trk-chatlog')!
         const fromHeight = source === 'chat' ? 300 : 80
@@ -69,13 +72,13 @@ for (const zoom of [0.9, 1.3]) {
         await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
         to.scrollTop = 54 + 6 * toHeight
         await new Promise(resolve => setTimeout(resolve, 1000))
-        return { source: from.scrollTop, target: to.scrollTop, expectedSource: 54 + 6 * fromHeight, expectedTarget: 54 + 6 * toHeight }
+        return { source: top(from), target: top(to), expectedSource: 54 + (top(to) - 54) * fromHeight / toHeight, expectedTarget: 54 + 6 * toHeight }
       }, source)
       expect(Math.abs(interrupted.source - interrupted.expectedSource)).toBeLessThan(2)
       expect(Math.abs(interrupted.target - interrupted.expectedTarget)).toBeLessThan(2)
 
       await page.emulateMedia({ reducedMotion: 'reduce' })
-      const positions = await page.evaluate(async source => {
+      const positions = await offset.evaluate(async (top, source) => {
         const from = document.getElementById(source === 'chat' ? 'trk-chatlog' : 'trk-timeline')!
         const to = document.getElementById(source === 'chat' ? 'trk-timeline' : 'trk-chatlog')!
         const fromHeight = source === 'chat' ? 300 : 80
@@ -85,7 +88,7 @@ for (const zoom of [0.9, 1.3]) {
           const requested = 100 + (3 + progress) * fromHeight - 46
           from.scrollTop = requested
           await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-          samples.push({ actual: to.scrollTop, expected: 100 + (3 + progress) * toHeight - 46, source: from.scrollTop, requested })
+          samples.push({ actual: top(to), expected: 54 + (top(from) - 54) * toHeight / fromHeight, source: top(from), requested })
         }
         return samples
       }, source)
@@ -96,7 +99,7 @@ for (const zoom of [0.9, 1.3]) {
 
       // A reader can immediately take over the other pane; our own scroll event
       // must not take control back or suppress that input for a timer interval.
-      const handoff = await page.evaluate(async source => {
+      const handoff = await offset.evaluate(async (top, source) => {
         const from = document.getElementById(source === 'chat' ? 'trk-timeline' : 'trk-chatlog')!
         const to = document.getElementById(source === 'chat' ? 'trk-chatlog' : 'trk-timeline')!
         const fromHeight = source === 'chat' ? 80 : 300
@@ -104,12 +107,12 @@ for (const zoom of [0.9, 1.3]) {
         const requested = 100 + 4.5 * fromHeight - 46
         from.scrollTop = requested
         await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-        return { actual: to.scrollTop, expected: 100 + 4.5 * toHeight - 46, source: from.scrollTop, requested }
+        return { actual: top(to), expected: 54 + (top(from) - 54) * toHeight / fromHeight, source: top(from), requested }
       }, source)
       expect(Math.abs(handoff.actual - handoff.expected)).toBeLessThan(2)
       expect(Math.abs(handoff.source - handoff.requested)).toBeLessThan(2)
 
-      const folded = await page.evaluate(async () => {
+      const folded = await offset.evaluate(async top => {
         const log = document.getElementById('trk-chatlog')!
         const rail = document.getElementById('trk-timeline')!
         const group = document.createElement('details')
@@ -123,11 +126,11 @@ for (const zoom of [0.9, 1.3]) {
         for (let index = 5; index < 10; index++) group.append(document.getElementById(`pm-row-${index}`)!)
         rail.scrollTop = 100 + 7 * 80 - 46
         await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-        const groupTop = log.scrollTop
+        const groupTop = top(log)
         log.scrollTop = 100 + 5 * 300 + 20 - 46
         await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-        const between = rail.scrollTop
-        const groupProgress = log.scrollTop - 1554
+        const between = top(rail)
+        const groupProgress = top(log) - 1554
         const hidden = document.createElement('div')
         hidden.dataset.folded = ''
         hidden.style.cssText = 'height:0;overflow:hidden'
@@ -135,7 +138,7 @@ for (const zoom of [0.9, 1.3]) {
         for (let index = 0; index < 5; index++) hidden.append(rail.querySelector(`[data-uid="row-${index}"]`)!)
         log.scrollTop = 100 + 2 * 300 - 46
         await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-        return { groupTop, between, groupProgress, hidden: rail.scrollTop }
+        return { groupTop, between, groupProgress, hidden: top(rail) }
       })
       expect(Math.abs(folded.groupTop - 1554)).toBeLessThan(2)
       expect(Math.abs(folded.between - (454 + folded.groupProgress * 10))).toBeLessThan(2)

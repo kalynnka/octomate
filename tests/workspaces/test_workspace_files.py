@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import httpx2
@@ -29,7 +29,7 @@ from octomate.config import OctomateConfig
 from octomate.config.habitat import SbxHabitatConfig
 from octomate.database import async_session
 from octomate.dependencies import agent_habitat_managers
-from octomate.habitat.base import ManagedHabitat
+from octomate.habitat.base import HabitatError, ManagedHabitat
 from octomate.habitat.reh.client import RehClient, RpcValue, decode, encode
 from octomate.managers.habitat import HabitatManager
 from octomate.schemas.auth import UserSession
@@ -159,6 +159,9 @@ async def workspace_client(
         )
 
     async def call(channel: str, command: str, args: RpcValue) -> RpcValue:
+        if channel == "remoteextensionsenvironment" and command == "getEnvironmentData":
+            assert remote
+            return {"pid": 123, "os": 3, "arch": "arm64"}
         assert channel == "remoteFilesystem"
         assert isinstance(args, list)
         if command == "open":
@@ -309,6 +312,26 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
         other = await a_user("other")
         c.principal.user_id = other.id
         assert (await client.get(f"{url}/1/content")).status_code == 404
+
+
+async def test_editor_target_uses_primary_habitat_directory(
+    workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = workspace_client
+    path = f"/api/threads/{c.thread.id}/workspace/editor"
+    connect = Mock(wraps=c.manager.connect)
+    monkeypatch.setattr(c.manager, "connect", connect)
+    response = c.http.post(path)
+    if not c.remote:
+        assert response.status_code == 403
+        assert response.json() == {
+            "detail": "Remote editor access is disabled for this workspace."
+        }
+        connect.assert_not_called()
+        return
+    assert response.status_code == 200
+    assert response.json() == {"directory": "/volumes/project", "os": "linux"}
+    assert not c.manager.residences[c.user.id].connections
 
 
 @pytest.mark.parametrize("browser", [False, True])
@@ -561,7 +584,9 @@ async def test_scope_owner_and_origin_required(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
+    editor = f"/api/threads/{c.thread.id}/workspace/editor"
     c.principal.scopes = ["api:write"]
+    assert c.http.post(editor).status_code == 403
     with (
         pytest.raises(WebSocketDenialResponse) as error,
         c.http.websocket_connect(c.url),
@@ -577,6 +602,7 @@ async def test_scope_owner_and_origin_required(
     assert error.value.status_code == 403
     stranger = await a_user("stranger")
     c.principal.user_id = stranger.id
+    assert c.http.post(editor).status_code == 404
     with (
         pytest.raises(WebSocketDenialResponse) as error,
         c.http.websocket_connect(c.url),
@@ -669,6 +695,52 @@ async def test_cold_connection_reuses_habitat_and_balances_uses(
         assert residence.status.phase == "stopped"
         async with c.manager.connect(c.thread, c.user.id):
             assert residence.status.phase == "ready"
+
+
+@pytest.mark.parametrize("workspace_client", ["remote"], indirect=True)
+async def test_stdio_holds_the_owners_guest_worktree(
+    workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = workspace_client
+    thread = await c.app.threads.ensure(
+        c.thread.key.model_copy(update={"chat_id": "worktree"}),
+        owner_id=c.user.id,
+        project=c.project,
+        worktree=True,
+    )
+    residence = c.manager.residences[c.user.id]
+    process = AsyncMock()
+    launch = Mock(return_value=process)
+    monkeypatch.setattr(residence.habitat, "bootstrap", launch)
+    monkeypatch.setattr(c.manager.workspaces, "worktree", AsyncMock())
+    with pytest.raises(PermissionError, match="owner"):
+        async with c.manager.connect_stdio(thread, uuid7(), "cat"):
+            pytest.fail("Another user opened the workspace")
+    launch.assert_not_called()
+    with anyio.CancelScope() as scope:
+        async with c.manager.connect_stdio(thread, c.user.id, "cat") as stream:
+            launch.assert_called_once_with(
+                "cat",
+                workdir=f"/volumes/project/.worktrees/{thread.id}",
+                env={"HOME": str(residence.habitat.mounts["home"])},
+            )
+            assert stream is process.__aenter__.return_value
+            assert len(residence.connections) == 1
+            scope.cancel()
+            await anyio.sleep_forever()
+    assert scope.cancelled_caught
+    process.__aexit__.assert_awaited_once()
+    assert not residence.connections
+
+
+@pytest.mark.parametrize("workspace_client", ["native"], indirect=True)
+async def test_stdio_refuses_native_execution(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    with pytest.raises(HabitatError, match="managed habitat"):
+        async with c.manager.connect_stdio(c.thread, c.user.id, "cat"):
+            pytest.fail("Native execution was allowed")
 
 
 async def test_agent_and_connection_keep_each_other_warm(

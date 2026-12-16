@@ -16,7 +16,7 @@ import type {
   ApiThreadMessage,
   ApiUsage,
 } from './events'
-import { batchFeelers, botLabel, nativeQuestionAnswered, nativeQuestionReplies, promptText, promptContent, replayRun, segmentText, sentBlocks, spawnTitle, type NativeQuestionReply, type ReplayChild } from './fold'
+import { batchFeelers, botLabel, nativeQuestionAnswered, nativeQuestionReplies, promptText, promptContent, replayRun, segmentText, sentBlocks, spawnTitle, toolReturns, type NativeQuestionReply, type ReplayChild } from './fold'
 import type {
   ChannelMeta,
   LedgerItem,
@@ -65,24 +65,6 @@ export function routeLabel(agent: string | null, model: string | null): string {
 function clock(iso: string): string {
   const d = new Date(iso)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-}
-
-/**
- * Agents with a VS Code extension to hand a thread over to. Inkling has none —
- * it runs inside the relay, so there is no session on this machine to reopen and
- * no directory it was ever working in. DeepSeek qualifies through the shared
- * daemon: its extension attaches to the same dsh the relay drives, so a driven
- * session is already in the extension's session list.
- */
-const VSCODE_AGENTS = new Set(['claude', 'codex', 'deepseek'])
-
-/**
- * Whether VS Code can pick this thread up. A native session always can: its own
- * extension is what recorded the thread, and `sessionLink` reopens it. A console
- * thread can only when the agent driving it is one of those runtimes.
- */
-function vscodeCanOpen(thread: ApiThread, agent: string | null): boolean {
-  return thread.kind === 'native_thread' || VSCODE_AGENTS.has(agent ?? '')
 }
 
 /**
@@ -516,6 +498,9 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
 
   // The work between a prompt and its answer, and the answer, rebuilt from what
   // each run recorded — as much of it as the pages in hand reach.
+  const returns = toolReturns(modelMessages, ranIn)
+  const pendingCalls = new Set(batches.filter(batch => batch.status === 'pending').flatMap(batch =>
+    [...batch.questions, ...batch.approvals].map(action => `${batch.conversation_id}:${action.tool_call_id}`)))
   const recorded = new Map<string, ApiModelMessage[]>()
   for (const message of modelMessages) {
     const run = recorded.get(message.run_id)
@@ -535,7 +520,10 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
         reply: replyOf(outbound),
       }] as const] : []
     }))
-    for (const card of replayRun(messages, agent, children, native)) {
+    for (const card of replayRun(messages, agent, children, native, returns)) {
+      if (card.item.kind === 'tool' && card.item.status === 'run' && card.item.toolCallId && pendingCalls.has(`${conversation?.id}:${card.item.toolCallId}`)) {
+        card.item.status = 'waiting'
+      }
       if ((card.item.kind === 'agent' && card.item.blocks.some(block => block.type === 'p' && block.annotations)) || (card.item.kind === 'stream' && card.item.annotations)) {
         card.item.workspace = runWorkspaces.get(runId)
       }
@@ -563,6 +551,24 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     }
   }
 
+  const waiting: LedgerItem[] = []
+  for (const batch of batches) {
+    if (reads.conversationId && batch.conversation_id !== reads.conversationId) continue
+    const closed = batch.status !== 'pending'
+    const cards = batchFeelers(batch.id, closed ? [] : batch.questions, batch.approvals, closed)
+    for (const [n, card] of cards.entries()) {
+      const item = { ...card, uid: `${batch.id}.${n}` }
+      if (!closed) {
+        waiting.push(item)
+        continue
+      }
+      if (item.kind !== 'approval' || item.state === 'closed') continue
+      const at = batch.approvals[n].resolved_at
+      if (at) item.resolvedT = clock(at)
+      keyed.push({ key: batch.id, session: batch.conversation_id, item })
+    }
+  }
+
   // Stable sort, so the cards of one message keep the order of its parts. Rows
   // older than what the read holding the other back has reached wait for it.
   const back = holdingBack(reads)
@@ -580,11 +586,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     ledger.push(item)
     if (session !== undefined && !anchors.has(session)) anchors.set(session, item.uid)
   }
-  for (const batch of batches) {
-    for (const [n, item] of batchFeelers(batch.id, batch.questions, batch.approvals).entries()) {
-      ledger.push({ ...item, uid: `${batch.id}.${n}` } as LedgerItem)
-    }
-  }
+  ledger.push(...waiting)
 
   // The agent's own line, oldest first. Each conversation arrives sorted;
   // merging two of them is what needs the sort — and a run whose source
@@ -594,12 +596,19 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     .flatMap((conversation) => conversation.runs)
     .sort((a, b) => startedAt(a) - startedAt(b))
 
-  // The directory to open: the project's root when the thread is filed under one,
-  // else the directory the session opened in — its first run's, not its last,
-  // which may have drifted into a subdirectory nobody works from.
-  const openDir = project?.root || runs[0]?.cwd || ''
+  // Only imported sessions open the recorded directory. Live threads resolve
+  // their directory in the habitat, even when a run has no recorded cwd.
+  const dir = project?.root || runs[0]?.cwd || undefined
+  let vscode: ThreadDetail['vscode']
+  if (thread.kind === 'native_thread') {
+    if (dir) vscode = {
+      kind: 'local', dir, folder: `vscode://file${dir}`,
+      session: sessionLink(runs.findLast(run => run.kind === 'external')?.name ?? thread.channel_tentacle_id, thread.chat_id),
+    }
+  } else if (thread.active_agent_tentacle_id && thread.project_id) {
+    vscode = { kind: 'workspace', threadId: thread.id, dir }
+  }
 
-  const { agent } = activeRoute(thread)
   return {
     key: reads.conversationId ? sessionTag(reads.conversationId) : thread.channel_thread_id || threadTag(thread.id),
     kind: thread.kind,
@@ -610,18 +619,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
         ? undefined
         : { name: project.name, path: project.root, ...(thread.worktree && { worktree: true }) },
     cwd: runs.at(-1)?.cwd ?? undefined,
-    vscode:
-      openDir && vscodeCanOpen(thread, agent)
-      ? {
-          dir: openDir,
-          // `vscode://file/<path>` opens a folder as readily as a file, and
-          // focuses the window already holding it rather than opening a second.
-          folder: `vscode://file${openDir}`,
-          session: thread.kind === 'native_thread'
-            ? sessionLink(runs.findLast(run => run.kind === 'external')?.name ?? thread.channel_tentacle_id, thread.chat_id)
-            : undefined,
-        }
-      : undefined,
+    vscode,
     // Directives only go to the console's own channel; anything else is a
     // read-only view of that channel's thread.
     sendKey:

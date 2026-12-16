@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/Button'
+import { Skeleton } from '@/components/Skeleton'
 import { label, mono, serif } from '@/components/text'
 import {
   confirmLinkProfile,
@@ -115,7 +116,7 @@ export function LinkProfilePage({ token }: { token: string }) {
         </>
       ) : (
         <>
-          {loading && <p style={{ ...serif(13), color: 'var(--fg-3)' }}>Checking the private link…</p>}
+          {loading && <Skeleton label="Checking the private link" lines={3} />}
           {profile && channel && (
             <>
               <p style={{ ...serif(13), lineHeight: 1.65, color: 'var(--fg-2)' }}>

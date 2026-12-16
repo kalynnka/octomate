@@ -936,10 +936,14 @@ async def test_plan_uses_native_preset_preserving_model_and_effort(
         conversation_id=conversation.id,
         owner_id=context.user_id,
     ) as prepared:
-        agent.ink.thread_bindings["existing"] = (
+        agent.ink.thread_bindings["existing"] = codex_ink.ThreadBinding(
             conversation.id,
-            None,
-            prepared.habitat.environment.get("OCTOMATE_ENVIRONMENTS_DIR"),
+            environment_dir=prepared.habitat.environment.get(
+                "OCTOMATE_ENVIRONMENTS_DIR"
+            ),
+            cwd=str(prepared.cwd),
+            additional_dirs=tuple(map(str, prepared.writable_dirs)),
+            developer_instructions=prepared.habitat.environment_instruction,
         )
         events = [
             event
@@ -1047,9 +1051,9 @@ async def test_native_controls_resume_saved_threads_without_an_agent_run(
     context = replace(context, conversation=conversation)
     if binding == "foreign":
         FakeCodex.loaded_threads.add("existing")
-        agent.ink.thread_bindings["existing"] = (uuid7(), None, None)
+        agent.ink.thread_bindings["existing"] = codex_ink.ThreadBinding(uuid7())
     elif binding == "unloaded":
-        agent.ink.thread_bindings["existing"] = (conversation.id, None, None)
+        agent.ink.thread_bindings["existing"] = codex_ink.ThreadBinding(conversation.id)
     handle = AsyncMock(spec=AsyncTurnHandle)
     handle.run.return_value = await _collect_async_turn_result(
         FakeTurn().stream(), turn_id="turn-1"
@@ -1078,8 +1082,10 @@ async def test_native_controls_resume_saved_threads_without_an_agent_run(
     assert resumed.model == "test-model"
     assert resumed.approval_mode == ApprovalMode.auto_review
     assert resumed.sandbox == Sandbox.workspace_write
-    assert agent.ink.thread_bindings["existing"][:2] == (conversation.id, None)
-    assert agent.ink.thread_bindings["existing"][2] is not None
+    applied = agent.ink.thread_bindings["existing"]
+    assert applied.conversation_id == conversation.id
+    assert applied.mcp_identity is None
+    assert applied.environment_dir is not None
     assert not FakeCodex.turn_calls
     stored = await agent.conversations.get(conversation.id)
     assert stored.external_id == "existing"
@@ -1344,10 +1350,14 @@ async def test_mcp_inspection_is_thread_scoped_and_reads_all_pages(
         conversation_id=conversation.id,
         owner_id=context.user_id,
     ) as prepared:
-        agent.ink.thread_bindings["existing"] = (
+        agent.ink.thread_bindings["existing"] = codex_ink.ThreadBinding(
             conversation.id,
-            None,
-            prepared.habitat.environment.get("OCTOMATE_ENVIRONMENTS_DIR"),
+            environment_dir=prepared.habitat.environment.get(
+                "OCTOMATE_ENVIRONMENTS_DIR"
+            ),
+            cwd=str(prepared.cwd),
+            additional_dirs=tuple(map(str, prepared.writable_dirs)),
+            developer_instructions=prepared.habitat.environment_instruction,
         )
         events = [
             event
@@ -1408,7 +1418,7 @@ async def test_builtin_arguments_are_rejected_without_native_effects(
     await agent.conversations.set_external_id(conversation, "existing")
     conversation = await agent.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
-    agent.ink.thread_bindings["existing"] = (conversation.id, None, None)
+    agent.ink.thread_bindings["existing"] = codex_ink.ThreadBinding(conversation.id)
     request = await request_for(agent, context)
     assert isinstance(request, AsyncMock)
     request.reset_mock()
@@ -1438,7 +1448,7 @@ async def test_compact_waits_and_records_only_a_command_receipt(
     await agent.conversations.set_external_id(conversation, "existing")
     conversation = await agent.conversations.get(conversation.id)
     context = replace(context, conversation=conversation)
-    agent.ink.thread_bindings["existing"] = (conversation.id, None, None)
+    agent.ink.thread_bindings["existing"] = codex_ink.ThreadBinding(conversation.id)
     entered, finish = asyncio.Event(), asyncio.Event()
     reset_fake_codex(failed_script("Compaction failed", thread_id="existing"))
     terminal = FakeCodex.script[0].payload

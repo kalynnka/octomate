@@ -3,12 +3,14 @@ handoffs, and history search."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from asyncio import TaskGroup
 from datetime import UTC, datetime
 from itertools import groupby
 
 from arcanus import Cursor, Page, Relation
+from arcanus.criteria import Ordering
 from arcanus.expression import Expression
 from arcanus.materia.sqlalchemy import aliased, noload, selectinload
 from pydantic import UUID7, AwareDatetime
@@ -19,7 +21,7 @@ from pydantic_ai.messages import (
     TextPart,
     UserContent,
 )
-from sqlalchemy import ColumnElement, and_, or_, select, union
+from sqlalchemy import ColumnElement, and_, case, func, or_, select, union, union_all
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.database import async_session
@@ -44,6 +46,7 @@ from octomate.schemas.commands import CommandOutcome
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
+from octomate.schemas.pagination import DEFAULT_MESSAGE_PAGE_SIZE, PagedCriteria
 from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.schemas.segments import MarkdownSegment, MessageSegment, TextSegment
@@ -54,6 +57,7 @@ from octomate.schemas.thread import (
     KickOutcome,
     MessageBinding,
     MessageBindingKind,
+    MessageSearchHit,
     Thread,
     ThreadArtifact,
     ThreadCommand,
@@ -1485,6 +1489,97 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             run_id=run_id,
         )
 
+    async def search_timeline(
+        self,
+        thread_id: UUID7,
+        query: str,
+        *,
+        conversation_id: UUID7 | None = None,
+        before: UUID7 | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> Page[MessageSearchHit]:
+        """Search the same human prompts and spoken replies as the timeline.
+
+        A bound prompt uses its chat text, a delivered reply its model text.
+        The English FTS index misses model-only rows and literal substrings.
+        """
+        runs = own_runs(thread_id, conversation_id)
+        binding = (
+            select(MessageBinding["model_message_id"])
+            .where(
+                MessageBinding["thread_message_id"] == ThreadMessage["id"],
+                MessageBinding["run_id"].in_(runs),
+            )
+            .order_by(MessageBinding["model_message_id"])
+            .limit(1)
+            .scalar_subquery()
+        )
+        inbound = ThreadMessage["direction"] == "inbound"
+        chat = select(
+            ThreadMessage["id"].label("id"),
+            binding.label("model_id"),
+            case(
+                (and_(inbound, ThreadMessage["actor_kind"] == "human"), "user"),
+                else_="assistant",
+            ).label("role"),
+            ThreadMessage["message_text"].label("body"),
+        ).where(
+            in_ledger(thread_id),
+            ThreadMessage["actor_kind"] != "system",
+            ThreadMessage["kind"] != "artifact",
+            ThreadMessage["message_text"].icontains(query, autoescape=True),
+            or_(inbound, binding.is_(None))
+            if conversation_id is None
+            else and_(inbound, binding.is_not(None)),
+        )
+        model = select(
+            ModelMessage["id"].label("id"),
+            ModelMessage["id"].label("model_id"),
+            ModelMessage["role"].label("role"),
+            ModelMessage["message_text"].label("body"),
+        ).where(
+            ModelMessage["run_id"].in_(runs),
+            ModelMessage["message_text"].icontains(query, autoescape=True),
+            or_(
+                ModelMessage["role"] == "assistant",
+                ~ModelMessage["thread_messages"].any(inbound),
+            ),
+        )
+        hits = union_all(chat, model).subquery()
+        statement = select(hits, func.count().over())
+        if before is not None:
+            statement = statement.where(
+                or_(hits.c.id < before, hits.c.model_id < before)
+            )
+        async with async_session() as session:
+            rows = (
+                await session.execute(
+                    statement.order_by(hits.c.id.desc()).limit(limit).offset(offset)
+                )
+            ).all()
+        items: list[MessageSearchHit] = []
+        total = rows[0][-1] if rows else 0
+        pattern = re.compile(f"({re.escape(query)})", re.IGNORECASE)
+        for uid, model_id, role, body, _ in rows:
+            left, match, right = pattern.split(body, maxsplit=1)
+            items.append(
+                MessageSearchHit(
+                    id=uid,
+                    model_id=model_id,
+                    role=role,
+                    excerpt=("…" if len(left) > 32 else "")
+                    + left[-32:]
+                    + match
+                    + right[:56]
+                    + ("…" if len(right) > 56 else ""),
+                )
+            )
+        end = offset + len(items)
+        return Page(
+            items=tuple(items), total=total, has_more=end < total, next_cursor=str(end)
+        )
+
     async def search_chat_messages(
         self,
         profile: UserProfile,
@@ -1611,10 +1706,11 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         cursor: str | None = None,
         *,
         unbound: bool = False,
-        limit: int,
+        limit: int | None = DEFAULT_MESSAGE_PAGE_SIZE,
+        query: PagedCriteria[ThreadMessage] | None = None,
     ) -> Page[ThreadMessage]:
         """The rows the thread shows — its own ledger's, and a forked parent's up to
-        the cut — a page at a time, newest first, continued from an Arcanus
+        the cut — a page at a time, newest first by default, continued from an Arcanus
         `cursor`. Ids are uuid7 and a ledger is appended to, so id order is the
         order rows were written in.
 
@@ -1631,33 +1727,32 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     ModelMessage["run_id"].in_(own_runs(thread_id))
                 )
             )
-        bookmark = None if cursor is None else Cursor[ThreadMessage](cursor).bookmark
-        after = (
-            []
-            if bookmark is None or bookmark.expression is None
-            else [bookmark.expression]
-        )
-        newest_first = (ThreadMessage["id"].desc(),)
+        if query is None:
+            query = PagedCriteria[ThreadMessage].model_validate({"cursor": cursor})
+        scope.extend(query.filters)
+        bookmark = query.bookmark
+        orders = query.orders(Ordering[ThreadMessage])
         async with async_session() as session:
             rows = await session.list(
                 ThreadMessage,
-                limit=limit + 1,
-                order_bys=newest_first,
+                limit=None if limit is None else limit + 1,
+                offset=query.offset if query.cursor is None else None,
+                order_bys=orders,
                 options=[noload(ThreadMessage["model_messages"])],
-                expressions=[*scope, *after],
+                expressions=scope if bookmark is None else [*scope, bookmark],
             )
             total = await session.count(ThreadMessage, expressions=scope)
         items = tuple(rows[:limit])
-        last = ThreadMessage["id"] < items[-1].id if items else None
         return Page(
             items=items,
             total=total,
-            next_cursor=str(
-                Cursor[ThreadMessage].from_expressions(
-                    bookmark=last, order_bys=newest_first, limit=limit
-                )
+            next_cursor=query.next_cursor(
+                Cursor[ThreadMessage],
+                items[-1] if items else None,
+                order_bys=orders,
+                limit=limit,
             ),
-            has_more=len(rows) > limit,
+            has_more=len(rows) > len(items),
         )
 
     async def related_model_messages(

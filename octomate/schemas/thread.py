@@ -90,6 +90,17 @@ class ThreadKey(BaseModel, frozen=True):
         )
 
 
+class MessageSearchHit(BaseModel):
+    id: UUID7 = Field(
+        description="The chat row or model message shown in the timeline."
+    )
+    model_id: UUID7 | None = Field(
+        description="The model row to open, absent for unbound chat."
+    )
+    role: Literal["user", "assistant"]
+    excerpt: str
+
+
 @sqlalchemy_materia.bless(thread_models.ThreadMessageFTS)
 class ThreadMessageFTS(BaseTransmuter):
     """A row of the ledger's full-text index, with its search rank."""

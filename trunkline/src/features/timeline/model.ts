@@ -1,11 +1,15 @@
+import { useMemo } from 'react'
+import { useIsFetching } from '@tanstack/react-query'
 import { useAuth } from '@/state/auth'
-import { useConsole } from '@/state/console'
+import { detailKey, useConsole } from '@/state/console'
+import { pathOf } from '@/state/url'
 import { useThreadSummary } from '@/lib/api/hooks'
 import { markdownText } from '@/lib/markdown'
 import { answerText, botLabel } from '@/lib/api/fold'
+import { messageText } from '@/features/chat/ledger'
 import { toolHeader } from '@/features/chat/trace'
 import type { ApiAgentRun, ApiConversation } from '@/lib/api/events'
-import type { LedgerItem, SessionInfo, ToolDetail } from '@/lib/api/types'
+import type { LedgerItem, SessionInfo, ThreadDetail, ToolDetail } from '@/lib/api/types'
 
 export type TlKind =
   | 'turn'
@@ -95,7 +99,7 @@ function toolSub(detail: ToolDetail): string {
 /** Map one ledger/live item to a timeline event; null = not indexed. The uid is
  *  the item's own, and the caller stamps it. `operator` is who the thread's
  *  feelers wait on — the signed-in account, the thread being theirs alone. */
-export function eventOf(item: LedgerItem, operator: string, agent?: string): Omit<TlEvent, 'uid'> | null {
+export function eventOf(item: LedgerItem, operator: string, agent?: string, searching = false): Omit<TlEvent, 'uid'> | null {
   const tgt = `pm-${item.uid}`
   switch (item.kind) {
     case 'user':
@@ -111,7 +115,7 @@ export function eventOf(item: LedgerItem, operator: string, agent?: string): Omi
         k: 'msg',
         agentId: item.agentId ?? agent,
         title: item.label.split(' · ')[0],
-        sub: markdownText(item.blocks.find((b) => b.type === 'p')?.text ?? ''),
+        sub: markdownText(searching ? messageText(item) : item.blocks.find((b) => b.type === 'p')?.text ?? ''),
         t: item.label.match(/\d\d:\d\d/)?.[0] ?? '',
         tgt,
       }
@@ -133,7 +137,7 @@ export function eventOf(item: LedgerItem, operator: string, agent?: string): Omi
       return {
         k: 'tool',
         title: toolHeader(item).title,
-        sub: item.status === 'run' ? 'running…' : toolSub(item.detail),
+        sub: item.status === 'run' ? 'running…' : item.status === 'waiting' ? 'waiting for input' : toolSub(item.detail),
         t: '',
         tgt,
         badge: item.badge,
@@ -177,7 +181,7 @@ export function eventOf(item: LedgerItem, operator: string, agent?: string): Omi
         k: 'msg',
         agentId: item.agentId ?? agent,
         title: item.label ?? botLabel(agent),
-        sub: item.streaming ? 'reply streaming…' : markdownText(item.text),
+        sub: item.streaming && !searching ? 'reply streaming…' : markdownText(item.text),
         t: '',
         tgt,
       }
@@ -186,7 +190,7 @@ export function eventOf(item: LedgerItem, operator: string, agent?: string): Omi
   }
 }
 
-export function useThreadTimeline() {
+export function useThreadTimeline(searching = false) {
   const selThreadId = useConsole((s) => s.selThreadId)
   const selConversationId = useConsole((s) => s.selConversationId)
   const detail = useConsole((s) => s.detail)
@@ -202,11 +206,16 @@ export function useThreadTimeline() {
   const ntEffort = useConsole((s) => s.ntEffort)
   const ntPermissionMode = useConsole((s) => s.ntPermissionMode)
   const operator = useAuth((s) => s.user?.username ?? 'operator')
+  const unresolved = useConsole(s => pathOf(s) === null)
+  const openingThread = unresolved && (window.location.pathname === '/' || /^\/threads\/[^/]+/.test(window.location.pathname))
+  const fetching = useIsFetching({ queryKey: detailKey(selThreadId, selConversationId), exact: true })
+  const hasNotices = useConsole(s => s.notices.length > 0)
+  const loading = openingThread || (fetching > 0 && !ntOn && !detail && !live.length && !hasNotices)
 
   // A booted new thread indexes its live session; before boot the skeleton shows.
   // Its conversation row is the relay's and unknown here until the thread is
   // reopened, so the id stays empty and the posture is the one the console holds.
-  const sessions: SessionInfo[] = ntOn
+  const sessions = useMemo<SessionInfo[]>(() => ntOn
     ? ntStarted
       ? [
           {
@@ -226,9 +235,43 @@ export function useThreadTimeline() {
           },
         ]
       : []
-    : (detail?.sessions ?? [])
+    : (detail?.sessions ?? []), [ntOn, ntStarted, ntAgent, ntModel, ntPermissionMode, ntEffort, detail?.sessions])
   const route = ntOn ? `${ntAgent} · ${ntModel}` : sessions.at(-1)?.route ?? thread?.agentLabel ?? '—'
 
+  const { runsBySession, runCount, eventCount, eventTally } = useMemo(
+    () => indexTimeline(sessions, detail, live, ledgerN, operator, searching),
+    [sessions, detail, live, ledgerN, operator, searching],
+  )
+  const dialRuns = projectTimelineRuns({
+    runsBySession,
+    sessions,
+    route,
+    running,
+    conversations: ntOn ? [] : (detail?.reads?.conversations ?? []),
+    conversationId: selConversationId,
+    liveUids: new Set(live.map((item) => item.uid)),
+  })
+
+  return {
+    selThreadId,
+    opening: openingThread,
+    loading,
+    threadKey,
+    sessions,
+    runsBySession,
+    dialRuns,
+    route,
+    eventCount,
+    eventTally,
+    runCount,
+    running,
+  }
+}
+
+function indexTimeline(
+  sessions: SessionInfo[], detail: ThreadDetail | null, live: LedgerItem[],
+  ledgerN: number, operator: string, searching: boolean,
+) {
   const buckets: TlEvent[][] = sessions.map(() => [])
   let indexed = 0
   if (detail && buckets.length) {
@@ -237,7 +280,8 @@ export function useThreadTimeline() {
     // points at a card that is not in the document — nothing to jump to, and
     // nothing for the rails to line up on. A thread of a thousand turns then
     // costs a page of rows rather than a thousand of them.
-    const page = Math.max(0, detail.ledger.length - ledgerN)
+    // Search can reveal a loaded card outside the window on selection.
+    const page = searching ? 0 : Math.max(0, detail.ledger.length - ledgerN)
     // The ledger in hand may open mid-thread, after sessions whose cards are all
     // on older relay pages; it opens in the first session it holds a card of.
     let si = Math.max(0, sessions.findIndex((session) => session.anchor !== undefined))
@@ -250,7 +294,7 @@ export function useThreadTimeline() {
       const next = sessions.findIndex((session, k) => k > si && session.anchor === item.uid)
       const opening = next >= 0
       if (opening) si = next
-      const e = isOpen ? null : eventOf(item, operator, sessions[si]?.route.split(' ')[0])
+      const e = isOpen ? null : eventOf(item, operator, sessions[si]?.route.split(' ')[0], searching)
       // A turn heads its run rather than being one of its messages.
       if (e && e.k !== 'turn') indexed++
       if (index < page) return
@@ -272,7 +316,7 @@ export function useThreadTimeline() {
   if (buckets.length) {
     const agent = sessions[sessions.length - 1]?.route.split(' ')[0]
     for (const item of live) {
-      const e = eventOf(item, operator, agent)
+      const e = eventOf(item, operator, agent, searching)
       if (e) {
         buckets[buckets.length - 1].push({ ...e, uid: item.uid })
         if (e.k !== 'turn') indexed++
@@ -296,29 +340,7 @@ export function useThreadTimeline() {
     return runs
   })
   const runCount = runsBySession.reduce((n, runs) => n + runs.length, 0)
-
-  const dialRuns = projectTimelineRuns({
-    runsBySession,
-    sessions,
-    route,
-    running,
-    conversations: ntOn ? [] : (detail?.reads?.conversations ?? []),
-    conversationId: selConversationId,
-    liveUids: new Set(live.map((item) => item.uid)),
-  })
-
-  return {
-    selThreadId,
-    threadKey,
-    sessions,
-    runsBySession,
-    dialRuns,
-    route,
-    eventCount,
-    eventTally,
-    runCount,
-    running,
-  }
+  return { runsBySession, runCount, eventCount, eventTally }
 }
 
 function clockOf(iso: string | null | undefined): string {

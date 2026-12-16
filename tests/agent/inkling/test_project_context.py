@@ -19,7 +19,7 @@ import pytest
 from fastapi import UploadFile
 from pydantic_ai.capabilities import Toolset
 from pydantic_ai.exceptions import ModelRetry
-from pydantic_ai.messages import ModelMessage, ToolReturnPart
+from pydantic_ai.messages import InstructionDeltaPart, ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import (
     AgentInfo,
     DeltaToolCall,
@@ -154,6 +154,47 @@ async def test_a_run_in_a_project_carries_that_project_s_instructions(
     assert "Persistent dependency storage:" in scripted.instructions[-1]
     assert (
         "Use package managers to create, update and reuse" in scripted.instructions[-1]
+    )
+
+
+async def test_binding_projects_appends_workspace_instructions_once(
+    tmp_path: Path,
+) -> None:
+    projects = [
+        a_project(a_repo(tmp_path / name, name), owner_id=OWNER_ID)
+        for name in ("primary", "additional")
+    ]
+    octomate = Octomate()
+    octomate.workspaces.projects = await a_registry(*projects)
+    thread = await a_thread(octomate, "chat")
+    scripted = Scripted()
+
+    await inkling_run(octomate, thread, scripted)
+    thread = await octomate.threads.bind(
+        thread.id, projects[0], additional_projects=projects[1:]
+    )
+    await inkling_run(octomate, thread, scripted)
+    await inkling_run(octomate, thread, scripted)
+
+    first, bound, repeated = scripted.instructions
+    assert first == bound == repeated
+    _, assignment, follow_up = await runs_of(octomate, thread)
+    changes = {
+        str(part.id): part.content
+        for message in assignment.messages
+        for part in message.parts
+        if isinstance(part, InstructionDeltaPart) and part.content
+    }
+    assert (
+        "Persistent dependency storage:"
+        in changes["capability:dependency-environments"]
+    )
+    assert '"name": "additional"' in changes["capability:workspace-projects"]
+    assert "primary" in changes["capability:repo_context"]
+    assert not any(
+        isinstance(part, InstructionDeltaPart)
+        for message in follow_up.messages
+        for part in message.parts
     )
 
 

@@ -9,7 +9,7 @@ permission. Both credentials use the same ownership and operation checks.
 
 Read `/threads` for accessible sessions and `/threads/{id}/conversations` for
 their `external_id` values, matching native sessions already observed locally. `/threads/{id}/batches`
-exposes pending questions and approvals to the owner. `/live/user` announces
+exposes pending actions and approval decisions to the owner. `/live/user` announces
 thread changes; `/live/activity` accepts `thread_ids` subscriptions and sends
 status and attention changes. `/live?thread_id=...` exposes execution details to
 the owner only. Shared-session readers retain the browser's ledger and activity
@@ -72,8 +72,9 @@ from typing import Annotated, NotRequired, TypedDict
 
 from arcanus import Page
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, WebSocket
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import UUID7, BaseModel, Field, ValidationError
+from pydantic import UUID7, BaseModel, Field, StringConstraints, ValidationError
 from pydantic_ai.usage import RequestUsage
 
 from octomate.auth import current_user
@@ -104,12 +105,14 @@ from octomate.schemas.agent import AgentInfo
 from octomate.schemas.comments import CommentData
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import DeferredActionBatch
-from octomate.schemas.messages import ModelRequest, ModelResponse
+from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
 from octomate.schemas.operations import ThreadOperations
+from octomate.schemas.pagination import DEFAULT_MESSAGE_PAGE_SIZE, PagedCriteria
 from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRunBrief
 from octomate.schemas.segments import ReplyData
 from octomate.schemas.thread import (
+    MessageSearchHit,
     Thread,
     ThreadArtifact,
     ThreadCommand,
@@ -127,6 +130,26 @@ from octomate.tentacles.trunkline.base import (
     TrunklineTentacle,
 )
 from octomate.types.permissions import AgentPermissionMode, PermissionMode
+
+
+class MessageQuery[T](PagedCriteria[T]):
+    limit: int = Field(default=DEFAULT_MESSAGE_PAGE_SIZE, ge=1, le=500)
+
+
+class ThreadMessageQuery(MessageQuery[ThreadMessage]):
+    unbound: bool = Field(
+        default=False, description="Only chat rows not bound to a model message."
+    )
+
+
+class TimelineSearch(BaseModel):
+    query: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
+    ]
+    conversation_id: UUID7 | None = None
+    before: UUID7 | None = None
+    cursor: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
 
 
 class RouteInfo(BaseModel):
@@ -282,7 +305,7 @@ async def thread_gateway(
         raise HTTPException(409, "This thread has no active agent.")
     if any(gateway.get(c.id) is not None for c in thread.conversations):
         raise HTTPException(409, "Wait for the active turn to finish.")
-    if await actions.pending_for_thread(thread.id):
+    if await actions.for_thread(thread.id):
         raise HTTPException(409, "Resolve the pending questions or approvals first.")
     native = thread.kind == "native_thread"
     channel = app.channels.get(thread.channel_tentacle_id)
@@ -544,21 +567,39 @@ def build_trunkline_router(
     async def thread_messages(
         thread: Annotated[Thread, Security(accessible_thread, scopes=["api:read"])],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
-        cursor: str | None = None,
-        unbound: bool = False,
-        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        query: Annotated[ThreadMessageQuery, Query()],
     ) -> Page[ThreadMessage]:
         """Every row the thread shows, including command receipts and artifact references.
-        `cursor` is a page's `next_cursor`, read further back. `unbound` keeps to the rows no
+        `cursor` continues the query from a page's `next_cursor`. `unbound` keeps to the rows no
         model message of the thread carries — notices, commands, a chat room's
         talk — since the rest arrive bound to the model messages they prompted or
         delivered."""
         try:
             return await threads.messages_page(
-                thread.id, cursor, unbound=unbound, limit=limit
+                thread.id, unbound=query.unbound, limit=query.limit, query=query
             )
         except ValidationError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
+            raise RequestValidationError(error.errors()) from error
+
+    @router.post("/threads/{thread_id}/messages/search")
+    async def search_timeline(
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
+        threads: Annotated[ThreadManager, Depends(thread_manager)],
+        conversations: Annotated[ConversationManager, Depends(conversation_manager)],
+        body: TimelineSearch,
+    ) -> Page[MessageSearchHit]:
+        if body.conversation_id is not None:
+            await accessible_conversation_id(
+                body.conversation_id, thread, conversations
+            )
+        return await threads.search_timeline(
+            thread.id,
+            body.query,
+            conversation_id=body.conversation_id,
+            before=body.before,
+            offset=body.cursor,
+            limit=body.limit,
+        )
 
     @router.get(
         "/threads/{thread_id}/conversations/messages",
@@ -571,17 +612,18 @@ def build_trunkline_router(
     async def thread_model_messages(
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:read"])],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
-        cursor: str | None = None,
-        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        query: Annotated[MessageQuery[ModelMessage], Query()],
     ) -> Page[ModelRequest | ModelResponse]:
         """Every run of the thread's own agents, as one stream across its
         conversations, a page at a time: where the thinking and the tool calls are.
         Each message carries the chat rows bound to it — who asked, in their own
         words, and what was delivered. `cursor` is a page's `next_cursor`."""
         try:
-            return await conversations.messages_page(thread.id, cursor, limit=limit)
+            return await conversations.messages_page(
+                thread.id, limit=query.limit, query=query
+            )
         except ValidationError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
+            raise RequestValidationError(error.errors()) from error
 
     @router.get("/threads/{thread_id}/usage")
     async def thread_usage(
@@ -616,17 +658,19 @@ def build_trunkline_router(
             UUID7, Security(accessible_conversation_id, scopes=["api:read"])
         ],
         conversations: Annotated[ConversationManager, Depends(conversation_manager)],
-        cursor: str | None = None,
-        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        query: Annotated[MessageQuery[ModelMessage], Query()],
     ) -> Page[ModelRequest | ModelResponse]:
         """One conversation's runs, including the chat rows bound to each message.
-        `cursor` is a page's `next_cursor`, read further back."""
+        `cursor` continues the query from a page's `next_cursor`."""
         try:
             return await conversations.messages_page(
-                thread.id, cursor, limit=limit, conversation_id=conversation_id
+                thread.id,
+                conversation_id=conversation_id,
+                limit=query.limit,
+                query=query,
             )
         except ValidationError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
+            raise RequestValidationError(error.errors()) from error
 
     @router.get("/threads/{thread_id}/conversations/{conversation_id}/usage")
     async def conversation_usage(
@@ -672,7 +716,7 @@ def build_trunkline_router(
 
     @router.get(
         "/threads/{thread_id}/batches",
-        summary="Unanswered action batches, oldest first",
+        summary="Pending actions and approval decisions, oldest first",
         response_model_exclude={"__all__": {"requests"}},
     )
     async def thread_batches(
@@ -681,10 +725,9 @@ def build_trunkline_router(
             DeferredActionManager, Depends(deferred_action_manager)
         ],
     ) -> list[DeferredActionBatch]:
-        """The waiting questions and approvals, so a reload re-renders the
-        feelers a run is blocked on. `requests` stays behind: it is the agent's
-        own tool-call payload, and the actions carry what a reader asks."""
-        return await deferred_actions.pending_for_thread(thread.id)
+        """Restore waiting actions and past decisions without exposing the
+        agent's internal tool-call requests."""
+        return await deferred_actions.for_thread(thread.id, include_decisions=True)
 
     @router.post(
         "/threads/{thread_key}/messages",

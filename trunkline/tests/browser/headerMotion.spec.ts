@@ -32,7 +32,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
       if (path.endsWith('/usage') || path.endsWith('/permissions')) return route.fulfill({ json: {} })
       if (path.endsWith('/operations')) return route.fulfill({ json: {
         source: null, barred: {}, teleport: { destinations: [], routes: {}, here: null, reason: 'No destinations' },
-        summon: { routes: {}, here: null, reason: 'No agents' },
+        summon: { routes: {}, here: null, reason: path.includes(second.id) ? null : 'No agents' },
       } })
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
       return route.fulfill({ json: [] })
@@ -46,6 +46,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     await expect(page.locator('#trk-thread-pane > #trk-projstrip')).toBeVisible()
     const vscode = header.getByRole('button', { name: 'Open in VS Code', exact: true })
     await expect(vscode).toBeEnabled()
+    const operation = await header.getByRole('button', { name: 'Teleport', exact: true }).boundingBox()
     const headerNode = await header.elementHandle()
     const projectNode = await project.elementHandle()
     const before = [await header.boundingBox(), await project.boundingBox()]
@@ -87,6 +88,9 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     await page.screenshot({ path: `/private/tmp/inky-header-motion-${reducedMotion}.png` })
     await page.evaluate(() => document.querySelectorAll('#trk-chathead, #trk-projstrip').forEach(node => node.getAnimations({ subtree: true }).forEach(animation => animation.finish())))
     await expect(page.locator('.trk-header-roll .lt-text-old')).toHaveCount(0)
+    const summon = header.getByRole('button', { name: 'Summon', exact: true })
+    await expect(summon).toBeVisible()
+    expect(await summon.boundingBox()).toEqual(operation)
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(errors).toEqual([])
   })

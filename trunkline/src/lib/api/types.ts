@@ -119,7 +119,9 @@ export interface DiffCard {
 export type AgentBlock =
   | { type: 'p'; text: string; annotations?: MessageAnnotations | null }
   | { type: 'stored-file'; fileId: string }
-  | { type: 'live-file'; messageId: string; index: number; name: string }
+  | { type: 'live-file'; messageId?: string | null; index: number; name: string }
+  | { type: 'workspace-file'; path: string }
+  | { type: 'unavailable-file'; name?: string }
   | { type: 'ul'; items: string[] }
   | { type: 'diff'; diff: DiffCard }
 
@@ -207,7 +209,9 @@ export type LedgerItem =
       name: string
       icon: 'search' | 'file-diff' | 'summon' | 'send' | 'file' | 'code' | 'terminal' | 'wrench'
       dur?: string
-      status: 'run' | 'done'
+      status: 'run' | 'waiting' | 'done'
+      /** A deferred call can resume on a later run or socket. */
+      toolCallId?: string
       badge?: { label: string; tone: 'gold' | 'terra' }
       detail: ToolDetail
       edit?: RecordedEdit
@@ -241,8 +245,7 @@ export type LedgerItem =
       desc: string
       /** the tool the approval is for — "Edit", "Bash" */
       tool: string
-      /** e.g. "Edit · approval resumes the run" */
-      meta: string
+      args: Record<string, unknown>
       state: 'waiting' | 'approved' | 'dismissed' | 'closed'
       resolvedT?: string
       /** live deferred-action ids; present when the card answers a real batch */
@@ -369,19 +372,10 @@ export interface ProjectRef {
   also?: string
 }
 
-/**
- * Where a thread's work lives on this machine, as VS Code deep links. Built
- * from what the relay reports — never typed by a user — so the console only
- * navigates to them.
- */
-export interface VsCodeTarget {
-  /** the directory, for the button's tooltip and the strip */
-  dir: string
-  /** opens (or focuses) that directory as a folder */
-  folder: string
-  /** reopens the native session in its own extension, when the thread is one */
-  session?: string
-}
+/** Only imported sessions have local links. Resolve live workspaces when opened. */
+export type VsCodeTarget =
+  | { kind: 'local'; dir: string; folder: string; session?: string }
+  | { kind: 'workspace'; threadId: string; dir?: string }
 
 export interface ThreadDetail {
   key: string

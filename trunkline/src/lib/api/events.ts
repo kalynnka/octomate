@@ -145,6 +145,13 @@ export type ApiModelMessage =
       usage?: ApiUsage | null
     } & ApiBound)
 
+export interface ApiMessageSearchHit {
+  id: string
+  model_id: string | null
+  role: 'user' | 'assistant'
+  excerpt: string
+}
+
 /** An Arcanus keyset page, newest first; `next_cursor` reads on from its last item. */
 export interface ApiPage<T> {
   items: T[]
@@ -325,6 +332,7 @@ export interface WireDeferredQuestion extends WireDeferredAction {
 export interface WireDeferredApproval extends WireDeferredAction {
   kind: 'approval'
   args: WireApprovalArgs
+  resolved_at?: string | null
 }
 
 export interface ActionBatchEvent {
@@ -862,8 +870,7 @@ export interface ProjectUpdateBody {
   enabled?: boolean
 }
 
-/** An unanswered batch, in the same action shapes the stream's `action_batch`
- *  event carries — so a reload renders the waiting feelers identically. */
+/** Pending actions and past approval decisions share the live event shapes. */
 export interface ApiDeferredBatch {
   id: string
   conversation_id: string

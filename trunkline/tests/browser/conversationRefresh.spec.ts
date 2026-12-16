@@ -28,6 +28,7 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
   let saved = false
   let metadataReads = 0
   let historyReads = 0
+  let olderReads = 0
   let live: WebSocketRoute | undefined
   let activity: WebSocketRoute | undefined
   let user: WebSocketRoute | undefined
@@ -55,10 +56,12 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
       metadataReads++
       return route.fulfill({ json: [parent, child] })
     }
-    if (path.endsWith('/conversations/messages')) {
-      if (path.includes('/threads/thread/')) historyReads++
-      const items = saved && path.includes('/threads/thread/') ? history : []
-      return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: null } })
+    if (path.endsWith('/threads/thread/conversations/messages')) {
+      historyReads++
+      const older = new URL(route.request().url()).searchParams.has('cursor')
+      if (older) olderReads++
+      const items = saved && !older ? history : [{ ...history[0], run_id: 'unrelated' }]
+      return route.fulfill({ json: { items, total: 2, has_more: !older, next_cursor: older ? null : 'older' } })
     }
     if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
     if (path.endsWith('/config')) return route.fulfill({ json: { path: '/artifacts' } })
@@ -98,5 +101,6 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
   const settled = { metadataReads, historyReads }
   await page.clock.fastForward(10_000)
   expect({ metadataReads, historyReads }).toEqual(settled)
+  expect(olderReads).toBe(0)
   expect(errors).toEqual([])
 })

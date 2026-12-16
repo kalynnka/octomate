@@ -2,7 +2,7 @@ import { expect, test, type WebSocketRoute } from '@playwright/test'
 import type { ApiThreadMessage, WireEvent } from '../../src/lib/api/events'
 
 for (const width of [1280, 390]) {
-  test(`message links, quotes and a scrolling run at ${width}px`, async ({ page }) => {
+  test(`message links, quotes and a scrolling run at ${width}px`, async ({ page, browserName }) => {
     test.setTimeout(60_000)
     await page.setViewportSize({ width, height: 900 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -192,7 +192,8 @@ for (const width of [1280, 390]) {
     await expect.poll(() => pane.evaluate((el, expected) => Math.abs(el.clientHeight - expected), height)).toBeLessThanOrEqual(1)
     const rowStep = await pane.evaluate(el => {
       const rows = el.querySelector('.trk-trace-items')!.children
-      return rows[rows.length - 1].getBoundingClientRect().top - rows[rows.length - 2].getBoundingClientRect().top
+      // WebKit delivers integer pointer coordinates even when zoom gives a row fractional height.
+      return Math.round(rows[rows.length - 1].getBoundingClientRect().top - rows[rows.length - 2].getBoundingClientRect().top)
     })
     const chat = page.locator('#trk-chatlog')
     await chat.evaluate(async el => {
@@ -212,7 +213,7 @@ for (const width of [1280, 390]) {
     const chatBox = (await chat.boundingBox())!
     const startScroll = await chat.evaluate(el => el.scrollTop)
     const dragX = startHandle.x + startHandle.width / 2
-    const dragY = startHandle.y + startHandle.height / 2
+    const dragY = Math.round(startHandle.y + startHandle.height / 2)
     await page.mouse.move(dragX, dragY)
     await expect.poll(handleOpacity).toBe('1')
     await group.screenshot({ path: `/private/tmp/trunkline-resize-visible-${width}.png` })
@@ -235,10 +236,12 @@ for (const width of [1280, 390]) {
     await pane.evaluate(el => { el.scrollTop = 0 })
     const shrinkHandle = (await dragHandle.boundingBox())!
     const beforeShrinkHeight = (await pane.boundingBox())!.height
-    await page.mouse.move(shrinkHandle.x + shrinkHandle.width / 2, shrinkHandle.y + shrinkHandle.height / 2)
+    const shrinkY = Math.round(shrinkHandle.y + shrinkHandle.height / 2)
+    const shrinkBy = Math.round(rowStep * 1.7)
+    await page.mouse.move(shrinkHandle.x + shrinkHandle.width / 2, shrinkY)
     await page.mouse.down()
-    await page.mouse.move(shrinkHandle.x + shrinkHandle.width / 2, shrinkHandle.y + shrinkHandle.height / 2 - rowStep * 1.7, { steps: 6 })
-    await expect.poll(async () => (await pane.boundingBox())!.height).toBeCloseTo(beforeShrinkHeight - rowStep * 1.7, 0)
+    await page.mouse.move(shrinkHandle.x + shrinkHandle.width / 2, shrinkY - shrinkBy, { steps: 6 })
+    await expect.poll(async () => (await pane.boundingBox())!.height).toBeCloseTo(beforeShrinkHeight - shrinkBy, 0)
     await expect.poll(gap).toBeLessThan(2)
     await page.mouse.up()
     await expect(chat).not.toHaveAttribute('data-resizing-trace')
@@ -327,11 +330,14 @@ for (const width of [1280, 390]) {
     send({ event_kind: 'part_start', index: 0, part: { part_kind: 'text', content: 'Finished reading.' } })
     await expect(pane).not.toBeVisible()
     await group.locator(':scope > summary').click()
+    await expect(pane).toBeInViewport({ ratio: 1 })
     await expect.poll(gap).toBeLessThan(2)
     await pane.evaluate(el => { el.scrollTop = 0 })
+    await expect.poll(gap).toBeGreaterThan(height)
     await group.locator(':scope > summary').click()
     await expect(pane).not.toBeVisible()
     await group.locator(':scope > summary').click()
+    await expect(pane).toBeInViewport({ ratio: 1 })
     await expect.poll(gap).toBeLessThan(2)
     await group.locator(':scope > summary').click()
     send({ event_kind: 'run_result', output: 'Finished reading.', usage: { requests: 1, tool_calls: 20, input_tokens: 100, output_tokens: 3, cache_read_tokens: 0, cache_write_tokens: 0 } })
@@ -401,8 +407,8 @@ for (const width of [1280, 390]) {
       await Promise.allSettled(document.getAnimations().filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity).map(animation => animation.finished))
     })
     await savedAnswer.hover()
-    await more.click()
-    await page.keyboard.press('Tab')
+    await more.press('Enter')
+    await page.keyboard.press(browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab')
     await expect(menu).toBeFocused()
     await expect(menu).toHaveCSS('outline-style', 'solid')
     await page.keyboard.press('Escape')

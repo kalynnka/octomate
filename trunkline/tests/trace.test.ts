@@ -80,7 +80,7 @@ test('thinking and tools share a group in transcript order', () => {
 test('messages, actions and run boundaries end the group', () => {
   const boundaries: LedgerItem[] = [
     { kind: 'agent', uid: 'message', label: 'Codex', blocks: [{ type: 'p', text: 'Next step' }] },
-    { kind: 'approval', uid: 'approval', title: 'Allow command', desc: '', tool: 'Bash', meta: '', state: 'waiting' },
+    { kind: 'approval', uid: 'approval', title: 'Allow command', desc: '', tool: 'Bash', args: {}, state: 'waiting' },
     { kind: 'divider', uid: 'end', label: 'Finished' },
   ]
   for (const boundary of boundaries) {

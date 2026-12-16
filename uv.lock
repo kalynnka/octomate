@@ -282,15 +282,15 @@ wheels = [
 
 [[package]]
 name = "arcanus"
-version = "0.1.8"
+version = "0.1.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/eb/ae/80f543ee1eaed226a37308d10834b1e57835658566bfd5fbe12a31513480/arcanus-0.1.8.tar.gz", hash = "sha256:886da0e36b97b401424816cdf1e534e5b5843123eab0f484a9a57f12c71661b0", size = 397124, upload-time = "2026-12-08T17:22:52.893Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6b/85/ad34023c6a8a4ae3fd7829bc7e0e36a87fcda114c6bde64477505525f9f2/arcanus-0.1.9.tar.gz", hash = "sha256:c742db57b373de57110ef9f0020d3208f8717b41dfaeace58d495bcefcbf74ba", size = 397701, upload-time = "2026-12-15T14:05:41.029Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/4e/29dc19f7d29ea5f26743a6670eab7490cf270c63b6dd3c0b4632925efb80/arcanus-0.1.8-py3-none-any.whl", hash = "sha256:f1f697e3f6e2d1caada8af3f71c9dccd67a28a0fc0c67fb45c81d8601962f349", size = 72379, upload-time = "2026-12-08T17:22:51.763Z" },
+    { url = "https://files.pythonhosted.org/packages/14/aa/b50a539f45cfdc9ef8b8d89f2f88d4baa8063bce6ca0103ff8fc31e5939d/arcanus-0.1.9-py3-none-any.whl", hash = "sha256:e1664cae9fde8a215bc919ffc49503460a77671a730ac2feb2e3634690ce6fc5", size = 72401, upload-time = "2026-12-15T14:05:39.759Z" },
 ]
 
 [[package]]
@@ -355,6 +355,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/a9/02/0bfc59e781c89acf64c31c388aade9d9d1c1ea38aa1ba1292fe07f607fe9/argon2_cffi_bindings-26.1.0-cp315-cp315t-win32.whl", hash = "sha256:df612391feca41c44d20118f3b88d1b86419465cd1f5496859f715ca60ec2210", size = 24875, upload-time = "2026-08-20T07:33:12.616Z" },
     { url = "https://files.pythonhosted.org/packages/61/c7/c3e46068cddffccecb8ad94d71135e9bf62bbc789589e7dfadc7c6f59214/argon2_cffi_bindings-26.1.0-cp315-cp315t-win_amd64.whl", hash = "sha256:1a0a29ed86960e44eaace7e081bdfab4f08b012fd96ec8edba71e2ad020939e4", size = 26655, upload-time = "2026-08-20T07:33:13.521Z" },
     { url = "https://files.pythonhosted.org/packages/f4/ca/18b9c8c45fecf34b9100ec6d7946057f14a158f2eaa20ea123a3e82351cb/argon2_cffi_bindings-26.1.0-cp315-cp315t-win_arm64.whl", hash = "sha256:d157ddfab1e8b21f2f1dedda9c09645d98b5ed0b667b0626be600a345d426440", size = 25376, upload-time = "2026-08-20T07:33:14.491Z" },
+]
+
+[[package]]
+name = "asyncssh"
+version = "2.24.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "typing-extensions", version = "4.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
+    { name = "typing-extensions", version = "4.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/53/e6/34d6b8007ed5a39d234ca39494ef54facaa63ac9f4a613fe2add9e6c83d0/asyncssh-2.24.2.tar.gz", hash = "sha256:d55e313d66717a697d940f55adf5eeef7d740b4b7d177fe004212ee98e337bef", size = 608185, upload-time = "2026-11-27T23:17:52.773Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1f/1c/473a5767de1dcab80e5fd92e4247efd783b8a87e8e8094175ec97f9b129a/asyncssh-2.24.2-py3-none-any.whl", hash = "sha256:2e580c8a03a39f1d0e02b29b9cfd0a26ef8f0fd1c262dc5305ecd0e9a80d7db8", size = 395915, upload-time = "2026-11-27T23:17:51.295Z" },
 ]
 
 [[package]]
@@ -2077,6 +2091,7 @@ dependencies = [
     { name = "anyio" },
     { name = "arcanus" },
     { name = "argon2-cffi" },
+    { name = "asyncssh" },
     { name = "av" },
     { name = "cachetools" },
     { name = "claude-agent-sdk" },
@@ -2141,8 +2156,9 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "alembic", specifier = ">=1.15" },
     { name = "anyio", specifier = ">=4.11" },
-    { name = "arcanus", specifier = ">=0.1.8" },
+    { name = "arcanus", specifier = ">=0.1.9" },
     { name = "argon2-cffi", specifier = ">=25.1.0" },
+    { name = "asyncssh", specifier = ">=2.24.2,<3" },
     { name = "av", specifier = ">=19.1,<20" },
     { name = "cachetools", specifier = ">=7.1.1,<8" },
     { name = "claude-agent-sdk", specifier = ">=0.2.187" },

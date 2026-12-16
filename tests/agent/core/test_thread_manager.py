@@ -1011,6 +1011,30 @@ async def test_a_kick_never_reads_the_rooms_whole_ledger(
     assert len(list(thread.messages)) == 12
 
 
+async def test_message_pages_default_to_100_unless_explicitly_unbounded() -> None:
+    threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    conversations = ConversationManager()
+    await threads.record_inbounds(
+        [event(f"m-{i}", "alice", f"line {i}") for i in range(101)]
+    )
+    thread = await threads.ensure(address())
+    conversation = await conversations.ensure(thread.id, agent_tentacle_id="claude")
+    await conversations.record_agent_run(
+        conversation,
+        "run-1",
+        [RawModelRequest(parts=[UserPromptPart(f"line {i}")]) for i in range(101)],
+    )
+
+    for manager in (threads, conversations):
+        first = await manager.messages_page(thread.id)
+        rest = await manager.messages_page(thread.id, first.next_cursor)
+        whole = await manager.messages_page(thread.id, limit=None)
+        assert (len(first), first.total, first.has_more) == (100, 101, True)
+        assert (len(rest), rest.has_more) == (1, False)
+        assert (len(whole), whole.has_more) == (101, False)
+        assert [m.id for m in (*first, *rest)] == [m.id for m in whole]
+
+
 async def test_unbound_chat_is_what_no_model_message_of_the_thread_carries() -> None:
     """A prompt is read through the request it was bound into; a notice nothing
     was built from stays on the thread's own ledger, a page at a time."""

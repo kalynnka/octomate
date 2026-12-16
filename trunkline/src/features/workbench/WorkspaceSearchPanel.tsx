@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Icon } from '@/components/Icon'
+import { Skeleton } from '@/components/Skeleton'
 import { WorkspaceClient } from '@/lib/api/workspace'
 import { useConsole } from '@/state/console'
 import { useWorkbench } from '@/state/workbench'
@@ -61,7 +62,6 @@ export function WorkspaceSearchPanel({ threadId, actions }: { threadId: string; 
   function status() {
     if (!threadId) return 'Open a thread to search its workspace.'
     if (unavailable) return 'This thread has no workspace.'
-    if (busy) return 'Searching…'
     if (!summary) return draft.query ? 'Press Enter to search again.' : 'Search text across workspace files.'
     if (!summary.matches) return 'No matches.'
     const { matches, files, truncated } = summary
@@ -99,7 +99,7 @@ export function WorkspaceSearchPanel({ threadId, actions }: { threadId: string; 
       </div>}
     </form>
     <div className="trk-workbench-tree trk-search-results" ref={results}>
-      {error ? <p role="alert">{error}</p> : <p role="status">
+      {error ? <p role="alert">{error}</p> : busy ? <Skeleton label="Searching workspace" style={{ margin: '12px' }} /> : <p role="status">
         {status()}
         {!!summary?.oversized && <span>Skipped {summary.oversized} oversized {summary.oversized === 1 ? 'file' : 'files'}.</span>}
       </p>}

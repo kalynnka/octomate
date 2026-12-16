@@ -8,7 +8,7 @@
  * into it only when the console mounts and when the browser moves through its
  * history.
  */
-import { fetchThread, fetchThreads } from '@/lib/api/client'
+import { fetchOpeningThreads, fetchThread } from '@/lib/api/client'
 import { settingsHints } from '@/features/settings/sections'
 import { useConsole, type SettingsSection } from '@/state/console'
 
@@ -21,6 +21,7 @@ const isSection = (name: string): name is Exclude<SettingsSection, ''> =>
  *  or still opening — and the address is then left as it stands. */
 export function pathOf(state: ConsoleState): string | null {
   if (state.mgmtSec) return `/settings/${state.mgmtSec}`
+  if (!state.selChannel) return '/threads'
   if (state.ntOn) return '/threads/new'
   return state.selThreadId ? `/threads/${state.selThreadId}${state.selConversationId ? `/conversations/${state.selConversationId}` : ''}` : null
 }
@@ -28,7 +29,7 @@ export function pathOf(state: ConsoleState): string | null {
 /** The newest thread, or the new-thread flow on an empty or unreachable relay. */
 async function openNewest(signal?: AbortSignal) {
   const { selectThread, startNewThread } = useConsole.getState().actions
-  const first = (await fetchThreads().catch(() => []))[0]
+  const first = (await fetchOpeningThreads().catch(() => []))[0]
   if (signal?.aborted) return
   if (first) await selectThread(first.channel_tentacle_id, first.id)
   else startNewThread()
@@ -42,6 +43,7 @@ async function openNewest(signal?: AbortSignal) {
 export async function openPath(path: string, messageId?: string | null, signal?: AbortSignal) {
   const { selectThread, startNewThread, openSettings } = useConsole.getState().actions
   const [, head = '', tail = '', section, conversationId] = path.split('/')
+  if (head === 'threads' && !tail) return selectThread()
   if (head === 'threads' && tail === 'new') {
     if (pathOf(useConsole.getState()) !== '/threads/new') startNewThread()
     return
@@ -50,7 +52,7 @@ export async function openPath(path: string, messageId?: string | null, signal?:
     const name = tail === 'dash' ? 'dashboard'
       : head === 'control' && tail === 'settings' ? 'appearance' : tail || 'dashboard'
     if (isSection(name)) {
-      if (!useConsole.getState().selThreadId) startNewThread()
+      if (pathOf(useConsole.getState()) === null) startNewThread()
       return openSettings(name)
     }
   }
@@ -76,23 +78,30 @@ export async function openPath(path: string, messageId?: string | null, signal?:
  */
 export function followAddress(): () => void {
   let reading: AbortController | undefined
+  let applying = false
   const read = () => {
     reading?.abort()
     const request = new AbortController()
     reading = request
+    // Ignore intermediate selections made synchronously when opening a settings link.
+    applying = true
     void openPath(window.location.pathname, new URLSearchParams(window.location.search).get('message'), request.signal).finally(() => {
       if (request.signal.aborted) return
       reading = undefined
       const path = pathOf(useConsole.getState())
       if (path !== null && path !== window.location.pathname) window.history.replaceState(null, '', path)
     })
+    applying = false
   }
   const unsubscribe = useConsole.subscribe((state, previous) => {
-    if (reading) return
+    if (applying) return
     const path = pathOf(state)
     if (path === null || path === window.location.pathname) return
     const before = pathOf(previous)
-    const replace = before === null || before === '/threads/new'
+    if (reading && path === before) return
+    const replace = before === null || before === '/threads/new' || (reading && before !== window.location.pathname)
+    reading?.abort()
+    reading = undefined
     if (replace) window.history.replaceState(null, '', path)
     else window.history.pushState(null, '', path)
   })
