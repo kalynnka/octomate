@@ -659,6 +659,8 @@ class ThreadMessageFTS(Base, TransmuterProxiedMixin):
     """The derived FTS5 index, with its schema managed by Alembic."""
 
     __tablename__ = "thread_messages_fts"
+    # FTS5 returns -1 for generated rowids via RETURNING on batched inserts.
+    __table_args__ = ({"implicit_returning": False},)
     # Alembic owns this virtual table, outside ordinary metadata.create_all().
     metadata: ClassVar[MetaData] = MetaData()
 

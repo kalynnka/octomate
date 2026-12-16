@@ -42,6 +42,7 @@ from octomate.types.threads import (
     ThreadMessageDirection,
     ThreadStatus,
 )
+from octomate.utils import separate_zh_chars
 
 if TYPE_CHECKING:
     from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
@@ -106,7 +107,7 @@ class ThreadMessageFTS(BaseTransmuter):
 
     model_config = ConfigDict(from_attributes=True)
 
-    rowid: Annotated[int, Identity]
+    rowid: Annotated[int | None, Identity] = None
     message_id: UUID7
     message_text: str
     rank: float | None = None
@@ -166,11 +167,18 @@ class ThreadMessage(BaseTransmuter):
     )
     sender: Relation[UserProfile] = Field(default_factory=Relation, frozen=True)
     segments: list[MessageSegment] = Field(default_factory=list)
-    message_text: str | None = None
+    message_text: str | None = Field(default=None, frozen=True)
     raw: str = ""
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
     model_messages: RelationCollection[ModelRequest | ModelResponse] = Relationships()
+
+    def search_entry(self) -> ThreadMessageFTS | None:
+        if not self.message_text:
+            return None
+        return ThreadMessageFTS(
+            message_id=self.id, message_text=separate_zh_chars(self.message_text)
+        )
 
     def render_prompt(self, *, ceiling: int = 0) -> str:
         """Render segments and the loaded sender for an agent's input or recap."""

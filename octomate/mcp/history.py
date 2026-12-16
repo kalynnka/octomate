@@ -24,9 +24,23 @@ HISTORY_NAMESPACE = "history"
 
 # Each line includes the message identifiers and header as well as its text.
 HISTORY_LINE_CHARS = 400
-# Messages one call may return. Over it is refused, not clamped: the model asked
-# for something it cannot have and should know.
 HISTORY_PAGE_LIMIT = 50
+
+HistoryPageSize = Annotated[
+    int,
+    Field(
+        ge=1,
+        le=HISTORY_PAGE_LIMIT,
+        description=f"Maximum messages to return, from 1 to {HISTORY_PAGE_LIMIT}.",
+    ),
+]
+
+HISTORY_QUERY_DESCRIPTION = (
+    "Extract a few distinctive Chinese, English, or mixed keywords from the full question. "
+    "Use spaces to require all keywords in any order (e.g. 部署 配置). "
+    "A Chinese keyword such as 部署 cannot span spaces, punctuation, or line breaks. "
+    "English word forms match by stemming. If nothing matches, use fewer or different keywords."
+)
 
 # Inkling keeps its established tool names while MCP serves the shorter names
 # under the history namespace.
@@ -44,11 +58,15 @@ Thread history is what people, bots, and agents visibly said — in this thread,
 in every other thread the person you are answering has spoken in, on any of their
 linked accounts. Messages that did not wake you are there too.
 
-- `{search_thread_history}` searches all of it for English terms, requiring every
-  term and ranking the best lexical matches first. It accepts an optional actor
-  kind. Prefer it when the user refers to what was said, here or elsewhere.
+- Prefer `{search_thread_history}` when the user refers to what was said here or
+  elsewhere. It ranks the best lexical matches first and accepts an optional actor
+  kind. {query_description}
 - `{read_thread_history_before}` and `{read_thread_history_after}` page a thread
-  around a search hit, or around a `#msg:<id>` handle a brief cited.
+  around a search hit, or around a `#msg:<id>` handle a brief cited. Copy a hit's
+  message id to read the surrounding context.
+
+Each call accepts a limit from 1 to {page_limit} (default 10). Previews are
+clipped after {line_chars} characters, including identifiers and header.
 """
 
 HISTORY_TOOLS: tuple[str, ...] = (
@@ -61,7 +79,10 @@ HISTORY_TOOLS: tuple[str, ...] = (
 def history_instructions(tool_name: Callable[[str], str]) -> str:
     """The history instruction, each tool rendered by the caller's own naming."""
     return HISTORY_INSTRUCTION_TEMPLATE.format(
-        **{name: tool_name(name) for name in HISTORY_TOOLS}
+        query_description=HISTORY_QUERY_DESCRIPTION,
+        page_limit=HISTORY_PAGE_LIMIT,
+        line_chars=HISTORY_LINE_CHARS,
+        **{name: tool_name(name) for name in HISTORY_TOOLS},
     )
 
 
@@ -80,38 +101,28 @@ def history_mcp(
         except ValueError as refusal:
             raise ToolError(str(refusal), log_level=logging.INFO) from refusal
 
-    def page(limit: int) -> int:
-        if limit > HISTORY_PAGE_LIMIT:
-            raise ToolError(
-                f"limit {limit} is over the page of {HISTORY_PAGE_LIMIT}; page in "
-                "smaller steps."
-            )
-        return limit
-
     @mcp.tool(
         name=HISTORY_TOOL_NAMES["search_thread_history"],
         annotations={"readOnlyHint": True},
     )
     async def search_thread_history(
-        query: str,
+        query: Annotated[str, Field(description=HISTORY_QUERY_DESCRIPTION)],
         actor_kind: ChannelActorKind | None = None,
-        limit: Annotated[
-            int,
-            Field(
-                description=f"Maximum messages to return; at most {HISTORY_PAGE_LIMIT}. Larger values are refused."
-            ),
-        ] = 10,
+        limit: HistoryPageSize = 10,
         # Depends declares injection; FastMCP resolves it separately for each call.
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
-        """Find visible thread messages matching every English term in `query`,
-        with related word forms matched by stemming, across every thread the person
-        you are answering has spoken in — this one, their direct messages, other
-        chats, on any of their linked accounts. Optionally restrict to an actor kind
+        """Find visible thread messages matching Chinese, English, or mixed keywords.
+        Extract a few distinctive keywords from the full question. Use spaces
+        to require all keywords in any order (e.g. 部署 配置). A Chinese keyword
+        such as 部署 cannot span spaces, punctuation, or line breaks. English word
+        forms match by stemming. If nothing matches, use fewer or different keywords.
+        Search every thread the person you are answering has spoken in, including
+        direct messages and other chats on any linked account. Filter by actor kind
         such as "human", "agent", "bot", or "system". Best lexical match first,
         newest first when scores tie. Use a hit's id to page its local context.
 
-        Returns text previews, at most 50 messages per call.
+        Returns up to `limit` text previews per call (1 to 50, default 10).
         Each formatted line, including identifiers and header, is clipped after
         400 characters and marked with an ellipsis when clipped. Use the leading
         row id or #msg:<id> handle as message_id for paging. Before/after tools
@@ -121,7 +132,7 @@ def history_mcp(
         """
         try:
             rows = await thread_manager.search_chat_messages(
-                session.user_profile, query, actor_kind=actor_kind, limit=page(limit)
+                session.user_profile, query, actor_kind=actor_kind, limit=limit
             )
         except ValueError as refusal:
             raise ToolError(str(refusal), log_level=logging.INFO) from refusal
@@ -146,12 +157,7 @@ def history_mcp(
                 description="Anchor message's leading row id or #msg:<id> handle, copied from history or a cited message. The anchor itself is excluded."
             ),
         ],
-        limit: Annotated[
-            int,
-            Field(
-                description=f"Maximum messages to return; at most {HISTORY_PAGE_LIMIT}. Larger values are refused."
-            ),
-        ] = 10,
+        limit: HistoryPageSize = 10,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         """The visible thread messages immediately preceding `message_id` in its
@@ -159,7 +165,7 @@ def history_mcp(
         a search hit or a brief shows it; a message outside this person's history
         is refused. The anchor itself is excluded.
 
-        Returns text previews, at most 50 messages per call.
+        Returns up to `limit` text previews per call (1 to 50, default 10).
         Each formatted line, including identifiers and header, is clipped after
         400 characters and marked with an ellipsis when clipped. Use the leading
         row id or #msg:<id> handle as message_id for paging. Paging reads adjacent
@@ -168,7 +174,7 @@ def history_mcp(
         """
         found = await anchor(session, message_id)
         rows = await thread_manager.chat_messages_before(
-            found.thread_id, found.id, limit=page(limit)
+            found.thread_id, found.id, limit=limit
         )
         return (
             "\n".join(
@@ -191,12 +197,7 @@ def history_mcp(
                 description="Anchor message's leading row id or #msg:<id> handle, copied from history or a cited message. The anchor itself is excluded."
             ),
         ],
-        limit: Annotated[
-            int,
-            Field(
-                description=f"Maximum messages to return; at most {HISTORY_PAGE_LIMIT}. Larger values are refused."
-            ),
-        ] = 10,
+        limit: HistoryPageSize = 10,
         session: OctomateSession = Depends(resolve_session),  # noqa: B008
     ) -> str:
         """The visible thread messages immediately following `message_id` in its
@@ -204,7 +205,7 @@ def history_mcp(
         a search hit or a brief shows it; a message outside this person's history
         is refused. The anchor itself is excluded.
 
-        Returns text previews, at most 50 messages per call.
+        Returns up to `limit` text previews per call (1 to 50, default 10).
         Each formatted line, including identifiers and header, is clipped after
         400 characters and marked with an ellipsis when clipped. Use the leading
         row id or #msg:<id> handle as message_id for paging. Paging reads adjacent
@@ -213,7 +214,7 @@ def history_mcp(
         """
         found = await anchor(session, message_id)
         rows = await thread_manager.chat_messages_after(
-            found.thread_id, found.id, limit=page(limit)
+            found.thread_id, found.id, limit=limit
         )
         return (
             "\n".join(

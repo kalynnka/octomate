@@ -31,7 +31,12 @@ from octomate.mcp.gateway import (
     gateway_instructions,
     handoff_instructions,
 )
-from octomate.mcp.history import HISTORY_LINE_CHARS, HISTORY_PAGE_LIMIT
+from octomate.mcp.history import (
+    HISTORY_LINE_CHARS,
+    HISTORY_PAGE_LIMIT,
+    HISTORY_QUERY_DESCRIPTION,
+    history_instructions,
+)
 from octomate.mcp.server import octomate_instructions, octomate_mcp
 from octomate.nerve import Nerve, Nerves, ThreadTopic
 from octomate.schemas.conversation import ChannelAddress, ChatType
@@ -291,15 +296,24 @@ async def test_history_contracts_include_mcp_preview_limits() -> None:
     for name in ("history_search", "history_read_before", "history_read_after"):
         doc = tools[name].description
         assert doc is not None
-        assert f"at most {HISTORY_PAGE_LIMIT} messages per call" in doc
+        assert f"1 to {HISTORY_PAGE_LIMIT}, default 10" in doc
         assert f"{HISTORY_LINE_CHARS} characters" in doc
         assert "full-message" in doc
+        limit = tools[name].parameters["properties"]["limit"]
+        assert limit["minimum"] == 1
+        assert limit["maximum"] == HISTORY_PAGE_LIMIT
+        assert limit["default"] == 10
     client = MCPToolset(Client(server))
     ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
     async with client:
         client_tools = await client.get_tools(ctx)
     for name, tool in client_tools.items():
         assert tool.tool_def.description == tools[name].description
+        if name.startswith("history_"):
+            assert (
+                tool.tool_def.parameters_json_schema["properties"]["limit"]
+                == (tools[name].parameters["properties"]["limit"])
+            )
     # And the contract is the model-facing one, not a paraphrase.
     assert (
         "copied exactly from an `inspect` route"
@@ -308,6 +322,39 @@ async def test_history_contracts_include_mcp_preview_limits() -> None:
     assert "do NOT repeat it in your final reply" in (
         tools["gateway_send"].description or ""
     )
+
+
+async def test_history_keyword_contract_reaches_agents() -> None:
+    server, _, _, _ = a_turn()
+    remote = await server.get_tool("history_search")
+    assert remote is not None
+    ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+    client = MCPToolset(Client(server))
+    async with client:
+        tools = await client.get_tools(ctx)
+    local = tools["history_search"].tool_def
+    for schema in (local.parameters_json_schema, remote.parameters):
+        assert set(schema["properties"]) == {"query", "actor_kind", "limit"}
+        assert schema["required"] == ["query"]
+        assert schema["properties"]["query"]["type"] == "string"
+        assert schema["properties"]["query"]["description"] == HISTORY_QUERY_DESCRIPTION
+        assert schema["properties"]["actor_kind"]["default"] is None
+    for description in (local.description, remote.description):
+        assert description is not None
+        assert "Chinese, English, or mixed" in description
+        assert "部署 配置" in description
+        assert "fewer or different keywords" in description
+        assert "every English term" not in description
+        assert "spaces, punctuation, or line breaks" in description
+    assert local.description == remote.description
+    for instructions in (
+        history_instructions(lambda name: name),
+        octomate_instructions(),
+    ):
+        assert "Chinese, English, or mixed" in instructions
+        assert "部署 配置" in instructions
+        assert "full question" in instructions
+        assert HISTORY_QUERY_DESCRIPTION in instructions
 
 
 def test_gateway_instructions_render_one_contract_under_each_naming() -> None:
@@ -851,8 +898,6 @@ async def test_a_driven_turn_reads_every_thread_its_user_spoke_in(
         )
         with pytest.raises(ToolError, match="no message #msg:b1"):
             await client.call_tool("history_read_after", {"message_id": "#msg:b1"})
-        with pytest.raises(ToolError, match="over the page"):
-            await client.call_tool("history_search", {"query": "bug", "limit": 500})
         with pytest.raises(ToolError, match="at least one word"):
             await client.call_tool("history_search", {"query": "  "})
 
@@ -865,6 +910,31 @@ async def test_a_driven_turn_reads_every_thread_its_user_spoke_in(
     assert lines[1].endswith("…")
     assert len(lines[1]) < 520
     assert " human bob: the bug is in login, " in after.data
+
+
+@pytest.mark.parametrize(
+    "limit", [-1, 0, 1, HISTORY_PAGE_LIMIT, HISTORY_PAGE_LIMIT + 1]
+)
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("history_search", {"query": "bug"}),
+        ("history_read_before", {"message_id": "#msg:m2"}),
+        ("history_read_after", {"message_id": "#msg:m1"}),
+    ],
+)
+async def test_history_page_bounds(
+    in_memory_engine: AsyncEngine, limit: int, name: str, args: dict[str, str]
+) -> None:
+    server = await a_turn_of_alices(in_memory_engine)
+    async with Client(server) as client:
+        result = await client.call_tool(
+            name, {**args, "limit": limit}, raise_on_error=False
+        )
+    assert result.is_error == (limit < 1 or limit > HISTORY_PAGE_LIMIT)
+    if not result.is_error:
+        assert "bug" in result.data
+        assert len(result.data.splitlines()) <= limit
 
 
 async def test_a_native_session_reads_its_users_history(
@@ -917,3 +987,51 @@ async def test_a_native_session_reads_its_users_history(
         hits = await client.call_tool("history_search", {"query": "auth"})
 
     assert " human alice: remember the auth bug" in hits.data
+
+
+async def test_chinese_mcp_search_reads_neighboring_messages(
+    in_memory_engine: AsyncEngine,
+) -> None:
+    server = await a_turn_of_alices(in_memory_engine)
+    threads = a_thread_manager(nerve=Nerve(), users=UserManager())
+    event = MessageEvent(
+        tentacle_id="im",
+        message_id="chinese",
+        chat_type="group",
+        shared=True,
+        chat_id="room",
+        user_id="alice",
+        sender=UserProfile(channel_user_id="alice", name="Alice"),
+        segments=[TextSegment(data={"text": "今天讨论部署配置"})],
+    )
+    [hit] = await threads.record_inbounds([event])
+    await threads.record_inbounds(
+        [
+            event.model_copy(
+                update={
+                    "message_id": "neighbor",
+                    "segments": [TextSegment(data={"text": "后续配置细节"})],
+                }
+            )
+        ]
+    )
+    await threads.record_inbounds(
+        [
+            event.model_copy(
+                update={
+                    "chat_id": "bob",
+                    "user_id": "bob",
+                    "sender": UserProfile(channel_user_id="bob", name="Bob"),
+                }
+            )
+        ]
+    )
+    async with Client(server) as client:
+        result = await client.call_tool("history_search", {"query": "部署 配置"})
+        after = await client.call_tool(
+            "history_read_after", {"message_id": str(hit.id), "limit": 1}
+        )
+    assert len(result.data.splitlines()) == 1
+    assert str(hit.id) in result.data
+    assert "今天讨论部署配置" in result.data
+    assert "后续配置细节" in after.data

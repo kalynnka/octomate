@@ -7,6 +7,7 @@ import re
 import uuid
 from asyncio import TaskGroup
 from datetime import UTC, datetime
+from itertools import groupby
 
 from arcanus import Cursor, Page, Relation
 from arcanus.criteria import Ordering
@@ -78,18 +79,19 @@ from octomate.schemas.thread import (
     ThreadMessageFTS,
 )
 from octomate.schemas.user import UserProfile
+from octomate.utils import is_zh_char, separate_zh_chars
 
 
 def history_match_query(query: str) -> str:
-    """An English plain-text query expressed safely in FTS5's query language.
+    """Chinese and English keywords expressed safely in FTS5's query language.
 
     Each whitespace-delimited term is its own quoted phrase, so every term must
-    match while operators and punctuation supplied by a caller stay literal.
+    match and FTS operators supplied by a caller are treated as text.
     """
     terms = query.split()
     if not terms:
         raise ValueError("history search query must contain at least one word")
-    escaped = [term.replace('"', '""') for term in terms]
+    escaped = [separate_zh_chars(term).replace('"', '""') for term in terms]
     return " AND ".join(f'"{term}"' for term in escaped)
 
 
@@ -695,6 +697,9 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             return
         async with async_session() as session:
             session.add_all(messages)
+            session.add_all(
+                entry for message in messages if (entry := message.search_entry())
+            )
             row = await session.get(Thread, thread.id)
             if row is None:
                 raise ValueError(f"unknown thread {thread.id}")
@@ -1089,6 +1094,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 message_text=text,
             )
             session.add(notice)
+            if entry := notice.search_entry():
+                session.add(entry)
             previous_title = thread.title
             thread.title = title
             thread.updated_at = notice.happened_at
@@ -1731,7 +1738,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         actor_kind: ChannelActorKind | None = None,
         limit: int = 10,
     ) -> list[ThreadMessage]:
-        """The messages matching every English term in `query` across this person's
+        """The messages matching every Chinese or English keyword across this person's
         history — the threads they have spoken in, on this account or any the registry
         links to it. Best lexical match first, newest first when scores tie. A
         visitor's history is one account's."""
@@ -1744,6 +1751,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             ThreadMessageFTS["message_text"].match(match_query),
             in_history_of(senders),
         ]
+        # FTS5 ignores separators between Han tokens. Verify each phrase before LIMIT.
+        for han, characters in groupby(query, is_zh_char):
+            if han and len(phrase := "".join(characters)) > 1:
+                expressions.append(ThreadMessage["message_text"].contains(phrase))
         if actor_kind is not None:
             expressions.append(ThreadMessage["actor_kind"] == actor_kind)
         async with async_session() as session:
