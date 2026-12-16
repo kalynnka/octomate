@@ -5,6 +5,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from contextvars import copy_context
+from unicodedata import name
 
 import anyio
 
@@ -68,3 +69,16 @@ def strip_markdown(text: str) -> str:
     text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
     text = re.sub(r"^>\s?", "", text, flags=re.MULTILINE)
     return text
+
+
+def is_zh_char(character: str) -> bool:
+    return name(character, "").startswith(
+        ("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-")
+    )
+
+
+def separate_zh_chars(value: str) -> str:
+    """Surround each Han character with spaces and leave other text unchanged."""
+    return "".join(
+        f" {character} " if is_zh_char(character) else character for character in value
+    )

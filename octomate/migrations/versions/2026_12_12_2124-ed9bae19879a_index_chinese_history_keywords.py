@@ -10,7 +10,7 @@ from collections.abc import Sequence
 
 from alembic import op
 
-from octomate.history_search import history_search_text
+from octomate.utils import separate_zh_chars
 
 # revision identifiers, used by Alembic.
 revision: str = "ed9bae19879a"
@@ -32,7 +32,7 @@ def upgrade() -> None:
     for batch in messages.partitions(500):
         connection.exec_driver_sql(
             "INSERT INTO thread_messages_fts (message_id, message_text) VALUES (?, ?)",
-            [(row.id, history_search_text(row.message_text)) for row in batch],
+            [(row.id, separate_zh_chars(row.message_text)) for row in batch],
         )
 
 

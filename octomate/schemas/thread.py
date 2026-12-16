@@ -25,7 +25,6 @@ from pydantic import (
 from uuid_utils.compat import uuid7
 
 from octomate.config.agents import AgentRouteModelName
-from octomate.history_search import history_search_text
 from octomate.models import thread as thread_models
 from octomate.schemas.artifacts import Artifact
 from octomate.schemas.base import sqlalchemy_materia
@@ -43,6 +42,7 @@ from octomate.types.threads import (
     ThreadMessageDirection,
     ThreadStatus,
 )
+from octomate.utils import separate_zh_chars
 
 if TYPE_CHECKING:
     from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
@@ -166,7 +166,7 @@ class ThreadMessage(BaseTransmuter):
         if not self.message_text:
             return None
         return ThreadMessageFTS(
-            message_id=self.id, message_text=history_search_text(self.message_text)
+            message_id=self.id, message_text=separate_zh_chars(self.message_text)
         )
 
     def render_prompt(self, *, ceiling: int = 0) -> str:

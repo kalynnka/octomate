@@ -31,7 +31,6 @@ from octomate.events import (
     ThreadProjectBoundEvent,
     ThreadTitleChangedEvent,
 )
-from octomate.history_search import history_search_text, is_han
 from octomate.managers.base import Locks, Manager
 from octomate.managers.conversation import own_runs
 from octomate.managers.files import FileManager
@@ -65,6 +64,7 @@ from octomate.schemas.thread import (
     ThreadMessageFTS,
 )
 from octomate.schemas.user import UserProfile
+from octomate.utils import is_zh_char, separate_zh_chars
 
 
 def history_match_query(query: str) -> str:
@@ -76,7 +76,7 @@ def history_match_query(query: str) -> str:
     terms = query.split()
     if not terms:
         raise ValueError("history search query must contain at least one word")
-    escaped = [history_search_text(term).replace('"', '""') for term in terms]
+    escaped = [separate_zh_chars(term).replace('"', '""') for term in terms]
     return " AND ".join(f'"{term}"' for term in escaped)
 
 
@@ -1507,7 +1507,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             in_history_of(senders),
         ]
         # FTS5 ignores separators between Han tokens. Verify each phrase before LIMIT.
-        for han, characters in groupby(query, is_han):
+        for han, characters in groupby(query, is_zh_char):
             if han and len(phrase := "".join(characters)) > 1:
                 expressions.append(ThreadMessage["message_text"].contains(phrase))
         if actor_kind is not None:
