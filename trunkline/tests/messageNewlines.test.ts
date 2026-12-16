@@ -590,6 +590,38 @@ test('progress messages stay separate and completed plans use the final harness 
   ])
 })
 
+test('final files replace streamed segments without leaking paths or attachment errors into prose', async () => {
+  const { messageText } = await server.ssrLoadModule('/src/features/chat/ledger.ts')
+  const items: LedgerItem[] = []
+  const fold = new TurnFold({
+    push(draft) { const uid = String(items.length); items.push({ ...draft, uid }); return uid },
+    patch(uid, patch) { Object.assign(items[Number(uid)], patch) }, done() {},
+  }, 'inkling')
+  const output = [
+    { type: 'text', data: { text: 'Files' } },
+    { type: 'file', data: { relative_path: 'private/welcome.txt' } },
+    { type: 'file', data: { file: '', name: 'missing.txt' } },
+    { type: 'file', data: { file: 'notes.txt' } },
+    { type: 'file', data: { file: '/volumes/project/ideas.txt' } },
+  ]
+  for (const segment of output) fold.feed({ event_kind: 'result_segment', segment })
+  assert.equal(items[0].kind, 'stream')
+  assert.equal(items[0].text, 'Files')
+  fold.feed({ event_kind: 'run_result', output, usage: { requests: 1, tool_calls: 0, input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0 } })
+  fold.feed({ event_kind: 'run_ended', thread_message_id: 'message', outcome: 'completed' })
+  assert.deepEqual(items.map(item => item.kind), ['agent', 'end'])
+  const [reply] = items
+  assert.equal(reply.kind, 'agent')
+  assert.equal(reply.messageId, 'message')
+  assert.equal(messageText(reply), 'Files\n\nwelcome.txt\n\nmissing.txt\n\nnotes.txt\n\n/volumes/project/ideas.txt')
+  const html = renderToStaticMarkup(createElement(LedgerRow, { item: reply, cardMax: '100%' }))
+  assert.match(html, /aria-label="Preview welcome\.txt"/)
+  assert.match(html, /role="alert".*missing\.txt.*Unavailable/)
+  assert.match(html, /aria-label="Open file: notes\.txt"/)
+  assert.match(html, /aria-label="Open file: \/volumes\/project\/ideas\.txt"/)
+  assert.doesNotMatch(html, /private\//)
+})
+
 test('sent files keep their segment positions live and when the ledger reopens', async () => {
   const { liveThreadDetail } = await server.ssrLoadModule('/src/lib/api/live.ts')
   const items: LedgerItem[] = []

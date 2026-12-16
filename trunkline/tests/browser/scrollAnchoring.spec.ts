@@ -19,16 +19,17 @@ const response: ApiModelMessage = {
 }
 
 for (const width of [1280, 390]) {
-  for (const mode of ['latest', 'history', 'approval', 'expand', 'expand-fit', 'expand-bottom', 'expand-group'] as const) {
+  for (const mode of ['latest', 'history', 'approval', 'fold', 'fold-offset', 'expand', 'expand-fit', 'expand-bottom', 'expand-group'] as const) {
     const readingHistory = mode === 'history'
     const expanding = mode.startsWith('expand')
+    const folding = mode.startsWith('fold')
     const grouped = mode === 'expand-group'
     const nearBottom = mode === 'expand-bottom' || grouped
     const scenario = mode === 'approval' ? 'approval follows the resumed reply until the reader scrolls'
-      : `${expanding ? mode : readingHistory ? 'keeps the reader in history' : 'follows the latest answer'} after delayed layout`
+      : `${expanding || folding ? mode : readingHistory ? 'keeps the reader in history' : 'follows the latest answer'} after delayed layout`
     test(`${scenario} at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
-      if (mode === 'expand-bottom') await page.emulateMedia({ reducedMotion: 'reduce' })
+      if (mode === 'expand-bottom' || (folding && width === 390)) await page.emulateMedia({ reducedMotion: 'reduce' })
       await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
       const current: ApiModelMessage = expanding ? { ...response, parts: [
         ...(grouped ? [{ part_kind: 'thinking' as const, content: 'Checking the output before continuing.' }] : []),
@@ -50,7 +51,7 @@ for (const width of [1280, 390]) {
       await page.route(url => url.pathname.startsWith('/api/'), async route => {
         const path = new URL(route.request().url()).pathname
         if (mode === 'approval' && path.endsWith('/thread-a/batches')) return route.fulfill({ json: [{
-          id: 'batch', questions: [], approvals: [{ id: 'action', kind: 'approval', status: 'pending',
+          id: 'batch', status: 'pending', questions: [], approvals: [{ id: 'action', kind: 'approval', status: 'pending',
             args: { tool_name: 'teleport', title: 'Assign project', description: 'Attach the project to this thread.' } }],
         }] })
         if (path.endsWith('/batches/batch/resolve')) return route.fulfill({ status: 202 })
@@ -86,11 +87,61 @@ for (const width of [1280, 390]) {
       await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
       await expect(log.locator('svg.pele')).toHaveCount(0)
       const height = await log.evaluate(el => el.scrollHeight)
+      if (folding) {
+        const add = (lines: number) => page.evaluate(async lines => {
+          const path = '/src/state/console.ts'
+          const { useConsole } = await import(path)
+          const row = lines === 0
+            ? { kind: 'approval', uid: 'request', batchId: 'batch', actionId: 'permission', state: 'waiting', title: 'Permission required',
+                tool: 'list_directory', desc: 'Inspect the workspace.', args: { path: '.', recursive: false } }
+            : { kind: 'agent', uid: 'reply-' + lines, label: 'Octomate', blocks: [{ type: 'p', text: 'Next message.\n\n'.repeat(lines) }] }
+          useConsole.setState({ live: [...useConsole.getState().live, row] })
+        }, lines)
+        const settle = () => log.evaluate(async el => {
+          await new Promise(requestAnimationFrame)
+          await Promise.allSettled(el.getAnimations({ subtree: true }).filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished))
+          await new Promise(requestAnimationFrame)
+        })
+        const answer = log.getByText('End of latest answer.', { exact: true })
+        await add(0)
+        const card = log.locator('#pm-request')
+        await expect(card).toBeVisible()
+        await settle()
+        if (mode === 'fold-offset') {
+          await log.evaluate(el => { el.scrollTop -= 48 })
+          await settle()
+        }
+        const before = (await answer.boundingBox())!.y
+        const movement = answer.evaluate(el => new Promise<number>(resolve => {
+          const start = performance.now()
+          const top = el.getBoundingClientRect().top
+          let drift = 0
+          const sample = () => {
+            drift = Math.max(drift, Math.abs(el.getBoundingClientRect().top - top))
+            if (performance.now() - start < 500) requestAnimationFrame(sample)
+            else resolve(drift)
+          }
+          requestAnimationFrame(sample)
+        }))
+        await card.getByText('Approve', { exact: true }).click()
+        await expect(card.getByRole('button')).toContainText('approved')
+        expect(await movement).toBeLessThan(2)
+        await add(1)
+        await settle()
+        expect(Math.abs((await answer.boundingBox())!.y - before)).toBeLessThan(2)
+        await add(12)
+        await settle()
+        expect((await answer.boundingBox())!.y).toBeLessThan(before - 50)
+        expect(await log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
+        renderDiagrams()
+        expect(errors).toEqual([])
+        return
+      }
       if (mode === 'approval') {
         const resolved = page.waitForResponse(response => response.url().endsWith('/batches/batch/resolve'))
         await log.getByText('Approve', { exact: true }).click()
         await resolved
-        await expect(log.getByText(/approved by/)).toBeVisible()
+        await expect(log.locator('.trk-request[data-state=approved]')).toBeVisible()
         const collapsed = await log.evaluate(el => el.scrollTop)
         stream!.send(JSON.stringify({ event_kind: 'part_start', index: 0,
           part: { part_kind: 'text', content: 'Continuing work. '.repeat(200) + 'Project ready.' } }))

@@ -105,6 +105,43 @@ const reads = (
 const page = <T>(items: T[]) => ({ items: [...items].reverse(), total: 4, next_cursor: 'end', has_more: false })
 const kinds = (ledger: LedgerItem[]) => ledger.map((item) => item.kind)
 
+test('a deferred tool takes its result from the resumed run in the same conversation', () => {
+  const returned = { ...built, run_id: 'resume' }
+  const source = reads([narration, returned], [], { model: null, unbound: null })
+  const resume = { ...conversation.runs[0], id: 'resume', name: 'resume' }
+  source.conversations = [{ ...conversation, runs: [...conversation.runs, resume] }]
+  const tools = () => liveThreadDetail(source).ledger.filter(item => item.kind === 'tool')
+  assert.deepEqual(tools().map(item => [item.status, item.detail.type === 'plain' && item.detail.res]), [['done', 'built']])
+
+  source.conversations = [conversation, { ...conversation, id: 'other', runs: [{ ...resume, conversation_id: 'other' }] }]
+  assert.equal(tools()[0].status, 'run')
+  source.batches.push({
+    id: '031', conversation_id: conversation.id, agent_tentacle_id: 'claude', status: 'pending', created_at: at, questions: [],
+    approvals: [{ id: 'action', kind: 'approval', tool_call_id: 'make', tool_name: 'Bash', args: { tool_name: 'Bash' }, status: 'pending' }],
+  })
+  assert.equal(tools()[0].status, 'waiting')
+})
+
+test('approval decisions reopen in history across agents while waiting actions remain last', () => {
+  const source = reads([narration, answer], [], { model: null, unbound: null })
+  for (const [id, agent, status] of [['031', 'inkling', 'approved'], ['032', 'codex', 'denied'], ['033', 'claude', 'pending']]) {
+    source.batches.push({
+      id, conversation_id: agent, agent_tentacle_id: agent, created_at: at,
+      status: status === 'pending' ? 'pending' : 'completed', questions: [],
+      approvals: [{ id, kind: 'approval', tool_call_id: id, tool_name: 'Bash', args: { tool_name: 'Bash' },
+        status, resolved_at: status === 'pending' ? null : at }],
+    })
+  }
+  const { ledger } = liveThreadDetail(source)
+  assert.deepEqual(ledger.map(item => item.kind === 'approval' ? item.state : item.kind),
+    ['session-open', 'stream', 'tool', 'approved', 'dismissed', 'agent', 'waiting'])
+  const scoped = liveThreadDetail({ ...source, conversationId: 'inkling' })
+  const cards = scoped.ledger.filter(item => item.kind === 'approval')
+  assert.equal(cards.length, 1)
+  assert.equal(cards[0].state, 'approved')
+  assert.ok(cards[0].resolvedT)
+})
+
 test('binding an inbound row preserves its position in the saved conversation', () => {
   const inbound = said('035', 'also check lint', 'human')
   const next = { ...prompt, id: '060', thread_messages: [inbound] }

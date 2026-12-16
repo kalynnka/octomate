@@ -381,7 +381,7 @@ export function invalidateThreadConversations(id: string, refetchType: 'none' | 
 export const fetchThreadProjects = (id: string) =>
   threadRead<ApiProject[]>(id, '/projects')
 
-/** Feelers the thread is still blocked on. */
+/** Pending actions and recorded approval decisions. */
 export const fetchThreadBatches = (id: string) =>
   threadRead<ApiDeferredBatch[]>(id, '/batches')
 

@@ -97,12 +97,10 @@ const scrollChatBottom = (smooth?: boolean) => {
   })
 }
 
-/** Whether the reader is pinned near the ledger's tail (measured pre-commit,
- * so streaming growth follows only while they haven't scrolled away). */
-export const nearChatBottom = () => {
+export const nearChatBottom = (distance = 120) => {
   if (jumpMotion && !jumpMotion.signal.aborted) return false
   const el = document.getElementById('trk-chatlog')
-  return el === null || el.scrollHeight - el.scrollTop - el.clientHeight < 120
+  return el === null || el.scrollHeight - el.scrollTop - el.clientHeight < distance
 }
 
 /** Where a synced row lands under its pane's header — the offset ledger jumps
@@ -571,18 +569,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     const withUid = { ...item, uid: item.uid ?? nextUid() } as LedgerItem
     if (withUid.kind === 'user' && withUid.userId === undefined) withUid.userId = useAuth.getState().user?.id
     if (get().detail?.ledger.some(item => item.uid === withUid.uid)) return withUid.uid
-    const follow = nearChatBottom()
     set((s) => ({ live: [...s.live, withUid] }))
-    if (follow) scrollChatBottom(true)
     return withUid.uid
   }
 
   const patchLive = (fn: (item: LedgerItem) => LedgerItem) => {
-    const follow = nearChatBottom()
     set((s) => ({ live: s.live.map(fn) }))
-    // Streaming grows cards through patches, not pushes; keep the tail in
-    // view unless the reader has scrolled up.
-    if (follow) scrollChatBottom()
   }
 
   const stream = (text: string, done?: () => void) => {
@@ -983,12 +975,16 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       },
       patch: (uid, patchObj) => {
         const patched = (x: LedgerItem) => (x.uid === uid ? ({ ...x, ...patchObj } as LedgerItem) : x)
-        if (here()) patchLive(patched)
-        else edit((live) => live.map(patched))
+        if (joinsAwake && 'status' in patchObj && here() && get().detail?.ledger.some(item => item.uid === uid)) {
+          set(s => ({ detail: s.detail && { ...s.detail, ledger: s.detail.ledger.map(patched) } }))
+        } else edit(live => live.map(patched))
       },
       // The graph releases its active turn after the result, before stream EOF.
       done: () => {},
-    }, get().ntOn ? get().ntAgent : get().detail?.sessions.at(-1)?.agent)
+    },
+      get().ntOn ? get().ntAgent : get().detail?.sessions.at(-1)?.agent,
+      joinsAwake && here() ? [...(get().detail?.ledger ?? []), ...get().live] : [],
+    )
     let fold = turnFold()
     const feed = (event: CommandStreamEvent) => {
       if (event.event_kind === 'run_ready') {
@@ -1231,7 +1227,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const id = threadTabId(thId, conversationId)
       const tab = useWorkbench.getState().tabs.find(item => item.id === id)
       const draft = tab?.kind === 'thread' ? tab.draft : undefined
-      if (thId) useWorkbench.getState().open(tab ?? { kind: 'thread', id, threadId: thId, channelId: chId, conversationId })
+      useWorkbench.getState().open(thId ? tab ?? { kind: 'thread', id, threadId: thId, channelId: chId, conversationId } : null)
       // A run still streaming into the thread left its overlay parked; it comes
       // back over the ledger it was built on, which a refetch would duplicate.
       const resuming = !conversationId && parked.has(thId) && queryClient.getQueryData(detailKey(thId, conversationId)) !== undefined

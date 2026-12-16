@@ -186,7 +186,7 @@ export function Source({ rows, name, line, match, loadMore, root, onPosition, re
   </div>
 }
 
-export function WorkspaceFile({ file }: { file: FileTab }) {
+export function WorkspaceFile({ file, watchFailed }: { file: FileTab; watchFailed: boolean }) {
   const { match } = file
   const [source, setSource] = useState(Boolean(match || file.line || file.review?.note.range))
   const sourceRoot = useRef<HTMLDivElement>(null)
@@ -263,7 +263,10 @@ export function WorkspaceFile({ file }: { file: FileTab }) {
       {contents?.workspacePath && <CopyButton hideTitle text={contents.workspacePath} label="Copy file path" />}
       {contents && !error && <Download file={file} resource={contents.resource} />}
       {error && <CopyButton hideTitle text={detail} label="Copy file error" />}
-      <button type="button" aria-label="Refresh file" disabled={query.isFetching} onClick={() => void query.refetch()}>
+      <button type="button" aria-label="Refresh file" disabled={query.isFetching} onClick={() => {
+        if (watchFailed) useWorkbench.getState().resumeWorkspace()
+        void query.refetch()
+      }}>
         <Icon name="refresh" size={12} />
       </button>
     </div>

@@ -34,6 +34,37 @@ before(async () => {
 afterEach(() => mock.restoreAll())
 after(async () => { await server?.close() })
 
+test('approval cards lead with the requested tool and separate its arguments from the warning', () => {
+  const [card] = batchFeelers('batch', [], [{
+    id: 'permission', kind: 'approval', status: 'pending', tool_name: 'wrapper', tool_call_id: 'call',
+    args: { tool_name: 'Files__list_directory', title: 'Read workspace', description: 'Includes hidden files.', args: { path: '.' } },
+  }])
+  assert.equal(card.kind, 'approval')
+  const html = renderToStaticMarkup(createElement(LedgerRow, { item: { ...card, uid: 'permission' }, cardMax: '100%' }))
+  assert.match(html, /<h3[^>]*>.*Files__list_directory<\/h3>/)
+  assert.equal(html.match(/Files__list_directory/g)?.length, 1)
+  assert.ok(html.includes('Read workspace') && html.includes('Includes hidden files.'))
+  assert.match(html, /<code[^>]*>\{&quot;path&quot;:&quot;\.&quot;\}<\/code>/)
+})
+
+test('resolved approvals keep the decision, time and requested arguments visible', () => {
+  const [directory, command] = batchFeelers('batch', [], [
+    { id: 'read', kind: 'approval', status: 'approved', tool_name: 'list_directory', tool_call_id: 'read',
+      args: { tool_name: 'list_directory', args: { path: '.' } } },
+    { id: 'run', kind: 'approval', status: 'denied', tool_name: 'run_command', tool_call_id: 'run',
+      args: { tool_name: 'run_command', title: 'Build project', description: 'Writes output.', args: { cwd: '.', command: 'make build' } } },
+  ], true)
+  assert.equal(directory.kind, 'approval')
+  assert.equal(command.kind, 'approval')
+  const approved = renderToStaticMarkup(createElement(LedgerRow, { item: { ...directory, uid: 'read', resolvedT: '15:39' }, cardMax: '100%' }))
+  assert.match(approved, /aria-expanded="false".*list_directory.*Current directory.*approved.*<time>15:39<\/time>/)
+  assert.match(approved, /<dt>path<\/dt>.*<code>\.<\/code>/)
+  assert.doesNotMatch(approved, /Permission required|Show full|Show less/)
+  const dismissed = renderToStaticMarkup(createElement(LedgerRow, { item: { ...command, uid: 'run' }, cardMax: '100%' }))
+  assert.match(dismissed, /run_command.*make build.*dismissed.*Build project.*Writes output\./)
+  assert.match(dismissed, /<dt>cwd<\/dt>.*<dt>command<\/dt>.*make build/)
+})
+
 test('closed batches have no controls and invalid forms retain their draft and feedback', () => {
   const field = { ...question('field', 0, 'Count?'), result: '0', args: { question: 'Count?', error: 'Must be positive' } }
   const [draft] = batchFeelers('form', [field], [])
@@ -67,9 +98,12 @@ test('settled question summaries keep each question beside its answer', () => {
   for (const count of [1, 2]) {
     const [card] = batchFeelers('batch', questions.slice(0, count), [], true)
     const html = renderToStaticMarkup(createElement(LedgerRow, { item: { ...card, uid: 'card' } as LedgerItem, cardMax: '100%' }))
-    assert.ok(html.includes('Which region? — “Europe”'))
-    if (count === 2) assert.ok(html.includes('Which checks? — “lint, tests”'))
-    assert.ok(html.includes('aria-expanded="false"'))
+    assert.match(html, /aria-expanded="false".*Which region\?.*Europe.*answered.*<\/button>/)
+    assert.match(html, /Which region\?<\/p>.*“Europe”/)
+    if (count === 2) {
+      assert.match(html, /\+1<\/span>.*<\/button>/)
+      assert.match(html, /Which checks\?<\/p>.*“lint, tests”/)
+    }
   }
 })
 
@@ -117,7 +151,8 @@ test('native async questions wait for the human reply, not the tool acknowledgem
   const answered = items[0]
   assert.deepEqual(answered.kind === 'ask' && answered.questions.map(q => q.answer), ['Inspect', 'No'])
   const settledHtml = renderToStaticMarkup(createElement(LedgerRow, { item: answered, cardMax: '100%' }))
-  assert.ok(settledHtml.includes('Answered in Codex') && settledHtml.includes('Answer: Inspect'))
+  assert.match(settledHtml, /aria-expanded="false".*Inspect the tab\?.*Inspect.*in Codex.*<\/button>/)
+  assert.match(settledHtml, /Answer: Inspect.*Refresh\?.*Answer: No/)
 })
 
 for (const { agent, tool, args, result, answers } of [
@@ -190,7 +225,8 @@ for (const { agent, tool, args, result, answers } of [
       .feed({ event_kind: 'function_tool_call', part: call })
     assert.deepEqual(driven, ['tool'])
     const settledHtml = renderToStaticMarkup(createElement(LedgerRow, { item: answered, cardMax: '100%' }))
-    assert.ok(settledHtml.includes(`Answered in ${label}`))
+    assert.ok(settledHtml.includes(`in ${label}`))
+    assert.doesNotMatch(settledHtml, /by operator/)
 
     fold.feed({ event_kind: 'function_tool_result', part: { ...returned, content: 'The user declined', outcome: 'failed' } })
     assert.equal(items[0].kind === 'ask' && items[0].state, 'failed')
@@ -261,6 +297,33 @@ test('a multi-select question keeps its flag on the card', () => {
   assert.equal(card.kind, 'ask')
   if (card.kind !== 'ask') return
   assert.deepEqual(card.questions.map((q) => q.multiSelect), [true, false])
+})
+
+test('a resumed question settles the original tool row without replaying a second call', () => {
+  const items: LedgerItem[] = []
+  const turn = () => new TurnFold({
+    push(draft) {
+      const uid = String(items.length)
+      items.push({ ...draft, uid })
+      return uid
+    },
+    patch(uid, patch) { Object.assign(items[Number(uid)], patch) },
+    done() {},
+  }, 'inkling', items)
+  const call = { event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'ask_questions', tool_call_id: 'q', args: '{}' } } as const
+  const first = turn()
+  first.feed(call)
+  first.feed({ event_kind: 'action_batch', batch_id: 'batch', questions: [question('one', 0, 'Ready?')], approvals: [] })
+  const tool = items[0]
+  assert.equal(tool.kind, 'tool')
+  assert.equal(tool.status, 'waiting')
+  const resumed = turn()
+  resumed.feed(call)
+  assert.equal(tool.status, 'run')
+  resumed.feed({ event_kind: 'function_tool_result', part: { part_kind: 'tool-return', tool_call_id: 'q', tool_name: 'ask_questions', content: 'Yes' } })
+  assert.equal(tool.status, 'done')
+  assert.deepEqual(tool.detail, { type: 'plain', args: '{}', res: 'Yes' })
+  assert.deepEqual(items.map(item => item.kind), ['tool', 'ask'])
 })
 
 test('answering a batch sends every answer in one response, so the run resumes once', async () => {

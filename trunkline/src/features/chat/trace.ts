@@ -20,10 +20,10 @@ const toolIcon: Record<ToolItem['icon'], IconName> = {
 
 /** The ledger and timeline use the same recorded action, icon and outcome. */
 export function toolHeader(item: ToolItem) {
-  const status = item.status === 'run' ? 'run' : item.badge?.label === 'failed' ? 'failed' : 'done'
-  const color = status === 'run' ? 'var(--color-teal)' : status === 'failed' ? 'var(--color-red)' : 'var(--color-sage)'
+  const status = item.badge?.label === 'failed' ? 'failed' : item.status
+  const color = { run: 'var(--color-teal)', waiting: 'var(--color-gold)', failed: 'var(--color-red)', done: 'var(--color-sage)' }[status]
   const verbs = { read: ['Reading', 'Read'], list: ['Listing', 'Listed'], search: ['Searching', 'Searched'], command: ['Running', 'Ran'], edit: ['Editing', 'Edited'], code: ['Running', 'Ran'], load: ['Loading', 'Loaded'] }
-  const title = item.action ? `${verbs[item.action.kind][status === 'run' ? 0 : 1]} ${item.action.target}`.trim() : item.name
+  const title = item.action && status !== 'waiting' ? `${verbs[item.action.kind][status === 'run' ? 0 : 1]} ${item.action.target}`.trim() : item.name
   return { title, icon: toolIcon[item.icon], status, color }
 }
 
@@ -64,6 +64,7 @@ export function traceRows(items: LedgerItem[], running: boolean): (LedgerItem | 
 
 /** Summarize known tool capabilities, without guessing from commands or output. */
 export function toolSummary(items: ToolItem[]): string {
+  if (items.some(item => item.status === 'waiting')) return 'Waiting for input'
   const activities = new Map<string, { count: number; running: boolean }>()
   for (const item of items) {
     const name = item.name.toLowerCase().split(/__|\./).at(-1) ?? ''

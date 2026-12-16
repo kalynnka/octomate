@@ -9,7 +9,13 @@ import pytest
 from pydantic_ai.workspaces import WorkspaceUnavailableError
 
 from octomate.habitat.base import HabitatError
-from octomate.habitat.reh.client import RehCallError, RehError, RehFailure, encode
+from octomate.habitat.reh.client import (
+    RehCallError,
+    RehError,
+    RehFailure,
+    RpcValue,
+    encode,
+)
 from octomate.habitat.reh.filesystem import OpenOptions, RemoteFileSystem
 from octomate.schemas.workspaces.filesystem import WorkspaceFileSystem
 from octomate.schemas.workspaces.schema import (
@@ -87,6 +93,37 @@ async def test_search_lifetime_and_permissions(
             send(socket, 4, "roots", channel="workspace")
             assert receive(socket)[0] == [201, 4]
     assert closed.is_set()
+
+
+@pytest.mark.parametrize("workspace_client", ["native"], indirect=True)
+async def test_watch_registered_after_listener_closed_is_released(
+    workspace_client: WorkspaceClient,
+) -> None:
+    c = workspace_client
+    habitat = c.manager.residences[c.user.id].habitat
+    backend = RemoteFileSystem(await habitat.rpc())
+    filesystem = WorkspaceFileSystem(
+        habitat, backend, {c.project.volume_id: str(c.root)}
+    )
+    filesystem.changes.add("session")
+    call = backend.call
+
+    async def register(command: str, args: list[RpcValue]) -> RpcValue:
+        if command == "watch":
+            filesystem.changes.remove("session")
+            return None
+        if command == "unwatch":
+            return None
+        return await call(command, args)
+
+    backend.call = AsyncMock(side_effect=register)
+    await filesystem.watch_call(
+        "watch", ["session", 1, c.resource(), {"recursive": False, "excludes": []}]
+    )
+    backend.call.assert_awaited_with(
+        "unwatch", [f"{filesystem.watch_namespace}:session", 1]
+    )
+    assert not filesystem.watches
 
 
 @pytest.mark.parametrize("workspace_client", ["native"], indirect=True)

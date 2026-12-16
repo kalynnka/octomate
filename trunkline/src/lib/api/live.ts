@@ -16,7 +16,7 @@ import type {
   ApiThreadMessage,
   ApiUsage,
 } from './events'
-import { batchFeelers, botLabel, nativeQuestionAnswered, nativeQuestionReplies, promptText, promptContent, replayRun, segmentText, sentBlocks, spawnTitle, type NativeQuestionReply, type ReplayChild } from './fold'
+import { batchFeelers, botLabel, nativeQuestionAnswered, nativeQuestionReplies, promptText, promptContent, replayRun, segmentText, sentBlocks, spawnTitle, toolReturns, type NativeQuestionReply, type ReplayChild } from './fold'
 import type {
   ChannelMeta,
   LedgerItem,
@@ -498,6 +498,9 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
 
   // The work between a prompt and its answer, and the answer, rebuilt from what
   // each run recorded — as much of it as the pages in hand reach.
+  const returns = toolReturns(modelMessages, ranIn)
+  const pendingCalls = new Set(batches.filter(batch => batch.status === 'pending').flatMap(batch =>
+    [...batch.questions, ...batch.approvals].map(action => `${batch.conversation_id}:${action.tool_call_id}`)))
   const recorded = new Map<string, ApiModelMessage[]>()
   for (const message of modelMessages) {
     const run = recorded.get(message.run_id)
@@ -517,7 +520,10 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
         reply: replyOf(outbound),
       }] as const] : []
     }))
-    for (const card of replayRun(messages, agent, children, native)) {
+    for (const card of replayRun(messages, agent, children, native, returns)) {
+      if (card.item.kind === 'tool' && card.item.status === 'run' && card.item.toolCallId && pendingCalls.has(`${conversation?.id}:${card.item.toolCallId}`)) {
+        card.item.status = 'waiting'
+      }
       if ((card.item.kind === 'agent' && card.item.blocks.some(block => block.type === 'p' && block.annotations)) || (card.item.kind === 'stream' && card.item.annotations)) {
         card.item.workspace = runWorkspaces.get(runId)
       }
@@ -545,6 +551,24 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     }
   }
 
+  const waiting: LedgerItem[] = []
+  for (const batch of batches) {
+    if (reads.conversationId && batch.conversation_id !== reads.conversationId) continue
+    const closed = batch.status !== 'pending'
+    const cards = batchFeelers(batch.id, closed ? [] : batch.questions, batch.approvals, closed)
+    for (const [n, card] of cards.entries()) {
+      const item = { ...card, uid: `${batch.id}.${n}` }
+      if (!closed) {
+        waiting.push(item)
+        continue
+      }
+      if (item.kind !== 'approval' || item.state === 'closed') continue
+      const at = batch.approvals[n].resolved_at
+      if (at) item.resolvedT = clock(at)
+      keyed.push({ key: batch.id, session: batch.conversation_id, item })
+    }
+  }
+
   // Stable sort, so the cards of one message keep the order of its parts. Rows
   // older than what the read holding the other back has reached wait for it.
   const back = holdingBack(reads)
@@ -562,11 +586,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     ledger.push(item)
     if (session !== undefined && !anchors.has(session)) anchors.set(session, item.uid)
   }
-  for (const batch of batches) {
-    for (const [n, item] of batchFeelers(batch.id, batch.questions, batch.approvals).entries()) {
-      ledger.push({ ...item, uid: `${batch.id}.${n}` } as LedgerItem)
-    }
-  }
+  ledger.push(...waiting)
 
   // The agent's own line, oldest first. Each conversation arrives sorted;
   // merging two of them is what needs the sort — and a run whose source

@@ -44,30 +44,45 @@ export function ChatLog() {
     revealing.current = null
     opened.current = null
     const log = logRef.current!
+    const column = ledgerRef.current!
+    const track = column.parentElement!
     let ledgerHeight = 0  // The ledger's height as last laid out, to tell what a swap took away.
+    let width = log.clientWidth
+    let first = column.firstElementChild
     let resizeFrame: number | undefined
     const followResize = () => {
       resizeFrame = undefined
+      if (width !== log.clientWidth || first !== column.firstElementChild) track.style.minHeight = ''
+      first = column.firstElementChild
+      const height = column.offsetHeight
+      if (height < ledgerHeight && nearChatBottom(2)) following.current = true
       if (following.current && log.scrollHeight > log.clientHeight) {
+        // Preserve the scroll range before a fold can clamp scrollTop. Keep
+        // the natural height separate so new rows first fill the freed space.
+        const previous = parseFloat(getComputedStyle(track).height)
+        const maxSpace = log.clientHeight - track.offsetTop - parseFloat(getComputedStyle(log).paddingBottom)
+        // A reflow larger than the viewport would leave only blank space.
+        track.style.minHeight = previous - height < maxSpace ? `${previous}px` : ''
         // Following never carries a card the reader just opened off the top: once it
         // would, the card's header is held there and the tail is theirs to return to.
         const card = opened.current?.isConnected ? opened.current : null
         const viewport = log.getBoundingClientRect()
         const room = card ? (card.getBoundingClientRect().top - viewport.top) * log.clientHeight / viewport.height - 8 : Infinity
         if (log.scrollHeight - log.clientHeight - log.scrollTop > room) {
-          log.scrollTop += Math.max(0, Math.floor(room))
+          log.scrollTop += Math.max(0, Math.round(room))
           following.current = false
         } else log.scrollTop = log.scrollHeight
       }
+      ledgerHeight = height
+      width = log.clientWidth
       dimensions.current = { height: log.scrollHeight, viewport: log.clientHeight }
-      ledgerHeight = ledgerRef.current!.offsetHeight
     }
     const observer = new ResizeObserver(() => {
       // Measuring animated rows during resize delivery can trigger another layout in WebKit.
       resizeFrame ??= requestAnimationFrame(followResize)
     })
     observer.observe(log)
-    observer.observe(ledgerRef.current!)
+    observer.observe(column)
     // A row that joins the tail of the ledger, or of an open group, unfolds, so what is
     // above it slides up to make room instead of jumping. A row swapped in for a taller
     // one, as when a lone call leaves its group, gives the difference back over the same
@@ -98,10 +113,10 @@ export function ChatLog() {
           ], timing)
         }
       }
-      const collapsed = swapped.length === 1 ? ledgerHeight - ledgerRef.current!.offsetHeight : 0
+      const collapsed = swapped.length === 1 ? ledgerHeight - column.offsetHeight : 0
       if (collapsed > 2) swapped[0].animate([{ offset: 0, marginBottom: `${parseFloat(getComputedStyle(swapped[0]).marginBottom) + collapsed}px`, opacity: 0 }], timing)
     })
-    arrivals.observe(ledgerRef.current!, { childList: true, subtree: true })
+    arrivals.observe(column, { childList: true, subtree: true })
     const selectHistory = () => {
       approval.current?.abort()
       following.current = false
@@ -113,6 +128,7 @@ export function ChatLog() {
       observer.disconnect()
       if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
       arrivals.disconnect()
+      track.style.minHeight = ''
       log.removeEventListener('ledger-jump', selectHistory)
     }
   }, [threadId])
@@ -151,7 +167,6 @@ export function ChatLog() {
           for (const type of ['wheel', 'pointerdown', 'keydown']) {
             window.addEventListener(type, () => input.abort(), { capture: true, passive: true, signal: input.signal })
           }
-          following.current = true
           opened.current = null
           return
         }
@@ -161,8 +176,7 @@ export function ChatLog() {
         const card = toggle.closest<HTMLElement>('.trk-trace-row, details.trk-trace-group')
         const opening = toggle.tagName === 'SUMMARY' ? !card?.hasAttribute('open') : toggle.getAttribute('aria-expanded') === 'false'
         if (following.current) {
-          // A fold or unfold is not the reader scrolling away, so the tail stays pinned
-          // through it; a card being opened is watched for as long as its unfolding lasts.
+          // Keep the card's header visible while its details unfold.
           const watched = opening ? card ?? toggle.closest<HTMLElement>('.trk-ledger-col > *') : null
           opened.current = watched
           if (watched) window.setTimeout(() => { if (opened.current === watched) opened.current = null }, 600)
@@ -201,9 +215,13 @@ export function ChatLog() {
         const log = e.currentTarget
         // Layout can fire a scroll before ResizeObserver updates the anchor.
         if (!log.hasAttribute('data-resizing-trace') && log.scrollHeight === dimensions.current.height && log.clientHeight === dimensions.current.viewport) {
-          if (approval.current?.signal.aborted === false) {
-            if (log.scrollHeight - log.clientHeight - log.scrollTop > 1) log.scrollTop = log.scrollHeight
-          } else following.current = nearChatBottom()
+          if (following.current && approval.current?.signal.aborted === false && !nearChatBottom(2)) log.scrollTop = log.scrollHeight
+          following.current = nearChatBottom(2)
+          const track = ledgerRef.current!.parentElement!
+          // Don't subtract fractional scroll rounding on every animation frame.
+          const gap = following.current ? 0 : Math.floor(log.scrollHeight - log.scrollTop - log.clientHeight)
+          track.style.minHeight = `${Math.max(0, parseFloat(getComputedStyle(track).height) - gap)}px`
+          dimensions.current.height = log.scrollHeight
         }
         onChatScroll(e.currentTarget.scrollTop)
       }}
@@ -238,53 +256,55 @@ export function ChatLog() {
           ↑ load earlier messages
         </button>
       )}
-      <div ref={ledgerRef} className="trk-ledger-col">
-        {blank && (
-          <div
-            className="lt-fade-in"
-            style={{
-              margin: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 10,
-              textAlign: 'center',
-              padding: '30px 0',
-            }}
-          >
-            <span style={{ ...label(8, '.22em'), color: 'var(--fg-3)' }}>// blank ledger</span>
-            <span style={{ ...display(16, 600), color: 'var(--fg-1)' }}>New trunkline thread</span>
-            <span style={{ ...mono(9), lineHeight: 1.8, color: 'var(--fg-3)', maxWidth: 340 }}>
-              no session yet — the first directive registers the thread and summons{' '}
-              <span style={{ color: 'var(--color-accent)', fontWeight: 700 }}>
-                {ntAgent} · {ntModel}
+      <div style={{ flexShrink: 0 }}>
+        <div ref={ledgerRef} className="trk-ledger-col">
+          {blank && (
+            <div
+              className="lt-fade-in"
+              style={{
+                margin: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 10,
+                textAlign: 'center',
+                padding: '30px 0',
+              }}
+            >
+              <span style={{ ...label(8, '.22em'), color: 'var(--fg-3)' }}>// blank ledger</span>
+              <span style={{ ...display(16, 600), color: 'var(--fg-1)' }}>New trunkline thread</span>
+              <span style={{ ...mono(9), lineHeight: 1.8, color: 'var(--fg-3)', maxWidth: 340 }}>
+                no session yet — the first directive registers the thread and summons{' '}
+                <span style={{ color: 'var(--color-accent)', fontWeight: 700 }}>
+                  {ntAgent} · {ntModel}
+                </span>
+                . set agent · model · effort in the input card below.
               </span>
-              . set agent · model · effort in the input card below.
-            </span>
-          </div>
-        )}
-        {renderedRows.map((item, i) => {
-          const first = item.kind === 'trace' ? item.items[0] : item.kind === 'annotated' ? item.item : item
-          let heading
-          if (first.kind === 'agent' || first.kind === 'stream' || first.kind === 'think' || first.kind === 'tool' || first.kind === 'sub' || first.kind === 'context') {
-            const label = first.kind === 'agent' || first.kind === 'stream' ? first.label ?? botLabel(first.agentId) : botLabel(first.agentId)
-            const author = (first.kind === 'agent' ? first.subagentId : undefined) ?? first.agentId ?? label
-            if (author !== assistantLabel) {
-              const agent = agents?.find(agent => agent.id === first.agentId)
-              heading = <AgentLabel label={label} iconUrl={agent?.icon_url} subagent={first.kind === 'agent' && !!first.subagentId} />
+            </div>
+          )}
+          {renderedRows.map((item, i) => {
+            const first = item.kind === 'trace' ? item.items[0] : item.kind === 'annotated' ? item.item : item
+            let heading
+            if (first.kind === 'agent' || first.kind === 'stream' || first.kind === 'think' || first.kind === 'tool' || first.kind === 'sub' || first.kind === 'context') {
+              const label = first.kind === 'agent' || first.kind === 'stream' ? first.label ?? botLabel(first.agentId) : botLabel(first.agentId)
+              const author = (first.kind === 'agent' ? first.subagentId : undefined) ?? first.agentId ?? label
+              if (author !== assistantLabel) {
+                const agent = agents?.find(agent => agent.id === first.agentId)
+                heading = <AgentLabel label={label} iconUrl={agent?.icon_url} subagent={first.kind === 'agent' && !!first.subagentId} />
+              }
+              assistantLabel = author
+            } else if (first.kind === 'user' || first.kind === 'end' || first.kind === 'session-open') {
+              assistantLabel = undefined
             }
-            assistantLabel = author
-          } else if (first.kind === 'user' || first.kind === 'end' || first.kind === 'session-open') {
-            assistantLabel = undefined
-          }
-          // The newest page enters first; earlier reveals stay calm.
-          return <Fragment key={item.uid}>{heading}{item.kind === 'trace'
-            ? <TraceGroupRow group={item} cardMax={CARD_MAX} />
-            : item.kind === 'context' ? <MessageContext item={item} cardMax={CARD_MAX} />
-            : <LedgerRow item={item.kind === 'annotated' ? item.item : item} cardMax={CARD_MAX} showAgentLabel={false} i={Math.min(renderedRows.length - 1 - i, 7)}>
-              {item.kind === 'annotated' && item.after.map(context => <MessageContext key={context.uid} item={context} cardMax={CARD_MAX} />)}
-            </LedgerRow>}</Fragment>
-        })}
+            // The newest page enters first; earlier reveals stay calm.
+            return <Fragment key={item.uid}>{heading}{item.kind === 'trace'
+              ? <TraceGroupRow group={item} cardMax={CARD_MAX} />
+              : item.kind === 'context' ? <MessageContext item={item} cardMax={CARD_MAX} />
+              : <LedgerRow item={item.kind === 'annotated' ? item.item : item} cardMax={CARD_MAX} showAgentLabel={false} i={Math.min(renderedRows.length - 1 - i, 7)}>
+                {item.kind === 'annotated' && item.after.map(context => <MessageContext key={context.uid} item={context} cardMax={CARD_MAX} />)}
+              </LedgerRow>}</Fragment>
+          })}
+        </div>
       </div>
     </div>
   )

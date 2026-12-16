@@ -55,6 +55,10 @@ for (const width of [1280, 390]) {
           { body: 'Which packages should ship?', options: [], multiSelect: true, answer: ['Core', 'CLI'] },
           { body: 'What should the release notes include?', options: [], multiSelect: false, answer: 'Describe the interruption controls and preserve the existing API behavior.' },
         ] },
+      { kind: 'approval', uid: 'permission', title: 'Permission required', tool: 'list_directory', desc: '', args: { path: '.' }, state: 'waiting' },
+      { kind: 'ask', uid: 'pending', title: 'Question', tool: 'ask', meta: '', state: 'waiting', questions: [
+        { body: 'Deploy to staging?', options: [{ label: 'Deploy', sum: '', desc: '' }], multiSelect: false },
+      ] },
     ]
     await page.evaluate(async ledger => {
       const path = '/src/state/console.ts'
@@ -63,10 +67,37 @@ for (const width of [1280, 390]) {
     }, ledger)
     const single = page.locator('#pm-single')
     const multiple = page.locator('#pm-multiple')
-    await expect(single).toContainText('Which environment should receive the release?')
-    await expect(single).toContainText('Staging')
-    await expect(multiple).toContainText('Which packages should ship?')
-    await expect(multiple).toContainText('Core, CLI')
+    await expect(single.getByRole('button')).toContainText('Which environment should receive the release?')
+    await expect(single.getByRole('button')).toContainText('Staging')
+    await expect(multiple.getByRole('button')).toContainText('Which packages should ship?')
+    await expect(multiple.getByRole('button')).toContainText('Core, CLI')
+    await expect(multiple.getByRole('button')).toContainText('+1')
+    const bar = await single.boundingBox()
+    const reduced = width === 390
+    await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' })
+    for (const [id, choice] of [['permission', 'Approve'], ['pending', 'Deploy']]) {
+      const row = page.locator(`#pm-${id}`)
+      const before = await row.boundingBox()
+      await row.getByText(choice, { exact: true }).click()
+      const motion = await row.evaluate(el => {
+        const animation = el.getAnimations().find(a => a.effect instanceof KeyframeEffect && a.effect.getKeyframes().some(frame => frame.minHeight))
+        if (!animation) return null
+        animation.pause()
+        animation.currentTime = Number(animation.effect!.getTiming().duration) / 2
+        const height = el.getBoundingClientRect().height
+        animation.finish()
+        return height
+      })
+      if (reduced) expect(motion).toBeNull()
+      else {
+        expect(motion).toBeGreaterThan(bar!.height)
+        expect(motion).toBeLessThan(before!.height)
+      }
+      await expect(row.getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+      const after = await row.boundingBox()
+      for (const key of ['x', 'width', 'height'] as const) expect(after![key]).toBeCloseTo(bar![key], 1)
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await single.getByRole('button').press('Enter')
     await expect(single.getByText('Which environment should receive the release?', { exact: true })).toBeVisible()
     await expect(single.getByText('“Staging”', { exact: true })).toBeVisible()

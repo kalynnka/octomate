@@ -137,7 +137,7 @@ export function eventOf(item: LedgerItem, operator: string, agent?: string, sear
       return {
         k: 'tool',
         title: toolHeader(item).title,
-        sub: item.status === 'run' ? 'running…' : toolSub(item.detail),
+        sub: item.status === 'run' ? 'running…' : item.status === 'waiting' ? 'waiting for input' : toolSub(item.detail),
         t: '',
         tgt,
         badge: item.badge,

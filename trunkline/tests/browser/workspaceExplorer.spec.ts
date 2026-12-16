@@ -10,7 +10,9 @@ const root = { scheme: 'vscode-remote', authority: 'octomate', path: `/${first}`
 type Connection = { socket: WebSocketRoute; closed: boolean; watches: Map<number, string> }
 type Fixture = {
   startupFailure?: { code: number; reason: string }
+  sharedRoot?: boolean
   files: Map<string, Uint8Array>
+  mtimes: Map<string, number>
   directories: Map<string, [string, number][]>
   ignored: Map<string, string[]>
   failures: Map<string, string>
@@ -31,7 +33,7 @@ type Fixture = {
 const test = base.extend<{ workspace: Fixture }>({
   workspace: async ({ context }, provide) => {
     const fixture: Fixture = {
-      answer: 42, clean: false, includeWorkspacePath: true, updates: [], searches: [],
+      answer: 42, clean: false, includeWorkspacePath: true, updates: [], searches: [], mtimes: new Map(),
       files: new Map([[`${root.path}/src/main.ts`, new TextEncoder().encode('export const answer = 42\n')],
         [`${root.path}/README.md`, new TextEncoder().encode('# Project notes\n\n[Source](src/main.ts:2)\n\n[Folder](src/nested/)\n\n<script>unsafe()</script>')]]),
       directories: new Map([[root.path, [['src', 2], ['docs', 2], ['README.md', 1], ['link', 66]]],
@@ -105,7 +107,7 @@ const test = base.extend<{ workspace: Fixture }>({
           return
         }
         if (command === 'roots') {
-          const deliver = () => reply([201, id], threads.get(session) === first ? [root] : [])
+          const deliver = () => reply([201, id], threads.get(session) === first || fixture.sharedRoot ? [root] : [])
           if (fixture.holds.has('roots')) fixture.release.push(deliver)
           else deliver()
           return
@@ -190,7 +192,7 @@ const test = base.extend<{ workspace: Fixture }>({
           if (command === 'stat' && fixture.directories.has(path)) { reply([201, id], { ...metadata, type: 2, size: 0, mtime: 1, ctime: 1 }); return }
           const bytes = fixture.files.get(path) ?? (path.includes('/file-') ? new TextEncoder().encode('file content') : undefined)
           if (!bytes) { reply([command === 'stat' ? 202 : 204, id], { code: 'EntryNotFound', message: 'Missing file' }); return }
-          if (command === 'stat') { reply([201, id], { ...metadata, type: 1, size: bytes.length, mtime: 1, ctime: 1 }); return }
+          if (command === 'stat') { reply([201, id], { ...metadata, type: 1, size: bytes.length, mtime: fixture.mtimes.get(path) ?? 1, ctime: 1 }); return }
           const { position, length } = args[1] as { position?: number; length?: number }
           Object.assign(fixture.requests.at(-1)!, { position, length })
           const deliver = () => { reply([204, id], bytes.subarray(position, length === undefined ? undefined : (position ?? 0) + length)); reply([204, id], 'end') }
@@ -387,6 +389,24 @@ test('selecting a Markdown result again returns from preview to the matched sour
   await hit.click()
   await expect(source.locator('mark')).toHaveText('notes')
   expect(workspace.requests.filter(request => request.command === 'readFileStream')).toHaveLength(2)
+})
+
+test('a reconnected Git comparison catches up and continues receiving changes', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Changes', exact: true }).click()
+  await page.getByRole('button', { name: 'unstaged · Modified · src/main.ts', exact: true }).click()
+  const patch = page.getByRole('region', { name: 'main.ts diff' })
+  await expect(patch).toContainText('const answer = 42')
+  workspace.connections[0].socket.close({ code: 1011, reason: 'Disconnected' })
+  await expect(page.getByText(/Live Git updates stopped/)).toBeVisible()
+  workspace.answer = 43
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(patch).toContainText('const answer = 43')
+  await expect(page.getByText(/Live Git updates stopped/)).toHaveCount(0)
+  workspace.answer = 44
+  workspace.change(root.path, root.path + '/src/main.ts')
+  await expect(patch).toContainText('const answer = 44')
 })
 
 test('Git metadata stays hidden and ignored names dim without blocking the tree', async ({ page, workspace }) => {
@@ -1102,6 +1122,157 @@ test('cached trees reopen immediately, preserve expansion, and refresh changes m
   await expect(tree.getByRole('treeitem', { name: 'kraken', exact: true })).toHaveCount(0)
 })
 
+for (const cached of [true, false]) {
+  test(`thread switches restore file panes and tree selection with a ${cached ? 'warm' : 'discarded'} directory cache`, async ({ page, workspace }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+    await page.goto(`/threads/${first}`)
+    await expect(page).toHaveTitle('Trunkline · Octomate')
+    await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+    const tree = page.getByRole('tree', { name: 'Workspace files' })
+    const tabs = page.getByRole('tablist', { name: 'File tabs' })
+    const panel = page.locator('#trk-file-panel')
+    const main = tree.getByRole('treeitem', { name: 'main.ts', exact: true })
+    await tree.getByRole('treeitem', { name: 'README.md' }).dblclick()
+    await expect(panel.getByRole('heading', { name: 'Project notes' })).toBeVisible()
+    await tree.getByRole('treeitem', { name: 'src', exact: true }).click()
+    await tree.getByRole('treeitem', { name: 'nested', exact: true }).click()
+    await main.click()
+    await expect(panel).toContainText('export const answer = 42')
+    await page.locator(`#trk-sb-panel [data-thread-id="${second}"]`).click()
+    await expect(tree).toContainText('This thread has no workspace.')
+    await expect(page.locator('#trk-file-pane')).toHaveCount(0)
+    await expect(tree).not.toContainText('main.ts')
+    await expect.poll(() => workspace.connections.every(connection => !connection.watches.size)).toBe(true)
+    if (!cached) await page.evaluate(async id => {
+      const path = '/src/lib/queryClient.ts'
+      const { queryClient } = await import(path)
+      queryClient.removeQueries({ queryKey: ['workspace-tree', id] })
+    }, first)
+    workspace.files.set(`${root.path}/src/main.ts`, new TextEncoder().encode('export const answer = 1234\n'))
+    await page.locator(`#trk-sb-panel [data-thread-id="${first}"]`).click()
+    await expect(page).toHaveURL(new RegExp(first + '$'))
+    await expect(tabs.getByRole('tab', { name: 'README.md' })).toHaveCSS('font-style', 'normal')
+    await expect(tabs.getByRole('tab', { name: 'main.ts' })).toHaveAttribute('aria-selected', 'true')
+    await expect(panel).toContainText('export const answer = 1234')
+    await expect(tree.getByRole('treeitem', { name: 'deep.ts' })).toBeVisible()
+    await expect(main).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+}
+
+test('switching threads cancels a pending preview and discards late file events and bytes', async ({ page, workspace }) => {
+  workspace.sharedRoot = true
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  const tree = page.getByRole('tree', { name: 'Workspace files' })
+  const panel = page.locator('#trk-file-panel')
+  const path = `${root.path}/src/main.ts`
+  await tree.getByRole('treeitem', { name: 'src', exact: true }).click()
+  await tree.getByRole('treeitem', { name: 'main.ts' }).click()
+  await expect(panel).toContainText('export const answer = 42')
+  await expect.poll(() => workspace.connections[0].watches.size).toBe(3)
+  const { socket, watches } = workspace.connections[0]
+  const old = [...watches.keys()]
+  workspace.holds.add(path)
+  await page.getByRole('button', { name: 'Refresh file', exact: true }).click()
+  await expect.poll(() => workspace.release.length).toBe(1)
+  await page.locator(`#trk-sb-panel [data-thread-id="${second}"]`).click()
+  await expect(tree.getByRole('treeitem', { name: 'src', exact: true })).toHaveAttribute('aria-expanded', 'false')
+  await expect.poll(() => old.some(id => watches.has(id))).toBe(false)
+  await expect(panel).toHaveCount(0)
+  workspace.holds.clear()
+  workspace.files.set(path, new TextEncoder().encode('export const answer = 43\n'))
+  workspace.mtimes.set(path, 2)
+  await tree.getByRole('treeitem', { name: 'src', exact: true }).click()
+  await tree.getByRole('treeitem', { name: 'main.ts' }).click()
+  await expect(panel).toContainText('export const answer = 43')
+  const reads = () => workspace.requests.filter(request => request.command === 'readFileStream').length
+  const count = reads()
+  for (const id of old) socket.send(Buffer.from(encodeWorkspaceFrame([204, id], [{ type: 0, resource: { ...root, path } }])))
+  workspace.release.shift()!()
+  workspace.directories.get(root.path)!.push(['added.ts', 1])
+  workspace.change(root.path)
+  await expect(tree.getByRole('treeitem', { name: 'added.ts' })).toBeVisible()
+  expect(reads()).toBe(count)
+  await expect(panel).toContainText('export const answer = 43')
+  await page.locator(`#trk-sb-panel [data-thread-id="${first}"]`).click()
+  await expect(panel).toContainText('export const answer = 43')
+  await expect.poll(() => watches.size).toBe(3)
+})
+
+test('focus checks for missed edits and reconnect restores expanded folders and live previews', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  const tree = page.getByRole('tree', { name: 'Workspace files' })
+  const panel = page.locator('#trk-file-panel')
+  const path = `${root.path}/src/main.ts`
+  await tree.getByRole('treeitem', { name: 'src', exact: true }).click()
+  await tree.getByRole('treeitem', { name: 'main.ts' }).click()
+  await expect(panel).toContainText('export const answer = 42')
+  await expect.poll(() => workspace.connections[0].watches.size).toBe(3)
+  workspace.files.set(path, new TextEncoder().encode('export const answer = 43\n'))
+  workspace.mtimes.set(path, 2)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(panel).toContainText('export const answer = 43')
+  workspace.connections[0].socket.close({ code: 1011, reason: 'Disconnected' })
+  await expect(panel.getByRole('alert')).toContainText('Live file updates stopped')
+  await expect(tree.getByRole('alert')).toContainText('Lost connection')
+  workspace.files.set(path, new TextEncoder().encode('export const answer = 100\n'))
+  workspace.directories.get(`${root.path}/src`)!.push(['added.ts', 1])
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(tree.getByRole('treeitem', { name: 'added.ts' })).toBeVisible()
+  await expect(panel).toContainText('export const answer = 100')
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await expect.poll(() => workspace.connections.at(-1)!.watches.size).toBe(3)
+  workspace.files.delete(path)
+  workspace.change(`${root.path}/src`, path, 2)
+  await expect(panel.getByRole('alert')).toContainText('File deleted')
+})
+
+test('resuming after a lost initial read restores the preview before its first file watch', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  workspace.holds.add(`${root.path}/README.md`)
+  await page.getByRole('treeitem', { name: 'README.md' }).click()
+  await expect.poll(() => workspace.release.length).toBe(1)
+  workspace.connections[0].socket.close({ code: 1011, reason: 'Disconnected' })
+  const panel = page.locator('#trk-file-panel')
+  await expect(panel.getByRole('alert')).toContainText('Lost connection')
+  workspace.holds.clear()
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(panel).toContainText('Project notes')
+  await expect.poll(() => workspace.connections.at(-1)!.watches.size).toBe(2)
+})
+
+test('refreshing a file restores its failed watch with the explorer hidden', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/threads/${first}`)
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  await page.getByRole('treeitem', { name: 'README.md' }).click()
+  const panel = page.locator('#trk-file-panel')
+  await expect(panel).toContainText('Project notes')
+  await page.getByRole('tab', { name: 'Timeline', exact: true }).click()
+  const { socket, watches } = workspace.connections[0]
+  await expect.poll(() => watches.size).toBe(1)
+  socket.send(Buffer.from(encodeWorkspaceFrame([204, [...watches.keys()][0]], 'Workspace watcher failed')))
+  await expect(panel.getByRole('alert')).toContainText('Live file updates stopped')
+  await page.getByRole('button', { name: 'Refresh file', exact: true }).click()
+  await expect.poll(() => watches.size).toBe(1)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  const path = `${root.path}/README.md`
+  workspace.files.set(path, new TextEncoder().encode('# Live again'))
+  workspace.change(root.path, path)
+  await expect(panel).toContainText('Live again')
+})
+
 test('collapsed folder listings are cached and directory notifications invalidate deleted subtrees', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`/threads/${first}`)
@@ -1154,6 +1325,9 @@ test('large directories render a bounded window and keyboard navigation reaches 
   await tree.focus()
   await tree.press('End')
   await expect(tree.getByRole('treeitem', { name: 'file-9999.ts', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await page.getByRole('tab', { name: 'Timeline', exact: true }).click()
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click()
+  await expect(tree.getByRole('treeitem', { name: 'file-9999.ts', exact: true })).toBeInViewport()
   await tree.press('Enter')
   await expect(page.getByRole('tablist', { name: 'File tabs' }).getByRole('tab', { name: 'file-9999.ts', exact: true })).toBeVisible()
   await page.getByRole('navigation', { name: 'File path' }).getByRole('button', { name: 'file-9999.ts' }).click()
@@ -1493,7 +1667,7 @@ for (const width of [1440, 390]) {
       await expect(breadcrumb).toHaveCSS('background-color', await project.evaluate(el => getComputedStyle(el).backgroundColor))
     }
     const refresh = panel.getByRole('button', { name: 'Refresh file', exact: true })
-    await expect(refresh.locator('svg')).toHaveCSS('width', '12px')
+    expect(await refresh.locator('svg').evaluate(el => parseFloat(getComputedStyle(el).width))).toBeCloseTo(12, 2)
     for (const name of ['Copy file path', 'Download file', 'Refresh file']) {
       const button = panel.getByRole('button', { name, exact: true })
       await button.hover()
@@ -1537,7 +1711,7 @@ for (const width of [1440, 390]) {
     }
     await page.locator('#trk-file-pane').getByRole('button', { name: 'Close file pane', exact: true }).click()
     await page.getByRole('link', { name: 'Open file: /volumes/project/missing.ts', exact: true }).click()
-    await expect(page.getByRole('tooltip')).toContainText('Missing file')
+    await expect(page.getByRole('tooltip')).toContainText('This file can’t be opened here yet. Ask the agent to show its contents or check the path.')
     await expect(panel).toHaveCount(0)
     await page.getByRole('link', { name: 'Open file: /private/secret.txt', exact: true }).click()
     await expect(page.getByRole('tooltip')).toContainText('Outside workspace')

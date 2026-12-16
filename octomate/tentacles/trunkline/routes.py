@@ -9,7 +9,7 @@ permission. Both credentials use the same ownership and operation checks.
 
 Read `/threads` for accessible sessions and `/threads/{id}/conversations` for
 their `external_id` values, matching native sessions already observed locally. `/threads/{id}/batches`
-exposes pending questions and approvals to the owner. `/live/user` announces
+exposes pending actions and approval decisions to the owner. `/live/user` announces
 thread changes; `/live/activity` accepts `thread_ids` subscriptions and sends
 status and attention changes. `/live?thread_id=...` exposes execution details to
 the owner only. Shared-session readers retain the browser's ledger and activity
@@ -305,7 +305,7 @@ async def thread_gateway(
         raise HTTPException(409, "This thread has no active agent.")
     if any(gateway.get(c.id) is not None for c in thread.conversations):
         raise HTTPException(409, "Wait for the active turn to finish.")
-    if await actions.pending_for_thread(thread.id):
+    if await actions.for_thread(thread.id):
         raise HTTPException(409, "Resolve the pending questions or approvals first.")
     native = thread.kind == "native_thread"
     channel = app.channels.get(thread.channel_tentacle_id)
@@ -716,7 +716,7 @@ def build_trunkline_router(
 
     @router.get(
         "/threads/{thread_id}/batches",
-        summary="Unanswered action batches, oldest first",
+        summary="Pending actions and approval decisions, oldest first",
         response_model_exclude={"__all__": {"requests"}},
     )
     async def thread_batches(
@@ -725,10 +725,9 @@ def build_trunkline_router(
             DeferredActionManager, Depends(deferred_action_manager)
         ],
     ) -> list[DeferredActionBatch]:
-        """The waiting questions and approvals, so a reload re-renders the
-        feelers a run is blocked on. `requests` stays behind: it is the agent's
-        own tool-call payload, and the actions carry what a reader asks."""
-        return await deferred_actions.pending_for_thread(thread.id)
+        """Restore waiting actions and past decisions without exposing the
+        agent's internal tool-call requests."""
+        return await deferred_actions.for_thread(thread.id, include_decisions=True)
 
     @router.post(
         "/threads/{thread_key}/messages",
