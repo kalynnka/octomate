@@ -4,7 +4,7 @@ import asyncio
 import errno
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from typing import Annotated
+from typing import Annotated, Literal, TypedDict
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -133,6 +133,52 @@ async def owned_workspace_thread(
     return thread
 
 
+class WorkspaceEditor(TypedDict):
+    directory: str
+    os: Literal["macOS", "linux"]
+
+
+@workspace_router.post("/editor")
+async def prepare_workspace_editor(
+    thread_id: UUID7,
+    user: Annotated[User, Security(current_user, scopes=["api:read"])],
+    threads: Annotated[ThreadManager, Depends(thread_manager)],
+    habitats: Annotated[dict[str, HabitatManager], Depends(agent_habitat_managers)],
+) -> WorkspaceEditor:
+    """Resolve the owner's remote folder and platform before launching the editor."""
+    thread = await owned_workspace_thread(threads, thread_id, user)
+    agent_id = thread.active_agent_tentacle_id
+    if thread.kind == "native_thread" or agent_id is None:
+        raise HTTPException(409, "This thread has no managed workspace")
+    if thread.project_id is None:
+        raise HTTPException(
+            409, "SSH access denied because no project is assigned to this chat."
+        )
+    manager = habitats.get(agent_id)
+    if manager is None:
+        raise HTTPException(409, "The workspace agent for this thread is unavailable.")
+    if manager.config.provider == "native":
+        raise HTTPException(403, "Remote editor access is disabled for this workspace.")
+
+    try:
+        async with manager.connect(thread, user.id) as (workspace, habitat):
+            client = await habitat.rpc()
+            environment = await client.environment()
+            # Code-OSS OperatingSystem values describe the guest running REH.
+            if environment.os not in (2, 3):
+                raise HTTPException(
+                    409, "Remote-SSH requires a macOS or Linux workspace."
+                )
+            return {
+                "directory": str(habitat.path(workspace.volume) / workspace.directory),
+                "os": "macOS" if environment.os == 2 else "linux",
+            }
+    except (HabitatError, RehError, WorkspaceUnavailableError, OSError) as error:
+        raise HTTPException(
+            503, "Could not prepare this workspace for the editor."
+        ) from error
+
+
 @workspace_router.websocket("/ssh")
 async def connect_workspace_ssh(
     websocket: WebSocket,
@@ -156,13 +202,15 @@ async def connect_workspace_ssh(
     agent_id = thread.active_agent_tentacle_id
     if thread.kind == "native_thread" or agent_id is None:
         raise HTTPException(409, "This thread has no managed workspace")
-    manager = habitats.get(agent_id)
-    if manager is None or manager.config.provider == "native":
-        raise HTTPException(409, "SSH requires an available managed habitat")
     if thread.project_id is None:
         raise HTTPException(
             409, "SSH access denied because no project is assigned to this chat."
         )
+    manager = habitats.get(agent_id)
+    if manager is None:
+        raise HTTPException(409, "The workspace agent for this thread is unavailable.")
+    if manager.config.provider == "native":
+        raise HTTPException(403, "Remote editor access is disabled for this workspace.")
 
     await websocket.accept()
     close_code = 1000
@@ -256,15 +304,6 @@ async def connect_workspace(
         result: RpcValue = None
         try:
             match channel, command, args:
-                case "workspace", "editor", None:
-                    result = {
-                        "provider": filesystem.habitat.config.provider,
-                        "directory": filesystem.roots[workspace.volume.id],
-                    }
-                    if filesystem.habitat.config.provider != "native":
-                        environment = await filesystem.backend.client.environment()
-                        # Code-OSS OperatingSystem values describe the guest running REH.
-                        result["os"] = {2: "macOS", 3: "linux"}.get(environment.os)
                 case "workspace", "roots", None:
                     projects = workspace.projects
                     result = [

@@ -315,20 +315,23 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
 
 
 async def test_editor_target_uses_primary_habitat_directory(
-    workspace_client: WorkspaceClient,
+    workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = workspace_client
-    with c.http.websocket_connect(c.url) as socket:
-        assert receive(socket) == ([200], None)
-        send(socket, 1, "editor", channel="workspace")
-        assert receive(socket) == (
-            [201, 1],
-            {
-                "provider": "sbx" if c.remote else "native",
-                "directory": "/volumes/project" if c.remote else str(c.root),
-                **({"os": "linux"} if c.remote else {}),
-            },
-        )
+    path = f"/api/threads/{c.thread.id}/workspace/editor"
+    connect = Mock(wraps=c.manager.connect)
+    monkeypatch.setattr(c.manager, "connect", connect)
+    response = c.http.post(path)
+    if not c.remote:
+        assert response.status_code == 403
+        assert response.json() == {
+            "detail": "Remote editor access is disabled for this workspace."
+        }
+        connect.assert_not_called()
+        return
+    assert response.status_code == 200
+    assert response.json() == {"directory": "/volumes/project", "os": "linux"}
+    assert not c.manager.residences[c.user.id].connections
 
 
 @pytest.mark.parametrize("browser", [False, True])
@@ -581,7 +584,9 @@ async def test_scope_owner_and_origin_required(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
+    editor = f"/api/threads/{c.thread.id}/workspace/editor"
     c.principal.scopes = ["api:write"]
+    assert c.http.post(editor).status_code == 403
     with (
         pytest.raises(WebSocketDenialResponse) as error,
         c.http.websocket_connect(c.url),
@@ -597,6 +602,7 @@ async def test_scope_owner_and_origin_required(
     assert error.value.status_code == 403
     stranger = await a_user("stranger")
     c.principal.user_id = stranger.id
+    assert c.http.post(editor).status_code == 404
     with (
         pytest.raises(WebSocketDenialResponse) as error,
         c.http.websocket_connect(c.url),

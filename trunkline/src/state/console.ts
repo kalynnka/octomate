@@ -123,6 +123,14 @@ export const syncRails = (source: 'chat' | 'timeline') => {
   const log = document.getElementById('trk-chatlog')
   const rail = document.getElementById('trk-timeline')
   if (log === null || rail === null) return
+  // Filtered results scroll independently until the reader picks a message.
+  if (rail.hasAttribute('data-searching')) {
+    cancelAnimationFrame(railFrame ?? 0)
+    cancelAnimationFrame(railMotion ?? 0)
+    railMotion = undefined
+    railFollower = undefined
+    return
+  }
   const [from, to] = source === 'chat' ? [log, rail] : [rail, log]
 
   // Ignore only the position we wrote. Real input in either pane takes over
@@ -410,6 +418,8 @@ interface ConsoleState {
   interruptingThreads: string[]
   /** how many trailing ledger items are rendered; scroll-top reveals more */
   ledgerN: number
+  /** A bounded window around an older search hit, separate from the continuous history. */
+  searchContext?: ChatMessage[]
   notices: LocalNotice[]
 
   // theme
@@ -1232,6 +1242,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         running: !conversationId && streamingOn.has(thId),
         interruptingThreads: s.interruptingThreads.filter(id => id !== thId || streamingOn.has(thId)),
         ledgerN: LEDGER_PAGE,
+        searchContext: undefined,
         notices: [],
         gatewayMode: null,
         ntOn: Boolean(draft),
@@ -1349,7 +1360,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         const count = Math.min(current.ledgerN + LEDGER_PAGE, current.detail.ledger.length)
         const held = ['trk-chatlog', 'trk-timeline'].flatMap(id => {
           const pane = document.getElementById(id)
-          if (!pane) return []
+          if (!pane || pane.hasAttribute('data-searching')) return []
           const anchor = pane.style.overflowAnchor
           pane.style.overflowAnchor = 'none'
           return [{ pane, height: pane.scrollHeight, top: pane.scrollTop, anchor }]
@@ -1374,7 +1385,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       // puts the timeline at the tail when a thread opens there.
       syncRails('chat')
       const s = get()
-      if (s.ntOn) return
+      if (s.ntOn || s.searchContext) return
       const log = document.getElementById('trk-chatlog')
       if (log !== null && !nearChatBottom() && scrollTop < log.clientHeight * 2) actions.loadOlder()
     },

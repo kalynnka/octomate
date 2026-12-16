@@ -4,7 +4,7 @@ import { TextSwap } from '@/components/TextSwap'
 import { useThreadSummary } from '@/lib/api/hooks'
 import { useRailDrag } from '@/lib/useRailDrag'
 import { useConsole } from '@/state/console'
-import { sidebarTitles, useWorkbench } from '@/state/workbench'
+import { sidebarTitles, threadTabId, useWorkbench } from '@/state/workbench'
 import { TimelinePanel } from '@/features/timeline/TimelinePanel'
 import { ReviewWatch } from './changes/ReviewWatch'
 import { WorkspaceChanges } from './changes/WorkspaceChanges'
@@ -22,6 +22,7 @@ export function WorkbenchSidebar() {
   const detail = useConsole(s => s.detail)
   const newThread = useConsole(s => s.ntOn)
   const threadId = useConsole(s => s.selThreadId)
+  const conversationId = useConsole(s => s.selConversationId)
   const thread = useThreadSummary(threadId)
   const threadKey = detail?.key ?? (thread?.key || thread?.tag) ?? '—'
   const { setRailWidth } = useConsole(s => s.actions)
@@ -97,7 +98,9 @@ export function WorkbenchSidebar() {
       {show && sidebar === 'changes' && <WorkspaceChanges key={newThread ? 'new' : threadId} threadId={newThread ? '' : threadId} actions={viewSwitch} />}
     </div>
     <div id="trk-sidebar-timeline" role="tabpanel" aria-labelledby="trk-sidebar-timeline-tab"
-      className="trk-workbench-sidebar-content" hidden={sidebar !== 'timeline'}><TimelinePanel actions={sidebar === 'timeline' ? viewSwitch : undefined} /></div>
+      className="trk-workbench-sidebar-content" hidden={sidebar !== 'timeline'}>
+      <TimelinePanel key={newThread ? 'new' : threadTabId(threadId, conversationId)} actions={sidebar === 'timeline' ? viewSwitch : undefined} />
+    </div>
     <div role="separator" tabIndex={show ? 0 : -1} aria-label="Resize sidebar" aria-orientation="vertical"
       aria-valuemin={240} aria-valuemax={480} aria-valuenow={width || 330} aria-valuetext={width ? `${width} pixels` : 'Automatic width'}
       onMouseDown={drag} className="trk-workbench-sidebar-resizer hov-resize" title="Drag to resize"

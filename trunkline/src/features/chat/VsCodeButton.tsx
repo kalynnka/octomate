@@ -5,8 +5,8 @@ import { Button } from '@/components/Button'
 import { CopyButton } from '@/components/CopyButton'
 import { Disclose, Fold } from '@/components/Fold'
 import { Icon } from '@/components/Icon'
+import { ApiError, apiFetch, refuse } from '@/lib/api/auth'
 import type { VsCodeTarget } from '@/lib/api/types'
-import { WorkspaceClient } from '@/lib/api/workspace'
 import { closeDialog } from '@/lib/dialog'
 import { useDialogDrag } from '@/lib/useDialogDrag'
 import { useConsole } from '@/state/console'
@@ -48,62 +48,67 @@ function WorkspaceEditor({ threadId, onClose }: { threadId: string; onClose: () 
     return () => element.close()
   }, [])
 
-  const { data, error, isPending, refetch } = useQuery({
+  const { data: target, error, isFetching, refetch } = useQuery({
     queryKey: ['workspace-editor', threadId],
     gcTime: 0,
+    networkMode: 'always',
     retry: false,
     refetchOnWindowFocus: false,
-    queryFn: async ({ signal }) => {
-      const client = await WorkspaceClient.connect(threadId, signal)
-      try {
-        const editor = await client.editor(signal)
-        const { provider, directory } = editor
-        const path = directory.split('/').map(encodeURIComponent).join('/')
-        if (provider === 'native') return { provider, directory, href: `vscode://file${path}` }
-        if (!window.isSecureContext) {
-          throw new Error('Open Trunkline over HTTPS to connect to this habitat.')
-        }
-        const response = await fetch('/.well-known/oauth-protected-resource/api', { credentials: 'omit', signal })
-        if (!response.ok) throw new Error('Could not discover the Octomate API for SSH login.')
-        const metadata = OAuthProtectedResourceMetadataSchema.parse(await response.json())
-        if (!metadata.scopes_supported?.includes('habitat:ssh')) {
-          throw new Error('This Octomate server does not support habitat SSH. Check which version of Core is running.')
-        }
-        const api = new URL(metadata.resource)
-        if (api.protocol !== 'https:' && !(api.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(api.hostname))) {
-          throw new Error('Habitat SSH requires an HTTPS or loopback API.')
-        }
-        if (!/^[0-9a-f-]{36}$/.test(threadId) || api.origin.includes("'")) throw new Error('Invalid SSH target')
-        // Match the CLI's server-specific OpenSSH rule without putting the API URL in the SSH host.
-        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(api.origin))
-        const server = Array.from(new Uint8Array(digest, 0, 16), byte => byte.toString(16).padStart(2, '0')).join('')
-        const host = `${editor.os.toLowerCase()}.${threadId}.${server}.octomate.invalid`
-        return { ...editor, api, host, href: `vscode://vscode-remote/ssh-remote+${host}${path}?windowId=_blank` }
-      } finally { client.close() }
+    queryFn: async () => {
+      const editor = await apiFetch(`/api/threads/${encodeURIComponent(threadId)}/workspace/editor`, { method: 'POST' })
+      if (!editor.ok) return refuse(editor)
+      const { directory, os }: { directory: unknown; os: unknown } = await editor.json()
+      if (typeof directory !== 'string' || !directory.startsWith('/') || (os !== 'macOS' && os !== 'linux')) {
+        throw new Error('Invalid workspace editor target')
+      }
+      const path = directory.split('/').map(encodeURIComponent).join('/')
+      if (!window.isSecureContext) {
+        throw new Error('Open Trunkline over HTTPS to connect to this habitat.')
+      }
+      const response = await fetch('/.well-known/oauth-protected-resource/api', { credentials: 'omit' })
+      if (!response.ok) throw new Error('Could not discover the Octomate API for SSH login.')
+      const metadata = OAuthProtectedResourceMetadataSchema.parse(await response.json())
+      if (!metadata.scopes_supported?.includes('habitat:ssh')) {
+        throw new Error('This Octomate server does not support habitat SSH. Check which version of Core is running.')
+      }
+      const api = new URL(metadata.resource)
+      if (api.protocol !== 'https:' && !(api.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(api.hostname))) {
+        throw new Error('Habitat SSH requires an HTTPS or loopback API.')
+      }
+      if (!/^[0-9a-f-]{36}$/.test(threadId) || api.origin.includes("'")) throw new Error('Invalid SSH target')
+      // Match the CLI's server-specific OpenSSH rule without putting the API URL in the SSH host.
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(api.origin))
+      const server = Array.from(new Uint8Array(digest, 0, 16), byte => byte.toString(16).padStart(2, '0')).join('')
+      const host = `${os.toLowerCase()}.${threadId}.${server}.octomate.invalid`
+      return { directory, os, api, host, href: `vscode://vscode-remote/ssh-remote+${host}${path}?windowId=_blank` }
     },
   })
+  const data = isFetching || error ? undefined : target
+  const denied = error instanceof ApiError && error.status === 403
 
   return <dialog ref={dialog} className="trk-dialog trk-vscode" aria-labelledby="vscode-title"
     onCancel={event => { event.preventDefault(); close() }}>
     <div className="trk-dialog-layout">
       <aside className="trk-dialog-panel" {...drag}>
-        <span className="trk-dialog-eyebrow">{data ? data.provider === 'native' ? 'Local folder' : `${data.provider} · Remote-SSH` : 'Workspace'}</span>
+        <span className="trk-dialog-eyebrow">Remote-SSH</span>
         <h2 id="vscode-title">Open in VS&nbsp;Code</h2>
-        <p className="trk-dialog-caption">{data && data.provider !== 'native' ? data.api.host : location.host}</p>
+        <p className="trk-dialog-caption">{data?.api.host ?? location.host}</p>
       </aside>
       <div className="trk-dialog-main">
         <header className="trk-dialog-header" {...drag}>
-          <span>Workspace folder</span>
+          <span>{denied ? 'Access denied' : 'Workspace folder'}</span>
           <button type="button" className="trk-dialog-close hov-wash" aria-label="Close" onClick={close}>×</button>
         </header>
-        {isPending && <p role="status" className="trk-dialog-hint">Preparing your workspace…</p>}
+        {isFetching && <p role="status" className="trk-dialog-hint">Preparing your workspace…</p>}
         {error && <>
           <p role="alert" className="trk-dialog-hint">{error.message}</p>
-          <div className="trk-dialog-actions"><Button onClick={() => void refetch()}>Retry</Button></div>
+          <div className="trk-dialog-actions">
+            {denied ? <Button onClick={close}>Dismiss</Button> : <Button onClick={() => void refetch()}>Retry</Button>}
+          </div>
         </>}
         {data && <>
           <code className="trk-vscode-folder">{data.directory}</code>
-          {data.provider !== 'native' && <div className="trk-vscode-setup">
+          <div className="trk-vscode-setup">
             <button type="button" aria-expanded={setupOpen} onClick={() => setSetupOpen(open => !open)}>
               <Disclose open={setupOpen} />Set up Remote-SSH on this computer
             </button>
@@ -121,7 +126,7 @@ function WorkspaceEditor({ threadId, onClose }: { threadId: string; onClose: () 
                 <Command text={`ssh -T ${data.host} pwd`} label="Copy SSH command" />
               </div>
             </Fold>
-          </div>}
+          </div>
           <div className="trk-dialog-actions">
             <a className="hov-panel" href={data.href} onClick={close}>Open in VS Code</a>
           </div>

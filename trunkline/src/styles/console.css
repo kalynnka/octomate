@@ -731,6 +731,13 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 .trk-head-vscode:disabled { border-color: var(--line-divider); color: var(--fg-3); cursor: default; }
 .trk-head-vscode:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
 .trk-vscode code { font: 12px/1.55 var(--font-mono); overflow-wrap: anywhere; user-select: text; }
+.trk-vscode [role="alert"] {
+  padding: 10px 12px;
+  border-left: 3px solid var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 8%, transparent);
+  color: color-mix(in srgb, var(--color-red) 60%, var(--fg-1));
+  font: 600 13px/1.5 var(--font-sans);
+}
 .trk-vscode-folder { display: block; margin: 8px 0 18px; }
 .trk-vscode-setup { border-top: 1px solid var(--line-divider); padding-top: 14px; font: 13px/1.5 var(--font-sans); }
 .trk-vscode-setup > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }

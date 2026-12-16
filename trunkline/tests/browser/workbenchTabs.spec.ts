@@ -8,7 +8,6 @@ for (const width of [1440, 390]) {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
-    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
     const timestamp = '2026-12-11T02:00:00Z'
     const first = { id: '01a188dd-9bd4-7252-ab06-dfc69e7263a9', kind: 'thread', chat_type: 'thread', chat_id: 'owner',
       channel_tentacle_id: 'trunkline', channel_thread_id: '01a2403a-3a6b-75b0-94e3-0c33137de4b6',
@@ -16,6 +15,11 @@ for (const width of [1440, 390]) {
       status: 'active', created_at: timestamp, updated_at: timestamp, handoffs: [], active_agent_tentacle_id: 'codex' }
     const second = { ...first, id: '01a18bed-47d7-75d0-b346-54d52be38615', channel_thread_id: 'second-key', title: 'CI triage' }
     const third = { ...first, id: '01a25e57-b53f-7d30-90fe-3e188beae5c0', channel_thread_id: 'third-key', title: 'Release review', project_id: null }
+    const deniedEditor = `/api/threads/${second.id}/workspace/editor`
+    page.on('console', message => {
+      if (message.location().url.endsWith(deniedEditor) && /^Failed to load resource: .*403 /.test(message.text())) return
+      if (message.type() === 'error') errors.push(message.text())
+    })
     let activitySocket: WebSocketRoute
     let watched: string[] = []
     await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
@@ -32,16 +36,14 @@ for (const width of [1440, 390]) {
     await page.route('**/.well-known/oauth-protected-resource/api', route => route.fulfill({ json: {
       resource: `${origin}/api`, authorization_servers: [`${origin}/`], scopes_supported: scopes,
     } }))
-    let editor: { provider: string; directory: string; os?: string } = {
-      provider: 'sbx', directory: '/volumes/projects/kraken/my branch #1', os: 'linux',
-    }
+    let editor = { directory: '/volumes/projects/kraken/my branch #1', os: 'linux' }
+    const editorRequests: string[] = []
     await page.routeWebSocket(/\/api\/threads\/[^/]+\/workspace\/rpc/, socket => {
       socket.onMessage(message => {
         const { header, body } = decodeWorkspaceFrame(Uint8Array.from(message as Buffer).buffer)
         if (!Array.isArray(header)) return
         const [kind, id, , command] = header
         if (kind === 100 && command === 'roots') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], [])))
-        if (kind === 100 && command === 'editor') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], editor)))
         if (kind === 100 && command === 'watch') socket.send(Buffer.from(encodeWorkspaceFrame([201, id], null)))
         if (kind === 100 && command === 'stat') {
           const resource = Array.isArray(body) ? body[0] : null
@@ -56,6 +58,15 @@ for (const width of [1440, 390]) {
       const path = new URL(route.request().url()).pathname
       if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
+      if (path.endsWith('/workspace/editor')) {
+        expect(route.request().method()).toBe('POST')
+        expect(route.request().headers()['x-octomate-request']).toBe('1')
+        editorRequests.push(path)
+        if (path === deniedEditor) {
+          return route.fulfill({ status: 403, json: { detail: 'Remote editor access is disabled for this workspace.' } })
+        }
+        return route.fulfill({ json: editor })
+      }
       if (path.endsWith('/threads')) return route.fulfill({ json: [first, second, third] })
       if (path.endsWith(first.id)) return route.fulfill({ json: first })
       if (path.endsWith(second.id)) return route.fulfill({ json: second })
@@ -175,11 +186,13 @@ for (const width of [1440, 390]) {
       })).toBeNull()
     }
     await input.fill('Keep this draft for the registry migration.')
+    expect(editorRequests).toEqual([])
     await vscode.click()
     const dialog = page.getByRole('dialog', { name: 'Open in VS Code' })
     const sshHost = `${first.id}.30b91d027b6599c481e380b5c94f94ed.octomate.invalid`
     await expect(dialog.getByRole('link', { name: 'Open in VS Code' })).toHaveAttribute('href',
       `vscode://vscode-remote/ssh-remote+linux.${sshHost}/volumes/projects/kraken/my%20branch%20%231?windowId=_blank`)
+    expect(editorRequests).toEqual([`/api/threads/${first.id}/workspace/editor`])
     const hint = dialog.getByText('Only needed once per Octomate server.')
     const setup = dialog.getByRole('button', { name: 'Set up Remote-SSH on this computer' })
     const socketSetting = dialog.getByRole('button', { name: 'Copy VS Code socket setting' })
@@ -211,7 +224,7 @@ for (const width of [1440, 390]) {
     await page.keyboard.press('Escape')
     await expect(dialog).not.toBeVisible()
     for (const os of ['macOS', 'linux']) {
-      editor = { provider: 'srt', directory: '/project', os }
+      editor = { directory: '/project', os }
       await vscode.click()
       await expect(dialog.getByRole('link', { name: 'Open in VS Code' })).toHaveAttribute('href',
         `vscode://vscode-remote/ssh-remote+${os.toLowerCase()}.${sshHost}/project?windowId=_blank`)
@@ -223,12 +236,6 @@ for (const width of [1440, 390]) {
     await expect(dialog.getByRole('alert')).toContainText('does not support habitat SSH')
     await expect(dialog.getByRole('link', { name: 'Open in VS Code' })).toHaveCount(0)
     await page.keyboard.press('Escape')
-    await expect(dialog).not.toBeVisible()
-    editor = { provider: 'native', directory: '/local/project' }
-    await vscode.click()
-    await expect(dialog.getByRole('link', { name: 'Open in VS Code' })).toHaveAttribute('href', 'vscode://file/local/project')
-    await expect(setup).toHaveCount(0)
-    await dialog.getByRole('button', { name: 'Close' }).click()
     await expect(dialog).not.toBeVisible()
     await expect(vscode).toBeEnabled()
     await expect(vscode.locator('span')).toHaveText('VS Code')
@@ -261,6 +268,13 @@ for (const width of [1440, 390]) {
     await page.screenshot({ path: `/private/tmp/inky-workbench-preview-${width}.png` })
     await secondTab.dblclick()
     await expect(secondTab).toHaveCSS('font-style', 'normal')
+    await vscode.click()
+    await expect(dialog.getByRole('alert')).toHaveText('Remote editor access is disabled for this workspace.')
+    await expect(dialog.locator('a[href^="vscode:"]')).toHaveCount(0)
+    await expect(setup).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Retry' })).toHaveCount(0)
+    await dialog.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(dialog).not.toBeVisible()
     const firstDot = firstTab.locator('.trk-workbench-tab-dot')
     const secondDot = secondTab.locator('.trk-workbench-tab-dot')
     await expect(firstDot).toHaveAttribute('aria-label', 'Idle')

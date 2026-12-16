@@ -16,11 +16,22 @@ from octomate.schemas.thread import Thread
 from tests.channels.trunkline.test_oauth import NativeConnection
 from tests.channels.trunkline.test_oauth import connected as connected
 from tests.channels.trunkline.test_web_app import ConsoleSocket
+from tests.managers.test_authorization_routes import BROWSER_HEADERS
 from tests.support.users import a_user
 from tests.workspaces.test_workspace_files import WorkspaceClient
 from tests.workspaces.test_workspace_files import workspace_client as workspace_client
 
 PUBLIC_KEY = asyncssh.generate_private_key("ssh-ed25519").export_public_key().strip()
+
+
+async def test_editor_requires_a_same_origin_browser_request(
+    connected: NativeConnection,
+) -> None:
+    path = f"/api/threads/{uuid7()}/workspace/editor"
+    assert (await connected.browser.post(path)).status_code == 403
+    response = await connected.browser.post(path, headers=BROWSER_HEADERS)
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Thread not found"}
 
 
 @pytest.mark.parametrize(
@@ -65,7 +76,7 @@ async def test_ssh_refuses_invalid_handshakes_before_starting_helper(
         ({}, 400),
         ({"X-Octomate-SSH-Key": "ssh-ed25519 malformed"}, 400),
         ({**valid, "Origin": "https://other.example"}, 403),
-        (valid, 404 if c.remote else 409),
+        (valid, 404 if c.remote else 403),
     ]:
         with (
             pytest.raises(WebSocketDenialResponse) as error,
@@ -82,7 +93,7 @@ async def test_ssh_requires_an_assigned_project(
     workspace_client: WorkspaceClient, monkeypatch: pytest.MonkeyPatch, promoted: bool
 ) -> None:
     c = workspace_client
-    c.principal.scopes = ["habitat:ssh"]
+    c.principal.scopes = ["api:read", "habitat:ssh"]
     async with async_session() as session:
         thread = await session.get(Thread, c.thread.id)
         assert thread is not None
@@ -94,6 +105,9 @@ async def test_ssh_requires_an_assigned_project(
                 c.user.id, workspace.volume.id, name="saved"
             )
 
+    assert (
+        c.http.post(f"/api/threads/{c.thread.id}/workspace/editor").status_code == 409
+    )
     connect = Mock()
     monkeypatch.setattr(c.manager, "connect_ssh", connect)
     path = f"/api/threads/{c.thread.id}/workspace/ssh"
@@ -112,13 +126,16 @@ async def test_thread_participation_does_not_grant_shell_access(
     workspace_client: WorkspaceClient,
 ) -> None:
     c = workspace_client
-    c.principal.scopes = ["habitat:ssh"]
+    c.principal.scopes = ["api:read", "habitat:ssh"]
     owner = await a_user("owner")
     async with async_session() as session:
         thread = await session.get(Thread, c.thread.id)
         assert thread is not None
         thread.owner_id = owner.id
         await session.commit()
+    assert (
+        c.http.post(f"/api/threads/{c.thread.id}/workspace/editor").status_code == 403
+    )
     with (
         pytest.raises(WebSocketDenialResponse) as error,
         c.http.websocket_connect(

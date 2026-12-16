@@ -145,6 +145,13 @@ export type ApiModelMessage =
       usage?: ApiUsage | null
     } & ApiBound)
 
+export interface ApiMessageSearchHit {
+  id: string
+  model_id: string | null
+  role: 'user' | 'assistant'
+  excerpt: string
+}
+
 /** An Arcanus keyset page, newest first; `next_cursor` reads on from its last item. */
 export interface ApiPage<T> {
   items: T[]

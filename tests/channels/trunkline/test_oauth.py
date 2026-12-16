@@ -405,6 +405,13 @@ async def test_session_access_matches_browser_for_shared_and_private_threads(
         assert (
             await reader.get(f"/api/trunkline/threads/{shared.id}/batches")
         ).status_code == 403
+        for thread_id, status in ((shared.id, 403), (private.id, 404)):
+            search = await reader.post(
+                f"/api/trunkline/threads/{thread_id}/messages/search",
+                json={"query": "Hello"},
+                headers=BROWSER_HEADERS if reader is connected.browser else None,
+            )
+            assert search.status_code == status
     allowed = connected.socket("/api/trunkline/live/activity")
     assert (await asyncio.wait_for(allowed.outbound.get(), 2))[
         "type"

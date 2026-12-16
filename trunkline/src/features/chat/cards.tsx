@@ -1022,7 +1022,7 @@ function ApprovalRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: '
           </span>
         </div>
         <p style={{ margin: '5px 0 0', ...serif(12.5), lineHeight: 1.65, color: 'var(--fg-2)' }}>{item.desc}</p>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 10, flexWrap: 'wrap' }}>
+        <div data-approval-actions={item.batchId} style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 10, flexWrap: 'wrap' }}>
           <span
             onClick={() => resolveApproval(item.uid, 'approved')}
             className="trk-action hov-panel"

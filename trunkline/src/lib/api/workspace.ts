@@ -2,9 +2,6 @@ import { decodeWorkspaceFrame, encodeWorkspaceFrame, type WorkspaceRpcValue } fr
 
 export type WorkspaceResource = { scheme: 'vscode-remote'; authority: 'octomate'; path: string }
 export type WorkspaceRoot = WorkspaceResource & { name: string }
-type WorkspaceEditorTarget =
-  | { provider: 'native'; directory: string }
-  | { provider: 'sbx' | 'srt'; directory: string; os: 'macOS' | 'linux' }
 export type WorkspaceEntry = { name: string; type: number }
 export type WorkspaceStat = { workspacePath?: string; type: number; size: number; ctime: number; mtime: number; permissions?: number }
 export type WorkspaceChange = { type: 0 | 1 | 2; resource: WorkspaceResource }
@@ -301,15 +298,6 @@ export class WorkspaceClient {
 
   private call(channel: string, command: string, args: WorkspaceRpcValue, signal?: AbortSignal): Promise<unknown> {
     return new Promise((resolve, reject) => { this.request(100, channel, command, args, resolve, reject, signal) })
-  }
-
-  async editor(signal?: AbortSignal): Promise<WorkspaceEditorTarget> {
-    const { provider, directory, os } = record(await this.call('workspace', 'editor', null, signal))
-    if ((provider !== 'native' && provider !== 'sbx' && provider !== 'srt')
-      || typeof directory !== 'string' || !directory.startsWith('/')) throw new Error('Invalid workspace editor target')
-    if (provider === 'native') return { provider, directory }
-    if (os !== 'macOS' && os !== 'linux') throw new Error('Remote-SSH requires a macOS or Linux habitat.')
-    return { provider, directory, os }
   }
 
   async roots(signal?: AbortSignal): Promise<WorkspaceRoot[]> {

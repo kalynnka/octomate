@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type WebSocketRoute } from '@playwright/test'
 import type { ApiModelMessage, ApiThread, ApiThreadMessage } from '../../src/lib/api/events'
 
 const timestamp = '2026-10-31T01:00:00Z'
@@ -19,12 +19,14 @@ const response: ApiModelMessage = {
 }
 
 for (const width of [1280, 390]) {
-  for (const mode of ['latest', 'history', 'expand', 'expand-fit', 'expand-bottom', 'expand-group'] as const) {
+  for (const mode of ['latest', 'history', 'approval', 'expand', 'expand-fit', 'expand-bottom', 'expand-group'] as const) {
     const readingHistory = mode === 'history'
     const expanding = mode.startsWith('expand')
     const grouped = mode === 'expand-group'
     const nearBottom = mode === 'expand-bottom' || grouped
-    test(`${expanding ? mode : readingHistory ? 'keeps the reader in history' : 'follows the latest answer'} after delayed layout at ${width}px`, async ({ page }) => {
+    const scenario = mode === 'approval' ? 'approval follows the resumed reply until the reader scrolls'
+      : `${expanding ? mode : readingHistory ? 'keeps the reader in history' : 'follows the latest answer'} after delayed layout`
+    test(`${scenario} at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       if (mode === 'expand-bottom') await page.emulateMedia({ reducedMotion: 'reduce' })
       await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
@@ -40,10 +42,18 @@ for (const width of [1280, 390]) {
         await diagramsReady
         await route.continue()
       })
-      await page.routeWebSocket(/\/api\/trunkline\/live/, () => {})
+      let stream: WebSocketRoute
+      await page.routeWebSocket(/\/api\/trunkline\/live/, socket => {
+        if (new URL(socket.url()).searchParams.has('thread_id')) stream = socket
+      })
       // Every API read stays in the fixture, away from the developer's backend.
       await page.route(url => url.pathname.startsWith('/api/'), async route => {
         const path = new URL(route.request().url()).pathname
+        if (mode === 'approval' && path.endsWith('/thread-a/batches')) return route.fulfill({ json: [{
+          id: 'batch', questions: [], approvals: [{ id: 'action', kind: 'approval', status: 'pending',
+            args: { tool_name: 'teleport', title: 'Assign project', description: 'Attach the project to this thread.' } }],
+        }] })
+        if (path.endsWith('/batches/batch/resolve')) return route.fulfill({ status: 202 })
         if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
         if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
         if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
@@ -76,6 +86,29 @@ for (const width of [1280, 390]) {
       await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
       await expect(log.locator('svg.pele')).toHaveCount(0)
       const height = await log.evaluate(el => el.scrollHeight)
+      if (mode === 'approval') {
+        const resolved = page.waitForResponse(response => response.url().endsWith('/batches/batch/resolve'))
+        await log.getByText('Approve', { exact: true }).click()
+        await resolved
+        await expect(log.getByText(/approved by/)).toBeVisible()
+        const collapsed = await log.evaluate(el => el.scrollTop)
+        stream!.send(JSON.stringify({ event_kind: 'part_start', index: 0,
+          part: { part_kind: 'text', content: 'Continuing work. '.repeat(200) + 'Project ready.' } }))
+        await expect(log.getByText(/Project ready\./)).toBeVisible()
+        const gap = () => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)
+        await expect.poll(gap).toBeLessThan(2)
+        // Reproduce a delayed scroll restoration after the resumed reply has grown.
+        await log.evaluate((el, top) => { el.scrollTop = top }, collapsed)
+        await expect.poll(gap).toBeLessThan(2)
+        await log.hover()
+        await page.mouse.wheel(0, -480)
+        await expect.poll(gap).toBeGreaterThan(120)
+        renderDiagrams()
+        await expect(log.locator('svg.pele')).toBeVisible()
+        expect(await gap()).toBeGreaterThan(120)
+        expect(errors).toEqual([])
+        return
+      }
       if (expanding) {
         await expect(log.locator('details.trk-trace-group')).toHaveCount(grouped ? 1 : 0)
         await page.evaluate(async () => {
