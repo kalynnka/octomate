@@ -72,6 +72,7 @@ from octomate.schemas.commands import (
     CommandOutcomeEvent,
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.mcp import NativeAppCall
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.project import Project
 from octomate.schemas.runs import ExternalAgentRun
@@ -1053,6 +1054,10 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     ) -> list[AgentCapability[AgentDepsT]]:
         """Build capabilities whose credentials belong to this run's user."""
         return []
+
+    def extract_mcp_app_call_identity(self, meta: JsonObject) -> NativeAppCall | None:
+        """Identify a native MCP App call when the harness supplies a stable identity."""
+        return None
 
     def resumed_prompt(self, results: DeferredToolResults) -> str:
         """What a resumed run opens with, for a runtime that takes no tool result

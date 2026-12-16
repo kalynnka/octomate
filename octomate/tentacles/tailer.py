@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from anyio.abc import ObjectSendStream
-from pydantic import UUID7
+from pydantic import UUID7, ValidationError
 from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai.messages import (
     EnqueuedMessagesEvent,
@@ -22,6 +22,7 @@ from pydantic_ai.messages import (
 
 from octomate.events import (
     AgentMessageEvent,
+    ArtifactAvailableEvent,
     RunEndedEvent,
     SystemMessageEvent,
     to_wire,
@@ -31,6 +32,7 @@ from octomate.managers.thread import ThreadManager
 from octomate.nerve import Impulse
 from octomate.schemas.annotations import MessageAnnotations
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.mcp import McpAppResultMeta
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.user import UserProfile
 from octomate.signals import NativeAwakeSignal
@@ -114,6 +116,18 @@ class NativeRun:
     recorded: set[str]
     # Keep the actual requests: list positions can change while folding.
     prompts: dict[UUID7, ModelRequest] = field(default_factory=dict)
+    app_calls: dict[UUID7, str] = field(
+        default_factory=dict
+    )  # Capture ID to native tool call.
+
+    def observe_app(self, call_id: str, meta: JsonObject) -> None:
+        """Untrusted result metadata can name a capture, never authorize its use."""
+        try:
+            capture_id = McpAppResultMeta.model_validate(meta).capture_id
+        except ValidationError:
+            return
+        if capture_id is not None:
+            self.app_calls[capture_id] = call_id
 
     @classmethod
     async def open(
@@ -213,8 +227,15 @@ class NativeRun:
             self.recorded.add(self.run_id)
             return []
         reply_id = await self.bind(run, answer=result.output)
+        apps = await self.threads.bind_native_apps(
+            self.address, run, self.sender, self.app_calls
+        )
         self.recorded.add(self.run_id)
         return [
+            *(
+                ArtifactAvailableEvent(message_id=app.id, artifact_id=app.artifact_id)
+                for app in apps
+            ),
             AgentRunResultEvent(result),
             RunEndedEvent(external=True, thread_message_id=reply_id, outcome=outcome),
         ]
