@@ -659,6 +659,18 @@ class ClaudeTranscriptTailer:
         if turn.native is None:
             return
         written = len(turn.accumulator.messages)
+        if (
+            isinstance(line, TranscriptUserLine)
+            and line.session_id == state.session_id
+            and line.prompt_id == turn.prompt_id
+        ):
+            match line.mcp_meta, line.message.content:
+                case {"_meta": dict() as meta}, [
+                    {"type": "tool_result", "tool_use_id": str() as call_id}
+                ] if turn.accumulator.tool_names.get(call_id, "").startswith(
+                    "mcp__octomate__"
+                ):
+                    turn.native.observe_app(call_id, meta)
         if isinstance(line, TranscriptUserLine) and (text := prompt_text(line.message)):
             turn.interrupted = text.startswith(INTERRUPTED)
             event = await turn.native.prompt(

@@ -590,8 +590,29 @@ class CodexTranscriptTailer:
             return
         match kind:
             case "item_completed" if turn.native is not None:
+                match line.payload:
+                    case {
+                        "thread_id": session_id,
+                        "turn_id": turn_id,
+                        "item": {
+                            "type": "McpToolCall",
+                            "server": "octomate",
+                            "id": str() as call_id,
+                            "result": {"_meta": dict() as meta},
+                        },
+                    } if session_id == state.session_id and turn_id == turn.turn_id:
+                        turn.native.observe_app(call_id, meta)
                 for event in self.consume_completed_command(turn, line):
                     yield event
+            case "mcp_tool_call_end" if turn.native is not None:
+                match line.payload:
+                    case {
+                        "turn_id": turn.turn_id,
+                        "call_id": str() as call_id,
+                        "invocation": {"server": "octomate"},
+                        "result": {"Ok": {"_meta": dict() as meta}},
+                    }:
+                        turn.native.observe_app(call_id, meta)
             case "token_count":
                 turn.usage = self.parse_usage(line.payload)
             case "sub_agent_activity":
@@ -1330,9 +1351,13 @@ class CodexTranscriptTailer:
                 call_id = payload.get("call_id")
                 name = payload.get("name")
                 if isinstance(call_id, str) and isinstance(name, str):
+                    item_id = payload.get("id")
                     args = payload.get("input", payload.get("arguments", {}))
                     call = NativeToolCallPart(
                         tool_name=name,
+                        id=item_id
+                        if name == "exec" and isinstance(item_id, str)
+                        else None,
                         args=args if isinstance(args, str | dict) else {},
                         tool_call_id=call_id,
                         provider_name=CODEX_PROVIDER_NAME,

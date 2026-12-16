@@ -54,6 +54,14 @@ def health_probes_are_noise(record: logging.LogRecord) -> bool:
     )
 
 
+def keep_mcp_transport_log(record: logging.LogRecord) -> bool:
+    """Stateless MCP closes a transport after every HTTP request."""
+    return (
+        record.levelno != logging.INFO
+        or record.getMessage() != "Terminating session: None"
+    )
+
+
 def create_app() -> Octomate:
     """Build the Octomate FastAPI app.
 
@@ -129,6 +137,7 @@ def create_app() -> Octomate:
         uvicorn_logger.handlers.clear()
         uvicorn_logger.propagate = True
     logging.getLogger("uvicorn.access").addFilter(health_probes_are_noise)
+    logging.getLogger("mcp.server.streamable_http").addFilter(keep_mcp_transport_log)
     # The inkling agent's cache-bust monitor reports through `warnings`, which otherwise
     # writes straight to stderr and never reaches Logfire — where a cache collapse is
     # only visible as a cost and latency regression nobody attributes to a busted prefix.

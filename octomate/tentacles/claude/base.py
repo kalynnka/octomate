@@ -115,6 +115,7 @@ from octomate.schemas.conversation import (
     Conversation,
 )
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
+from octomate.schemas.mcp import NativeAppCall
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.runs import ExternalAgentRun
@@ -500,7 +501,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             else {}
         )
         logger.info(
-            "session %s: remote tail connected (octomate %s)",
+            "session %s: remote tail connected (octomate-cli %s)",
             hello.session_id,
             hello.client_version or "unversioned",
         )
@@ -714,6 +715,12 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             owner_id=owner_id,
         )
         return end
+
+    def extract_mcp_app_call_identity(self, meta: JsonObject) -> NativeAppCall | None:
+        call_id = meta.get("claudecode/toolUseId")
+        if isinstance(call_id, str) and call_id:
+            return NativeAppCall(agent_id=self.id, call_id=call_id)
+        return None
 
     async def native_fork_point(
         self, source: Conversation, *, owner_id: UUID7

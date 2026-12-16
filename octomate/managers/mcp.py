@@ -66,6 +66,7 @@ from octomate.schemas.mcp import (
     McpOAuthSummary,
     McpServerSummary,
     McpTentacleInfo,
+    NativeAppCall,
     NoAuth,
     NoAuthMcp,
     OAuth,
@@ -948,50 +949,59 @@ class McpManager(Manager, Locks[UUID7]):
         ui: McpAppToolMeta,
         arguments: dict[str, JsonValue],
         result: CallToolResult,
+        *,
+        native_call: NativeAppCall | None = None,
     ) -> CallToolResult:
         """Retain an attributed MCP App result before publishing its reference."""
-        address = scope.conversation_address
-        channel = scope.channels.get(address.channel_tentacle_id) if address else None
-        if (
-            scope.native
-            or scope.thread_id is None
-            or channel is None
-            or address is None
-            or ui.resource_uri is None
-        ):
+        if ui.resource_uri is None or (scope.native and native_call is None):
             return result
-        message = await scope.threads.record_artifact(
-            scope.thread_id,
-            McpAppArtifact(
-                owner_id=user.id,
-                title=tool.title or tool.name,
-                source=InstalledMcpAppSource(
-                    installation_id=instance.id,
-                    namespace=instance.namespace,
-                ),
-                invocation=McpAppInvocation(
-                    provider_name=instance.name,
-                    tool=tool,
-                    resource_uri=ui.resource_uri,
-                    arguments=arguments,
-                    result=result,
-                ),
+        artifact = McpAppArtifact(
+            owner_id=user.id,
+            title=tool.title or tool.name,
+            source=InstalledMcpAppSource(
+                installation_id=instance.id,
+                namespace=instance.namespace,
             ),
-            sender=channel.self_profile,
-            agent_tentacle_id=scope.current_agent_id,
-        )
-        await scope.publish(
-            address,
-            ArtifactAvailableEvent(
-                message_id=message.id, artifact_id=message.artifact_id
+            invocation=McpAppInvocation(
+                provider_name=instance.name,
+                tool=tool,
+                resource_uri=ui.resource_uri,
+                arguments=arguments,
+                result=result,
+                native_call=native_call,
             ),
         )
+        if scope.native:
+            async with async_session() as session:
+                session.add(artifact)
+                await session.commit()
+            reference = McpAppResultMeta(capture_id=artifact.id)
+        else:
+            address = scope.conversation_address
+            channel = (
+                scope.channels.get(address.channel_tentacle_id) if address else None
+            )
+            if scope.thread_id is None or channel is None or address is None:
+                return result
+            message = await scope.threads.record_artifact(
+                scope.thread_id,
+                artifact,
+                sender=channel.self_profile,
+                agent_tentacle_id=scope.current_agent_id,
+            )
+            await scope.publish(
+                address,
+                ArtifactAvailableEvent(
+                    message_id=message.id, artifact_id=message.artifact_id
+                ),
+            )
+            reference = McpAppResultMeta(artifact_message_id=message.id)
         return result.model_copy(
             update={
                 "meta": {
                     **(result.meta or {}),
-                    **McpAppResultMeta(artifact_message_id=message.id).model_dump(
-                        mode="json", by_alias=True
+                    **reference.model_dump(
+                        mode="json", by_alias=True, exclude_none=True
                     ),
                 }
             }

@@ -172,6 +172,11 @@ class TranscriptUserLine(TranscriptSessionLine):
         default=None, alias="sourceToolAssistantUUID"
     )
     tool_use_result: JsonValue = Field(default=None, alias="toolUseResult")
+    mcp_meta: JsonValue = Field(
+        default=None,
+        alias="mcpMeta",
+        description="MCP result metadata retained outside the model-facing tool result.",
+    )
 
 
 class TranscriptAssistantLine(TranscriptSessionLine):
