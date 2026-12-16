@@ -207,9 +207,7 @@ async def test_a_registered_owners_run_points_package_managers_at_their_cache(
     assert volume is not None
     assert str(invocation.habitat.path(volume)) in options.add_dirs
     assert isinstance(options.system_prompt, dict)
-    assert invocation.habitat.environment_instruction in options.system_prompt.get(
-        "append", ""
-    )
+    assert not options.system_prompt.get("append")
     assert options.settings is not None
     settings = json.loads(options.settings)
     assert settings["autoMemoryEnabled"] is True
@@ -334,7 +332,7 @@ async def test_closing_a_stream_closes_its_sdk_client_before_the_workspace(
 
 
 async def test_prompt_hook_identity_is_retained_on_the_driven_run(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, in_memory_engine: AsyncEngine
 ) -> None:
     class IdentifiedClient(FakeClaudeClient):
         async def query(self, prompt: str) -> None:
@@ -347,24 +345,39 @@ async def test_prompt_hook_identity_is_retained_on_the_driven_run(
                 "transcript_path": "/client/transcript.jsonl",
                 "cwd": "/repo",
                 "prompt": prompt,
-                "prompt_id": "native-prompt-id",
+                "prompt_id": f"native-{prompt}",
             }
             callback = options.hooks["UserPromptSubmit"][0].hooks[0]
-            assert await callback(hook_input, None, HookContext(signal=None)) == {}
+            result = await callback(hook_input, None, HookContext(signal=None))
+            assert isinstance(options.system_prompt, dict)
+            assert options.system_prompt.get("append") == "House rules."
+            if prompt == "again":
+                assert options.resume == "sess-xyz"
+            assert result == {
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": invocation.habitat.environment_instruction,
+                }
+            }
 
     monkeypatch.setattr(claude_ink, "ClaudeSDKClient", IdentifiedClient)
     conversations = FakeConversationManager()
+    tentacle = _tentacle(conversations)
+    owner = await a_user()
     async with invocation_for(
-        _tentacle(conversations), conversation_address=KEY, thread_id=_THREAD
+        tentacle, conversation_address=KEY, thread_id=_THREAD, owner_id=owner.id
     ) as invocation:
-        await _tentacle(conversations).run(
-            "go", conversation_address=KEY, invocation=invocation
-        )
+        for prompt in ("go", "again"):
+            await tentacle.run(
+                prompt,
+                conversation_address=KEY,
+                invocation=invocation,
+                instructions="House rules.",
+            )
     fake, _label, _messages = conversations.runs[0]
-    [run] = fake.runs
     assert fake.agent_tentacle_id == "claude"
-    assert run.native_session_id == "sess-xyz"
-    assert run.native_turn_id == "native-prompt-id"
+    assert [run.native_session_id for run in fake.runs] == ["sess-xyz", "sess-xyz"]
+    assert [run.native_turn_id for run in fake.runs] == ["native-go", "native-again"]
 
 
 async def test_driven_children_keep_their_own_messages_and_spawn_calls(
