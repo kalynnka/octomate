@@ -39,14 +39,36 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Downgrade schema."""
     op.execute(
-        "CREATE TRIGGER thread_messages_fts_insert\n        AFTER INSERT ON thread_messages\n        WHEN new.message_text IS NOT NULL AND new.message_text != ''\n        BEGIN\n            INSERT INTO thread_messages_fts (message_id, message_text)\n            VALUES (new.id, new.message_text);\n        END"
+        """
+        CREATE TRIGGER thread_messages_fts_insert
+        AFTER INSERT ON thread_messages
+        WHEN new.message_text IS NOT NULL AND new.message_text != ''
+        BEGIN
+            INSERT INTO thread_messages_fts (message_id, message_text)
+            VALUES (new.id, new.message_text);
+        END
+        """
     )
     op.execute(
-        "CREATE TRIGGER thread_messages_fts_update\n        AFTER UPDATE OF id, message_text ON thread_messages\n        WHEN old.id IS NOT new.id OR old.message_text IS NOT new.message_text\n        BEGIN\n            DELETE FROM thread_messages_fts\n            WHERE thread_messages_fts.message_id = old.id;\n            INSERT INTO thread_messages_fts (message_id, message_text)\n            SELECT new.id, new.message_text\n            WHERE new.message_text IS NOT NULL AND new.message_text != '';\n        END"
+        """
+        CREATE TRIGGER thread_messages_fts_update
+        AFTER UPDATE OF id, message_text ON thread_messages
+        WHEN old.id IS NOT new.id OR old.message_text IS NOT new.message_text
+        BEGIN
+            DELETE FROM thread_messages_fts
+            WHERE thread_messages_fts.message_id = old.id;
+            INSERT INTO thread_messages_fts (message_id, message_text)
+            SELECT new.id, new.message_text
+            WHERE new.message_text IS NOT NULL AND new.message_text != '';
+        END
+        """
     )
     op.execute("DELETE FROM thread_messages_fts")
     op.execute(
-        "INSERT INTO thread_messages_fts (message_id, message_text) "
-        "SELECT id, message_text FROM thread_messages "
-        "WHERE message_text IS NOT NULL AND message_text != ''"
+        """
+        INSERT INTO thread_messages_fts (message_id, message_text)
+        SELECT id, message_text
+        FROM thread_messages
+        WHERE message_text IS NOT NULL AND message_text != ''
+        """
     )
