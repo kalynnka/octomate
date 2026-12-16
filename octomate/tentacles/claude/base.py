@@ -501,7 +501,7 @@ class ClaudeTentacle(AgentTentacle[str, None]):
             else {}
         )
         logger.info(
-            "session %s: remote tail connected (octomate %s)",
+            "session %s: remote tail connected (octomate-cli %s)",
             hello.session_id,
             hello.client_version or "unversioned",
         )

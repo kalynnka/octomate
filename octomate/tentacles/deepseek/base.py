@@ -383,7 +383,7 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             impulses,
         )
         logger.info(
-            "session %s: remote tail connected (octomate %s)",
+            "session %s: remote tail connected (octomate-cli %s)",
             hello.session_id,
             hello.client_version or "unversioned",
         )

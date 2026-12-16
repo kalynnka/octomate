@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import logging
 import os
 from base64 import urlsafe_b64encode
 from datetime import timedelta
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.routing import APIWebSocketRoute
+from mcp.server.streamable_http import StreamableHTTPServerTransport
 from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex.generated.v2_all import ReasoningEffort
 from pydantic import ValidationError
@@ -1455,6 +1457,25 @@ def test_github_config_rejects_invalid_provider_endpoints(url: str) -> None:
     payload.update(type="github", url=url)
     with pytest.raises(ValidationError, match="GitHub MCP URL"):
         GithubConfig.model_validate(payload)
+
+
+async def test_app_filters_only_stateless_mcp_cleanup(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application = importlib.import_module("octomate.app")
+    monkeypatch.setattr(application, "config", OctomateConfig())
+    with patch("logfire.configure"), patch("logging.basicConfig"):
+        application.create_app()
+
+    logger = logging.getLogger("mcp.server.streamable_http")
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        await StreamableHTTPServerTransport(mcp_session_id=None).terminate()
+        await StreamableHTTPServerTransport(mcp_session_id="active").terminate()
+        logger.warning("Terminating session: None")
+    assert [r for r in caplog.record_tuples if r[0] == logger.name] == [
+        (logger.name, logging.INFO, "Terminating session: active"),
+        (logger.name, logging.WARNING, "Terminating session: None"),
+    ]
 
 
 @pytest.mark.parametrize("accept_context", [False, True])
