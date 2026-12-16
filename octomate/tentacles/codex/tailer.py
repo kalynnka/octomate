@@ -604,6 +604,15 @@ class CodexTranscriptTailer:
                         turn.native.observe_app(call_id, meta)
                 for event in self.consume_completed_command(turn, line):
                     yield event
+            case "mcp_tool_call_end" if turn.native is not None:
+                match line.payload:
+                    case {
+                        "turn_id": turn.turn_id,
+                        "call_id": str() as call_id,
+                        "invocation": {"server": "octomate"},
+                        "result": {"Ok": {"_meta": dict() as meta}},
+                    }:
+                        turn.native.observe_app(call_id, meta)
             case "token_count":
                 turn.usage = self.parse_usage(line.payload)
             case "sub_agent_activity":

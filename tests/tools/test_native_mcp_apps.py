@@ -54,11 +54,22 @@ async def test_agent_without_capture_support_ignores_known_metadata(
         assert await session.count(McpAppArtifact) == 0
 
 
+@pytest.mark.parametrize("history_mode", ["paginated", "legacy"])
 @pytest.mark.parametrize(
-    "case", ["direct", "wrapped", "wrong_item", "wrong_session", "wrong_turn"]
+    "case",
+    [
+        "direct",
+        "wrapped",
+        "wrong_item",
+        "wrong_session",
+        "wrong_turn",
+        "wrong_event_turn",
+        "other_server",
+        "missing_meta",
+    ],
 )
 async def test_codex_app_capture_survives_upload_and_replay(
-    native_turn: AppTurn, case: str
+    native_turn: AppTurn, history_mode: str, case: str
 ) -> None:
     t = native_turn
     agent = CodexTentacle(
@@ -120,18 +131,34 @@ async def test_codex_app_capture_survives_upload_and_replay(
             )
             assert result.meta is not None
             assert "octomate/captureId" in result.meta
-            completed = codex.event(
-                4,
-                "item_completed",
-                thread_id=codex.SESSION_ID,
-                turn_id=codex.TURN_ID,
-                item={
-                    "type": "McpToolCall",
-                    "id": call_id,
-                    "server": "octomate",
-                    "result": {"_meta": result.meta},
-                },
+            turn_id = "other" if case == "wrong_event_turn" else codex.TURN_ID
+            server = "other" if case == "other_server" else "octomate"
+            output: JsonObject = (
+                {} if case == "missing_meta" else {"_meta": result.meta}
             )
+            if history_mode == "legacy":
+                completed = codex.event(
+                    4,
+                    "mcp_tool_call_end",
+                    turn_id=turn_id,
+                    call_id=call_id,
+                    invocation={"server": server, "tool": TOOL},
+                    mcp_app_resource_uri="ui://diagrams/app.html",
+                    result={"Ok": output},
+                )
+            else:
+                completed = codex.event(
+                    4,
+                    "item_completed",
+                    thread_id=codex.SESSION_ID,
+                    turn_id=turn_id,
+                    item={
+                        "type": "McpToolCall",
+                        "id": call_id,
+                        "server": server,
+                        "result": output,
+                    },
+                )
             records.extend([completed, completed])
         async with async_session() as session:
             assert await session.count(McpAppArtifact) == len(calls)
@@ -175,7 +202,7 @@ async def test_codex_app_capture_survives_upload_and_replay(
         async with async_session() as session:
             entries = await session.list(ThreadArtifact)
             assert sorted(published) == sorted(entry.id for entry in entries)
-            if case in {"wrong_item", "wrong_session", "wrong_turn"}:
+            if case not in {"direct", "wrapped"}:
                 assert entries == []
                 return
             assert len(entries) == len(calls)
