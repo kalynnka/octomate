@@ -44,7 +44,7 @@ from octomate.mcp.apps import (
     McpAppRequestMeta,
 )
 from octomate.mcp.dependencies import InactiveTurn, MissingIdentity, SessionResolver
-from octomate.schemas.mcp import Mcp, McpAppToolMeta
+from octomate.schemas.mcp import Mcp, McpAppToolMeta, NativeAppCall
 
 SEARCH_MCP_TOOLS = "mcp_search_tools"
 SEARCH_RESULTS: TypeAdapter[str | list[dict[str, JsonValue]]] = TypeAdapter(
@@ -153,6 +153,20 @@ class InstalledMcpProvider(Provider):
             else [],
         )
 
+    def resolve_native_app_call(self, scope: OctomateSession) -> NativeAppCall | None:
+        if (
+            not scope.native
+            or scope.agents is None
+            or self.app_installation is not None
+        ):
+            return None
+        request = get_context().request_context
+        if request is None or not request.meta:
+            return None
+        return scope.agents[scope.current_agent_id].extract_mcp_app_call_identity(
+            request.meta
+        )
+
     def proxy_tool(self, instance: Mcp, tool: McpTool) -> Tool:
         key = WrappedToolKey(
             installation_id=instance.id,
@@ -202,6 +216,9 @@ class InstalledMcpProvider(Provider):
                         is_error=result.is_error,
                         _meta=result.meta,
                     ),
+                    native_call=self.resolve_native_app_call(scope)
+                    if ui.resource_uri is not None
+                    else None,
                 )
                 return result.model_copy(update={"meta": captured.meta})
             except (McpUnavailable, ValidationError) as error:

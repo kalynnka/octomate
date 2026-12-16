@@ -56,6 +56,44 @@
       }
     },
     {
+      "label": "Octomate: debug attachment on + switch MCP to dev",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": [
+        "${workspaceFolder}/scripts/debug_attachment.py",
+        "on",
+        "--mcp"
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "echo": false,
+        "panel": "dedicated",
+        "showReuseMessage": false,
+        "close": false
+      }
+    },
+    {
+      "label": "Octomate: debug attachment off + switch MCP to primary",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": [
+        "${workspaceFolder}/scripts/debug_attachment.py",
+        "off",
+        "--mcp"
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "echo": false,
+        "panel": "dedicated",
+        "showReuseMessage": false,
+        "close": false
+      }
+    },
+    {
       "label": "Octomate: debug attachment status",
       "type": "process",
       "command": "${workspaceFolder}/.venv/bin/python",

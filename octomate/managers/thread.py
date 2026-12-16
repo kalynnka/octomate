@@ -21,7 +21,18 @@ from pydantic_ai.messages import (
     TextPart,
     UserContent,
 )
-from sqlalchemy import ColumnElement, and_, case, func, or_, select, union, union_all
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    case,
+    func,
+    or_,
+    select,
+    true,
+    tuple_,
+    union,
+    union_all,
+)
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.database import async_session
@@ -41,7 +52,7 @@ from octomate.managers.project import ProjectManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Impulse, Nerve, UserTopic
 from octomate.schemas.annotations import MessageAnnotations
-from octomate.schemas.artifacts import Artifact
+from octomate.schemas.artifacts import Artifact, McpAppArtifact
 from octomate.schemas.commands import CommandOutcome
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
@@ -1342,6 +1353,145 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             happened_at=timestamp,
         )
         return inbound
+
+    async def native_app_matches(
+        self,
+        agent_id: str,
+        owner_id: UUID7,
+        run: ExternalAgentRun,
+        captures: dict[UUID7, str],
+    ) -> list[tuple[UUID7, UUID7, datetime]]:
+        """Find each unlinked capture's artifact ID, response ID and response time."""
+        invocation = McpAppArtifact["invocation"]
+        call_id = func.json_extract(invocation, "$.native_call.call_id")
+        item_id = func.json_extract(invocation, "$.native_call.item_id")
+        session_id = func.json_extract(invocation, "$.native_call.session_id")
+        run_id = func.json_extract(invocation, "$.native_call.run_id")
+        # Materialize both sets of IDs so the join never reparses the JSON payloads.
+        apps = (
+            select(
+                McpAppArtifact["id"].label("artifact_id"),
+                call_id.label("call_id"),
+                item_id.label("item_id"),
+            )
+            .where(
+                McpAppArtifact["owner_id"] == owner_id,
+                tuple_(McpAppArtifact["id"], call_id).in_(list(captures.items())),
+                func.json_extract(invocation, "$.native_call.agent_id") == agent_id,
+                or_(session_id.is_(None), session_id == run.native_session_id),
+                or_(run_id.is_(None), run_id == run.id),
+                ~select(ThreadArtifact["id"])
+                .where(ThreadArtifact["artifact_id"] == McpAppArtifact["id"])
+                .exists(),
+            )
+            .cte("apps")
+            .prefix_with("MATERIALIZED")
+        )
+        # Query the base by run_id so SQLite uses its run index. Only responses have call parts.
+        parts = func.json_each(ModelResponse["parts"]).table_valued("value")
+        calls = (
+            select(
+                ModelMessage["id"].label("message_id"),
+                ModelMessage["timestamp"],
+                func.json_extract(parts.c.value, "$.tool_call_id").label("call_id"),
+                func.json_extract(parts.c.value, "$.id").label("item_id"),
+            )
+            .select_from(ModelMessage)
+            .join(parts, true())
+            .where(
+                ModelMessage["run_id"] == run.id,
+                func.json_extract(parts.c.value, "$.part_kind").in_(
+                    ("tool-call", "builtin-tool-call")
+                ),
+            )
+            .cte("calls")
+            .prefix_with("MATERIALIZED")
+        )
+        # Prefer the exact call over its enclosing item, once per capture.
+        direct = calls.c.call_id == apps.c.call_id
+        matches = (
+            select(
+                apps.c.artifact_id,
+                calls.c.message_id,
+                calls.c.timestamp,
+                func.row_number()
+                .over(
+                    partition_by=apps.c.artifact_id,
+                    order_by=(direct.desc(), calls.c.message_id.desc()),
+                )
+                .label("priority"),
+            )
+            .select_from(apps)
+            .join(calls, or_(direct, calls.c.item_id == apps.c.item_id))
+            .subquery()
+        )
+        statement = (
+            select(matches.c.artifact_id, matches.c.message_id, matches.c.timestamp)
+            .where(matches.c.priority == 1)
+            .order_by(matches.c.message_id, matches.c.artifact_id)
+        )
+        async with async_session() as session:
+            return list((await session.execute(statement)).tuples())
+
+    async def bind_native_apps(
+        self,
+        address: ChannelAddress,
+        run: ExternalAgentRun,
+        sender: UserProfile,
+        captures: dict[UUID7, str],
+    ) -> list[ThreadArtifact]:
+        """Link proxy captures only to matching calls in the authenticated turn."""
+        if not captures or sender.user_id is None:
+            return []
+        key = ThreadKey.model_validate(address)
+        async with async_session() as session, TaskGroup() as tasks:
+            lookup = tasks.create_task(
+                session.one_or_none(
+                    Thread,
+                    expressions=[
+                        *keyed(key),
+                        Thread["kind"] == "native_thread",
+                        Thread["owner_id"] == sender.user_id,
+                    ],
+                    options=[noload("*")],
+                )
+            )
+            matches = tasks.create_task(
+                self.native_app_matches(
+                    key.channel_tentacle_id, sender.user_id, run, captures
+                )
+            )
+        thread = lookup.result()
+        rows = matches.result()
+        if thread is None or not rows:
+            return []
+        profile = await self.users.ensure_profile(thread.channel_tentacle_id, sender)
+        entries = [
+            ThreadArtifact(
+                thread_id=thread.id,
+                artifact_id=artifact_id,
+                happened_at=timestamp,
+                direction="outbound",
+                actor_kind="agent",
+                sender_id=profile.id,
+                agent_tentacle_id=address.channel_tentacle_id,
+            )
+            for artifact_id, _, timestamp in rows
+        ]
+        await self.store_messages([*entries], thread)
+        async with async_session() as session:
+            for entry, (_, message_id, _) in zip(entries, rows, strict=True):
+                session.add(
+                    MessageBinding(
+                        thread_message_id=entry.id,
+                        model_message_id=message_id,
+                        kind="assistant_reply",
+                        run_id=run.id,
+                        tool_call_id=captures[entry.artifact_id],
+                    )
+                )
+            await session.commit()
+        return entries
 
     async def bind_native_run(
         self,

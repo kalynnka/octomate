@@ -64,6 +64,26 @@ class McpAppResultMeta(BaseModel):
         serialization_alias="octomate/artifactMessageId",
         description="Ledger reference created by the proxy for this tool call.",
     )
+    capture_id: UUID7 | None = Field(
+        default=None,
+        validation_alias="octomate/captureId",
+        serialization_alias="octomate/captureId",
+        description="Saved native artifact awaiting its transcript's ledger entry.",
+    )
+
+
+class NativeAppCall(BaseModel):
+    agent_id: str = Field(description="Configured agent that issued the request.")
+    call_id: str = Field(description="Native tool call, distinct for each nested call.")
+    session_id: str | None = Field(
+        default=None, description="Originating session when supplied by the agent."
+    )
+    run_id: str | None = Field(
+        default=None, description="Originating turn when supplied by the agent."
+    )
+    item_id: str | None = Field(
+        default=None, description="Response item containing the tool call."
+    )
 
 
 class McpAppInvocation(BaseModel):
@@ -89,6 +109,10 @@ class McpAppInvocation(BaseModel):
     )
     result: CallToolResult = Field(
         description="Complete upstream result, including structured content and metadata."
+    )
+    native_call: NativeAppCall | None = Field(
+        default=None,
+        description="Runtime identity verified against a native transcript before linking.",
     )
 
 

@@ -144,7 +144,7 @@ from octomate.schemas.conversation import (
 )
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.files import Jsonl
-from octomate.schemas.mcp import McpAppInvocation, McpAppResultMeta
+from octomate.schemas.mcp import McpAppInvocation, McpAppResultMeta, NativeAppCall
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.runs import ExternalAgentRun
@@ -528,7 +528,7 @@ class CodexTentacle(AgentTentacle[str, None]):
             impulses,
         )
         logger.info(
-            "session %s: remote tail connected (octomate %s)",
+            "session %s: remote tail connected (octomate-cli %s)",
             hello.session_id,
             hello.client_version or "unversioned",
         )
@@ -2225,6 +2225,24 @@ class CodexTentacle(AgentTentacle[str, None]):
                     conversation_id=str(conversation.id),
                 )
             )
+
+    def extract_mcp_app_call_identity(self, meta: JsonObject) -> NativeAppCall | None:
+        match meta:
+            case {
+                "threadId": str() as session,
+                "callId": str() as call,
+                "x-codex-turn-metadata": {"turn_id": str() as turn},
+            } if session and call and turn:
+                item = meta.get("itemId")
+                return NativeAppCall(
+                    agent_id=self.id,
+                    session_id=session,
+                    run_id=turn,
+                    call_id=call,
+                    item_id=item if isinstance(item, str) else None,
+                )
+            case _:
+                return None
 
     async def capture_mcp_app(
         self,
