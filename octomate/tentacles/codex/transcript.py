@@ -15,6 +15,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    NonNegativeInt,
     TypeAdapter,
     ValidationError,
     model_validator,
@@ -440,6 +441,14 @@ class SessionSource(BaseModel):
     subagent: SubagentSource | None = None
 
 
+class HistoryBase(BaseModel):
+    """Where a paginated rollout branches from its parent."""
+
+    thread_id: str
+    end_byte_offset: NonNegativeInt
+    end_ordinal_exclusive: NonNegativeInt
+
+
 class SessionMetadata(BaseModel):
     """The payload of a rollout's opening `session_meta` line."""
 
@@ -447,6 +456,7 @@ class SessionMetadata(BaseModel):
 
     session_id: str
     id: str | None = None
+    history_base: HistoryBase | None = None
     # The directory the session opened in. Codex repeats it per turn in a
     # `turn_context` line, which across every rollout on hand never disagrees with
     # this one, so the session's own report is the whole of where its turns ran.
@@ -454,6 +464,32 @@ class SessionMetadata(BaseModel):
     originator: str | None = None
     source: str | SessionSource | None = None
     thread_source: str | None = None
+
+    @staticmethod
+    def branches_from(first_line: str, stored: bytes, session_id: str) -> bool:
+        """Only an explicit edit at a known parent record can start a fresh file."""
+        if stored.startswith(first_line.encode() + b"\n"):
+            return False
+        child = rollout_line_adapter.validate_json(first_line)
+        if child.type != "session_meta":
+            return False
+        metadata = session_metadata_adapter.validate_python(child.payload)
+        base = metadata.history_base
+        header_end = stored.find(b"\n")
+        if base is None or header_end < 0:
+            return False
+        parent = rollout_line_adapter.validate_json(stored[:header_end])
+        previous = session_metadata_adapter.validate_python(parent.payload)
+        end = base.end_byte_offset
+        return (
+            parent.type == "session_meta"
+            and previous.session_id == metadata.session_id == session_id
+            and previous.id == metadata.id == base.thread_id
+            and child.timestamp > parent.timestamp
+            and 0 < end <= len(stored)
+            and stored[end - 1 : end] == b"\n"
+            and stored.count(b"\n", 0, end) == base.end_ordinal_exclusive
+        )
 
 
 session_metadata_adapter = TypeAdapter(SessionMetadata)

@@ -16,7 +16,7 @@ from collections.abc import AsyncGenerator, Generator, Sequence
 from contextvars import Context, copy_context
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from functools import cached_property, partial
+from functools import cached_property
 from io import BytesIO
 from itertools import chain
 from pathlib import Path
@@ -143,7 +143,7 @@ from octomate.schemas.conversation import (
     Conversation,
 )
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
-from octomate.schemas.files import Jsonl
+from octomate.schemas.files import FileVariant, Jsonl
 from octomate.schemas.mcp import McpAppInvocation, McpAppResultMeta, NativeAppCall
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.model import ModelMeta
@@ -172,7 +172,7 @@ from octomate.tentacles.codex.ingest import CodexHookIngest
 from octomate.tentacles.codex.ink import CodexInk
 from octomate.tentacles.codex.schemas import CodexCommandDescriptor
 from octomate.tentacles.codex.tailer import CodexTranscriptTailer, TailState
-from octomate.tentacles.codex.transcript import rollout_line_adapter
+from octomate.tentacles.codex.transcript import SessionMetadata, rollout_line_adapter
 from octomate.tentacles.deferred import DeferredSuspender, Interjections
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
@@ -575,19 +575,32 @@ class CodexTentacle(AgentTentacle[str, None]):
         conversation = state.conversation
         if conversation is None:
             raise ValueError("an upload requires its conversation")
+        replacement: bytes | None = None
+
+        async def persist(upload: UploadFile, start: int) -> FileVariant:
+            if sender.user_id is None:
+                raise FileTransferError("Stored transcripts require an owner")
+            if replacement is not None and start == 0:
+                await upload.seek(0)
+                if await upload.read(len(replacement)) != replacement:
+                    raise FileTransferError(
+                        "Uploaded rollout differs from its opening metadata"
+                    )
+            stored = await self.conversations.store_transcript(
+                upload,
+                start,
+                conversation=conversation,
+                files=self.files,
+                owner_id=sender.user_id,
+                replace=replacement is not None and start == 0,
+            )
+            conversation.transcript_file_id = stored.id
+            return stored
+
         slot = FileTransferSlot(
             websocket=websocket,
             conversation_id=conversation.id,
-            persist=(
-                partial(
-                    self.conversations.store_transcript,
-                    conversation=conversation,
-                    files=self.files,
-                    owner_id=sender.user_id,
-                )
-                if sender.user_id is not None
-                else None
-            ),
+            persist=persist if sender.user_id is not None else None,
             filename=Path(hello.transcript_path).name,
             content_type="application/jsonl",
             offset=offsets[conversation.id],
@@ -612,6 +625,11 @@ class CodexTentacle(AgentTentacle[str, None]):
                 slot.prefix = await self.files.read(
                     conversation.transcript_file_id, owner_id=sender.user_id
                 )
+                if hello.first_line and SessionMetadata.branches_from(
+                    hello.first_line, slot.prefix, hello.session_id
+                ):
+                    replacement = hello.first_line.encode() + b"\n"
+                    slot.prefix = b""
             state.catchup_end = max(state.catchup_end, len(slot.prefix))
             for raw in slot.prefix.split(b"\n")[:-1]:
                 end = slot.offset + len(raw) + 1
@@ -664,6 +682,13 @@ class CodexTentacle(AgentTentacle[str, None]):
                     )
                     continue
                 key = message.conversation_id
+                if (
+                    key == conversation.id
+                    and replacement
+                    and message.start == 0
+                    and message.line != hello.first_line
+                ):
+                    raise FileTransferError("Rollout differs from its opening metadata")
                 if key not in expected_offsets or (
                     message.visualizations and key != conversation.id
                 ):

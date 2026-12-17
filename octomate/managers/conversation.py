@@ -2020,16 +2020,22 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
         conversation: Conversation,
         files: FileManager,
         owner_id: UUID7,
+        replace: bool = False,
     ) -> FileVariant:
         """Persist new bytes of a native conversation's owner-scoped transcript.
 
-        Create the first file and conversation reference in one transaction;
-        subsequent uploads append to that file. Never mutate the caller's conversation.
+        A new rollout gets its own file. Keep the old bytes and switch the
+        reference only once the first upload of the replacement succeeds.
         """
         async with self.lock(conversation.key):
             current = await self.get(conversation.id, with_runs=False)
             previous_id = current.transcript_file_id
-            if previous_id is not None:
+            expected_id = conversation.transcript_file_id
+            if previous_id != expected_id and (
+                replace or (previous_id is not None and expected_id is not None)
+            ):
+                raise ConversationConflict(str(conversation.id))
+            if previous_id is not None and not replace:
                 return await files.append(
                     previous_id, uploaded.file, offset=start, owner_id=owner_id
                 )

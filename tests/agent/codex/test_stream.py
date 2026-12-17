@@ -41,6 +41,7 @@ from octomate_protocol.stream import (
 )
 from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
 from pydantic import UUID7, AnyHttpUrl, SecretStr
+from pydantic_ai.conversation_store import ConversationConflict
 from pydantic_ai.messages import ModelRequest, PartEndEvent, TextPart, UserPromptPart
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.testclient import WebSocketDenialResponse, WebSocketTestSession
@@ -78,6 +79,7 @@ from octomate.schemas.thread import (
 from octomate.schemas.user import User, UserProfile
 from octomate.tentacles.codex import CodexTentacle
 from octomate.tentacles.codex.tailer import CodexTranscriptTailer, TailState
+from octomate.tentacles.codex.transcript import SessionMetadata
 from tests.agent.codex.test_native_ingest import (
     CHILD_THREAD_ID,
     CHILD_TURN_ONE,
@@ -680,6 +682,15 @@ async def test_stale_upload_cannot_replace_a_newer_transcript(tmp_path: Path) ->
     assert current.transcript_file_id == first.id
     assert await files.read(first.id, owner_id=owner.id) == b"first\n"
     assert conversation.transcript_file_id is None
+    with pytest.raises(ConversationConflict):
+        await octomate.conversations.store_transcript(
+            UploadFile(BytesIO(b"stale\n"), filename="rollout.jsonl"),
+            0,
+            conversation=conversation,
+            files=files,
+            owner_id=owner.id,
+            replace=True,
+        )
     assert len([path async for path in AsyncPath(tmp_path).glob("users/*/*")]) == 1
 
 
@@ -714,6 +725,101 @@ def test_transcript_is_persisted_during_a_turn_and_appended_on_the_same_socket(
         websocket.send_text(StreamEof().model_dump_json())
         with pytest.raises(WebSocketDisconnect):
             websocket.receive_text()
+
+
+def test_rollout_edit_requires_its_own_parent_boundary() -> None:
+    stored = line_bytes(parent_metadata()) + line_bytes(TURN_A[0])
+    end = len(line_bytes(parent_metadata()))
+    base = {
+        "thread_id": ROOT_THREAD_ID,
+        "end_byte_offset": end,
+        "end_ordinal_exclusive": 1,
+    }
+    payload = {"id": ROOT_THREAD_ID, "session_id": SESSION_ID, "history_base": base}
+    header = {
+        "timestamp": "2026-07-16T10:00:04Z",
+        "type": "session_meta",
+        "payload": payload,
+    }
+    assert SessionMetadata.branches_from(json.dumps(header), stored, SESSION_ID)
+    assert not SessionMetadata.branches_from(
+        json.dumps(header), stored, "other-session"
+    )
+    for change in [
+        {"thread_id": "other-thread"},
+        {"end_byte_offset": end - 1},
+        {"end_byte_offset": len(stored) + 1},
+        {"end_ordinal_exclusive": 2},
+    ]:
+        invalid = {**header, "payload": {**payload, "history_base": {**base, **change}}}
+        assert not SessionMetadata.branches_from(
+            json.dumps(invalid), stored, SESSION_ID
+        )
+
+
+def test_edited_rollout_resumes_in_its_own_file_after_an_interruption(
+    tmp_path: Path,
+) -> None:
+    client, tentacle = stream_client(storage=tmp_path)
+    metadata = parent_metadata()
+    interrupted = [metadata, *TURN_A[:2], event(3, "turn_aborted", turn_id="turn-a")]
+    edited = parent_metadata()
+    edited["timestamp"] = "2026-07-16T10:00:04Z"
+    edited["payload"] = {
+        "id": ROOT_THREAD_ID,
+        "session_id": SESSION_ID,
+        "history_base": {
+            "thread_id": ROOT_THREAD_ID,
+            "end_byte_offset": len(line_bytes(metadata)),
+            "end_ordinal_exclusive": 1,
+        },
+    }
+    replacement = [edited, *TURN_B]
+    original = b"".join(map(line_bytes, interrupted))
+    current = b"".join(map(line_bytes, replacement))
+    hello = StreamHello.model_validate_json(hello_json())
+    with client:
+        assert client.portal is not None
+        for records, prefix, upload in [
+            (interrupted, b"", True),
+            (replacement, b"", False),  # Disconnected before storing any new bytes.
+            (interrupted, original, False),
+            (replacement, b"", True),
+            (replacement, current, False),
+        ]:
+            data = b"".join(map(line_bytes, records))
+            hello.first_line = json.dumps(records[0])
+            hello.catchup_end = len(data)
+            with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
+                websocket.send_text(hello.model_dump_json())
+                welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+                assert welcome.offsets == {welcome.conversation_id: len(prefix)}
+                assert welcome.transcript is not None
+                assert welcome.transcript.sha256 == hashlib.sha256(prefix).hexdigest()
+                if not upload:
+                    continue
+                for _, start, end, line in frames(records):
+                    websocket.send_text(
+                        StreamLine(
+                            conversation_id=welcome.conversation_id,
+                            start=start,
+                            end=end,
+                            line=line,
+                        ).model_dump_json()
+                    )
+                upload_transcript(websocket, welcome.conversation_id, data)
+                websocket.send_text(StreamEof().model_dump_json())
+                with pytest.raises(WebSocketDisconnect):
+                    websocket.receive_text()
+
+        conversation = client.portal.call(
+            tentacle.session_tailer.ensure_session, SESSION_ID
+        )
+        assert [run.id for run in conversation.runs] == ["turn-a", "turn-b"]
+        assert {path.read_bytes() for path in tmp_path.glob("users/*/*")} == {
+            original,
+            current,
+        }
 
 
 def test_lines_flow_over_the_socket_and_eof_closes_it_cleanly(tmp_path: Path) -> None:
@@ -1159,6 +1265,8 @@ def test_uploaded_turn_enters_reflex_only_when_live(
                         line=line,
                     ).model_dump_json()
                 )
+            if boundary == "cancelled" and expected_live:
+                StreamFinalize.model_validate_json(websocket.receive_text())
             upload_transcript(
                 websocket, welcome.conversation_id, b"".join(map(line_bytes, records))
             )
