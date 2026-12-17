@@ -1,38 +1,47 @@
-/**
- * Threads × channels sidebar — brand header, the 26px channel letter-rail,
- * the channel/thread tree, and the index footer. Ported from the comp's
- * "SIDEBAR: THREADS × CHANNELS" aside.
- */
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { useShallow } from 'zustand/react/shallow'
-import { Fold } from '@/components/Fold'
+import { Component, createRef, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useMutation } from '@tanstack/react-query'
+import { Disclose, Fold } from '@/components/Fold'
 import { Icon } from '@/components/Icon'
 import { Skeleton } from '@/components/Skeleton'
 import { ThreadActivity } from '@/components/ThreadActivity'
 import { TextSwap } from '@/components/TextSwap'
-import { display, ellipsis, label, mono } from '@/components/text'
-import { useChannels, useNestedSessions, useThreads } from '@/lib/api/hooks'
+import { ellipsis, label } from '@/components/text'
+import { refusalText } from '@/lib/api/auth'
+import { archiveThread } from '@/lib/api/client'
+import type { ApiProjectInfo } from '@/lib/api/events'
+import { useManagedProjects, useNestedSessions, useThreads, useThreadSummary } from '@/lib/api/hooks'
 import type { NestedSession, ThreadSummary } from '@/lib/api/types'
-import { channelMeta } from '@/lib/api/live'
 import { useRailDrag } from '@/lib/useRailDrag'
-import { useConsole } from '@/state/console'
+import { useAuth } from '@/state/auth'
+import { toggleSidebarIds, useConsole } from '@/state/console'
+import { refreshArchivedThreads } from '@/state/threads'
 import { threadTabId, useWorkbench } from '@/state/workbench'
-import { useActivity } from '@/state/activity'
+import { observeActivity, useActivity, type Activity } from '@/state/activity'
+import { useChanges } from '@/features/workbench/changes/useChanges'
+import { ActivityRail, type ThreadFilters } from './ActivityRail'
+import { ProjectActions } from './ProjectActions'
 
-// How many of a channel's threads are rendered before the rail asks for more.
-const THREAD_PAGE = 12
+const ALL: ThreadFilters = { mode: 'All', agents: [], channels: [] }
+const sections = new Map([
+  ['pinned', { name: 'Pinned', icon: 'pin', rank: 0 }],
+  ['native', { name: 'Uploads', icon: 'terminal', rank: 3 }],
+  ['recent', { name: 'Recent', icon: 'message', rank: 4 }],
+])
 // How many of a thread's nested sessions show before it asks for the earlier ones.
 const NESTED_PAGE = 6
 
 interface ThreadRow {
-  /** the row's own id — unique, and what React keys on */
   id: string
-  nestedCount?: number
-  threadKey?: string
-  /** the short chip shown under the title */
-  tag: string
+  tag?: string
   title: string
   agent: string
+  channel?: string
+  project?: string
+  native?: boolean
+  archived?: boolean
+  updatedAt?: string
+  activity?: Activity
+  dot?: 'live' | 'attention'
   on: boolean
   running: boolean
   pick?: () => Promise<void>
@@ -50,27 +59,62 @@ function ThreadPlaceholders({ group }: { group: number }) {
   ))
 }
 
-function ThreadCard({ row, brand, enabled, depth }: { row: ThreadRow; brand: string; enabled: boolean; depth?: number }) {
+function highlight(text: string, pattern?: RegExp) {
+  if (!pattern) return text
+  return text.split(pattern).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)
+}
+
+function ThreadCard({ row, depth, pattern }: { row: ThreadRow; depth?: number; pattern?: RegExp }) {
+  const button = useRef<HTMLButtonElement>(null)
+  const match = pattern?.exec(row.title)
+  const channel = row.native ? ['uploads', 'native'].find(name => pattern?.test(name))
+    : row.channel === 'trunkline' && !pattern?.test('trunkline') ? 'Web' : row.channel
+  const phase = row.activity?.attention ? 'attention' : row.running ? 'running' : 'idle'
+  const label = row.native && phase === 'running' ? 'live' : row.activity?.text
+  const previous = useRef({ phase, label })
+  useLayoutEffect(() => {
+    const before = previous.current
+    previous.current = { phase, label }
+    if (before.phase === phase && before.label === label) return
+    const element = button.current!
+    if (element.closest('[inert]') || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const ink = phase === 'attention' ? '--color-gold' : phase === 'running' ? '--sidebar-sage' : '--sidebar-accent'
+    const strength = before.phase === phase ? 17 : 28
+    element.getAnimations().find(animation => animation.id === 'thread-highlight')?.cancel()
+    element.animate([
+      { offset: .16, backgroundColor: `color-mix(in srgb, var(${ink}) ${strength}%, transparent)` },
+    ], { id: 'thread-highlight', duration: 760, easing: 'ease-out' })
+  }, [phase, label])
+
   return (
-    <button type="button" aria-current={row.on ? 'page' : undefined} disabled={!row.pick}
+    <button ref={button} type="button" aria-current={row.on ? 'page' : undefined} disabled={!row.pick}
       data-thread-id={row.id} data-running={row.running ? '' : undefined}
+      data-native={row.native || undefined} data-attention={row.activity?.attention || undefined}
       onClick={row.pick} title={row.title}
       onDoubleClick={() => {
         const { selThreadId, selConversationId } = useConsole.getState()
         useWorkbench.getState().pin(threadTabId(selThreadId, selConversationId))
       }}
-      className="hov-wash trk-nav-button trk-thread-pick"
-      style={{ '--trk-thread-brand': brand, paddingLeft: depth === undefined ? undefined : `${14 + (depth + 1) * 20}px` } as CSSProperties}>
-      <div className="trk-thread-heading">
-        <i className="trk-thread-dot" style={{ visibility: row.running ? 'visible' : 'hidden' }} />
-        <span className="trk-thread-title" style={{ fontSize: 12, ...ellipsis, flex: 1 }}>
-          <TextSwap style={ellipsis}>{row.title}</TextSwap>
-        </span>
-      </div>
-      <div className="trk-thread-tagline">
-        <span style={{ ...mono(8.5, 700), color: brand, whiteSpace: 'nowrap', flexShrink: 0 }}><TextSwap>{row.tag}</TextSwap></span>
-        <ThreadActivity id={row.id} threadKey={row.threadKey} enabled={enabled} fallback={row.agent} />
-      </div>
+      className="trk-nav-button trk-thread-pick"
+      style={depth === undefined ? undefined : { paddingLeft: 22 + (depth + 1) * 20 }}>
+      <span className="trk-thread-heading">
+        <i className="trk-thread-dot" hidden={!row.dot} />
+        {match ? (
+          <span className="trk-thread-title trk-thread-match">
+            <span>{row.title.slice(0, match.index)}</span>
+            <mark>{match[0]}</mark>
+            <span>{highlight(row.title.slice(match.index + match[0].length), pattern)}</span>
+          </span>
+        ) : <TextSwap className="trk-thread-title" style={ellipsis}>{row.title}</TextSwap>}
+      </span>
+      <span className="trk-thread-tagline">
+        <span className="trk-thread-id">{highlight(row.tag ?? row.id, pattern)}</span>
+        {channel && <span data-channel={row.channel}>{highlight(channel, pattern)}</span>}
+        <span style={ellipsis}>{highlight(row.agent, pattern)}</span>
+        {row.project && <span className="trk-thread-project" style={ellipsis}>· {row.project}</span>}
+        <ThreadActivity id={row.id} activity={row.activity} running={row.running} native={row.native}
+          archived={row.archived} updatedAt={row.updatedAt} />
+      </span>
     </button>
   )
 }
@@ -79,13 +123,12 @@ function ThreadCard({ row, brand, enabled, depth }: { row: ThreadRow; brand: str
  * A thread's row and the subagents its sessions spawned. The nest is open while its thread is
  * open or running, and the count on the row's tag line folds it either way.
  */
-function ThreadNest({ threadId, nestedCount, enabled, on, running, pick, children, brand, selectedId }: {
+function ThreadNest({ threadId, nestedCount, enabled, on, running, pick, children, selectedId }: {
   threadId: string
   nestedCount: number
   enabled: boolean
   on: boolean
   running: boolean
-  brand: string
   selectedId?: string
   pick: (session: NestedSession) => Promise<void>
   children: ReactNode
@@ -109,7 +152,7 @@ function ThreadNest({ threadId, nestedCount, enabled, on, running, pick, childre
           >
             <TextSwap>{count}</TextSwap>
             <svg className="lt-disclose" data-open={open ? '' : undefined} aria-hidden="true"
-              width="8" height="8" viewBox="0 0 10 10" fill="currentColor">
+              width="7" height="7" viewBox="0 0 10 10" fill="currentColor">
               <path d="m3 2 4 3-4 3Z" />
             </svg>
           </button>
@@ -132,9 +175,10 @@ function ThreadNest({ threadId, nestedCount, enabled, on, running, pick, childre
               ))}
               {sessions.slice(earlier).map((session, index) => (
                 <div key={session.id} className="trk-thread-branch">
-                  <ThreadCard brand={brand} enabled={false} depth={session.depth}
+                  <ThreadCard depth={session.depth}
                     row={{ id: session.id, title: session.title, tag: session.tag, agent: session.agent,
                       on: on && selectedId === session.id, running: session.running && running,
+                      dot: session.running && running ? 'live' : undefined,
                       pick: () => pick(session) }} />
                   {Array.from({ length: session.depth + 1 }, (_, level) => {
                     const next = sessions.find((item, at) => at > earlier + index && item.depth <= level)
@@ -142,7 +186,7 @@ function ThreadNest({ threadId, nestedCount, enabled, on, running, pick, childre
                     if (level < session.depth && !continues) return null
                     return <i key={level} className="trk-thread-connector" aria-hidden="true"
                       data-branch={level === session.depth ? '' : undefined}
-                      data-last={!continues ? '' : undefined} style={{ left: 30 + level * 20 }} />
+                      data-last={!continues ? '' : undefined} style={{ left: 26 + level * 20 }} />
                   })}
                 </div>
               ))}
@@ -154,574 +198,391 @@ function ThreadNest({ threadId, nestedCount, enabled, on, running, pick, childre
   )
 }
 
+interface ThreadListProps {
+  pending: boolean
+  projectCount: number
+  threadCount: number
+  filters: ThreadFilters
+  query: string
+  order: string
+  loadMore?: () => void
+  loadingMore: boolean
+  children: ReactNode
+}
+
+// Measure before React moves the DOM. A pin creates a new row in a different fold,
+// so match by thread ID and include the nested sessions in the moving block.
+class ThreadList extends Component<ThreadListProps> {
+  private list = createRef<HTMLDivElement>()
+  private scrollTops = new WeakMap<Element, number>()
+  private touchY = 0
+
+  private loadAtEnd(target: EventTarget, distance = 1) {
+    if (!this.props.loadMore || !(target instanceof Element)) return
+    const scroller = target.closest('.trk-project-threads') ?? this.list.current!
+    if (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= distance) this.props.loadMore()
+  }
+
+  private positions() {
+    const items = this.list.current!.querySelectorAll<HTMLElement>('[data-move-key]:not([inert] *)')
+    return [...items].map(item => ({ item, key: item.dataset.moveKey!, top: item.getBoundingClientRect().top }))
+  }
+
+  getSnapshotBeforeUpdate(previous: ThreadListProps) {
+    if (previous.pending || this.props.pending || previous.order === this.props.order
+      || previous.filters !== this.props.filters || previous.query !== this.props.query) return null
+    // Older threads may fill a project above the reader. Keep the first visible section in place.
+    if (previous.threadCount !== this.props.threadCount || previous.projectCount !== this.props.projectCount) {
+      const list = this.list.current!
+      if (!list.scrollTop) return null
+      const top = list.getBoundingClientRect().top
+      const anchor = [...list.querySelectorAll<HTMLElement>('.trk-project-group')].find(group => group.getBoundingClientRect().bottom > top)
+      return anchor ? { anchor, top: anchor.getBoundingClientRect().top } : null
+    }
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return null
+    return { positions: new Map(this.positions().map(({ key, top }) => [key, top])) }
+  }
+
+  componentDidUpdate(_previous: ThreadListProps, _state: unknown, before: ReturnType<ThreadList['getSnapshotBeforeUpdate']>) {
+    const list = this.list.current!
+    if (!before || !list.clientHeight) return
+    const scale = list.getBoundingClientRect().height / list.clientHeight
+    if (before.anchor) {
+      const shift = before.anchor.getBoundingClientRect().top - before.top
+      if (shift && before.anchor.isConnected) {
+        list.scrollBy({ top: Math.ceil(shift / scale), behavior: 'instant' })
+        this.scrollTops.set(list, list.scrollTop)
+      }
+      return
+    }
+    for (const item of list.querySelectorAll<HTMLElement>('[data-moving]')) {
+      for (const animation of item.getAnimations()) if (animation.id === 'thread-move') animation.cancel()
+      delete item.dataset.moving
+    }
+    const style = getComputedStyle(list)
+    const duration = parseFloat(style.getPropertyValue('--motion-entry'))
+    const easing = style.getPropertyValue('--ease-out').trim()
+    for (const { item, key, top } of this.positions()) {
+      const delta = ((before.positions.get(key) ?? top) - top) / scale
+      if (Math.abs(delta) < 1) continue
+      item.dataset.moving = ''
+      const zIndex = Math.round(Math.abs(delta))
+      const move = item.animate([
+        { transform: `translateY(${delta}px)`, zIndex },
+        { transform: 'translateY(0)', zIndex },
+      ], { id: 'thread-move', duration, easing })
+      move.onfinish = () => { delete item.dataset.moving }
+    }
+  }
+
+  render() {
+    const { pending, children, loadingMore } = this.props
+    return <div ref={this.list} id="trk-channel-list" className="trk-quiet-scroll" aria-busy={pending || loadingMore}
+      onScrollCapture={event => {
+        const target = event.target
+        if (!(target instanceof Element) || (target !== event.currentTarget && !target.classList.contains('trk-project-threads'))) return
+        if (target.scrollTop > (this.scrollTops.get(target) ?? 0)) this.loadAtEnd(target, 100)
+        this.scrollTops.set(target, target.scrollTop)
+      }}
+      // Short lists and collapsed projects can leave no scroll range.
+      onWheel={event => { if (event.deltaY > 0) this.loadAtEnd(event.target) }}
+      onKeyDown={event => { if (event.key === 'PageDown' || event.key === 'End') this.loadAtEnd(event.target) }}
+      onTouchStart={event => { this.touchY = event.touches[0].clientY }}
+      onTouchMove={event => {
+        if (this.touchY - event.touches[0].clientY < 20) return
+        this.touchY = 0
+        this.loadAtEnd(event.target)
+      }}>
+      {children}
+      {loadingMore && <div className="trk-thread-paging">
+        <span role="status" style={label(7.5, '.14em')}>Loading more threads…</span>
+      </div>}
+    </div>
+  }
+}
+
 export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
-  const channelsQuery = useChannels()
-  const threadsQuery = useThreads()
-  const connected = channelsQuery.data ?? []
-  const threadsByCh = threadsQuery.data ?? {}
-  const loading = channelsQuery.isPending || threadsQuery.isPending
-  const failed = channelsQuery.isError || threadsQuery.isError
-  // The rail mirrors the relay's connected channels; a channel that is gone
-  // from config but still owns threads keeps a group for its history.
-  const channels = [
-    ...connected,
-    ...Object.keys(threadsByCh)
-      .filter((id) => !connected.some((c) => c.id === id))
-      .map(channelMeta),
-  ]
-  const sbFold = useConsole((s) => s.sbFold)
-  const chFold = useConsole((s) => s.chFold)
-  const focusId = useConsole((s) => s.channelFocusHistory.at(-1))
-  const chPins = useConsole((s) => s.chPins)
-  const selThreadId = useConsole((s) => s.selThreadId)
-  const selConversationId = useConsole((s) => s.selConversationId)
-  const currentRunning = useConsole((s) => s.running)
-  const activeKeys = new Set(useActivity(useShallow(state => Object.keys(state).filter(key => state[key] !== undefined))))
-  const ntOn = useConsole((s) => s.ntOn)
-  const ntStarted = useConsole((s) => s.ntStarted)
-  const ntTitle = useConsole((s) => s.ntTitle)
-  const ntAgent = useConsole((s) => s.ntAgent)
-  const ntModel = useConsole((s) => s.ntModel)
-  const mgmtOpen = useConsole((s) => s.mgmtOpen)
-  const widths = useConsole((s) => s.widths)
-  const railDrag = useConsole((s) => s.railDrag)
-  const {
-    toggleSidebar,
-    toggleChannelPin,
-    focusChannel,
-    toggleChannel,
-    selectThread,
-    startNewThread,
-    toggleSettings,
-  } = useConsole((s) => s.actions)
-  const dragStart = useRailDrag('sb', 'trk-sb-panel', 170, 420)
-  // Per channel, how many rows are on show. Local because it is a property of
-  // this rail's scrolling and nothing else reads it.
-  const [shown, setShown] = useState<Record<string, number>>({})
-  const channelList = useRef<HTMLDivElement>(null)
-  const channelRail = useRef<HTMLDivElement>(null)
-  const canHoverRail = useRef(false)
-  const [railExpanded, setRailExpanded] = useState(false)
-  const sidebarFolded = sbFold && !railExpanded
-  // Scrolling to the end of a channel asks for its next page, and so does the
-  // row that says how many are left — a page short enough not to overflow its
-  // own box would otherwise have no way to ask.
-  const reveal = (channelId: string, total: number) =>
-    setShown((seen) => {
-      const at = seen[channelId] ?? THREAD_PAGE
-      // The same object when there is nothing to add: a new one re-renders, and
-      // re-rendering fires the scroll handler again.
-      return at >= total ? seen : { ...seen, [channelId]: at + THREAD_PAGE }
-    })
+  const [filters, setFilters] = useState(ALL)
+  const [search, setSearchText] = useState('')
+  const [searchCollapsed, setSearchCollapsed] = useState<string[]>([])
+  const query = search.trim()
+  const pattern = query ? new RegExp('(' + query.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&') + ')', 'iu') : undefined
+  const { agents, channels, mode } = filters
+  const projects = useManagedProjects('all', '', signedIn)
+  const catalog = projects.data?.pages.flatMap(page => page.items ?? []) ?? []
+  const projectIds = query ? catalog.filter(p => p.name.toLowerCase().includes(query.toLowerCase())).map(p => p.id) : []
+  const { threads, hits, total, isPending, isError, hasMore, loadingMore, loadMore } =
+    useThreads({ query, archived: mode === 'Archived', agents, channels, projectIds })
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = projects
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage()
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage])
 
-  const orderedCh = [...channels].sort((a, b) => {
-    const pa = chPins.indexOf(a.id)
-    const pb = chPins.indexOf(b.id)
-    if (pa >= 0 && pb >= 0) return pa - pb
-    if (pa >= 0 || pb >= 0) return pa >= 0 ? -1 : 1
-    return channels.indexOf(a) - channels.indexOf(b)
+  const sbFold = useConsole(s => s.sbFold)
+  const { collapsed, pinnedProjects, pinnedThreads } = useConsole(s => s.sidebarPrefs)
+  const userId = useAuth(s => s.user?.id)
+  const archive = useMutation({
+    mutationFn: archiveThread,
+    onSuccess: (_, threadId) => refreshArchivedThreads({ threadId }),
   })
-  const isRunning = (thread: ThreadSummary) => activeKeys.has(`id:${thread.id}`)
-    || (thread.channelId === 'trunkline' && thread.key !== '' && activeKeys.has(`key:${thread.key}`))
-    || (currentRunning && (thread.id === selThreadId || (thread.key !== '' && thread.key === selThreadId)))
-  const threadOrder = orderedCh.flatMap(c => [...(threadsByCh[c.id] ?? [])].sort((a, b) => Number(isRunning(b)) - Number(isRunning(a))))
-  const currentThreadIndex = threadOrder.findIndex((t) => t.id === selThreadId || (t.key !== '' && t.key === selThreadId))
-  const threadTotal = Object.values(threadsByCh).flat().length
+  const selThreadId = useConsole(s => s.selThreadId)
+  const opened = useThreadSummary(selThreadId)
+  const selConversationId = useConsole(s => s.selConversationId)
+  const currentRunning = useConsole(s => s.running)
+  const ntOn = useConsole(s => s.ntOn)
+  const ntStarted = useConsole(s => s.ntStarted)
+  const ntTitle = useConsole(s => s.ntTitle)
+  const ntAgent = useConsole(s => s.ntAgent)
+  const ntProject = useConsole(s => s.ntProjects[0])
+  // Reuse Git information read by the Changes tab without opening a workspace for the sidebar.
+  const branch = useChanges(selThreadId, false).data?.[0]?.repos?.find(repo => repo.repository === '.')?.branch
+  const dark = useConsole(s => s.theme === 'dark' || (s.theme === 'auto' && s.sysDark))
+  const width = useConsole(s => s.widths.sb)
+  const dragging = useConsole(s => s.railDrag === 'sb')
+  const { toggleSidebar, toggleSidebarItem, toggleTheme, selectThread, startNewThread, closeOverlays } = useConsole(s => s.actions)
+  const dragStart = useRailDrag('sb', 'trk-sidebar-index', 220, 380)
+  const [locked, setLocked] = useState(false)
+  const [preview, setPreview] = useState(false)
+  const folded = sbFold && !preview
+  const searchBox = useRef<HTMLInputElement>(null)
+  const [liveRows, setLiveRows] = useState(() => new Set<string>())
+  const [read, setRead] = useState(() => new Map<string, Activity | undefined>())
+  const activity = useActivity()
+
+  // Keep watching the recent page while a search is open.
+  useEffect(() => {
+    const stops = threads.filter(t => !t.archived).map(t =>
+      t.channelId === 'trunkline' && t.key ? observeActivity(t.key, true) : observeActivity(t.id))
+    return () => stops.forEach(stop => stop())
+  }, [threads])
 
   useEffect(() => {
-    const hover = window.matchMedia('(hover: hover) and (pointer: fine)')
-    const compact = window.matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)')
-    const sync = () => {
-      canHoverRail.current = hover.matches && !compact.matches
-      setRailExpanded(false)
+    function focusSearch(event: KeyboardEvent) {
+      if (event.key !== '/' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input, textarea, select, [role="dialog"]'))) return
+      event.preventDefault()
+      if (sbFold) toggleSidebar()
+      requestAnimationFrame(() => searchBox.current?.select())
     }
-    sync()
-    hover.addEventListener('change', sync)
-    compact.addEventListener('change', sync)
-    return () => {
-      hover.removeEventListener('change', sync)
-      compact.removeEventListener('change', sync)
-    }
-  }, [])
+    window.addEventListener('keydown', focusSearch)
+    return () => window.removeEventListener('keydown', focusSearch)
+  }, [sbFold, toggleSidebar])
 
-  useEffect(() => {
-    if (sidebarFolded || !focusId) return
-    channelList.current
-      ?.querySelector<HTMLElement>(`[data-channel-id="${CSS.escape(focusId)}"]`)
-      ?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
-  }, [focusId, sidebarFolded])
+  const managed = new Map(catalog.filter(project => project.enabled || mode === 'Archived').map(project => [project.id, project]))
+  const selected = (t: ThreadSummary) => t.id === selThreadId || (t.channelId === 'trunkline' && !!t.key && t.key === selThreadId)
+  const listing = opened && !threads.some(selected) ? [...threads, opened] : threads
+  // A draft is identified by its directive key until the real row arrives.
+  const draft: ThreadSummary[] = ntOn && !listing.some(selected) ? [{
+    id: 'THR-NEW', key: selThreadId, tag: ntStarted ? selThreadId : 'THR-NEW',
+    title: ntTitle || 'untitled — new thread', nestedCount: 0, channelId: 'trunkline',
+    agentId: ntAgent, agentLabel: ntAgent, projectId: ntProject?.id ?? null, tone: 'active', archived: false, updatedAt: '',
+  }] : []
+  const rows = [...draft, ...listing].map(t => {
+    const on = selected(t)
+    const native = t.tone === 'native'
+    const status = activity[`id:${t.id}`] ?? (t.channelId === 'trunkline' && t.key ? activity[`key:${t.key}`] : undefined)
+    const running = !t.archived && (!!status || (on && currentRunning))
+    const unread = running && (!read.has(t.id) || read.get(t.id) !== status)
+    const dot: ThreadRow['dot'] = unread ? status?.attention ? 'attention' : 'live' : undefined
+    const bound = t.id === 'THR-NEW' ? ntProject : managed.get(t.projectId ?? '')
+    const groupId = bound?.id ?? (native ? 'native' : 'recent')
+    const project = bound?.name ?? sections.get(groupId)!.name
+    return { ...t, native, groupId, project, on, running, dot, activity: status, pinned: pinnedThreads.includes(t.id) }
+  })
+  const live = rows.filter(t => t.running)
+  const filtered = !!(query || agents.length || channels.length || mode !== 'All')
+  const matches = rows.filter(t => {
+    if (t.archived !== (mode === 'Archived') || (mode === 'Live' && !t.running && !liveRows.has(t.id))) return false
+    if (t.id !== 'THR-NEW') return !hits || hits.has(t.id)
+    if (channels.length && (t.native || !channels.includes(t.channelId))) return false
+    if (agents.length && (!t.agentId || !agents.includes(t.agentId))) return false
+    return !query || [t.tag, t.title, 'web trunkline', t.agentId, t.project].join(' ').toLowerCase().includes(query.toLowerCase())
+  })
+  // Retain finished rows only in the current Live view until their exit completes.
+  const displayed = mode === 'Live' && !folded ? matches : []
+  if (displayed.length !== liveRows.size || displayed.some(t => !liveRows.has(t.id))) {
+    setLiveRows(new Set(displayed.map(t => t.id)))
+  }
+  const count = mode === 'Live' ? matches.filter(t => t.running).length
+    : Math.max(matches.length, total + Number(matches.some(t => t.id === 'THR-NEW')))
+  const countLabel = filtered ? `${count} ${mode === 'Archived' ? 'archived' : 'matched'}` : `${count} active · ${live.length} live`
+  const loadOlder = hasMore && count > 0 && !loadingMore ? () => void loadMore({ cancelRefetch: false }) : undefined
+  const groups = new Map<string, typeof rows>()
+  if (!filtered) {
+    for (const id of managed.keys()) groups.set(id, [])
+  }
+  for (const row of matches) {
+    const id = row.pinned ? 'pinned' : row.groupId
+    if (!groups.has(id)) groups.set(id, [])
+    groups.get(id)!.push(row)
+  }
+  const rank = (id: string) => sections.get(id)?.rank ?? (pinnedProjects.includes(id) ? 1 : 2)
+  const ordered = [...groups].sort(([a], [b]) => rank(a) - rank(b))
+  if (mode !== 'Live') {
+    for (const [, group] of ordered) group.sort((a, b) => Number(b.running) - Number(a.running))
+  }
+  const order = ordered.flatMap(([, group]) => group)
+  const currentIndex = order.findIndex(t => t.on)
+  const summary = [agents.join('+'), channels.map(id => id === 'trunkline' ? 'web' : id).join('+')].filter(Boolean).join(' · ') || 'all'
+  const setSearch = (value: string) => {
+    setSearchText(value)
+    if (value.trim() !== query) setSearchCollapsed([])
+  }
+  const toggleGroup = (id: string, all: boolean) => {
+    const targets = all ? groups.keys() : undefined
+    if (query) setSearchCollapsed(toggleSidebarIds(searchCollapsed, id, targets))
+    else toggleSidebarItem('collapsed', id, targets)
+  }
+  const reset = () => { setSearch(''); setFilters(ALL) }
+  const newThread = (project?: ApiProjectInfo) => {
+    reset()
+    const group = project?.id ?? 'recent'
+    if (collapsed.includes(group)) toggleSidebarItem('collapsed', group)
+    startNewThread(project)
+    if (matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) closeOverlays()
+  }
 
   return (
-    <aside
-      id="trk-sb-panel"
-      className="trk-sb"
-      data-folded={sidebarFolded ? '' : undefined}
-      data-dragging={railDrag === 'sb' ? '' : undefined}
-      data-rail-expanded={railExpanded ? '' : undefined}
-      onPointerMove={(event) => {
-        if (event.pointerType !== 'mouse' || !canHoverRail.current) return
-        if (sbFold) {
-          setRailExpanded(true)
-          return
-        }
-        const rail = channelRail.current
-        if (rail) setRailExpanded(event.clientX < rail.getBoundingClientRect().right)
+    <aside id="trk-sb-panel" className="trk-sb" aria-label="Threads" data-folded={folded ? '' : undefined}
+      data-dragging={dragging ? '' : undefined} data-rail-expanded={locked && !folded ? '' : undefined}
+      onPointerEnter={event => {
+        if (!sbFold || event.pointerType !== 'mouse') return
+        if (!matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) setPreview(true)
       }}
-      onPointerLeave={() => setRailExpanded(false)}
-      style={{
-        width: sbFold ? 'var(--trk-rail-w, 26px)' : widths.sb ? `${widths.sb}px` : 'clamp(200px,21vw,272px)',
-        flexShrink: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        borderRight: `1px solid ${sidebarFolded ? 'transparent' : 'var(--trk-rail-divider, var(--line-divider))'}`,
-        backgroundColor: 'var(--card-bg)',
-        minHeight: 0,
-        position: 'relative',
-      }}
-    >
-      <div
-        ref={channelRail}
-        aria-hidden="true"
-        style={{
-          position: 'absolute',
-          inset: 'var(--trk-head-h, 44px) auto 0 0',
-          width: 'var(--trk-rail-w, 26px)',
-          background: 'var(--card-bg-hover)',
-          borderRight: '1px solid var(--line-divider)',
-          boxSizing: 'border-box',
-          pointerEvents: 'none',
-        }}
-      />
-      {/* On a phone the folded rail is a 36px strip: any touch on it opens
-          the drawer, whose own rail then answers the letters and the gear. */}
+      onPointerLeave={() => setPreview(false)}
+      style={{ width: folded ? 'var(--trk-rail-w)' : `calc(${width ?? 270}px + var(--rail-width))` }}>
       {sbFold && <button type="button" aria-label="Show channels" className="trk-rail-tap trk-nav-button" onClick={toggleSidebar} />}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          padding: sidebarFolded ? 0 : '0 14px',
-          position: 'relative',
-          height: 'var(--trk-head-h, 44px)',
-          boxSizing: 'border-box',
-          borderBottom: '1px solid var(--line-divider)',
-          flexShrink: 0,
-        }}
-      >
-        {!sidebarFolded && (
-          <>
-            {/* The wordmark yields when the rail is squashed, so the toggle
-                stays inside the panel instead of spilling over the chat title. */}
-            <span
-              style={{
-                ...display(17),
-                lineHeight: 1,
-                letterSpacing: '-.01em',
-                textTransform: 'uppercase',
-                color: 'var(--color-ink)',
-                ...ellipsis,
-                minWidth: 0,
-              }}
-            >
-              Octomate
-            </span>
-            <span style={{ ...label(7.5, '.18em'), color: 'var(--fg-3)', paddingTop: 3, whiteSpace: 'nowrap', flexShrink: 0 }}>
-              v0.4.1
-            </span>
-            <span style={{ flex: 1 }} />
-            <button type="button" aria-label="Channels panel" aria-expanded={!sidebarFolded} aria-controls="trk-channel-list"
-              onClick={toggleSidebar}
-              title="Channels panel"
-              className="trk-action hov-ink-wash trk-nav-button"
-              style={{
-                width: 'var(--trk-btn, 22px)',
-                height: 'var(--trk-btn, 22px)',
-                boxSizing: 'border-box',
-                flexShrink: 0,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                color: 'var(--color-accent)',
-                border: '1px solid var(--line-divider)',
-              }}
-            >
-              <Icon name="panelLeft" size={13} />
-            </button>
-          </>
-        )}
-        {sidebarFolded && (
-          <button type="button" aria-label="Show channels" aria-expanded="false" aria-controls="trk-channel-list"
-            onClick={toggleSidebar}
-            title="Show channels"
-            className="trk-action hov-ink-wash trk-nav-button"
-            style={{
-              width: 'var(--trk-btn, 22px)',
-              height: 'var(--trk-btn, 22px)',
-              boxSizing: 'border-box',
-              margin: '0 auto',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              color: 'var(--fg-2)',
-              border: '1px solid var(--line-divider)',
-            }}
-          >
-            <Icon name="panelLeft" size={13} />
-          </button>
-        )}
-      </div>
-      {!sidebarFolded && (
-        <div
-          aria-hidden="true"
-          style={{
-            margin: '8px 14px 4px calc(var(--trk-rail-w, 26px) + 14px)',
-            height: 8,
-            backgroundImage:
-              'repeating-linear-gradient(115deg, var(--color-accent) 0 2px, transparent 2px 9px)',
-            opacity: 0.45,
-            flexShrink: 0,
-          }}
-        />
-      )}
-      {!sidebarFolded && (
-        <button type="button" aria-label="New trunkline thread" disabled={!signedIn}
-          onClick={() => startNewThread()}
-          title="New trunkline thread"
-          className="trk-action hov-accent-border-wash trk-nav-button"
-          style={{
-            display: 'grid',
-            placeItems: 'center',
-            margin: '3px 14px 3px calc(var(--trk-rail-w, 26px) + 14px)',
-            height: 20,
-            flexShrink: 0,
-            boxSizing: 'border-box',
-            border: '1px dashed color-mix(in srgb, var(--color-accent) 55%, transparent)',
-            color: 'var(--color-accent)',
-            ...label(8, '.14em'),
-            cursor: signedIn ? 'pointer' : 'default',
-            opacity: signedIn ? undefined : 0.5,
-          }}
-        >
-          <span style={{ lineHeight: 1, paddingLeft: '.14em', paddingTop: 1 }}>+ new</span>
+      <header className="trk-sidebar-head">
+        <button type="button" className="trk-nav-button trk-sidebar-brand" aria-controls="trk-channel-list"
+          aria-label={sbFold ? 'Show channels' : 'Hide threads'} aria-expanded={!sbFold} title={sbFold ? 'Show threads' : 'Hide threads'}
+          onClick={() => { setPreview(false); toggleSidebar() }}>
+          {folded ? <Icon name="panelLeft" size={13} /> : <>Octomate <span>v0.4.1</span></>}
         </button>
-      )}
-      <div
-        id="trk-channel-list"
-        ref={channelList}
-        aria-busy={loading}
-        className="trk-quiet-scroll"
-        style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: '4px 0 10px', position: 'relative' }}
-      >
-          {loading && !sidebarFolded && !orderedCh.length && [58, 39, 50].map((width, index) => (
-            <div key={width} className="trk-channel-placeholder" aria-hidden="true">
-              <div className="trk-channel-placeholder-heading">
-                <span className="lt-skeleton" />
-                <span className="lt-skeleton" style={{ width }} />
-                <span className="lt-skeleton trk-channel-count-placeholder" />
+        {!folded && <>
+          <button type="button" className="trk-nav-button" onClick={toggleTheme} title="Toggle theme" aria-label="Toggle theme">
+            <Icon name={dark ? 'moon' : 'sun'} size={11} />
+          </button>
+          <button type="button" className="trk-nav-button" onClick={() => setLocked(!locked)}
+            title="Lock expanded rail" aria-label="Lock expanded rail" aria-pressed={locked}>
+            <Icon name="panelLeft" size={11} />
+          </button>
+        </>}
+      </header>
+      <div className="trk-sidebar-body">
+        <ActivityRail signedIn={signedIn} rows={rows} filters={filters} live={live.length > 0}
+          change={next => { setFilters(next); if (sbFold) toggleSidebar() }} />
+        {!folded && <div id="trk-sidebar-index" className="trk-sidebar-index">
+          <div className="trk-sidebar-count trk-dot-grid">
+            {isPending ? <Skeleton label="Loading threads" /> : isError ? 'Could not load threads' : <span>{countLabel}</span>}
+            {live.some(t => t.dot) && <button type="button" className="trk-nav-button" aria-label="mark read" title="Dismiss all activity dots"
+              onClick={() => setRead(new Map(live.map(t => [t.id, t.activity])))}>
+              <Icon name="checkCheck" size={11} /><span>mark read</span>
+            </button>}
+            {filtered && <button type="button" className="trk-nav-button" aria-label="Reset filters" title="Reset filters" onClick={reset}>
+              <Icon name="refresh" size={11} />
+            </button>}
+          </div>
+          <div className="trk-sidebar-new">
+            <button type="button" className="trk-nav-button" disabled={!signedIn} aria-label="New trunkline thread"
+              onClick={() => newThread()}>+ new</button>
+          </div>
+          <div className="trk-sidebar-search">
+            <Icon name="search" size={11} />
+            <input ref={searchBox} aria-label="Search threads" aria-keyshortcuts="/" placeholder="Search threads…"
+              maxLength={256} value={search} onChange={event => setSearch(event.target.value)} />
+            {search ? <button type="button" className="trk-nav-button" aria-label="Clear search"
+              onClick={() => { setSearch(''); searchBox.current?.focus() }}><Icon name="close" size={12} /></button> : <kbd>/</kbd>}
+          </div>
+          {archive.isError && <div className="trk-archive-error" role="alert">
+            {refusalText(archive.error) ?? 'Could not archive the thread. Try again.'}
+            <button type="button" className="trk-nav-button" aria-label="Dismiss" onClick={archive.reset}><Icon name="close" size={12} /></button>
+          </div>}
+          <ThreadList pending={isPending} filters={filters} query={query} loadMore={loadOlder} loadingMore={loadingMore}
+            projectCount={catalog.length} threadCount={listing.length}
+            order={ordered.map(([id, group]) => `${id}:${group.map(t => t.id).join(',')}`).join('|')}>
+            {isPending && [58, 39, 50].map((width, index) => (
+              <div key={width} className="trk-channel-placeholder" aria-hidden="true">
+                <div className="trk-channel-placeholder-heading">
+                  <span className="lt-skeleton" />
+                  <span className="lt-skeleton" style={{ width }} />
+                </div>
+                <ThreadPlaceholders group={index} />
               </div>
-              <ThreadPlaceholders group={index} />
-            </div>
-          ))}
-          {orderedCh.map((c, index) => {
-            const folded = !!chFold[c.id]
-            const focused = focusId === c.id
-            const pinned = chPins.includes(c.id)
-            const ths = threadsByCh[c.id] ?? []
-            // `selThreadId` is a row id when a thread was picked from this list, and a
-            // platform key for the whole of the new-thread flow — the directive
-            // addressed the thread by key, and the row id it was given is the relay's
-            // answer, which the console never asks for. Both are matched, so a thread
-            // is selected under either name; a key is never empty when it is one.
-            const selected = (t: ThreadSummary) =>
-              t.id === selThreadId || (t.key !== '' && t.key === selThreadId)
-            const rows: ThreadRow[] = [
-              // The placeholder stands in only until the thread it became reaches the
-              // listing. On the row id it never matched, so it outlived the real row
-              // and the thread showed twice.
-              ...(c.id === 'trunkline' && ntOn && !ths.some(selected)
-                ? [
-                    {
-                      id: 'THR-NEW',
-                      threadKey: selThreadId,
-                      tag: ntStarted ? selThreadId : 'THR-NEW',
-                      title: ntTitle || 'untitled — new thread',
-                      agent: `${ntAgent} · ${ntModel}`,
-                      on: true,
-                      running: currentRunning || activeKeys.has(`key:${selThreadId}`),
-                    },
-                  ]
-                : []),
-              ...ths.map((t) => ({
-                id: t.id,
-                threadKey: c.id === 'trunkline' ? t.key : undefined,
-                tag: t.tag ?? t.id,
-                title: t.title,
-                nestedCount: t.nestedCount,
-                agent: t.agentLabel,
-                on: selected(t),
-                running: isRunning(t),
-                pick: () => selectThread(c.id, t.id, threadOrder.findIndex((row) => row.id === t.id) < currentThreadIndex ? 'up' : 'down'),
-              })),
-            ].sort((a, b) => Number(b.running) - Number(a.running))
-            const visibleCount = Math.max(shown[c.id] ?? THREAD_PAGE, rows.filter(row => row.running).length)
-            return (
-              <div
-                key={c.id}
-                style={{ display: 'grid', gridTemplateColumns: 'var(--trk-rail-w, 26px) minmax(0, 1fr)' }}
-              >
-                <div style={{ position: 'relative', height: 'var(--trk-channel-row-h, 32px)' }}>
-                  <button
-                    type="button"
-                    aria-label={`Focus ${c.label}`}
-                    aria-pressed={focused}
-                    onClick={() => focusChannel(c.id)}
-                    title={`Focus ${c.label}`}
-                    className="trk-chrail hov-wash"
-                    style={{
-                      position: 'absolute',
-                      inset: '0 auto auto 0',
-                      width: 'var(--trk-rail-w, 26px)',
-                      zIndex: 2,
-                      border: 0,
-                      borderRight: '1px solid var(--line-divider)',
-                      background: 'var(--card-bg-hover)',
-                      overflow: 'hidden',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      cursor: 'pointer',
-                      flexShrink: 0,
-                      height: 'var(--trk-channel-row-h, 32px)',
-                      boxSizing: 'border-box',
-                      padding: 'var(--trk-rail-row-pad, 0 6px 0 2px)',
-                    }}
-                  >
-                    <span
-                      className="trk-chrail-letter"
-                      aria-hidden="true"
-                      style={{
-                        width: 'var(--trk-rail-letter, 22px)',
-                        height: 'var(--trk-rail-letter, 22px)',
-                        flexShrink: 0,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        ...mono(10, 700),
-                        fontSize: 'var(--trk-rail-fs, 10px)',
-                        color: focused ? 'var(--trk-on-fill)' : c.brand,
-                        background: focused ? c.brand : 'transparent',
-                        border: `1px solid ${focused ? c.brand : 'transparent'}`,
-                        boxSizing: 'border-box',
-                      }}
-                    >
-                      {c.id === 'codex' ? 'X' : c.label[0].toUpperCase()}
-                    </span>
-                    <span
-                      className="trk-chrail-name"
-                      aria-hidden="true"
-                      style={{ background: focused ? c.brand : undefined }}
-                    >
-                      <span
-                        style={{
-                          ...label(8, '.12em'),
-                          ...ellipsis,
-                          minWidth: 0,
-                          color: focused ? 'var(--trk-on-fill)' : c.brand,
-                          flex: 1,
-                          textAlign: 'left',
-                        }}
-                      >
-                        {c.label}
-                      </span>
-                      <span
-                        style={{
-                          ...mono(7.5),
-                          color: focused ? 'var(--trk-on-fill)' : 'var(--fg-3)',
-                          whiteSpace: 'nowrap',
-                          textAlign: 'right',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {!threadsQuery.isPending && <TextSwap>{ths.length}</TextSwap>}
-                      </span>
-                    </span>
+            ))}
+            {!isPending && !isError && !matches.length && <div className="trk-sidebar-empty">
+              {filtered ? 'No threads match the current filters.' : 'No threads yet.'}
+            </div>}
+            {!isPending && ordered.map(([id, group]) => {
+              const pinned = id === 'pinned'
+              const section = sections.get(id)
+              const project = managed.get(id)
+              const projectPinned = pinnedProjects.includes(id)
+              const name = section?.name ?? project?.name ?? group[0].project
+              const open = !(query ? searchCollapsed : collapsed).includes(id)
+              return <section key={id} className="trk-project-group" data-project={id}>
+                <div className="trk-project-heading" data-move-key={`project:${id}`}
+                  data-exiting={mode === 'Live' && !group.some(t => t.running) ? '' : undefined}>
+                  <button type="button" className="trk-nav-button trk-project-toggle" aria-label={`${name} threads`} aria-expanded={open}
+                    aria-controls={`trk-project-${id}`} title={`⌘/Ctrl-click to ${open ? 'collapse' : 'expand'} all groups`}
+                    onClick={event => toggleGroup(id, event.metaKey || event.ctrlKey)}>
+                    <Disclose open={open} />
+                    <Icon name={section?.icon ?? 'folder'} size={10} strokeWidth={1.8} />
+                    <span style={ellipsis}>{name}</span>
                   </button>
+                  {project?.enabled && <>
+                    <ProjectActions project={project} pinned={projectPinned} />
+                    <button type="button" className="trk-nav-button trk-project-new" aria-label={`New thread in ${name}`}
+                      title={`New thread in ${name}`} onClick={() => newThread(project)}>
+                      <Icon name="plus" size={11} />
+                    </button>
+                  </>}
                 </div>
-                <div
-                  data-channel-id={c.id}
-                  className="hov-wash"
-                  style={{
-                    display: sidebarFolded ? 'none' : 'flex',
-                    gridColumn: 2,
-                    alignItems: 'center',
-                    gap: 7,
-                    height: 'var(--trk-channel-row-h, 32px)',
-                    boxSizing: 'border-box',
-                    padding: '0 14px',
-                    cursor: 'pointer',
-                    background: focused ? `color-mix(in srgb, ${c.brand} 12%, transparent)` : undefined,
-                    boxShadow: focused ? `inset 3px 0 0 ${c.brand}` : undefined,
-                  }}
-                >
-                  <button type="button" className="trk-nav-button trk-channel-toggle" aria-label={`${c.label} threads`}
-                    aria-expanded={!folded} aria-controls={`trk-channel-${c.id}`}
-                    onClick={() => toggleChannel(c.id)}
-                    style={{ display: 'flex', alignItems: 'center', gap: 7, flex: 1, minWidth: 0, height: '100%' }}>
-                  <svg className="lt-disclose" data-open={folded ? undefined : ''} aria-hidden="true"
-                    width="9" height="9" viewBox="0 0 10 10" fill="currentColor"
-                    style={{ color: 'var(--fg-3)', flexShrink: 0 }}>
-                    <path d="m3 2 4 3-4 3Z" />
-                  </svg>
-                  <span style={{ ...label(10, '.16em'), color: c.brand }}>{c.label}</span>
-                  <span style={{ flex: 1, borderTop: '1px solid var(--line-color)' }} />
-                  <span style={{ ...mono(8), color: 'var(--fg-3)', whiteSpace: 'nowrap' }}>
-                    {threadsQuery.isPending ? <span className="lt-skeleton trk-channel-count-placeholder" aria-hidden="true" /> : <TextSwap>{`${ths.length} thr`}</TextSwap>}
-                  </span>
-                  </button>
-                  <button type="button" aria-label={`${pinned ? 'Unpin' : 'Pin'} ${c.label}`} aria-pressed={pinned}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      toggleChannelPin(c.id)
-                    }}
-                    title={pinned ? 'Unpin' : 'Pin to top'}
-                    className="hov-op trk-nav-button"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      flexShrink: 0,
-                      color: pinned ? 'var(--color-accent)' : 'var(--fg-3)',
-                      opacity: pinned ? 1 : 0.4,
-                      cursor: 'pointer',
-                      padding: 1,
-                    }}
-                  >
-                    <Icon name="pin" size={10} />
-                  </button>
-                </div>
-                {!sidebarFolded && (
-                  <div id={`trk-channel-${c.id}`} data-channel-threads={c.id} aria-hidden={folded || undefined} inert={folded} style={{ gridColumn: 2, minWidth: 0 }}>
-                    <Fold open={!folded}>
-                    {/* Each channel scrolls under its own header, so a channel with
-                        a hundred threads still leaves the ones below it reachable —
-                        and gives out its rows a page at a time as one scrolls it. */}
-                    <div
-                      className="trk-quiet-scroll"
-                      style={{ maxHeight: 300, overflowY: 'auto' }}
-                      onScroll={(e) => {
-                        const el = e.currentTarget
-                        if (el.scrollHeight - el.scrollTop - el.clientHeight > 40) return
-                        reveal(c.id, rows.length)
-                      }}
-                    >
-                    {rows.slice(0, visibleCount).map((t) => (
-                      <div key={t.id} className={t.id === 'THR-NEW' ? 'trk-thread-enter' : undefined}>
-                      <div style={{ overflow: 'hidden' }}>
-                      <ThreadNest threadId={t.id} nestedCount={t.nestedCount ?? 0} enabled={!folded && t.pick !== undefined} on={t.on} running={t.running}
-                        brand={c.brand} selectedId={selConversationId}
-                        pick={(session) => selectThread(c.id, t.id, 'down', session.id)}>
-                        <ThreadCard row={{ ...t, on: t.on && !selConversationId }} brand={c.brand} enabled={!folded} />
-                      </ThreadNest>
+                <Fold open={open}>
+                  <div id={`trk-project-${id}`} inert={!open} aria-hidden={!open}
+                    className={id !== 'recent' && group.length > 5 ? 'trk-project-threads trk-quiet-scroll' : undefined}>
+                    {group.map(t => {
+                      const isDraft = t.id === 'THR-NEW'
+                      const exiting = mode === 'Live' && !t.running
+                      return <div key={t.id} data-move-key={`thread:${t.id}`} className={isDraft ? 'trk-thread-enter' : undefined}
+                        data-exiting={exiting ? '' : undefined} inert={exiting}
+                        onAnimationEnd={exiting ? event => {
+                          if (event.target !== event.currentTarget) return
+                          setLiveRows(ids => {
+                            const next = new Set(ids)
+                            next.delete(t.id)
+                            return next
+                          })
+                        } : undefined}>
+                        <ThreadNest threadId={t.id} nestedCount={t.nestedCount} enabled={open && !isDraft}
+                          on={t.on} running={t.running} selectedId={selConversationId}
+                          pick={session => selectThread(t.channelId, t.id, 'down', session.id)}>
+                          <ThreadCard pattern={pattern} row={{ ...t, agent: t.agentId ?? t.agentLabel, channel: t.native ? undefined : t.channelId,
+                            project: pinned ? t.project : undefined, on: t.on && !selConversationId,
+                            pick: isDraft ? undefined : () => selectThread(t.channelId, t.id, order.indexOf(t) < currentIndex ? 'up' : 'down') }} />
+                          {!isDraft && <>
+                            {!t.archived && t.ownerId === userId && <button type="button" className="trk-nav-button trk-thread-archive"
+                              title="Archive thread" aria-label="Archive thread" disabled={archive.isPending}
+                              onClick={() => archive.mutate(t.id)}><Icon name="archive" size={10} /></button>}
+                            <button type="button" className="trk-nav-button trk-sidebar-pin"
+                              title={pinned ? 'Unpin thread' : 'Pin thread'} aria-label={pinned ? 'Unpin thread' : 'Pin thread'}
+                              aria-pressed={pinned} onClick={() => toggleSidebarItem('pinnedThreads', t.id)}>
+                              <Icon name="pin" size={10} />
+                            </button>
+                          </>}
+                        </ThreadNest>
                       </div>
-                      </div>
-                    ))}
-                    {threadsQuery.isPending && <ThreadPlaceholders group={index} />}
-                    {rows.length > visibleCount && (
-                      <button type="button"
-                        onClick={() => reveal(c.id, rows.length)}
-                        className="hov-wash trk-nav-button trk-thread-pick"
-                        style={{ padding: '6px 14px 8px', ...label(7.5, '.14em'), color: 'var(--fg-3)', cursor: 'pointer' }}
-                      >
-                        <TextSwap>{`↓ ${rows.length - visibleCount} more`}</TextSwap>
-                      </button>
-                    )}
-                    </div>
-                    </Fold>
+                    })}
                   </div>
-                )}
-              </div>
-            )
-          })}
+                </Fold>
+              </section>
+            })}
+          </ThreadList>
+          <footer className="trk-sidebar-footer">
+            <span style={ellipsis}>{branch ?? rows.find(t => t.on)?.project}</span><span style={ellipsis} title={summary}>{summary}</span>
+          </footer>
+        </div>}
       </div>
-      <div
-        style={{
-          flexShrink: 0,
-          height: 'var(--trk-footer-h)',
-          boxSizing: 'border-box',
-          padding: '0 16px',
-          display: 'flex',
-          visibility: sidebarFolded ? 'hidden' : undefined,
-          marginLeft: 'var(--trk-rail-w, 26px)',
-          alignItems: 'center',
-          gap: 8,
-        }}
-      >
-        <span
-          style={{
-            ...mono(8, 700),
-            letterSpacing: '.1em',
-            color: 'var(--fg-1)',
-            flexShrink: 0,
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {loading ? <Skeleton label="Loading threads" /> : <TextSwap>{failed ? 'Could not load threads' : `${threadTotal} thr · ${channels.length} ch`}</TextSwap>}
-        </span>
-        <span style={{ flex: 1 }} />
-        <span style={{ ...mono(7.5), color: 'var(--fg-3)', ...ellipsis, minWidth: 0 }}>
-          {!loading && <TextSwap>{failed ? '// index unavailable' : '// end of index'}</TextSwap>}
-        </span>
-      </div>
-      <button
-        type="button"
-        disabled={!signedIn}
-        onClick={toggleSettings}
-        title="Settings"
-        aria-label="Settings"
-        aria-pressed={mgmtOpen}
-        className="hov-wash"
-        style={{
-          position: 'absolute',
-          bottom: 0,
-          left: 0,
-          width: 'var(--trk-rail-w, 26px)',
-          height: 'var(--trk-footer-h)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'flex-start',
-          gap: 7,
-          padding: 0,
-          overflow: 'hidden',
-          boxSizing: 'border-box',
-          border: 0,
-          background: 'var(--card-bg-hover)',
-          color: mgmtOpen ? 'var(--color-accent)' : 'var(--fg-2)',
-          cursor: signedIn ? 'pointer' : 'default',
-          opacity: signedIn ? undefined : 0.5,
-        }}
-      >
-        <span style={{ width: 'var(--trk-rail-base-w, 26px)', flexShrink: 0, display: 'inline-flex', justifyContent: 'center' }}>
-          <Icon name="gear" size={13} />
-        </span>
-        <span className="trk-settings-label" aria-hidden="true" style={label(9, '.12em')}>Settings</span>
-      </button>
-      {!sbFold && (
-        <span
-          onMouseDown={dragStart}
-          title="Drag to resize"
-          className="hov-resize"
-          style={{
-            position: 'absolute',
-            top: 0,
-            right: 0,
-            bottom: 0,
-            width: 6,
-            cursor: 'col-resize',
-            zIndex: 40,
-          }}
-        />
-      )}
+      {!sbFold && <span onMouseDown={dragStart} title="Drag to resize" className="hov-resize" />}
     </aside>
   )
 }

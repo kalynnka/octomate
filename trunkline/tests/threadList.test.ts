@@ -3,7 +3,7 @@ import { after, afterEach, before, beforeEach, mock, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createServer, type ViteDevServer } from 'vite'
 import { QueryObserver } from '@tanstack/react-query'
-import type { ApiHandoff, ApiProject, ApiThread, ThreadEvent } from '../src/lib/api/events.ts'
+import type { ApiHandoff, ApiPage, ApiProject, ApiThread, ThreadEvent } from '../src/lib/api/events.ts'
 import type { ThreadDetail } from '../src/lib/api/types.ts'
 import { installLiveSocket, LiveSocket } from './liveSocket.ts'
 
@@ -24,7 +24,8 @@ const thread: ApiThread = {
 }
 const project: ApiProject = { id: 'project', name: 'octomate', root: '/work/octomate', description: null, enabled: true }
 const errors: string[] = []
-const rows = () => queryClient.getQueryData<ApiThread[]>(['threads'])!
+const snapshotPage = (items: ApiThread[]): ApiPage<ApiThread> => ({ items, total: items.length, has_more: false, next_cursor: '' })
+const rows = () => queryClient.getQueryData<ApiPage<ApiThread>>(['threads'])!.items
 
 before(async () => {
   server = await createServer({
@@ -56,10 +57,56 @@ after(async () => {
   }
 })
 
+test('only full UUIDs use the exact thread ID filter', async () => {
+  const { fetchThreadPage } = await server.ssrLoadModule('/src/lib/api/client.ts')
+  const fetch = mock.method(globalThis, 'fetch', async () => Response.json(snapshotPage([])))
+  const search = async (query: string) => {
+    await fetchThreadPage({ query, archived: false, agents: [], channels: [], projectIds: [] })
+    return new URL(String(fetch.mock.calls.at(-1)!.arguments[0]), 'http://console.test').searchParams
+  }
+  const id = '01933071-525e-7ac9-8423-ec2c09a3f912'
+  for (const query of [id, id.replaceAll('-', '')]) {
+    const params = await search(query)
+    assert.deepEqual(JSON.parse(params.get('id')!), { eq: query })
+    assert.equal(params.has('or'), false)
+  }
+  for (const query of ['a3f912', '#a3f912']) {
+    const params = await search(query)
+    assert.equal(params.has('id'), false)
+    assert.partialDeepStrictEqual(JSON.parse(params.get('or')!), [{ title: { contains: query } }])
+    assert.doesNotMatch(params.get('or')!, /"id/)
+  }
+})
+
+test('filtered threads continue with the opaque cursor alone', async () => {
+  const { fetchThreadPage } = await server.ssrLoadModule('/src/lib/api/client.ts')
+  const requests: URLSearchParams[] = []
+  const cursor = 'filtered+threads/='
+  mock.method(globalThis, 'fetch', async (url: string) => {
+    requests.push(new URL(url, 'http://console.test').searchParams)
+    return Response.json({ ...snapshotPage([thread]), has_more: true, next_cursor: cursor })
+  })
+  const filters = { query: 'recent', archived: true, agents: ['codex'], channels: ['slack'], projectIds: ['p1', 'p2'] }
+  const first = await fetchThreadPage(filters)
+  await fetchThreadPage(filters, first.next_cursor)
+  const [start, next] = requests
+  assert.equal(start.get('limit'), '25')
+  assert.deepEqual(JSON.parse(start.get('status')!), { eq: 'archived' })
+  assert.deepEqual(JSON.parse(start.get('active_agent_tentacle_id')!), { in: ['codex'] })
+  assert.deepEqual(JSON.parse(start.get('channel_tentacle_id')!), { in: ['slack'] })
+  const terms = JSON.parse(start.get('or')!)
+  assert.partialDeepStrictEqual(terms, [
+    { title: { contains: 'recent' } },
+    { kind: { ne: 'native_thread' }, project_id: { is_null: true } },
+    { project_id: { in: ['p1', 'p2'] } },
+  ])
+  assert.deepEqual([...next], [['cursor', cursor]])
+})
+
 test('the subscription opens before the snapshot; queued changes survive the read', async () => {
   let resolve!: (rows: ApiThread[]) => void
   let ready = 0
-  const snapshot = mock.method(api, 'listThreads', () => new Promise<ApiThread[]>(done => { resolve = done }))
+  const snapshot = mock.method(api, 'listThreads', () => new Promise<ApiThread[]>(done => { resolve = done }).then(snapshotPage))
   stop = watchThreads(error => errors.push(error), () => { ready++ })
   assert.equal(snapshot.mock.callCount(), 0)
   assert.equal(LiveSocket.last().url, 'ws://console.test/api/trunkline/live/user')
@@ -85,7 +132,7 @@ test('a failed snapshot reports failure without announcing recovery', async () =
 
 test('specific events update known rows and ordering without further reads', async () => {
   const newer = { ...thread, id: 'thread-b', updated_at: '2026-10-16T02:00:00Z' }
-  const snapshot = mock.method(api, 'listThreads', async () => [newer, thread])
+  const snapshot = mock.method(api, 'listThreads', async () => snapshotPage([newer, thread]))
   const fetch = mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected read') })
   stop = watchThreads(error => errors.push(error))
   await tick()
@@ -115,7 +162,7 @@ test('specific events update known rows and ordering without further reads', asy
 })
 
 test('an unseen thread is fetched once while subsequent events wait for that row', async () => {
-  mock.method(api, 'listThreads', async () => [])
+  mock.method(api, 'listThreads', async () => snapshotPage([]))
   let resolve!: (response: Response) => void
   const fetch = mock.method(globalThis, 'fetch', () => new Promise<Response>(done => { resolve = done }))
   stop = watchThreads(error => errors.push(error))
@@ -137,7 +184,7 @@ test('an unseen thread is fetched once while subsequent events wait for that row
 for (const selected of [false, true]) {
   test(`a recorded message leaves conversation metadata and titles for polling (selected: ${selected})`, async () => {
     useConsole.setState({ selThreadId: selected ? thread.id : 'other' })
-    mock.method(api, 'listThreads', async () => [thread])
+    mock.method(api, 'listThreads', async () => snapshotPage([thread]))
     const reads: string[] = []
     const subscriptions = ['thread-conversations', 'subagent-titles'].map(key => {
       const queryKey = [key, thread.id]
@@ -172,7 +219,7 @@ for (const viewing of ['open', 'cached', 'switched away', 'uncached']) {
     const live = [{ kind: 'stream' as const, uid: 'reply', text: 'Still answering', streaming: true }]
     if (viewing !== 'uncached') queryClient.setQueryData(['thread-detail', thread.id], detail)
     useConsole.setState({ selThreadId: selected ? thread.id : 'other', detail: selected ? detail : other, live, running: true })
-    mock.method(api, 'listThreads', async () => [thread])
+    mock.method(api, 'listThreads', async () => snapshotPage([thread]))
     let resolve!: (response: Response) => void
     const fetch = mock.method(globalThis, 'fetch', () => new Promise<Response>(done => { resolve = done }))
     stop = watchThreads(error => errors.push(error))
@@ -204,7 +251,7 @@ test('a binding received during the initial detail read refreshes the workspace 
     queryKey: ['thread-detail', thread.id],
     queryFn: () => new Promise(done => { resolve = done }),
   })
-  mock.method(api, 'listThreads', async () => [thread])
+  mock.method(api, 'listThreads', async () => snapshotPage([thread]))
   const fetch = mock.method(globalThis, 'fetch', async () => Response.json([project]))
   stop = watchThreads(error => errors.push(error))
   await tick()
@@ -225,7 +272,7 @@ test('a binding received during the initial detail read refreshes the workspace 
 
 test('events already reflected in the snapshot do not roll it back', async () => {
   const current = { ...thread, title: 'Latest', updated_at: '2026-10-16T03:00:00Z' }
-  mock.method(api, 'listThreads', async () => [current])
+  mock.method(api, 'listThreads', async () => snapshotPage([current]))
   stop = watchThreads(error => errors.push(error))
   await tick()
   LiveSocket.last().deliver({ event_kind: 'thread_title_changed', thread_id: thread.id, title: 'Earlier', updated_at: '2026-10-16T02:00:00Z' })
@@ -234,7 +281,7 @@ test('events already reflected in the snapshot do not roll it back', async () =>
 })
 
 test('run events do not read or alter the thread list', async () => {
-  const snapshot = mock.method(api, 'listThreads', async () => [thread])
+  const snapshot = mock.method(api, 'listThreads', async () => snapshotPage([thread]))
   stop = watchThreads(error => errors.push(error))
   await tick()
   LiveSocket.last().deliver(
@@ -248,7 +295,7 @@ test('run events do not read or alter the thread list', async () => {
 })
 
 test('a row no longer accessible is not added', async () => {
-  mock.method(api, 'listThreads', async () => [])
+  mock.method(api, 'listThreads', async () => snapshotPage([]))
   mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }))
   stop = watchThreads(error => errors.push(error))
   await tick()
@@ -262,7 +309,7 @@ for (const reading of ['snapshot', 'unseen row']) {
   test(`closing the watcher during a ${reading} read cannot refill the next account's cache`, async () => {
     let resolve!: (rows: ApiThread[]) => void
     const pending = new Promise<ApiThread[]>(done => { resolve = done })
-    mock.method(api, 'listThreads', () => reading === 'snapshot' ? pending : Promise.resolve([]))
+    mock.method(api, 'listThreads', () => reading === 'snapshot' ? pending.then(snapshotPage) : Promise.resolve(snapshotPage([])))
     mock.method(globalThis, 'fetch', async () => Response.json((await pending)[0]))
     let ready = 0
     stop = watchThreads(error => errors.push(error), () => { ready++ })
@@ -273,7 +320,7 @@ for (const reading of ['snapshot', 'unseen row']) {
     }
     stop()
     queryClient.clear()
-    queryClient.setQueryData(['threads'], [])
+    queryClient.setQueryData(['threads'], snapshotPage([]))
     resolve([thread])
     await tick()
     assert.equal(LiveSocket.last().closed, true)
@@ -284,7 +331,7 @@ for (const reading of ['snapshot', 'unseen row']) {
 }
 
 test('disconnects are reported and cleanup does not report a second error', async () => {
-  mock.method(api, 'listThreads', async () => [thread])
+  mock.method(api, 'listThreads', async () => snapshotPage([thread]))
   stop = watchThreads(error => errors.push(error))
   await tick()
   LiveSocket.last().close()

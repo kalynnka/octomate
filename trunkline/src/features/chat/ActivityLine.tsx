@@ -34,17 +34,17 @@ export function ActivityLine() {
   }, [changed, urgent, threadId, text, attention])
   if (!shown.status) return null
   return (
-    <div
-      className="trk-activity-dock"
-      data-exiting={text === undefined ? '' : undefined}
-      aria-hidden={text === undefined ? true : undefined}
-      onAnimationEnd={(event) => {
-        // Gone once the last of its exit animations has played, however many the motion preference gives it.
-        const last = getComputedStyle(event.currentTarget).animationName.split(', ').at(-1)
-        if (event.target === event.currentTarget && text === undefined && event.animationName === last) setShown({ threadId, status: undefined })
-      }}
-    >
-      <div>
+    <div className="trk-activity-strip">
+      <div
+        className="trk-activity-dock"
+        data-exiting={text === undefined ? '' : undefined}
+        aria-hidden={text === undefined ? true : undefined}
+        onAnimationEnd={(event) => {
+          // Gone once the last of its exit animations has played, however many the motion preference gives it.
+          const last = getComputedStyle(event.currentTarget).animationName.split(', ').at(-1)
+          if (event.target === event.currentTarget && text === undefined && event.animationName === last) setShown({ threadId, status: undefined })
+        }}
+      >
         <LedgerRow item={{ kind: 'dots', uid: 'activity', label: shown.status.text, attention: shown.status.attention }} cardMax="100%" />
       </div>
     </div>

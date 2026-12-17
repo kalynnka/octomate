@@ -29,7 +29,7 @@ export function pathOf(state: ConsoleState): string | null {
 /** The newest thread, or the new-thread flow on an empty or unreachable relay. */
 async function openNewest(signal?: AbortSignal) {
   const { selectThread, startNewThread } = useConsole.getState().actions
-  const first = (await fetchOpeningThreads().catch(() => []))[0]
+  const first = (await fetchOpeningThreads().catch(() => undefined))?.items[0]
   if (signal?.aborted) return
   if (first) await selectThread(first.channel_tentacle_id, first.id)
   else startNewThread()

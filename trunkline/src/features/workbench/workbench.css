@@ -8,7 +8,7 @@
 .trk-thread-empty-mark::before, .trk-thread-empty-mark::after { content: ''; width: 44px; border-top: 1px dashed var(--trk-vline); }
 .trk-thread-empty button { padding: 0; border: 0; background: transparent; color: var(--color-accent); font: inherit; font-weight: 500; cursor: pointer; }
 .trk-thread-empty button:hover { text-decoration: underline; text-underline-offset: 3px; }
-.trk-workbench-tabbar { display: flex; box-sizing: border-box; height: 34px; flex-shrink: 0; border-bottom: 1px solid var(--line-divider); background: var(--card-bg); }
+.trk-workbench-tabbar { display: flex; box-sizing: border-box; height: var(--trk-tabbar-h); flex-shrink: 0; border-bottom: 1px solid var(--line-divider); background: var(--card-bg); }
 .trk-workbench-tabbar button { border-radius: 0; }
 .trk-workbench-tabbar button:focus-visible { outline: 2px solid var(--fg-2); outline-offset: -2px; }
 .trk-workbench-tablist { display: flex; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
@@ -17,7 +17,7 @@
 .trk-tab-placeholder::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--trk-vline); }
 .trk-tab-placeholder > .lt-skeleton { width: 64%; height: 8px; border-radius: var(--radius-small); }
 .trk-workbench-split-target {
-  position: absolute; inset: 34px 0 0 var(--workbench-ratio); z-index: 6; display: grid; place-items: center;
+  position: absolute; inset: var(--trk-tabbar-h) 0 0 var(--workbench-ratio); z-index: 6; display: grid; place-items: center;
   background: color-mix(in srgb, var(--page-bg) 80%, transparent); border: 1px dashed var(--color-accent);
   font: var(--label-xs); text-transform: uppercase; letter-spacing: var(--track-wide); color: var(--fg-1);
 }

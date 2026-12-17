@@ -23,7 +23,7 @@ import {
   fetchThreadProjects,
   fetchThreadUnbound,
   fetchThreadUsage,
-  fetchThreads,
+  fetchRecentThreads,
   patchEffort,
   patchPermissionMode,
 } from './client'
@@ -73,7 +73,7 @@ export const api = {
 
   /** The channels this instance actually connected — drives the sidebar rail. */
   async listChannels(): Promise<ChannelMeta[]> {
-    return (await fetchChannels()).map((channel) => channelMeta(channel.id))
+    return (await fetchChannels()).map(channel => ({ ...channelMeta(channel.id), kind: channel.kind }))
   },
 
   /** The agent-model routes the composer picker offers. */
@@ -110,7 +110,7 @@ export const api = {
     return stored
   },
 
-  listThreads: fetchThreads,
+  listThreads: fetchRecentThreads,
 
   async getThreadMetrics(id: string): Promise<Pick<ThreadDetail, 'usage' | 'ctxK' | 'contextWindow'>> {
     const [conversations, usage] = await Promise.all([queryClient.fetchQuery({ ...threadConversations(id), staleTime: 0 }), fetchThreadUsage(id)])
@@ -139,6 +139,8 @@ export const api = {
     if (thread === null || model === null || unbound === null) {
       throw new Error(`thread ${id} not found on the relay`)
     }
+    // Deep links and search hits can be outside the latest sidebar page.
+    queryClient.setQueryData(['opened-thread', id], thread)
     // An older page may have landed while the socket was catching up.
     const current = resume?.() ?? previous
     const priorModel = model.append && current

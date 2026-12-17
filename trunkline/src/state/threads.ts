@@ -1,9 +1,35 @@
-import { fetchThread, invalidateThreadConversations } from '@/lib/api/client'
-import type { ApiThread, ThreadEvent, WireEvent } from '@/lib/api/events'
+import { fetchThread, invalidateThreadConversations, updateProject } from '@/lib/api/client'
+import type { ApiPage, ApiThread, ThreadEvent, WireEvent } from '@/lib/api/events'
 import { api } from '@/lib/api'
 import { WorkspaceClient } from '@/lib/api/workspace'
 import { queryClient } from '@/lib/queryClient'
 import { useConsole } from '@/state/console'
+
+export async function refreshArchivedThreads(target: { threadId: string } | { projectId: string; deleted?: boolean }) {
+  // An open tab can outlive both the opening page and the search that found it.
+  queryClient.setQueriesData<ApiThread>({ queryKey: ['opened-thread'] }, thread => {
+    if (!thread || ('threadId' in target ? thread.id !== target.threadId : thread.project_id !== target.projectId)) return thread
+    return { ...thread, status: 'archived', project_id: 'deleted' in target && target.deleted ? null : thread.project_id }
+  })
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['threads'] }),
+    queryClient.resetQueries({ queryKey: ['thread-pages'] }),
+  ])
+}
+
+export async function setProjectEnabled(id: string, enabled: boolean) {
+  const updated = await updateProject(id, { enabled })
+  if (!enabled) {
+    const state = useConsole.getState()
+    if (state.ntOn && !state.ntStarted && state.ntProjects.some(project => project.id === id)) {
+      state.actions.setNtProjects(state.ntProjects.filter(project => project.id !== id))
+    }
+    await refreshArchivedThreads({ projectId: id })
+  }
+  void queryClient.invalidateQueries({ queryKey: ['projects'] })
+  void queryClient.invalidateQueries({ queryKey: ['managed-projects'] })
+  return updated
+}
 
 /** A row already read can include the change that announced it. */
 function changedThread(thread: ApiThread, event: ThreadEvent): ApiThread {
@@ -57,16 +83,21 @@ export function watchThreads(onError: (message: string) => void, onReady?: () =>
       case 'thread_command_outcome_recorded':
         updates = updates.then(async () => {
           if (stopped) return
-          let thread = queryClient.getQueryData<ApiThread[]>(['threads'])?.find(row => row.id === event.thread_id)
+          let thread = queryClient.getQueryData<ApiPage<ApiThread>>(['threads'])?.items.find(row => row.id === event.thread_id)
           if (!thread) thread = await fetchThread(event.thread_id) ?? undefined
           if (stopped || !thread) return
           const updated = changedThread(thread, event)
           if (event.event_kind === 'thread_project_bound' || updated.active_agent_tentacle_id !== thread.active_agent_tentacle_id) {
             WorkspaceClient.reset(event.thread_id)
           }
-          queryClient.setQueryData<ApiThread[]>(['threads'], (rows = []) => [
-            ...rows.filter(row => row.id !== updated.id), updated,
-          ].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || b.id.localeCompare(a.id)))
+          queryClient.setQueryData<ApiPage<ApiThread>>(['threads'], page => page && ({
+            ...page,
+            items: [...page.items.filter(row => row.id !== updated.id), updated]
+              .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || b.id.localeCompare(a.id)),
+          }))
+          if (event.event_kind === 'thread_title_changed' || event.event_kind === 'thread_project_bound' || event.event_kind === 'thread_handoff_recorded') {
+            void queryClient.invalidateQueries({ queryKey: ['thread-pages'] })
+          }
           if (event.event_kind === 'thread_message_recorded' || event.event_kind === 'thread_handoff_recorded') {
             await invalidateThreadConversations(event.thread_id, event.event_kind === 'thread_handoff_recorded' ? 'active' : 'none')
           }

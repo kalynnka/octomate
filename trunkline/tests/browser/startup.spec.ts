@@ -21,9 +21,12 @@ for (const [url, signedIn] of [['/', true], ['/threads/new', true], ['/threads/n
       if (path === '/api/auth/refresh') return route.fulfill({ status: 401 })
       if (path === '/api/artifacts/config') return route.fulfill({ status: 503 })
       if (path.endsWith('/channels')) return route.fulfill({ json: [{ id: 'trunkline' }] })
-      if (path.endsWith('/threads')) await threads
+      if (path.endsWith('/threads')) {
+        await threads
+        return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+      }
       if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
-      if (path.endsWith('/projects')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
+      if (path.endsWith('/projects')) return route.fulfill({ json: { items: [{ id: 'core', name: 'Core', enabled: true }], total: 1, has_more: false } })
       return route.fulfill({ json: [] })
     })
     await page.goto(url, { waitUntil: 'domcontentloaded' })
@@ -53,14 +56,16 @@ for (const [url, signedIn] of [['/', true], ['/threads/new', true], ['/threads/n
     expect(requests).toEqual(['/api/auth/me'])
     release()
     if (signedIn) {
-      await expect(page.getByRole('button', { name: 'Trunkline threads', exact: true })).toBeEnabled()
-      await expect(page.locator('#trk-channel-trunkline .trk-thread-loading').first()).toBeVisible()
+      await expect(page.getByRole('button', { name: 'New trunkline thread' })).toBeEnabled()
+      await expect(page.locator('#trk-channel-list .trk-thread-loading').first()).toBeVisible()
       const input = page.getByRole('textbox', { name: 'Directive', exact: true })
       if (url === '/') await expect(history).toBeVisible()
       else await expect(input).toBeVisible()
+      await expect(page.locator('.trk-project-heading')).toHaveCount(0)
       releaseThreads()
       await expect(input).toBeVisible()
       await expect(page.locator('.trk-thread-loading, .trk-timeline-placeholder, .trk-composer-placeholder')).toHaveCount(0)
+      await expect(page.locator('[data-project="core"] .trk-project-heading')).toBeVisible()
       await expect(history).toHaveCount(0)
       expect(await mounted.evaluate(node => node.isConnected)).toBe(true)
       // The sidebar and root share the first read. The second closes the gap while the socket opened.

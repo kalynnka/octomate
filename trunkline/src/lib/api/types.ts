@@ -15,10 +15,11 @@ export type ChannelId = string
 
 export interface ChannelMeta {
   id: ChannelId
+  kind?: string
   label: string
   /** short transport note shown beside the channel name, e.g. "socket" */
   sub: string
-  /** brand color (CSS color) used for the channel letter tile and labels */
+  /** brand color (CSS color) for channel labels */
   brand: string
 }
 
@@ -26,6 +27,7 @@ export interface ChannelMeta {
 export type ThreadTone = 'active' | 'idle' | 'native'
 
 export interface ThreadSummary {
+  ownerId?: string | null
   nestedCount: number
   id: string
   channelId: ChannelId
@@ -37,6 +39,10 @@ export interface ThreadSummary {
    *  the relay serves threads without their messages */
   title: string
   tone: ThreadTone
+  agentId: string | null
+  projectId: string | null
+  archived: boolean
+  updatedAt: string
   /** owning route, e.g. "inkling → claude" or "codex · gpt-5.3" */
   agentLabel: string
   /** short display chip — the thread row id, which every read is keyed by */

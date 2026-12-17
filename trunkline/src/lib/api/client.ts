@@ -69,8 +69,8 @@ export async function fetchHealth(): Promise<HealthState> {
   }
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  const res = await apiFetch(path)
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await apiFetch(path, { signal })
   if (!res.ok) throw new Error(`GET ${path} → ${res.status}`)
   return (await res.json()) as T
 }
@@ -146,6 +146,16 @@ export async function updateProject(id: string, body: ProjectUpdateBody): Promis
   const res = await apiFetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', json: body })
   if (!res.ok) return refuse(res)
   return (await res.json()) as ApiProjectInfo
+}
+
+export async function archiveProjectThreads(id: string): Promise<void> {
+  const res = await apiFetch(`/api/projects/${encodeURIComponent(id)}/archive-threads`, { method: 'POST' })
+  if (!res.ok) return refuse(res)
+}
+
+export async function archiveThread(id: string): Promise<void> {
+  const res = await apiFetch(`/api/trunkline/threads/${encodeURIComponent(id)}/archive`, { method: 'POST' })
+  if (!res.ok) return refuse(res)
 }
 
 /** Permanently delete an archived project, its volume row, and managed files. */
@@ -248,16 +258,81 @@ export async function patchPermissionMode(
   return (await res.json()) as ApiConversation
 }
 
-export function fetchThreads(): Promise<ApiThread[]> {
-  return getJson<ApiThread[]>('/api/trunkline/threads')
+const THREAD_PAGE_SIZE = 25
+const THREAD_UUID = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i
+
+export interface ThreadPageFilters {
+  query: string
+  archived: boolean
+  agents: string[]
+  channels: string[]
+  projectIds: string[]
 }
+
+function threadSearch(query: string, projectIds: string[]) {
+  const text = { contains: query }
+  const missing = { is_null: true }
+  const driven = { ne: 'native_thread' }
+  const term = query.toLowerCase()
+  return [
+    { title: text },
+    { title: missing, channel_thread_id: text },
+    { title: missing, channel_thread_id: missing, chat_id: text },
+    { active_agent_tentacle_id: text },
+    { kind: driven, channel_tentacle_id: text },
+    ...('web'.includes(term) ? [{ kind: driven, channel_tentacle_id: { eq: 'trunkline' } }] : []),
+    ...('uploads'.includes(term) || 'native'.includes(term) ? [{ kind: { eq: 'native_thread' } }] : []),
+    ...('recent'.includes(term) ? [{ kind: driven, project_id: missing }] : []),
+    ...(projectIds.length ? [{ project_id: { in: projectIds } }] : []),
+  ]
+}
+
+export function fetchThreadPage(
+  filters: ThreadPageFilters | { address: ChannelAddress } | { projectId: string }, cursor = '', signal?: AbortSignal,
+): Promise<ApiPage<ApiThread>> {
+  const params = new URLSearchParams()
+  if (cursor) {
+    params.set('cursor', cursor)
+  } else if ('projectId' in filters) {
+    params.set('project_id', JSON.stringify({ eq: filters.projectId }))
+    params.set('kind', JSON.stringify({ eq: 'thread' }))
+    params.set('active_agent_tentacle_id', JSON.stringify({ is_null: false }))
+    params.set('limit', '1')
+    params.append('order_by', '-updated_at')
+    params.append('order_by', '-id')
+  } else if ('address' in filters) {
+    const { channel_tentacle_id, chat_type, chat_id, channel_thread_id } = filters.address
+    params.set('limit', '1')
+    params.set('parent_thread_id', JSON.stringify({ is_null: true }))
+    params.set('channel_tentacle_id', JSON.stringify({ eq: channel_tentacle_id }))
+    params.set('chat_type', JSON.stringify({ eq: chat_type }))
+    params.set('chat_id', JSON.stringify({ eq: chat_id }))
+    params.set('channel_thread_id', JSON.stringify(channel_thread_id === null ? { is_null: true } : { eq: channel_thread_id }))
+  } else {
+    params.set('limit', String(THREAD_PAGE_SIZE))
+    params.append('order_by', '-updated_at')
+    params.append('order_by', '-id')
+    params.set('parent_thread_id', JSON.stringify({ is_null: true }))
+    params.set('status', JSON.stringify({ eq: filters.archived ? 'archived' : 'active' }))
+    if (THREAD_UUID.test(filters.query)) params.set('id', JSON.stringify({ eq: filters.query }))
+    else if (filters.query) params.set('or', JSON.stringify(threadSearch(filters.query, filters.projectIds)))
+    if (filters.agents.length) params.set('active_agent_tentacle_id', JSON.stringify({ in: filters.agents }))
+    if (filters.channels.length) {
+      params.set('kind', JSON.stringify({ ne: 'native_thread' }))
+      params.set('channel_tentacle_id', JSON.stringify({ in: filters.channels }))
+    }
+  }
+  return getJson(`/api/trunkline/threads?${params}`, signal)
+}
+
+export const fetchRecentThreads = () => fetchThreadPage({ query: '', archived: false, agents: [], channels: [], projectIds: [] })
 
 /** Share only the in-flight read between navigation and the sidebar. The live
  *  subscription replaces the sidebar query without cancelling navigation. */
 export function fetchOpeningThreads() {
   return queryClient.fetchQuery({
     queryKey: ['opening-threads'],
-    queryFn: fetchThreads,
+    queryFn: fetchRecentThreads,
     gcTime: 0,
     networkMode: 'always',
   })

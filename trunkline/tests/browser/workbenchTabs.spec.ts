@@ -67,7 +67,7 @@ for (const width of [1440, 390]) {
         }
         return route.fulfill({ json: editor })
       }
-      if (path.endsWith('/threads')) return route.fulfill({ json: [first, second, third] })
+      if (path.endsWith('/threads')) return route.fulfill({ json: { items: [first, second, third], total: 3, has_more: false, next_cursor: '' } })
       if (path.endsWith(first.id)) return route.fulfill({ json: first })
       if (path.endsWith(second.id)) return route.fulfill({ json: second })
       if (path.endsWith(third.id)) return route.fulfill({ json: third })

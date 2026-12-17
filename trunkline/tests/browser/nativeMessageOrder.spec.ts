@@ -47,7 +47,7 @@ for (const width of [1280, 390]) {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: [thread] })
+      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path.endsWith('/threads/thread-a')) return route.fulfill({ json: thread })
       if (path.endsWith('/conversations/messages')) return route.fulfill({ json: { items: [...messages].reverse(), total: messages.length, has_more: false, next_cursor: null } })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })

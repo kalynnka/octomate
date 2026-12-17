@@ -730,6 +730,7 @@ export interface ApiHandoff {
 }
 
 export interface ApiThread {
+  owner_id?: string | null
   nested_session_count?: number
   /** Derived from an explicit handoff or the thread’s own conversation. */
   active_agent_tentacle_id?: string | null
@@ -749,7 +750,7 @@ export interface ApiThread {
   project_id: string | null
   /** Whether this thread uses persistent Git worktrees for its selected projects. */
   worktree?: boolean
-  status: 'active' | 'closed'
+  status: 'active' | 'archived'
   created_at: string
   updated_at: string
   /** oldest first — the last one owns the thread */

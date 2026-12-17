@@ -46,7 +46,7 @@ for (const width of [1280, 390]) {
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/trunkline/threads') {
         await snapshot
-        return route.fulfill({ json: [thread] })
+        return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       }
       if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/messages')) {

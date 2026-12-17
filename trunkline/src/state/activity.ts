@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { ApiError, fetchMe } from '@/lib/api/auth'
 import type { WireEvent } from '@/lib/api/events'
 
-interface Activity {
+export interface Activity {
   text: string
   attention: boolean
   /** Browser timestamp (ms) of when the kick behind this status woke, when the server knows it. */

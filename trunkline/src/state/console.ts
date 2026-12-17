@@ -21,11 +21,12 @@ import type {
   ThreadDetail,
 } from '@/lib/api/types'
 import { api, resolveBatch, sendDirective } from '@/lib/api'
-import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, invalidateThreadRunBriefs, fetchThreadProjects, fetchThreads, watchThread } from '@/lib/api/client'
+import { castGateway, executeCommand, interruptThread, invalidateThreadConversations, invalidateThreadRunBriefs, fetchThreadProjects, fetchThreadPage, watchThread } from '@/lib/api/client'
 import type {
   ActionBatchAnsweredEvent,
   ActionBatchUpdatedEvent,
   ApiCommandDescriptor,
+  ApiProjectInfo,
   BatchResponseBody,
   ChannelAddress,
   CommandContextBody,
@@ -50,17 +51,29 @@ export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'
 
-interface ChannelPrefs {
-  fold: Record<string, boolean>
-  pins: string[]
+interface SidebarPrefs {
+  collapsed: string[]
+  pinnedProjects: string[]
+  pinnedThreads: string[]
 }
 
-const loadChannelPrefs = (): ChannelPrefs => {
+export function toggleSidebarIds(ids: string[], id: string, targets: Iterable<string> = [id]) {
+  const next = new Set(ids)
+  const remove = next.has(id)
+  for (const target of targets) {
+    if (remove) next.delete(target)
+    else next.add(target)
+  }
+  return [...next]
+}
+
+const loadSidebarPrefs = (): SidebarPrefs => {
+  const empty = { collapsed: [], pinnedProjects: [], pinnedThreads: [] }
   try {
-    const raw = JSON.parse(localStorage.getItem('trk-channels') ?? '{}') as Partial<ChannelPrefs>
-    return { fold: raw.fold ?? {}, pins: raw.pins ?? [] }
+    const raw = JSON.parse(localStorage.getItem('trk-thread-sidebar') ?? '{}') as Partial<SidebarPrefs>
+    return { ...empty, ...raw }
   } catch {
-    return { fold: {}, pins: [] }
+    return empty
   }
 }
 
@@ -336,9 +349,7 @@ export interface ConsoleActions {
   setTheme(theme: ThemeMode): void
   setInterfaceSize(size: InterfaceSize): void
   toggleSidebar(): void
-  toggleChannelPin(id: string): void
-  focusChannel(id: string): void
-  toggleChannel(id: string): void
+  toggleSidebarItem(list: keyof SidebarPrefs, id: string, targets?: Iterable<string>): void
   toggleSettings(): void
   setSettingsSection(sec: SettingsSection): void
   /** show a settings page, whatever was open: the address names it */
@@ -383,7 +394,7 @@ export interface ConsoleActions {
   sendDirective(text: string, attachmentIds?: string[], reviews?: CommentNote[], accepted?: () => void): void
   interruptRun(): Promise<void>
   sendReview(text: string): void
-  startNewThread(): void
+  startNewThread(project?: SelectedProject): void
   setNtRoute(
     patch: Partial<Pick<ConsoleState, 'ntAgent' | 'ntModel' | 'ntEffort' | 'ntRouteId'>>,
   ): void
@@ -433,11 +444,10 @@ interface ConsoleState {
 
   // panels
   sbFold: boolean
-  chFold: Record<string, boolean>
-  channelFocusHistory: string[]
-  chPins: string[]
+  sidebarPrefs: SidebarPrefs
   mgmtOpen: boolean
   mgmtSec: SettingsSection
+  editingProject?: ApiProjectInfo
   traceOn: boolean | null
   widths: Partial<Record<RailKey, number>>
   railDrag: RailKey | null
@@ -547,18 +557,8 @@ export const detailKey = (threadId: string, conversationId?: string) => conversa
   ? ['thread-detail', threadId, conversationId] : ['thread-detail', threadId]
 
 export const useConsole = create<ConsoleState>()((set, get) => {
-  const prefs = loadChannelPrefs()
   let threadSelection = 0
   let revealRequest = 0
-
-  const saveChannelPrefs = () => {
-    const { chFold, chPins } = get()
-    try {
-      localStorage.setItem('trk-channels', JSON.stringify({ fold: chFold, pins: chPins }))
-    } catch {
-      // storage may be unavailable; prefs simply don't persist
-    }
-  }
 
   const showDetail = (detail: ThreadDetail) => {
     const recorded = new Set(detail.ledger.map(item => item.uid))
@@ -681,16 +681,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // handed back when the reader returns to it.
   const parked = new Map<string, LedgerItem[]>()
 
-  /** Your thread at `address`, if your list holds it, with both ends' details refetched. */
+  /** Find the exact destination even when it is outside the recent page. */
   const landedThread = async (from: string, address: ChannelAddress) => {
     await queryClient.invalidateQueries({ queryKey: ['thread-detail', from] })
-    const threads = await fetchThreads()
-    const landed = threads.find((thread) =>
-      thread.channel_tentacle_id === address.channel_tentacle_id
-      && thread.chat_type === address.chat_type
-      && thread.chat_id === address.chat_id
-      && (thread.channel_thread_id ?? null) === (address.channel_thread_id ?? null),
-    )
+    const [landed] = (await fetchThreadPage({ address })).items
     if (landed) await queryClient.invalidateQueries({ queryKey: ['thread-detail', landed.id] })
     return landed
   }
@@ -1425,29 +1419,15 @@ export const useConsole = create<ConsoleState>()((set, get) => {
 
     /* ---------------------------------------------------- panels --------- */
     toggleSidebar: () => set((s) => ({ sbFold: !s.sbFold })),
-    toggleChannelPin(id: string) {
-      set((s) => ({
-        chPins: s.chPins.includes(id) ? s.chPins.filter((p) => p !== id) : [...s.chPins, id],
-      }))
-      saveChannelPrefs()
-    },
-    focusChannel(id: string) {
-      set((s) => ({
-        chFold: { ...s.chFold, [id]: false },
-        channelFocusHistory: [...s.channelFocusHistory.filter((channel) => channel !== id), id],
-        sbFold: false,
-      }))
-      saveChannelPrefs()
-    },
-    toggleChannel(id: string) {
-      set((s) => ({
-        chFold: { ...s.chFold, [id]: !s.chFold[id] },
-        channelFocusHistory: [
-          ...s.channelFocusHistory.filter((channel) => channel !== id),
-          ...(s.chFold[id] ? [id] : []),
-        ],
-      }))
-      saveChannelPrefs()
+    toggleSidebarItem(list, id, targets) {
+      const prefs = get().sidebarPrefs
+      const next = { ...prefs, [list]: toggleSidebarIds(prefs[list], id, targets) }
+      set({ sidebarPrefs: next })
+      try {
+        localStorage.setItem('trk-thread-sidebar', JSON.stringify(next))
+      } catch {
+        // Storage may be unavailable; prefs simply don't persist.
+      }
     },
     toggleSettings() {
       set((s) => {
@@ -2001,9 +1981,11 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     },
 
     /* ---------------------------------------------------- new thread ----- */
-    startNewThread() {
+    startNewThread(project) {
       const id = `trunkline-${Math.random().toString(36).slice(2, 10)}`
-      useWorkbench.getState().open({ kind: 'thread', id, threadId: id, channelId: 'trunkline', draft: newThreadDraft(useConsole.getInitialState()) })
+      const draft = newThreadDraft(useConsole.getInitialState())
+      if (project) draft.ntProjects = [project]
+      useWorkbench.getState().open({ kind: 'thread', id, threadId: id, channelId: 'trunkline', draft })
       void actions.selectThread('trunkline', id)
     },
     setNtRoute(
@@ -2222,6 +2204,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         ntWorktree: false,
         mgmtOpen: false,
         mgmtSec: '',
+        editingProject: undefined,
         pvOpen: false,
         queue: [],
         quote: null,
@@ -2245,9 +2228,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     sysDark: false,
     interfaceSize: loadInterfaceSize(),
     sbFold: false,
-    chFold: prefs.fold,
-    channelFocusHistory: [],
-    chPins: prefs.pins,
+    sidebarPrefs: loadSidebarPrefs(),
     mgmtOpen: false,
     mgmtSec: '',
     traceOn: null,

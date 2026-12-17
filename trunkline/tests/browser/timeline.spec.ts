@@ -50,7 +50,7 @@ for (const width of [1280, 390]) {
       }] })
       if (path === '/api/trunkline/threads') {
         await threadsReady
-        return route.fulfill({ json: [thread] })
+        return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       }
       if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [conversation] })
@@ -75,11 +75,11 @@ for (const width of [1280, 390]) {
     showThreads()
     await expect(page.locator('[id="pm-reply.2"]')).toBeAttached()
     await expect(loadingThreads).toHaveCount(0)
-    const channel = page.getByRole('button', { name: 'Trunkline threads', exact: true })
-    await channel.press('Space')
-    await expect(channel).toHaveAttribute('aria-expanded', 'false')
-    await channel.press('Enter')
-    await expect(channel).toHaveAttribute('aria-expanded', 'true')
+    const recent = sidebar.getByRole('button', { name: 'Recent threads', exact: true })
+    await recent.press('Space')
+    await expect(recent).toHaveAttribute('aria-expanded', 'false')
+    await recent.press('Enter')
+    await expect(recent).toHaveAttribute('aria-expanded', 'true')
     const threadButton = sidebar.getByRole('button', { name: /Timeline previews/ })
     await threadButton.press('Enter')
     await expect(threadButton).toHaveAttribute('aria-current', 'page')

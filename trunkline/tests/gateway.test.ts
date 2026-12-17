@@ -31,6 +31,7 @@ const destination: ApiThread = {
   channel_tentacle_id: 'lark', channel_thread_id: 'platform-id', title: 'Arrived',
   project_id: null, status: 'active', created_at: '', updated_at: '', handoffs: [],
 }
+const threadPage = (...items: ApiThread[]) => Response.json({ items, total: items.length, has_more: false, next_cursor: '' })
 const here: ChannelAddress = { channel_tentacle_id: 'trunkline', chat_type: 'thread', chat_id: 'owner', user_id: 'owner', channel_thread_id: 'source-thread', shared: false }
 const fresh: ChannelAddress = { channel_tentacle_id: 'trunkline', chat_type: 'thread', chat_id: 'owner', user_id: 'owner', channel_thread_id: null, shared: false }
 const room: ChannelAddress = {
@@ -201,13 +202,13 @@ test('a failed or unconfirmed operation reports its reason and arrives nowhere',
   useConsole.setState({ detail: sourceDetail })
   const select = mock.method(useConsole.getState().actions, 'selectThread', async () => {})
   const fetch = mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) =>
-    init?.method === 'POST' ? live(gateway, { event_kind: 'run_error', message: 'Landing failed', trace_id: 'abc' }) : Response.json([destination]))
+    init?.method === 'POST' ? live(gateway, { event_kind: 'run_error', message: 'Landing failed', trace_id: 'abc' }) : threadPage(destination))
   await useConsole.getState().actions.gateway('source', request)
   assert.ok(useConsole.getState().notices.some((one) => one.text.includes('Landing failed')))
-  fetch.mock.mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? live(result) : Response.json([destination]))
+  fetch.mock.mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? live(result) : threadPage(destination))
   await useConsole.getState().actions.gateway('source', request)
   // Another spell's move does not confirm this one.
-  fetch.mock.mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? live({ ...gateway, action: 'scheme' }, result) : Response.json([destination]))
+  fetch.mock.mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? live({ ...gateway, action: 'scheme' }, result) : threadPage(destination))
   await useConsole.getState().actions.gateway('source', request)
   assert.equal(useConsole.getState().notices.filter((one) => one.text.includes('without confirming a destination')).length, 1)
   assert.ok(!useConsole.getState().notices.some((one) => one.text.includes('Landing failed')))
@@ -219,7 +220,12 @@ test('a failed or unconfirmed operation reports its reason and arrives nowhere',
 test('a move the agent makes after the operation is where it ends', async () => {
   const onward: GatewayEvent = { ...gateway, action: 'scheme', announcement: null, destination: { ...gateway.destination, chat_type: 'dm', channel_thread_id: null } }
   const onwardThread: ApiThread = { ...destination, id: 'onward-id', chat_type: 'dm', channel_thread_id: null }
-  mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? live(gateway, result, onward) : Response.json([destination, onwardThread]))
+  mock.method(globalThis, 'fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === 'POST') return live(gateway, result, onward)
+    const params = new URL(String(url), 'http://console.test').searchParams
+    assert.deepEqual(JSON.parse(params.get('channel_thread_id')!), { is_null: true })
+    return threadPage(onwardThread)
+  })
   const select = mock.method(useConsole.getState().actions, 'selectThread', async () => {})
   useConsole.setState({ detail: sourceDetail })
   await useConsole.getState().actions.gateway('source', request)
@@ -234,7 +240,7 @@ const moved: GatewayEvent = { ...gateway, destination: landedAt }
 /** Teleport from `source` over `events`, with selection doing what the real one does to the state. */
 async function followMove(...events: WireEvent[]) {
   const landed: ApiThread = { ...destination, id: 'landed-id', channel_tentacle_id: 'trunkline', chat_id: 'owner', channel_thread_id: 'landed-key' }
-  mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => String(url).endsWith('/teleport') ? live(...events) : Response.json([landed]))
+  mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => String(url).endsWith('/teleport') ? live(...events) : threadPage(landed))
   const select = mock.method(useConsole.getState().actions, 'selectThread', async (_channel: string, id: string) => {
     useConsole.setState({ selThreadId: id, live: [], running: false })
   })
@@ -262,8 +268,16 @@ for (const ended of [false, true]) {
 }
 
 test('successful arrival selects the thread matching the complete channel address', async () => {
-  const wrong = { ...destination, id: 'wrong', chat_id: 'other-account' }
-  mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => String(url).endsWith('/teleport') ? live(gateway, result) : Response.json([wrong, destination]))
+  mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => {
+    if (String(url).endsWith('/teleport')) return live(gateway, result)
+    const { pathname, searchParams } = new URL(String(url), 'http://console.test')
+    assert.equal(pathname, '/api/trunkline/threads')
+    assert.equal(searchParams.get('limit'), '1')
+    for (const field of ['channel_tentacle_id', 'chat_type', 'chat_id', 'channel_thread_id'] as const) {
+      assert.deepEqual(JSON.parse(searchParams.get(field)!), { eq: destination[field] })
+    }
+    return threadPage(destination)
+  })
   const select = mock.method(useConsole.getState().actions, 'selectThread', async () => {})
   useConsole.getState().actions.setGatewayMode({ threadId: 'source', action: 'teleport' })
   await useConsole.getState().actions.gateway('source', request)
@@ -278,7 +292,7 @@ test('arrival does not navigate away from a different thread selected during the
       useConsole.setState({ selThreadId: 'another' })
       return live(gateway, result)
     }
-    return Response.json([destination])
+    return threadPage(destination)
   })
   const select = mock.method(useConsole.getState().actions, 'selectThread', async () => {})
   await useConsole.getState().actions.gateway('source', request)
@@ -314,7 +328,7 @@ for (const initiator of ['operator', 'agent']) {
     mock.method(api, 'getThreadDetail', async () => ({ ...detail, sessions: [...detail.sessions, { ...session, id: opening.sessionId, conversationId: 'new-conversation', agent: 'codex', route: opening.text }], ledger: [opening] }))
     const transport = mock.method(globalThis, 'fetch', async (url: RequestInfo | URL) => String(url).endsWith('/summon') || String(url).endsWith('/messages')
       ? live(...(initiator === 'agent' ? [{ ...result, output: 'Handing over.' }] : []), { ...gateway, action: 'summon', destination: here }, { event_kind: 'run_started', address: here }, result)
-      : Response.json([{ ...destination, id: 'source', channel_tentacle_id: here.channel_tentacle_id, chat_id: here.chat_id, channel_thread_id: here.channel_thread_id }]))
+      : threadPage({ ...destination, id: 'source', channel_tentacle_id: here.channel_tentacle_id, chat_id: here.chat_id, channel_thread_id: here.channel_thread_id }))
     const select = mock.method(useConsole.getState().actions, 'selectThread', async () => {})
     let beforeReply: string[] = []
     const unsubscribe = useConsole.subscribe((state) => {
@@ -353,7 +367,7 @@ for (const initiator of ['operator', 'agent']) {
 
 test('a turn the agent moved opens where it landed, and one that stayed opens nothing', async () => {
   for (const events of [[result, gateway], [result]]) {
-    mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => String(url).endsWith('/messages') ? live(...events) : Response.json([destination]))
+    mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => String(url).endsWith('/messages') ? live(...events) : threadPage(destination))
     const select = mock.method(useConsole.getState().actions, 'selectThread', async () => {})
     useConsole.setState({ detail: { key: 'source', live: true, sendKey: 'source-key', msgCount: 0, sessions: [], ledger: [], ctxK: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheRate: null } } })
     useConsole.getState().actions.sendDirective('take this elsewhere')
@@ -366,7 +380,7 @@ test('a turn the agent moved opens where it landed, and one that stayed opens no
 })
 
 test('missing destination visibility is reported in the message panel', async () => {
-  mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => String(url).endsWith('/teleport') ? live(gateway, result) : Response.json([]))
+  mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => String(url).endsWith('/teleport') ? live(gateway, result) : threadPage())
   const select = mock.method(useConsole.getState().actions, 'selectThread', async () => {})
   await useConsole.getState().actions.gateway('source', request)
   assert.equal(select.mock.callCount(), 0)
@@ -382,7 +396,7 @@ test('an error after a run result still appears in the message panel', async () 
 test('the header follows the relay: an in-place summon is open with no suggested address', () => {
   useConsole.getInitialState().selThreadId = 'source'
   useConsole.getInitialState().detail = { key: 'source', msgCount: 0, sessions: [], ledger: [], ctxK: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheRate: null } }
-  queryClient.setQueryData(['threads'], [])
+  queryClient.setQueryData(['threads'], { items: [], total: 0, has_more: false, next_cursor: '' })
   queryClient.setQueryData(['thread-operations', 'source'], options)
   const header = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ChatHeader)))
   assert.match(header, />Summon(?:<\/span>)+<\/button>/)
@@ -394,7 +408,7 @@ test('the header selects the operation opened through a command', () => {
   useConsole.getInitialState().selThreadId = 'source'
   useConsole.getInitialState().gatewayMode = { threadId: 'source', action: 'summon' }
   useConsole.getInitialState().detail = { key: 'source', msgCount: 0, sessions: [], ledger: [], ctxK: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheRate: null } }
-  queryClient.setQueryData(['threads'], [])
+  queryClient.setQueryData(['threads'], { items: [], total: 0, has_more: false, next_cursor: '' })
   queryClient.setQueryData(['thread-operations', 'source'], { ...options, teleport: { ...inPlace, destinations: [fresh] } })
   const header = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ChatHeader)))
   assert.match(header, />Summon(?:<\/span>)+<\/button>/)
@@ -685,7 +699,7 @@ for (const [teleport, summon, expected] of [
   test(`operation priority picks ${expected} with eligibility ${teleport}/${summon}`, () => {
     useConsole.getInitialState().selThreadId = 'source'
     useConsole.getInitialState().detail = { key: 'source', msgCount: 0, sessions: [], ledger: [], ctxK: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheRate: null } }
-    queryClient.setQueryData(['threads'], [])
+    queryClient.setQueryData(['threads'], { items: [], total: 0, has_more: false, next_cursor: '' })
     queryClient.setQueryData(['thread-operations', 'source'], {
       teleport: teleport ? inPlace : refused,
       summon: summon ? inPlace : refused,
@@ -751,7 +765,7 @@ test('a synced native session can still use an eligible gateway operation', asyn
     msgCount: 0, sessions: [session], ledger: [], ctxK: 0,
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheRate: null },
   } })
-  mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => String(url).endsWith('/teleport') ? live(gateway, result) : Response.json([destination]))
+  mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => String(url).endsWith('/teleport') ? live(gateway, result) : threadPage(destination))
   const select = mock.method(useConsole.getState().actions, 'selectThread', async () => {})
   await useConsole.getState().actions.gateway('source', request)
   assert.deepEqual(select.mock.calls[0].arguments, ['lark', 'destination-id'])

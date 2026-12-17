@@ -178,7 +178,8 @@ function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' 
   const group = useConsole((s) => s.detail?.kind === 'group')
   const incoming = group && (!userId || item.userId !== userId)
   return (
-    <div id={`pm-${item.uid}`} className="lt-entry lt-message-entry trk-user-message" style={{ display: 'flex', flexDirection: 'column', alignItems: incoming ? 'flex-start' : 'flex-end', gap: 6 }}>
+    <div id={`pm-${item.uid}`} className="lt-entry lt-message-entry trk-user-message" data-outgoing={!incoming || undefined}
+      style={{ display: 'flex', flexDirection: 'column', alignItems: incoming ? 'flex-start' : 'flex-end', gap: 6 }}>
       <CapsLabel>{item.who} · {item.t}</CapsLabel>
       {item.chips && item.chips.length > 0 && <UserChips chips={item.chips} width="min(440px,72%)" />}
       <MessageReferences annotations={item.annotations} workspace={item.workspace} position="before" />

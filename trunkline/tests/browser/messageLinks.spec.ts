@@ -34,7 +34,7 @@ for (const width of [1280, 390]) {
       if (route.request().method() === 'POST') return route.fulfill({ status: 202, json: null })
       if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
-      if (path.endsWith('/threads')) return route.fulfill({ json: [thread] })
+      if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path.endsWith('/thread-a')) return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [{
         id: 'conversation', external_id: null, thread_id: thread.id, agent_tentacle_id: 'codex', subagent_id: '',

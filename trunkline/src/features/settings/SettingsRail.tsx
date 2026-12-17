@@ -35,7 +35,7 @@ export function SettingsRail() {
           alignItems: 'center',
           gap: 8,
           padding: '0 14px',
-          height: 44,
+          height: 'var(--trk-head-h, 44px)',
           boxSizing: 'border-box',
           borderBottom: '1px solid var(--line-divider)',
           flexShrink: 0,
@@ -69,16 +69,6 @@ export function SettingsRail() {
           ←
         </span>
       </div>
-      <div
-        style={{
-          margin: '8px 14px 4px',
-          height: 8,
-          backgroundImage:
-            'repeating-linear-gradient(115deg, var(--color-accent) 0 2px, transparent 2px 9px)',
-          opacity: 0.45,
-          flexShrink: 0,
-        }}
-      />
       <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, paddingBottom: 8 }}>
         {settingsCategories.map((category, categoryIndex) => {
           const headingId = `trk-settings-cat-${category.id}`
@@ -88,13 +78,14 @@ export function SettingsRail() {
               role="group"
               aria-labelledby={headingId}
               style={{
-                marginTop: categoryIndex === 0 ? 4 : 8,
+                marginTop: categoryIndex === 0 ? 0 : 8,
                 paddingTop: categoryIndex === 0 ? 0 : 8,
                 borderTop: categoryIndex === 0 ? undefined : '1px solid var(--line-divider)',
               }}
             >
               <div
                 id={headingId}
+                className={categoryIndex === 0 ? 'trk-settings-overview trk-dot-grid' : undefined}
                 style={{
                   ...microSection,
                   color: 'var(--fg-3)',
@@ -103,6 +94,7 @@ export function SettingsRail() {
               >
                 {category.label}
               </div>
+              {categoryIndex === 0 && <div className="trk-settings-stripe" />}
               {category.sections.map((section) => {
                 const on = mgmtSec === section.id
                 const index = settingsOrder.indexOf(section.id) + 1

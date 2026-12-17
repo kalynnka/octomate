@@ -45,7 +45,7 @@ for (const theme of ['light', 'dark']) for (const kind of ['external', 'octomate
       const items = !saved ? [] : path.endsWith('/conversations/child/messages') ? childHistory : path.endsWith('/conversations/messages') ? history : []
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner' } })
       if (path.endsWith('/threads/thread')) return route.fulfill({ json: thread })
-      if (path.endsWith('/threads')) return route.fulfill({ json: [thread] })
+      if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path.endsWith('/conversations')) return route.fulfill({ json: saved ? [parent, child, { ...child, id: 'grandchild', parent_conversation_id: child.id, name: 'Check tool ownership', runs: [] }, { ...child, id: 'sibling', name: 'Review the tests', runs: [] }] : [parent] })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: null } })
       if (path.endsWith('/config')) return route.fulfill({ json: { path: '/artifacts' } })
@@ -213,7 +213,7 @@ for (const legacy of [false, true]) test(`sidebar titles load from ${legacy ? 'l
     if (path.endsWith('/usage')) usageReads.push(path)
     if (path.endsWith('/messages')) historyReads.push(path)
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner' } })
-    if (path.endsWith('/threads')) return route.fulfill({ json: [active, unopened, other] })
+    if (path.endsWith('/threads')) return route.fulfill({ json: { items: [active, unopened, other], total: 3, has_more: false, next_cursor: '' } })
     if (path.endsWith('/threads/active')) return route.fulfill({ json: active })
     if (path.endsWith('/threads/unopened')) return route.fulfill({ json: unopened })
     if (path.endsWith('/unopened/conversations')) {

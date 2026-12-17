@@ -119,9 +119,14 @@ export function liveThreadSummary(t: ApiThread): ThreadSummary {
   const { agent, model } = activeRoute(t)
   return {
     id: t.id,
+    ownerId: t.owner_id,
     channelId: t.channel_tentacle_id,
     key: t.channel_thread_id ?? '',
     title: threadLabel(t),
+    agentId: agent ?? (t.kind === 'native_thread' ? t.channel_tentacle_id : null),
+    projectId: t.project_id,
+    archived: t.status === 'archived',
+    updatedAt: t.updated_at,
     nestedCount: t.nested_session_count ?? 0,
     tone: t.kind === 'native_thread' ? 'native' : t.status === 'active' ? 'active' : 'idle',
     // Nothing routed a native session — the runtime it ran in is its agent, and
@@ -132,17 +137,6 @@ export function liveThreadSummary(t: ApiThread): ThreadSummary {
         : routeLabel(agent, model),
     tag: threadTag(t.id),
   }
-}
-
-/** The live all-channel listing, grouped the way the sidebar consumes it. */
-export function groupLiveThreads(
-  threads: ApiThread[],
-): Record<string, ThreadSummary[]> {
-  const grouped: Record<string, ThreadSummary[]> = {}
-  for (const t of threads) {
-    ;(grouped[t.channel_tentacle_id] ??= []).push(liveThreadSummary(t))
-  }
-  return grouped
 }
 
 /** The 6-hex chip a thread goes by, off the tail of the row id — the head of a

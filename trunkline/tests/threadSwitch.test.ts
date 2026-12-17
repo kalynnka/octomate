@@ -196,7 +196,7 @@ test('a new thread adopts its saved identity without a transition or replacing i
     project_id: null, status: 'active', created_at: '', updated_at: '', handoffs: [],
   }
   const fetch = mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {
-    if (init?.method !== 'POST') return Response.json([{ ...saved, channel_thread_id: sendKey }])
+    if (init?.method !== 'POST') return Response.json({ items: [{ ...saved, channel_thread_id: sendKey }], total: 1, has_more: false, next_cursor: '' })
     sendKey ||= useConsole.getState().selThreadId
     const events: WireEvent[] = [
       { event_kind: 'reflex_awake' },
@@ -272,7 +272,7 @@ test('a draft saved in the background keeps its tab without taking focus from an
   actions.startNewThread()
   const key = useConsole.getState().selThreadId
   mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST'
-    ? new Response(null, { status: 202 }) : Response.json([{ ...thread, channel_thread_id: key }]))
+    ? new Response(null, { status: 202 }) : Response.json({ items: [{ ...thread, channel_thread_id: key }], total: 1, has_more: false, next_cursor: '' }))
   actions.sendDirective('First')
   const socket = await socketOn(`thread_key=${key}`)
   actions.startNewThread()
