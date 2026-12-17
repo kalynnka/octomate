@@ -19,7 +19,7 @@ class CodexHookInput(BaseModel):
     session_id: str
     session_name: str | None = Field(
         default=None,
-        description="Session title read by the hook client through the Codex SDK.",
+        description="Session title read by the hook client from the Codex session index.",
     )
     transcript_path: Path | None = None
     cwd: str = ""

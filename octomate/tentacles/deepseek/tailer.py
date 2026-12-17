@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import mimetypes
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from anyio.abc import ObjectSendStream
+from octomate_protocol.deepseek import ImageRef, InlineImage, prompt_media
 from pydantic import UUID7, ValidationError
 from pydantic_ai.messages import ModelMessage
 
@@ -23,6 +25,7 @@ from octomate.managers.conversation import ConversationManager
 from octomate.managers.thread import ThreadManager
 from octomate.nerve import Impulse
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.files import InlineAttachment
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import (
     Thread,
@@ -51,6 +54,7 @@ from octomate.tentacles.deepseek.wire import (
 from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.tentacles.tailer import NativeRun, TranscriptState
+from octomate.types.json import JsonObject
 
 logger = logging.getLogger(__name__)
 
@@ -98,10 +102,13 @@ class PendingPrompt:
     time: datetime
     seq: int
     via_gateway: bool
-    event: SessionEvent
+    metadata: JsonObject
+    attachments: list[InlineAttachment]
 
 
-def human_prompt(event: SessionEvent) -> PendingPrompt | None:
+def human_prompt(
+    event: SessionEvent, files: dict[str, bytes] | None = None
+) -> PendingPrompt | None:
     """The human's own words in a `user/message`, or None. dsh logs injected
     user-role messages in the same turn — `agent-instructions`, `plugin`
     runtime context — which are the harness talking, not the ledger's prompt;
@@ -110,14 +117,41 @@ def human_prompt(event: SessionEvent) -> PendingPrompt | None:
     if message is None or message.source.kind not in {"user", "user-question-reply"}:
         return None
     text = text_of(message.content)
-    if not text:
+    attachments: list[InlineAttachment] = []
+    for index, ref in enumerate(prompt_media(event.data), 1):
+        if isinstance(ref, InlineImage):
+            data, media_type = ref.data, ref.media_type
+        else:
+            if files is None or ref.attachment_id not in files:
+                continue
+            data = files[ref.attachment_id]
+            if len(data) != ref.bytes:
+                raise ValueError(
+                    "DeepSeek attachment size does not match its reference"
+                )
+            media_type = (
+                ref.media_type
+                if isinstance(ref, ImageRef)
+                else (mimetypes.guess_type(ref.name)[0] or "application/octet-stream")
+            )
+        file = InlineAttachment.from_content(
+            data, media_type, name=ref.name, index=index
+        )
+        if file is not None:
+            attachments.append(file)
+    if not text and not attachments:
         return None
+    images = {
+        i: {"data"} for i, block in enumerate(message.content) if block.type == "image"
+    }
+    payload = event.model_dump(mode="json", exclude={"data": {"content": images}})
     return PendingPrompt(
         text=text,
         time=event_time(event),
         seq=event.seq,
         via_gateway=message.source.rpc_id is not None,
-        event=event,
+        metadata=deepseek_metadata([payload]),
+        attachments=attachments,
     )
 
 
@@ -267,7 +301,7 @@ class DeepseekEventTailer:
         )
 
     async def feed_remote(
-        self, state: TailState, raw: str
+        self, state: TailState, raw: str, *, files: dict[str, bytes] | None = None
     ) -> AsyncGenerator[ReactStreamEvent[str], None]:
         """Fold one history entry; the route validates the sequence framing."""
         try:
@@ -311,7 +345,7 @@ class DeepseekEventTailer:
         prompts: list[PendingPrompt] = []
         match turn:
             case None if event.type == "user/message":
-                if (prompt := human_prompt(event)) is not None:
+                if (prompt := human_prompt(event, files)) is not None:
                     state.prompts.append(prompt)
                 return
             case None if event.type == "turn/start":
@@ -321,7 +355,7 @@ class DeepseekEventTailer:
             case None:
                 return
             case _ if event.type == "user/message":
-                if (prompt := human_prompt(event)) is not None:
+                if (prompt := human_prompt(event, files)) is not None:
                     prompts.append(prompt)
                     turn.prompt_via_gateway |= prompt.via_gateway
 
@@ -338,8 +372,9 @@ class DeepseekEventTailer:
             queued = await turn.native.prompt(
                 message_id=f"{state.session_id}:message:{prompt.seq}",
                 text=prompt.text,
+                attachments=prompt.attachments,
                 timestamp=prompt.time,
-                metadata=deepseek_metadata([prompt.event.model_dump(mode="json")]),
+                metadata=prompt.metadata,
             )
             if queued is not None:
                 yield queued

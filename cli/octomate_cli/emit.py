@@ -10,8 +10,8 @@ carries stdin to the router at `<base>{--path}`.
 Run by absolute path, never as `python -m octomate...`, and imports nothing from
 octomate. Both matter: `octomate/__init__.py` builds `Octomate`, which pulls in
 pydantic-ai and costs ~1.9s to import — per hook, on a handler the session blocks on,
-several times a turn. Codex session names are read through its SDK without loading
-turn history; the observer never resumes or runs the session.
+several times a turn. Codex session names come from the local session index
+without starting an app-server or reading turn history.
 
 Keep server-package imports out of this script. The environment variable names,
 the hook path, and the client-config resolution below are duplicated
@@ -27,10 +27,12 @@ import sys
 import tomllib
 import urllib.error
 import urllib.request
+from mmap import ACCESS_READ, mmap
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from octomate_protocol.hooks import NativeHookEvent
+from pydantic import BaseModel, ValidationError
 
 TOKEN_ENV = "OCTOMATE_CLI_TOKEN"
 OCTOMATE_URL_ENV = "OCTOMATE_CLI_URL"
@@ -38,6 +40,11 @@ CODEX_HOOK_PATH = "/hooks/codex"
 HOOK_TIMEOUT = 10
 
 USAGE = "usage: emit.py --path <hook-path> [--url <hook-url>]"
+
+
+class CodexSessionIndexEntry(BaseModel):
+    id: str
+    thread_name: str
 
 
 def config_files() -> tuple[Path, Path]:
@@ -49,7 +56,7 @@ def config_files() -> tuple[Path, Path]:
     )
 
 
-def file_config(path: Path) -> dict[str, object]:
+def file_config(path: Path) -> dict[str, str]:
     """One file's table, `{}` when absent. A file that does not parse is reported and
     treated as absent: this runs on the blocking path of someone's session, where a
     traceback helps nobody."""
@@ -58,22 +65,55 @@ def file_config(path: Path) -> dict[str, object]:
     except OSError:
         return {}
     try:
-        return tomllib.loads(text)
+        table = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         print(f"octomate: ignoring unparseable {path}: {error}", file=sys.stderr)
         return {}
+    return {key: value for key, value in table.items() if isinstance(value, str)}
 
 
-def resolved(key: str, env: str, tables: list[dict[str, object]]) -> str | None:
+def resolved(key: str, env: str, tables: list[dict[str, str]]) -> str | None:
     """The client's precedence: the environment, then the config files in scope
     order."""
     value = os.environ.get(env)
     if value:
         return value
     for table in tables:
-        from_file = table.get(key)
-        if isinstance(from_file, str) and from_file:
+        if from_file := table.get(key):
             return from_file
+    return None
+
+
+def codex_session_name(session_id: str) -> str | None:
+    """Codex appends renames, so the last valid match wins even if cleared."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        with (home / "session_index.jsonl").open("rb") as file:
+            size = file.seek(0, os.SEEK_END)
+            if not size or not session_id:
+                return None
+            index = mmap(file.fileno(), size, access=ACCESS_READ)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        print(
+            f"octomate: session name lookup for {session_id} failed: {error}",
+            file=sys.stderr,
+        )
+        return None
+
+    with index:
+        key = session_id.encode()
+        end = size
+        while (offset := index.rfind(key, 0, end)) != -1:
+            end = index.rfind(b"\n", 0, offset) + 1
+            index.seek(end)
+            try:
+                entry = CodexSessionIndexEntry.model_validate_json(index.readline())
+            except ValidationError:
+                continue
+            if entry.id == session_id:
+                return entry.thread_name.strip() or None
     return None
 
 
@@ -104,34 +144,10 @@ def main(url: str, token: str | None) -> int:
         urlsplit(url).path == CODEX_HOOK_PATH
         and payload.agent_id is None
         and payload.hook_event_name in {"SessionStart", "UserPromptSubmit", "Stop"}
+        and not payload.session_name
+        and (name := codex_session_name(payload.session_id))
     ):
-        # Other agents' hooks do not require the optional Codex SDK.
-        try:
-            from openai_codex import CodexError
-            from openai_codex.client import CodexClient
-        except ModuleNotFoundError as error:
-            if error.name != "openai_codex":
-                raise
-            print(
-                "octomate: Codex session lookup requires the Codex SDK; "
-                "install octomate-cli[codex]",
-                file=sys.stderr,
-            )
-            return 1
-        try:
-            with CodexClient() as client:
-                client.initialize()
-                name = client.thread_read(
-                    payload.session_id, include_turns=False
-                ).thread.name
-            if name and name.strip():
-                payload.session_name = name
-        except (CodexError, OSError) as error:
-            # An optional title must not prevent delivery of the observed hook.
-            print(
-                f"octomate: session name lookup for {payload.session_id} failed: {error}",
-                file=sys.stderr,
-            )
+        payload.session_name = name
 
     request = urllib.request.Request(
         url,

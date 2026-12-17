@@ -386,6 +386,11 @@ async def stream_session(
                 protocol=STREAM_PROTOCOL,
                 session_id=session_id,
                 transcript_path=str(transcript_path),
+                first_line=await asyncio.to_thread(
+                    FileCursor.opening_line, transcript_path
+                )
+                if spool is not None
+                else None,
                 cwd=cwd,
                 client_version=CLIENT_VERSION,
                 catchup_end=await asyncio.to_thread(FileCursor.size, transcript_path),

@@ -797,6 +797,7 @@ export class TurnFold {
         const timestamp = requests[0]?.timestamp
         const at = timestamp ? new Date(timestamp) : null
         const contents = prompts.map(part => promptContent(part.content))
+        const attachmentIds = requests.flatMap(message => message.metadata?.attachment_ids ?? [])
         const text = contents.map(content => content.text).join('\n')
         for (const reply of nativeQuestionReplies(text) ?? []) {
           const card = this.questions.get(reply.callId)
@@ -808,6 +809,7 @@ export class TurnFold {
         this.sink.push({
           kind: 'user', uid: event.enqueue_id, messageId: event.enqueue_id, who: this.sender?.name || 'operator', userId: this.sender?.user_id,
           text: promptText(text),
+          ...(attachmentIds.length > 0 && { attachmentIds }),
           ...(contents.length === 1 && contents[0].annotations && { annotations: contents[0].annotations }),
           t: at ? `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}` : '',
         })

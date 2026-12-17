@@ -50,10 +50,12 @@ from octomate.tentacles.claude.transcript import (
     TranscriptAssistantLine,
     TranscriptAttachmentLine,
     TranscriptCostStateLine,
+    TranscriptCustomTitleLine,
     TranscriptLine,
     TranscriptModelUsage,
     TranscriptSystemLine,
     TranscriptUserLine,
+    TranscriptUserMessage,
     prompt_text,
     transcript_line_adapter,
 )
@@ -227,6 +229,8 @@ class ClaudeTranscriptTailer:
         # run commit here can't race a hook reserving the same run. Its own registry when the tailer runs standalone.
         self.locks = locks if locks is not None else SessionLocks()
         self.sessions: dict[str, TailState] = {}
+        # A new tail attaches each turn, often past the user's last rename.
+        self.manually_named_sessions: set[str] = set()
         # Each session's subagents that started and have not settled, as its hooks
         # report them. An interrupted one settles here, where its marker is read.
         self.working_subagents: dict[str, list[str]] = {}
@@ -277,6 +281,7 @@ class ClaudeTranscriptTailer:
 
     async def shutdown(self) -> None:
         self.sessions.clear()
+        self.manually_named_sessions.clear()
 
     async def attach_remote(
         self,
@@ -496,8 +501,8 @@ class ClaudeTranscriptTailer:
                 state_id == state.session_id
             ):
                 state.model_usage = line.model_usage
-            case TranscriptAiTitleLine():
-                await self.record_title(state, line.ai_title)
+            case TranscriptAiTitleLine() | TranscriptCustomTitleLine():
+                await self.record_title(state, line)
             case TranscriptAttachmentLine(is_sidechain=False):
                 if (event := await self.fold_attachment(state, line, end)) is not None:
                     yield event
@@ -575,16 +580,23 @@ class ClaudeTranscriptTailer:
                 )
                 (tail or state).compactions_pending = False
 
-    async def record_title(self, state: TailState, title: str) -> None:
-        """Carry the name Claude gave this session onto the rows that show it.
-
-        The transcript restates the title on every turn and revises it as the work
-        turns out to be about something else, so the comparison — not the write —
-        is what runs per line. The thread takes it too: a native thread is its
-        session, and a name about the work beats the line the thread opened with.
-        """
+    async def record_title(
+        self, state: TailState, line: TranscriptAiTitleLine | TranscriptCustomTitleLine
+    ) -> None:
+        """The latest manual name takes precedence over generated titles."""
         conversation = state.conversation
-        if conversation is None or conversation.name == title.strip():
+        if conversation is None or line.session_id != state.session_id:
+            return
+        match line:
+            case TranscriptCustomTitleLine():
+                title = line.custom_title.strip()
+                if title:
+                    self.manually_named_sessions.add(state.session_id)
+            case TranscriptAiTitleLine():
+                if state.session_id in self.manually_named_sessions:
+                    return
+                title = line.ai_title.strip()
+        if not title or conversation.name == title:
             return
         await self.conversation_manager.set_name(conversation, title)
         thread = await self.thread_manager.ensure(
@@ -671,17 +683,21 @@ class ClaudeTranscriptTailer:
                     "mcp__octomate__"
                 ):
                     turn.native.observe_app(call_id, meta)
-        if isinstance(line, TranscriptUserLine) and (text := prompt_text(line.message)):
-            turn.interrupted = text.startswith(INTERRUPTED)
-            event = await turn.native.prompt(
-                message_id=line.uuid,
-                text=prompt_content(text, line.origin),
-                timestamp=line.timestamp,
-                metadata={"native_item_ids": [line.uuid]},
-                actor_kind="system" if turn.interrupted else "human",
-            )
-            if event is not None:
-                yield event
+        if isinstance(line, TranscriptUserLine):
+            text = prompt_text(line.message)
+            attachments = line.attachments()
+            if text or attachments:
+                turn.interrupted = text.startswith(INTERRUPTED)
+                event = await turn.native.prompt(
+                    message_id=line.uuid,
+                    text=prompt_content(text, line.origin),
+                    attachments=attachments,
+                    timestamp=line.timestamp,
+                    metadata={"native_item_ids": [line.uuid]},
+                    actor_kind="system" if turn.interrupted else "human",
+                )
+                if event is not None:
+                    yield event
         async for event in turn.accumulator.stream(
             line,
             conversation=state.conversation,
@@ -727,22 +743,28 @@ class ClaudeTranscriptTailer:
     async def fold_attachment(
         self, state: TailState, line: TranscriptAttachmentLine, end: int
     ) -> StreamEvents[str] | None:
-        """Record what another agent session said while the turn ran. Claude queues a
-        foreground subagent's hand-back into the turn as an attachment, where a
-        background one's opens a turn as a prompt line. Any other attachment is the
-        harness's own context and is left out."""
+        """Record human steering and peer hand-backs, excluding harness context."""
         turn = state.open_turn
         attached = line.attachment
-        if turn is None or turn.native is None or not isinstance(attached.prompt, str):
+        if turn is None or turn.native is None or attached.prompt is None:
             return None
-        if attached.origin is None or attached.origin.kind != "peer":
+        if attached.origin is None:
             return None
-        text = prompt_content(attached.prompt, attached.origin)
-        if not isinstance(text, TextContent):
-            return None
+        message = TranscriptUserMessage(role="user", content=attached.prompt)
+        text = prompt_content(prompt_text(message), attached.origin)
+        match attached.origin.kind:
+            case "human" if attached.type == "queued_command":
+                attachments = message.attachments()
+                if not attachments:
+                    return None
+            case "peer" if isinstance(text, TextContent):
+                attachments = []
+            case _:
+                return None
         event = await turn.native.prompt(
             message_id=line.uuid,
             text=text,
+            attachments=attachments,
             timestamp=line.timestamp,
             metadata={"native_item_ids": [line.uuid]},
         )
@@ -813,6 +835,7 @@ class ClaudeTranscriptTailer:
         event = await native.prompt(
             message_id=line.prompt_id,
             text=prompt_content(prompt_text(line.message), line.origin),
+            attachments=line.attachments(),
             timestamp=line.timestamp,
             metadata={"native_item_ids": [line.uuid]},
         )

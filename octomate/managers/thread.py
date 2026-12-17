@@ -7,12 +7,14 @@ import re
 import uuid
 from asyncio import TaskGroup
 from datetime import UTC, datetime
+from io import BytesIO
 from itertools import groupby
 
 from arcanus import Cursor, Page, Relation
 from arcanus.criteria import Ordering, with_identity_tiebreak
 from arcanus.expression import Expression
 from arcanus.materia.sqlalchemy import aliased, noload, selectinload
+from fastapi import UploadFile
 from pydantic import UUID7, AwareDatetime
 from pydantic_ai.messages import (
     BinaryContent,
@@ -33,6 +35,7 @@ from sqlalchemy import (
     union,
     union_all,
 )
+from starlette.datastructures import Headers
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.database import async_session
@@ -56,11 +59,18 @@ from octomate.schemas.artifacts import Artifact, McpAppArtifact
 from octomate.schemas.commands import CommandOutcome
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
+from octomate.schemas.files import InlineAttachment
 from octomate.schemas.messages import ModelMessage, ModelRequest, ModelResponse
 from octomate.schemas.pagination import DEFAULT_MESSAGE_PAGE_SIZE, PagedCriteria
 from octomate.schemas.project import Project
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
-from octomate.schemas.segments import MarkdownSegment, MessageSegment, TextSegment
+from octomate.schemas.segments import (
+    FileSegment,
+    MarkdownSegment,
+    MessageSegment,
+    StoredFileData,
+    TextSegment,
+)
 from octomate.schemas.thread import (
     ChannelActorKind,
     Handoff,
@@ -80,6 +90,7 @@ from octomate.schemas.thread import (
     ThreadQuery,
 )
 from octomate.schemas.user import UserProfile
+from octomate.thumbnails import store_attachment
 from octomate.utils import is_zh_char, separate_zh_chars
 
 
@@ -1313,6 +1324,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         sender: UserProfile,
         timestamp: datetime,
         actor_kind: ChannelActorKind = "human",
+        attachments: list[InlineAttachment] | None = None,
     ) -> ThreadMessage:
         """Record a transcript input once, before the run commits.
 
@@ -1326,6 +1338,39 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if inbound.happened_at != timestamp:
                 await self.redate_message(inbound, timestamp)
             return inbound
+
+        async def store(attachment: InlineAttachment) -> FileSegment:
+            with BytesIO(attachment.data) as source:
+                upload = UploadFile(
+                    source,
+                    filename=attachment.name,
+                    headers=Headers({"content-type": attachment.media_type}),
+                )
+                stored = await store_attachment(
+                    self.files, upload, owner_id=sender.user_id
+                )
+            return FileSegment(data=StoredFileData(file_id=stored.id))
+
+        segments: list[MessageSegment] = []
+        if isinstance(text, TextContent):
+            segments.append(
+                TextSegment(
+                    data={
+                        "text": text.content,
+                        "annotations": MessageAnnotations.model_validate(
+                            text.metadata["annotations"]
+                        ),
+                    }
+                )
+            )
+        elif text or not attachments:
+            segments.append(TextSegment(data={"text": text}))
+        if attachments:
+            if sender.user_id is None:
+                raise ValueError("Native attachments require a registered owner")
+            async with TaskGroup() as group:
+                uploads = [group.create_task(store(item)) for item in attachments]
+            segments.extend(task.result() for task in uploads)
         [inbound] = await self.record_inbounds(
             [
                 MessageEvent(
@@ -1335,18 +1380,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                     chat_type=address.chat_type,
                     user_id=sender.channel_user_id,
                     sender=sender,
-                    segments=[
-                        TextSegment(
-                            data={
-                                "text": text.content,
-                                "annotations": MessageAnnotations.model_validate(
-                                    text.metadata["annotations"]
-                                ),
-                            }
-                        )
-                    ]
-                    if isinstance(text, TextContent)
-                    else [TextSegment(data={"text": text})],
+                    segments=segments,
                 )
             ],
             actor_kind=actor_kind,

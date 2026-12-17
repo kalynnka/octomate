@@ -249,7 +249,7 @@ export interface EnqueuedMessagesEvent {
   event_kind: 'enqueued_messages'
   enqueue_id: string
   messages: Array<
-    | Pick<Extract<ApiModelMessage, { kind: 'request' }>, 'kind' | 'parts' | 'timestamp'>
+    | (Pick<Extract<ApiModelMessage, { kind: 'request' }>, 'kind' | 'parts' | 'timestamp'> & { metadata?: { attachment_ids?: string[] } | null })
     | Pick<Extract<ApiModelMessage, { kind: 'response' }>, 'kind' | 'parts' | 'timestamp'>
   >
 }

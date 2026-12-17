@@ -58,6 +58,7 @@ from octomate.nerve import Impulse
 from octomate.schemas.artifacts import HtmlArtifact
 from octomate.schemas.compactions import NativeMessage
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.files import InlineAttachment
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.thread import (
     ThreadKey,
@@ -83,6 +84,7 @@ from octomate.tentacles.codex.transcript import (
     UserMessageIdentities,
     UserMessageItem,
     context_item_id,
+    inline_attachment,
     is_injected_message,
     payload_type,
     rollout_line_adapter,
@@ -169,8 +171,10 @@ class OpenTurn:
             ),
         )
 
-    def consume_prompt(self, line: RolloutLine) -> str | TextContent | None:
-        """Read human text once per source occurrence, pairing mirrored formats.
+    def consume_prompt(
+        self, line: RolloutLine
+    ) -> tuple[str | TextContent, list[InlineAttachment]] | None:
+        """Read human input once per source occurrence, pairing mirrored formats.
 
         Pair across representations rather than deduplicating by text: the user
         can send identical prompts twice in one turn, including while it runs.
@@ -180,6 +184,17 @@ class OpenTurn:
                 text = line.payload.get("message")
                 if not isinstance(text, str):
                     return None
+                attachments: list[InlineAttachment] = []
+                for media, key in (("image", "images"), ("audio", "audio")):
+                    urls = line.payload.get(key)
+                    if not isinstance(urls, list):
+                        continue
+                    attachments.extend(
+                        file
+                        for i, url in enumerate(urls, start=1)
+                        if isinstance(url, str)
+                        and (file := inline_attachment(media, url, i))
+                    )
             case "response_item" if line.payload.get("role") == "user":
                 try:
                     item = UserMessageItem.model_validate(line.payload)
@@ -197,14 +212,10 @@ class OpenTurn:
                         and part.text
                     ):
                         self.ide_context = part.text
-                text = "\n".join(
-                    part.text
-                    for part, kind in zip(item.content, kinds, strict=True)
-                    if kind == "user.text" and part.type == "input_text" and part.text
-                )
+                text, attachments = item.prompt()
             case _:
                 return None
-        if not text:
+        if not text and not attachments:
             return None
         for index, (source, previous, position) in enumerate(self.unpaired_prompts):
             if source != line.type and previous == text:
@@ -219,7 +230,7 @@ class OpenTurn:
                 return None
         self.unpaired_prompts.append((line.type, text, len(self.messages)))
         context, self.ide_context = self.ide_context, None
-        return prompt_content(text, ide_context=context)
+        return prompt_content(text, ide_context=context), attachments
 
 
 @dataclass(frozen=True)
@@ -557,11 +568,13 @@ class CodexTranscriptTailer:
             turn.native is not None
             and (prompt := turn.consume_prompt(line)) is not None
         ):
+            text, attachments = prompt
             event = await turn.native.prompt(
                 message_id=turn.turn_id
                 if not turn.native.prompts
                 else f"{turn.turn_id}:{start}",
-                text=prompt,
+                text=text,
+                attachments=attachments,
                 timestamp=line.timestamp,
                 metadata={
                     **codex_metadata(),
@@ -647,7 +660,11 @@ class CodexTranscriptTailer:
                         state, interrupted=kind == "turn_aborted"
                     ):
                         yield event
-                    if ended_id == state.drain_turn:
+                    # An interrupt can skip Stop. Release the tail before the next
+                    # prompt opens an edited rollout under the same session lock.
+                    if ended_id == state.drain_turn or (
+                        kind == "turn_aborted" and end > state.catchup_end
+                    ):
                         state.stop_event.set()
 
     def subagent_from_metadata(
@@ -748,7 +765,7 @@ class CodexTranscriptTailer:
             self.consume_turn_context(turn, line)
             return
         if (prompt := turn.consume_prompt(line)) is not None:
-            content = prompt
+            content, _ = prompt
             turn.messages.append(
                 ModelRequest(
                     parts=[

@@ -940,7 +940,7 @@ for (const reflex of [false, true]) {
 for (const saved of [false, true]) {
   test(`a re-streamed tailed turn replaces its fold with the prompt ${saved ? 'already saved' : 'still live'}`, async () => {
     const sender = { id: 'profile', channel_tentacle_id: 'claude', channel_user_id: 'test', name: 'test', user_id: 'native-owner', nickname: null, gender: null, age: null, title: null }
-    const ledger: LedgerItem[] = saved ? [{ kind: 'user', uid: 'native-prompt', text: 'The transcript prompt', who: sender.name, userId: sender.user_id, t: '10:00' }] : []
+    const ledger: LedgerItem[] = saved ? [{ kind: 'user', uid: 'native-prompt', text: 'The transcript prompt', who: sender.name, userId: sender.user_id, t: '10:00', attachmentIds: ['screenshot'] }] : []
     const opening = { ...detail, key: `replayed-native-${saved}`, ledger }
     mock.method(api, 'getThreadDetail', async () => opening)
     queryClient.setQueryData(['thread-detail', opening.key], opening)
@@ -950,7 +950,7 @@ for (const saved of [false, true]) {
       channel_tentacle_id: 'claude', chat_type: 'thread', chat_id: opening.key, user_id: 'owner', channel_thread_id: null, shared: false,
     } }
     const prompt: WireEvent = { event_kind: 'enqueued_messages', enqueue_id: 'native-prompt',
-      messages: [{ kind: 'request', parts: [{ part_kind: 'user-prompt', content: 'The transcript prompt' }], timestamp: '2026-10-14T10:00:00Z' }],
+      messages: [{ kind: 'request', parts: [{ part_kind: 'user-prompt', content: 'The transcript prompt' }], metadata: { attachment_ids: ['screenshot'] }, timestamp: '2026-10-14T10:00:00Z' }],
     }
     watching.deliver(started, prompt, { ...result, output: 'Partial' }, started, prompt, result)
     const state = useConsole.getState()
@@ -960,6 +960,7 @@ for (const saved of [false, true]) {
     assert.equal(prompts[0]?.kind === 'user' && prompts[0].text, 'The transcript prompt')
     assert.equal(prompts[0]?.kind === 'user' && prompts[0].who, 'test')
     assert.equal(prompts[0]?.kind === 'user' && prompts[0].userId, 'native-owner')
+    assert.deepEqual(prompts[0]?.kind === 'user' && prompts[0].attachmentIds, ['screenshot'])
     const replies = useConsole.getState().live.filter((item) => item.kind === 'stream')
     assert.deepEqual(replies.map((item) => item.kind === 'stream' && item.text), ['Hello back'])
     watching.deliver({ event_kind: 'run_ended', thread_message_id: null })

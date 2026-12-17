@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import mimetypes
+import re
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -163,6 +166,37 @@ type FileVariant = Annotated[
     Field(union_mode="left_to_right"),
 ]
 FileVariantAdapter: TypeAdapter[FileVariant] = TypeAdapter(FileVariant)
+
+
+@dataclass(frozen=True, kw_only=True)
+class InlineAttachment:
+    """User-supplied bytes embedded in a native transcript."""
+
+    name: str
+    media_type: str
+    data: bytes
+
+    @classmethod
+    def from_content(
+        cls, content: str | bytes, media_type: str, *, name: str = "", index: int
+    ) -> InlineAttachment | None:
+        """Accept raw bytes or a base64 block without resolving a supplied filename."""
+        if not re.fullmatch(r"[\w.+-]+/[\w.+-]+", media_type, re.ASCII):
+            return None
+        try:
+            data = (
+                base64.b64decode(content, validate=True)
+                if isinstance(content, str)
+                else content
+            )
+        except ValueError:
+            return None
+        media_type = media_type.lower()
+        name = PureWindowsPath(name).name
+        if name in {"", ".", ".."} or "\x00" in name:
+            kind = "image" if media_type.startswith("image/") else "document"
+            name = f"{kind}-{index}{mimetypes.guess_extension(media_type) or ''}"
+        return cls(name=name, media_type=media_type, data=data)
 
 
 @dataclass(frozen=True, kw_only=True)

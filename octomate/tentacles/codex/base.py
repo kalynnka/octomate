@@ -16,7 +16,7 @@ from collections.abc import AsyncGenerator, Generator, Sequence
 from contextvars import Context, copy_context
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from functools import cached_property, partial
+from functools import cached_property
 from io import BytesIO
 from itertools import chain
 from pathlib import Path
@@ -143,7 +143,7 @@ from octomate.schemas.conversation import (
     Conversation,
 )
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
-from octomate.schemas.files import Jsonl
+from octomate.schemas.files import FileVariant, Jsonl
 from octomate.schemas.mcp import McpAppInvocation, McpAppResultMeta, NativeAppCall
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.model import ModelMeta
@@ -172,7 +172,7 @@ from octomate.tentacles.codex.ingest import CodexHookIngest
 from octomate.tentacles.codex.ink import CodexInk
 from octomate.tentacles.codex.schemas import CodexCommandDescriptor
 from octomate.tentacles.codex.tailer import CodexTranscriptTailer, TailState
-from octomate.tentacles.codex.transcript import rollout_line_adapter
+from octomate.tentacles.codex.transcript import SessionMetadata, rollout_line_adapter
 from octomate.tentacles.deferred import DeferredSuspender, Interjections
 from octomate.tentacles.hooks import hook_guard, hook_sender
 from octomate.tentacles.locks import SessionLocks
@@ -575,19 +575,32 @@ class CodexTentacle(AgentTentacle[str, None]):
         conversation = state.conversation
         if conversation is None:
             raise ValueError("an upload requires its conversation")
+        replacement: bytes | None = None
+
+        async def persist(upload: UploadFile, start: int) -> FileVariant:
+            if sender.user_id is None:
+                raise FileTransferError("Stored transcripts require an owner")
+            if replacement is not None and start == 0:
+                await upload.seek(0)
+                if await upload.read(len(replacement)) != replacement:
+                    raise FileTransferError(
+                        "Uploaded rollout differs from its opening metadata"
+                    )
+            stored = await self.conversations.store_transcript(
+                upload,
+                start,
+                conversation=conversation,
+                files=self.files,
+                owner_id=sender.user_id,
+                replace=replacement is not None and start == 0,
+            )
+            conversation.transcript_file_id = stored.id
+            return stored
+
         slot = FileTransferSlot(
             websocket=websocket,
             conversation_id=conversation.id,
-            persist=(
-                partial(
-                    self.conversations.store_transcript,
-                    conversation=conversation,
-                    files=self.files,
-                    owner_id=sender.user_id,
-                )
-                if sender.user_id is not None
-                else None
-            ),
+            persist=persist if sender.user_id is not None else None,
             filename=Path(hello.transcript_path).name,
             content_type="application/jsonl",
             offset=offsets[conversation.id],
@@ -612,6 +625,11 @@ class CodexTentacle(AgentTentacle[str, None]):
                 slot.prefix = await self.files.read(
                     conversation.transcript_file_id, owner_id=sender.user_id
                 )
+                if hello.first_line and SessionMetadata.branches_from(
+                    hello.first_line, slot.prefix, hello.session_id
+                ):
+                    replacement = hello.first_line.encode() + b"\n"
+                    slot.prefix = b""
             state.catchup_end = max(state.catchup_end, len(slot.prefix))
             for raw in slot.prefix.split(b"\n")[:-1]:
                 end = slot.offset + len(raw) + 1
@@ -664,6 +682,13 @@ class CodexTentacle(AgentTentacle[str, None]):
                     )
                     continue
                 key = message.conversation_id
+                if (
+                    key == conversation.id
+                    and replacement
+                    and message.start == 0
+                    and message.line != hello.first_line
+                ):
+                    raise FileTransferError("Rollout differs from its opening metadata")
                 if key not in expected_offsets or (
                     message.visualizations and key != conversation.id
                 ):
@@ -1762,9 +1787,21 @@ class CodexTentacle(AgentTentacle[str, None]):
                 self.live_turns.pop(conversation_id, None)
 
     async def sync_session_name(
-        self, conversation: Conversation, codex_thread: AsyncThread
+        self,
+        conversation: Conversation,
+        codex_thread: AsyncThread,
+        naming_task: asyncio.Task[str] | None,
     ) -> None:
-        name = await self.ink.thread_name(codex_thread)
+        suggested = None
+        if naming_task is not None:
+            try:
+                suggested = await asyncio.wait_for(naming_task, timeout=5)
+            except Exception:
+                logger.warning(
+                    "Codex session naming failed for %s", codex_thread.id, exc_info=True
+                )
+        async with asyncio.timeout(5):
+            name = await self.ink.sync_thread_name(codex_thread, suggested)
         if not name or not name.strip():
             return
         await self.conversations.set_name(conversation, name)
@@ -1937,7 +1974,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 self.ink.workspace(invocation, sandbox)
             )
             gateway_url, api_key = await self.driven_mcp(invocation)
-            codex_thread, model_name = await self.ink.open_thread(
+            codex_thread, opened = await self.ink.open_thread(
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.habitat.environment,
@@ -1995,6 +2032,23 @@ class CodexTentacle(AgentTentacle[str, None]):
                 environment=environment,
             )
             resources.enter_context(self.track_turn(conversation.id, turn))
+            naming_task = None
+            if (
+                conversation.parent_conversation_id is None
+                and not conversation.name
+                and not (opened.name or "").strip()
+                and prompt_text.strip()
+                and deferred_tool_results is None
+                and review is None
+                and approval is None
+            ):
+                naming_task = asyncio.create_task(
+                    self.ink.generate_thread_title(opened, prompt_text)
+                )
+                resources.push_async_callback(
+                    asyncio.gather, naming_task, return_exceptions=True
+                )
+                resources.callback(naming_task.cancel)
 
             async def interrupt() -> None:
                 try:
@@ -2120,7 +2174,20 @@ class CodexTentacle(AgentTentacle[str, None]):
                     # Stop here so the graph can move and resume the conversation.
                     interrupted = True
                     await turn.interrupt()
-            await self.sync_session_name(conversation, codex_thread)
+            try:
+                await self.sync_session_name(
+                    conversation,
+                    codex_thread,
+                    naming_task
+                    if accumulator.turn_status == TurnStatus.completed
+                    else None,
+                )
+            except Exception:
+                logger.warning(
+                    "Codex session name sync failed for %s",
+                    codex_thread_id,
+                    exc_info=True,
+                )
 
             run_id = str(uuid7())
             recorded_run = await self.conversations.record_agent_run(
@@ -2128,7 +2195,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 run_id=run_id,
                 messages=accumulator.messages,
                 name=run_name,
-                model_name=model_name,
+                model_name=opened.model,
                 context_window=accumulator.context_window,
                 context_used=accumulator.context_used,
                 permission_mode=permission_mode,

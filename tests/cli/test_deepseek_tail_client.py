@@ -6,12 +6,17 @@ process is still writing."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from contextlib import ExitStack
+from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+from zipfile import ZipFile
 
 import pytest
 from octomate_cli.streaming import deepseek
 from octomate_cli.streaming.deepseek import (
+    AttachmentBatch,
     DshCompatibilityError,
     DshHistoryClient,
     new_entries,
@@ -173,6 +178,57 @@ async def test_transient_connection_close_retries(
 
     assert stream.await_count == 2
     sleep.assert_awaited_once_with(2.0)
+
+
+def test_prompt_media_uses_image_rpc_and_one_export_per_batch(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = DshHistoryClient(DSH_URL)
+    image_id = "sha256:" + hashlib.sha256(b"png").hexdigest()
+    image: JsonValue = {
+        "attachmentId": image_id,
+        "mediaType": "image/png",
+        "width": 2,
+        "height": 1,
+        "bytes": 3,
+    }
+    rpc = Mock(side_effect=[{"data": "cG5n"}, {"data": "YmFk"}])
+    monkeypatch.setattr(client, "rpc", rpc)
+    data = b"x" * (deepseek.SNAPSHOT_CHUNK_SIZE + 1)
+    digest = hashlib.sha256(data).hexdigest()
+    file: JsonValue = {
+        "attachmentId": "sha256:" + digest,
+        "bytes": len(data),
+        "name": "file.txt",
+    }
+    archive = BytesIO()
+    with ZipFile(archive, "w") as writer:
+        writer.writestr(f"files/{digest[:2]}/{digest}/file.txt", data)
+    archive.seek(0)
+    export = Mock(return_value=archive)
+    monkeypatch.setattr(client.opener, "open", export)
+    content: list[JsonValue] = [
+        {"type": "image", "attachment": image},
+        {"type": "file", "attachment": file},
+    ]
+    with ExitStack() as stack:
+        batch = AttachmentBatch(client, SESSION_ID, stack)
+        assert batch.resolve({"source": {"kind": "plugin"}, "content": content}) == {}
+        rpc.assert_not_called()
+        export.assert_not_called()
+        files = batch.resolve({"content": content})
+        rpc.assert_called_once_with(
+            "session/attachment",
+            {"request": {"sessionId": SESSION_ID, "attachment": image}},
+        )
+        assert files == {image_id: b"png", "sha256:" + digest: data}
+        assert list(batch.chunks(files)) == [b"png", data[:-1], data[-1:]]
+        assert batch.resolve({"content": content}) == {"sha256:" + digest: data}
+        assert image_id in capsys.readouterr().err
+        export.assert_called_once_with(
+            f"{DSH_URL}/api/session.export?sessionId={SESSION_ID}&includeDescendants=false",
+            timeout=deepseek.RPC_TIMEOUT,
+        )
 
 
 def test_new_entries_pages_back_to_the_cursor(

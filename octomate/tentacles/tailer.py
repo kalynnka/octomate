@@ -32,13 +32,15 @@ from octomate.managers.thread import ThreadManager
 from octomate.nerve import Impulse
 from octomate.schemas.annotations import MessageAnnotations
 from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.files import InlineAttachment
 from octomate.schemas.mcp import McpAppResultMeta
 from octomate.schemas.runs import ExternalAgentRun
+from octomate.schemas.segments import FileSegment, StoredFileData
 from octomate.schemas.user import UserProfile
 from octomate.signals import NativeAwakeSignal
 from octomate.tentacles.locks import SessionLocks
 from octomate.tentacles.stream import ReactStreamEvent
-from octomate.types.json import JsonObject
+from octomate.types.json import JsonObject, JsonValue
 from octomate.types.threads import ChannelActorKind
 
 
@@ -162,6 +164,7 @@ class NativeRun:
         timestamp: datetime,
         metadata: JsonObject | None = None,
         actor_kind: ChannelActorKind = "human",
+        attachments: list[InlineAttachment] | None = None,
     ) -> AgentMessageEvent | EnqueuedMessagesEvent | SystemMessageEvent | None:
         """Record a source prompt once and return its event at this point.
 
@@ -184,7 +187,16 @@ class NativeRun:
                 sender=self.sender,
                 timestamp=timestamp,
                 actor_kind="agent" if agent is not None else actor_kind,
+                attachments=attachments,
             )
+        attachment_ids: list[JsonValue] = [
+            str(segment.data.file_id)
+            for segment in inbound.segments
+            if isinstance(segment, FileSegment)
+            and isinstance(segment.data, StoredFileData)
+        ]
+        if attachment_ids:
+            metadata = {**(metadata or {}), "attachment_ids": attachment_ids}
         request = ModelRequest(
             parts=[
                 UserPromptPart(
