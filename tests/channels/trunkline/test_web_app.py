@@ -2126,7 +2126,7 @@ async def test_project_pages_validate_continuation_and_limits(tmp_path: Path) ->
             assert response.status_code == 422
 
 
-async def test_archive_thread_requires_ownership_and_keeps_history(
+async def test_thread_status_requires_ownership_and_keeps_history(
     octomate: Octomate,
 ) -> None:
     agent, _ = build_scripted_agent([])
@@ -2165,7 +2165,8 @@ async def test_archive_thread_requires_ownership_and_keeps_history(
                 ]
             )
             base = f"/api/trunkline/threads/{thread.id}"
-            assert (await client.post(f"{base}/archive")).status_code == expected
+            response = await client.patch(f"{base}/status", json={"status": "archived"})
+            assert response.status_code == expected
             detail = (await client.get(base)).json()
             assert detail["status"] == ("archived" if expected == 204 else "active")
             history = (await client.get(f"{base}/messages")).json()
@@ -2176,6 +2177,67 @@ async def test_archive_thread_requires_ownership_and_keeps_history(
         )
         [item] = archived.json()["items"]
         assert item["channel_thread_id"] == str(CONSOLE_USER_ID)
+        base = f"/api/trunkline/threads/{item['id']}"
+        invalid = await client.patch(f"{base}/status", json={"status": "closed"})
+        assert invalid.status_code == 422
+        restored = await client.patch(f"{base}/status", json={"status": "active"})
+        assert restored.status_code == 204
+        assert (await client.get(base)).json()["status"] == "active"
+        history = (await client.get(f"{base}/messages")).json()
+        assert history["items"][0]["message_text"] == "Preserve this"
+
+
+async def test_archived_thread_skips_live_and_activity_until_restored(
+    octomate: Octomate,
+) -> None:
+    agent, _ = build_scripted_agent(["done"])
+    channel = await _register(octomate, agent)
+    await _post(channel, "work")
+    thread = await octomate.threads.ensure(_console_address())
+    lifecycle = ConsoleSocket(octomate, path="/api/trunkline/live/user")
+    assert (await lifecycle.outbound.get())["type"] == "websocket.accept"
+    await octomate.threads.set_status(thread, "archived")
+    queries = [
+        f"thread_id={thread.id}&replay=false",
+        f"thread_id={thread.id}&replay=true",
+        f"thread_id={thread.id}&replay=batch",
+        "thread_key=thread-1",
+    ]
+    for query in queries:
+        socket = ConsoleSocket(octomate, query)
+        await socket.task
+        assert socket.outbound.get_nowait()["code"] == 1008
+
+    activity = ConsoleSocket(octomate, path="/api/trunkline/live/activity")
+    assert (await activity.outbound.get())["type"] == "websocket.accept"
+    request = {
+        "thread_ids": [str(thread.id)],
+        "thread_keys": ["thread-1", "draft"],
+    }
+    watch = {"type": "websocket.receive", "text": json.dumps(request)}
+    try:
+        activity.inbound.put_nowait(watch)
+        first = await asyncio.wait_for(activity.outbound.get(), 1)
+        assert json.loads(first["text"])["key"] == "key:draft"
+        assert ThreadTopic(thread.key) not in octomate.nerves.events.subscribers
+        await octomate.threads.set_status(thread, "active")
+        activity.inbound.put_nowait(watch)
+        for expected in (f"id:{thread.id}", "key:thread-1"):
+            message = await asyncio.wait_for(activity.outbound.get(), 1)
+            assert json.loads(message["text"])["key"] == expected
+    finally:
+        await activity.leave()
+        await lifecycle.leave()
+    for status in ("archived", "active"):
+        assert json.loads(lifecycle.outbound.get_nowait()["text"]) == {
+            "event_kind": "thread_status_changed",
+            "thread_id": str(thread.id),
+            "status": status,
+        }
+    for query in queries:
+        socket = ConsoleSocket(octomate, query)
+        assert (await socket.outbound.get())["type"] == "websocket.accept"
+        await socket.leave()
 
 
 async def test_thread_search_precedes_pagination(octomate: Octomate) -> None:

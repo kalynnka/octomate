@@ -554,13 +554,11 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
 }
 
 function ThinkRow({ item, cardMax }: { item: Extract<LedgerItem, { kind: 'think' }>; cardMax: string }) {
-  // Open while the model is still thinking, folded the moment it stops: the
-  // reasoning is worth watching live and worth getting out of the way after.
-  // An explicit toggle is remembered by uid and outlives the transition.
-  const open = useConsole((s) => s.open[item.uid] ?? item.thinking)
-  const { toggleCardOpen } = useConsole((s) => s.actions)
   // Native transcripts can record a reasoning block without readable text.
   const recorded = item.text.trim().length > 0
+  const autoOpen = item.thinking && recorded
+  const open = useConsole((s) => s.open[item.uid] ?? autoOpen)
+  const { toggleCardOpen } = useConsole((s) => s.actions)
   const badge = !recorded && !item.thinking ? 'Unavailable' : item.format === 'summary' ? 'Summary' : null
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -579,7 +577,7 @@ function ThinkRow({ item, cardMax }: { item: Extract<LedgerItem, { kind: 'think'
       style={{ '--trk-trace-max': cardMax } as CSSProperties}
     >
       {open && <Brackets />}
-      <button type="button" className="trk-thinking-toggle hov-wash" aria-expanded={open} onClick={() => toggleCardOpen(item.uid, item.thinking)}>
+      <button type="button" className="trk-thinking-toggle hov-wash" aria-expanded={open} onClick={() => toggleCardOpen(item.uid, autoOpen)}>
         {!open && <span className="trk-trace-hover-brackets" aria-hidden="true"><Brackets size={6} /></span>}
         <Icon name="sparkle" style={{ color: 'var(--fg-2)' }} />
         <span className="trk-trace-label" data-running={item.thinking ? '' : undefined} style={{ font: 'var(--meta)' }}>Thinking{badge && <> <span className="trk-thinking-format" title={badge === 'Summary' ? 'A summary of reasoning provided by the harness' : 'No readable reasoning text or summary was supplied'}><TextSwap>{`(${badge.toLowerCase()})`}</TextSwap></span></>}</span>
@@ -1047,6 +1045,7 @@ function RequestRow({ item, cardMax, i, preview, children }: {
 
 function ApprovalRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'approval' }>; cardMax: string; i?: number }) {
   const { resolveApproval } = useConsole((s) => s.actions)
+  const archived = useConsole(s => s.detail?.reads?.thread.status === 'archived')
   // The thread is private to the signed-in account, so its feelers wait on —
   // and were answered by — nobody else.
   const operator = useAuth((s) => s.user?.username ?? 'operator')
@@ -1088,7 +1087,7 @@ function ApprovalRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: '
           <span style={{ ...label(9, '.12em'), marginRight: 8 }}>Arguments</span>
           <code style={{ ...mono(12), whiteSpace: 'pre-wrap' }}>{JSON.stringify(item.args)}</code>
         </div>
-        <div data-approval-actions={item.batchId} style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 10, flexWrap: 'wrap' }}>
+        {!archived && <div data-approval-actions={item.batchId} style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 10, flexWrap: 'wrap' }}>
           <span
             onClick={() => resolveApproval(item.uid, 'approved')}
             className="trk-action hov-panel"
@@ -1103,7 +1102,7 @@ function ApprovalRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: '
           >
             Dismiss
           </span>
-        </div>
+        </div>}
       </div>
     </RequestRow>
   )
@@ -1115,6 +1114,7 @@ const ASK_BODY_CLAMP = 46
 
 function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' }>; cardMax: string; i?: number }) {
   const { answerAsk } = useConsole((s) => s.actions)
+  const archived = useConsole(s => s.detail?.reads?.thread.status === 'archived')
   const single = item.questions.length === 1
   // A lone single-choice question answers on its first pick; anything else is submitted.
   const immediate = single && !item.questions[0].multiSelect
@@ -1145,17 +1145,17 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
     return <div className="lt-entry" style={{ maxWidth: cardMax, ...microMeta }}>Request closed · {item.title}</div>
   }
 
-  if (item.nativeCallId || item.state === 'answered') {
+  if (archived || item.nativeCallId || item.state === 'answered') {
     const answered = item.state === 'answered'
     const first = item.questions[0].answer
     return (
       <RequestRow item={item} cardMax={cardMax} i={i} preview={first === undefined ? '' : answerText(first) || 'Skipped'}>
         <div style={answered ? undefined : { padding: '11px 16px' }}>
-          {!answered && <div style={{ ...cardKind, color: 'var(--fg-1)' }}>{item.title} · {item.nativeAgent}</div>}
+          {!answered && <div style={{ ...cardKind, color: 'var(--fg-1)' }}>{item.title}{item.nativeAgent && ` · ${item.nativeAgent}`}</div>}
           {item.questions.map((question, index) => (
             <div key={index} style={{ marginTop: answered && index === 0 ? 0 : 8, whiteSpace: 'pre-wrap' }}>
               <p style={{ margin: 0, ...serif(13), lineHeight: 1.7, color: 'var(--fg-1)' }}>{question.body}</p>
-              {item.nativeCallId && question.options.length > 0 && (
+              {(archived || item.nativeCallId) && question.options.length > 0 && (
                 <ul style={{ margin: '5px 0', paddingLeft: 20, ...serif(12.5), color: 'var(--fg-2)' }}>
                   {question.options.map((option, optionIndex) => <li key={optionIndex}>{option.label}{option.desc && ` — ${option.desc}`}</li>)}
                 </ul>
@@ -1442,8 +1442,8 @@ function StreamRow({ item, cardMax, showAgentLabel, children }: { item: Extract<
   const running = useConsole((s) => s.running)
   const streaming = item.streaming && running
   const target = useRef(item.text)
-  const printed = useRef('')
-  const [text, setText] = useState('')
+  const [text, setText] = useState(() => item.text.slice(0, item.restoredLength ?? 0))
+  const printed = useRef(text)
   useLayoutEffect(() => { target.current = item.text }, [item.text])
   useLayoutEffect(() => {
     if (!streaming) return

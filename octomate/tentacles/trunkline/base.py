@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import suppress
-from typing import TYPE_CHECKING, ClassVar, Self
+from typing import TYPE_CHECKING, ClassVar, Literal, Self
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
@@ -37,6 +37,7 @@ from octomate.events import (
     RunEndedEvent,
     WireEvent,
     wire_event_adapter,
+    wire_event_batch_adapter,
 )
 from octomate.nerve import AgentTopic, EventTopic
 from octomate.schemas.comments import CommentData
@@ -195,6 +196,8 @@ class TrunklineChromo(Chromo[TrunklineDirective, WireEvent]):
 # held for: the console reads its state again when it reopens.
 CONSOLE_BACKLOG = 4096
 
+type ReplayMode = Literal["false", "true", "batch"]
+
 
 class TrunklineSiphon(Siphon):
     """The console's siphon. It subscribes to nothing of its own: a console
@@ -206,7 +209,11 @@ class TrunklineSiphon(Siphon):
         return self
 
     async def watch(
-        self, websocket: WebSocket, topic: EventTopic, *, replay: bool = False
+        self,
+        websocket: WebSocket,
+        topic: EventTopic,
+        *,
+        replay: ReplayMode = "false",
     ) -> None:
         """Hold the console's socket on a topic until the console closes it,
         sending each event the nerve carries to that topic down it meanwhile.
@@ -219,7 +226,7 @@ class TrunklineSiphon(Siphon):
         to read its state again; one that is gone ends the same way, once its
         close is read."""
         nerve = self.channel.nerve
-        kept = nerve.retained.get(topic, []) if replay else []
+        kept = nerve.retained.get(topic, []) if replay != "false" else []
         # A run is in the ledger by the time it ends, and the console reads it
         # there, so the socket starts past the last one that ended. It is sought
         # from the end, over no more than the socket then replays.
@@ -231,12 +238,23 @@ class TrunklineSiphon(Siphon):
             ),
             0,
         )
+        # Snapshot the retained suffix and subscribe before the handshake can
+        # yield. Events arriving during the handshake belong to the live stream.
+        batch = [item.event for item in kept[ended:]] if replay == "batch" else []
+        del kept
         async with nerve.subscribe(
-            topic, backlog=CONSOLE_BACKLOG, replay=ended if replay else None
+            topic, backlog=CONSOLE_BACKLOG, replay=ended if replay == "true" else None
         ) as impulses:
             await websocket.accept()
 
             async def send() -> None:
+                if batch:
+                    await websocket.send_text(
+                        wire_event_batch_adapter.dump_json(
+                            batch, warnings=False
+                        ).decode()
+                    )
+                    batch.clear()
                 async for impulse in impulses:
                     await websocket.send_text(
                         wire_event_adapter.dump_json(

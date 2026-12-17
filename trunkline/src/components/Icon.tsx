@@ -5,8 +5,10 @@ const sparkle = <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 
 /** Lucide-style outline icons — the exact paths the design comp uses. */
 const PATHS: Record<string, ReactNode> = {
   message: <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />,
+  clock: <><circle cx="12" cy="12" r="9.5" /><path d="M12 6.5V12l4 2.5" /></>,
   pulse: <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" />,
   archive: <><rect width="20" height="5" x="2" y="3" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></>,
+  archiveRestore: <><path d="M12 3v12m-4-8 4-4 4 4M6 6H2v5h4m12 0h4V6h-4M4 11v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /></>,
   radio: <><circle cx="12" cy="12" r="2" /><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" /></>,
   waypoints: <>
     <path d="m10.586 5.414-5.172 5.172" />

@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, type CSSProperties } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { nearChatBottom, useConsole } from '@/state/console'
 import { useAgents } from '@/lib/api/hooks'
 import { botLabel } from '@/lib/api/fold'
@@ -9,12 +9,14 @@ import { chatRows } from './ledger'
 import { label, mono, display, statusNote } from '@/components/text'
 
 const CARD_MAX = 'var(--trk-card-max)'
+const TRACE_REVEAL_DELAY = 300
 
 export function ChatLog() {
   const threadId = useConsole((s) => s.selThreadId)
   const { data: agents } = useAgents(true, false)
   const detail = useConsole((s) => s.detail)
   const live = useConsole((s) => s.live)
+  const replayVersion = useConsole((s) => s.replayVersion)
   const running = useConsole((s) => s.running)
   const notices = useConsole((s) => s.notices)
   const ledgerN = useConsole((s) => s.ledgerN)
@@ -29,6 +31,7 @@ export function ChatLog() {
   const { onChatScroll, loadOlder } = useConsole((s) => s.actions)
   const logRef = useRef<HTMLDivElement>(null)
   const ledgerRef = useRef<HTMLDivElement>(null)
+  const arrivalsRef = useRef<MutationObserver | null>(null)
   const following = useRef(true)
   const approval = useRef<AbortController | null>(null)
   const revealing = useRef<HTMLElement | null>(null)
@@ -38,6 +41,35 @@ export function ChatLog() {
   useLayoutEffect(() => {
     if (!running) approval.current?.abort()
   }, [running])
+
+  useLayoutEffect(() => {
+    const records = arrivalsRef.current?.takeRecords()
+    if (!records?.length || !following.current || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    // Reserve the full scroll range immediately. Only the tail unfolds, with
+    // the same short timing whether the replay held ten events or thousands.
+    const column = ledgerRef.current!
+    const rows: HTMLElement[] = []
+    for (const { target, addedNodes } of records) {
+      if (target !== column && !(target instanceof HTMLElement && target.matches('.trk-trace-group[open] .trk-trace-items'))) continue
+      for (const row of addedNodes) {
+        if (!(row instanceof HTMLElement) || row.parentElement !== target) continue
+        if (target === column) row.dataset.replayed = ''
+        // A newly mounted group arrives as one node, with all its events already inside.
+        if (row.matches('.trk-trace-group[open]')) {
+          rows.push(...row.querySelectorAll<HTMLElement>('.trk-trace-summary, .trk-trace-items > :nth-last-child(-n+8)'))
+        } else rows.push(row)
+      }
+    }
+    const tokens = getComputedStyle(column)
+    const duration = parseFloat(tokens.getPropertyValue('--motion-base'))
+    const easing = tokens.getPropertyValue('--ease-out').trim()
+    rows.slice(-8).forEach((row, index) => {
+      row.animate([
+        { opacity: 0, translate: '0 -8px', clipPath: 'inset(0 -24px min(100%, 28px) -24px)' },
+        { opacity: 1, translate: '0 0', clipPath: 'inset(0 -24px)' },
+      ], { id: 'thread-replay', duration, delay: index * 50, easing, fill: 'backwards' })
+    })
+  }, [replayVersion])
 
   useLayoutEffect(() => {
     following.current = true
@@ -86,7 +118,7 @@ export function ChatLog() {
     // A row that joins the tail of the ledger, or of an open group, unfolds, so what is
     // above it slides up to make room instead of jumping. A row swapped in for a taller
     // one, as when a lone call leaves its group, gives the difference back over the same
-    // moment. History, older pages and replays land as they are.
+    // moment. History and older pages land as they are.
     const arrivals = new MutationObserver(records => {
       if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
       const added = new Set(records.flatMap(record => [...record.addedNodes]))
@@ -117,6 +149,7 @@ export function ChatLog() {
       if (collapsed > 2) swapped[0].animate([{ offset: 0, marginBottom: `${parseFloat(getComputedStyle(swapped[0]).marginBottom) + collapsed}px`, opacity: 0 }], timing)
     })
     arrivals.observe(column, { childList: true, subtree: true })
+    arrivalsRef.current = arrivals
     const selectHistory = () => {
       approval.current?.abort()
       following.current = false
@@ -128,6 +161,7 @@ export function ChatLog() {
       observer.disconnect()
       if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
       arrivals.disconnect()
+      arrivalsRef.current = null
       track.style.minHeight = ''
       log.removeEventListener('ledger-jump', selectHistory)
     }
@@ -142,7 +176,23 @@ export function ChatLog() {
   const visible = ledger.slice(-ledgerN)
   const saved = new Set(ledger.map((item) => item.uid))
   const hidden = ledger.length - visible.length
-  const items = chatRows(visible, live.filter(item => !saved.has(item.uid)), notices
+  // Keep parallel calls in order while giving fast results time to arrive before the first paint.
+  const [shownThrough, setShownThrough] = useState(0)
+  let nextTrace: number | undefined
+  const overlay = live.filter(item => {
+    if (saved.has(item.uid)) return false
+    if (item.kind !== 'tool' && item.kind !== 'think') return true
+    if (item.kind === 'tool' && item.status === 'waiting') return true
+    if (item.receivedAt === undefined || item.receivedAt <= shownThrough) return true
+    if (item.kind === 'think' ? item.thinking : item.status === 'run') nextTrace ??= item.receivedAt
+    return nextTrace === undefined
+  })
+  useEffect(() => {
+    if (nextTrace === undefined) return
+    const timer = setTimeout(setShownThrough, nextTrace + TRACE_REVEAL_DELAY - Date.now(), nextTrace)
+    return () => clearTimeout(timer)
+  }, [nextTrace])
+  const items = chatRows(visible, overlay, notices
     .filter(notice => notice.position >= hidden)
     .map(notice => ({ ...notice, position: notice.position - hidden })))
   const context = searchContext?.filter(row => !items.some(item => item.uid === row.uid))

@@ -5,7 +5,7 @@ import { useAgents, useChannels } from '@/lib/api/hooks'
 import { channelMeta } from '@/lib/api/live'
 import { useConsole } from '@/state/console'
 
-const modes = { All: 'message', Live: 'pulse', Archived: 'archive' }
+const modes = { All: 'message', Live: 'pulse', Recent: 'clock', Archived: 'archive' }
 const channelIcons: Record<string, string> = {
   trunkline: 'waypoints', slack: 'slack', lark: 'lark', discord: 'discord', napcat: 'napcat', vercel: 'vercel', acp: 'arrowRightLeft',
 }

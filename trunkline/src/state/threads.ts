@@ -1,3 +1,4 @@
+import type { InfiniteData } from '@tanstack/react-query'
 import { fetchThread, invalidateThreadConversations, updateProject } from '@/lib/api/client'
 import type { ApiPage, ApiThread, ThreadEvent, WireEvent } from '@/lib/api/events'
 import { api } from '@/lib/api'
@@ -5,15 +6,36 @@ import { WorkspaceClient } from '@/lib/api/workspace'
 import { queryClient } from '@/lib/queryClient'
 import { useConsole } from '@/state/console'
 
-export async function refreshArchivedThreads(target: { threadId: string } | { projectId: string; deleted?: boolean }) {
+export async function refreshArchivedThreads(target: { threadId: string; status: ApiThread['status'] } | { projectId: string; deleted?: boolean }) {
+  const status = 'threadId' in target ? target.status : 'archived'
+  const deleted = 'deleted' in target && target.deleted
+  const matches = (thread: ApiThread) => 'threadId' in target ? thread.id === target.threadId : thread.project_id === target.projectId
+  const affected = new Set<string>()
+  if ('threadId' in target) {
+    // The status notification and the PATCH response can arrive in either order.
+    if (queryClient.getQueryData<ApiThread>(['opened-thread', target.threadId])?.status === status) return
+    affected.add(target.threadId)
+  }
   // An open tab can outlive both the opening page and the search that found it.
   queryClient.setQueriesData<ApiThread>({ queryKey: ['opened-thread'] }, thread => {
-    if (!thread || ('threadId' in target ? thread.id !== target.threadId : thread.project_id !== target.projectId)) return thread
-    return { ...thread, status: 'archived', project_id: 'deleted' in target && target.deleted ? null : thread.project_id }
+    if (!thread || !matches(thread) || (thread.status === status && !deleted)) return thread
+    affected.add(thread.id)
+    return { ...thread, status, project_id: deleted ? null : thread.project_id }
   })
+  const removeDeparted = (page: ApiPage<ApiThread>) => {
+    const items = page.items.filter(thread => thread.status === status || !matches(thread))
+    return items.length === page.items.length ? page : { ...page, items }
+  }
+  queryClient.setQueryData<ApiPage<ApiThread>>(['threads'], page => page && removeDeparted(page))
+  queryClient.setQueriesData<ApiPage<ApiThread>>({ queryKey: ['project-threads'] }, page => page && removeDeparted(page))
+  queryClient.setQueriesData<InfiniteData<ApiPage<ApiThread>>>({ queryKey: ['thread-pages'] }, data => data && ({
+    ...data, pages: data.pages.map(removeDeparted),
+  }))
   await Promise.all([
+    useConsole.getState().actions.refreshThreadStatus(affected, status),
     queryClient.invalidateQueries({ queryKey: ['threads'] }),
-    queryClient.resetQueries({ queryKey: ['thread-pages'] }),
+    queryClient.invalidateQueries({ queryKey: ['thread-pages'] }),
+    queryClient.invalidateQueries({ queryKey: ['project-threads'] }),
   ])
 }
 
@@ -32,7 +54,7 @@ export async function setProjectEnabled(id: string, enabled: boolean) {
 }
 
 /** A row already read can include the change that announced it. */
-function changedThread(thread: ApiThread, event: ThreadEvent): ApiThread {
+function changedThread(thread: ApiThread, event: Exclude<ThreadEvent, { event_kind: 'thread_status_changed' }>): ApiThread {
   if (event.event_kind === 'thread_handoff_recorded') {
     if (thread.handoffs.some(handoff => handoff.id === event.handoff.id)) return thread
     const handoffs = [...thread.handoffs, event.handoff].sort((a, b) => a.id.localeCompare(b.id))
@@ -76,6 +98,11 @@ export function watchThreads(onError: (message: string) => void, onReady?: () =>
   socket.onmessage = (message) => {
     const event = JSON.parse(String(message.data)) as WireEvent
     switch (event.event_kind) {
+      case 'thread_status_changed':
+        updates = updates.then(() => {
+          if (!stopped) return refreshArchivedThreads({ threadId: event.thread_id, status: event.status })
+        }).catch(fail)
+        break
       case 'thread_title_changed':
       case 'thread_project_bound':
       case 'thread_handoff_recorded':
@@ -83,9 +110,10 @@ export function watchThreads(onError: (message: string) => void, onReady?: () =>
       case 'thread_command_outcome_recorded':
         updates = updates.then(async () => {
           if (stopped) return
+          if (queryClient.getQueryData<ApiThread>(['opened-thread', event.thread_id])?.status === 'archived') return
           let thread = queryClient.getQueryData<ApiPage<ApiThread>>(['threads'])?.items.find(row => row.id === event.thread_id)
           if (!thread) thread = await fetchThread(event.thread_id) ?? undefined
-          if (stopped || !thread) return
+          if (stopped || !thread || thread.status === 'archived') return
           const updated = changedThread(thread, event)
           if (event.event_kind === 'thread_project_bound' || updated.active_agent_tentacle_id !== thread.active_agent_tentacle_id) {
             WorkspaceClient.reset(event.thread_id)
@@ -97,6 +125,7 @@ export function watchThreads(onError: (message: string) => void, onReady?: () =>
           }))
           if (event.event_kind === 'thread_title_changed' || event.event_kind === 'thread_project_bound' || event.event_kind === 'thread_handoff_recorded') {
             void queryClient.invalidateQueries({ queryKey: ['thread-pages'] })
+            void queryClient.invalidateQueries({ queryKey: ['project-threads'] })
           }
           if (event.event_kind === 'thread_message_recorded' || event.event_kind === 'thread_handoff_recorded') {
             await invalidateThreadConversations(event.thread_id, event.event_kind === 'thread_handoff_recorded' ? 'active' : 'none')

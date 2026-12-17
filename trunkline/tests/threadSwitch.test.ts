@@ -14,6 +14,7 @@ let batchFeelers: typeof import('../src/lib/api/fold.ts').batchFeelers
 let liveThreadDetail: typeof import('../src/lib/api/live.ts').liveThreadDetail
 let queryClient: typeof import('../src/lib/queryClient.ts').queryClient
 let useConsole: typeof import('../src/state/console.ts').useConsole
+let refreshArchivedThreads: typeof import('../src/state/threads.ts').refreshArchivedThreads
 let useWorkbench: typeof import('../src/state/workbench.ts').useWorkbench
 let useAuth: typeof import('../src/state/auth.ts').useAuth
 const originalGlobals = ['document', 'window', 'requestAnimationFrame', 'WebSocket', 'location'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
@@ -44,6 +45,7 @@ before(async () => {
   ;({ liveThreadDetail } = await server.ssrLoadModule('/src/lib/api/live.ts'))
   ;({ queryClient } = await server.ssrLoadModule('/src/lib/queryClient.ts'))
   ;({ useConsole } = await server.ssrLoadModule('/src/state/console.ts'))
+  ;({ refreshArchivedThreads } = await server.ssrLoadModule('/src/state/threads.ts'))
   ;({ useWorkbench } = await server.ssrLoadModule('/src/state/workbench.ts'))
   ;({ useAuth } = await server.ssrLoadModule('/src/state/auth.ts'))
 })
@@ -251,7 +253,7 @@ test('a new thread adopts its saved identity without a transition or replacing i
   // once it had one, the open thread was watched by it between turns and after them.
   const byKey = `ws://console.test/api/trunkline/live?thread_key=${sendKey}`
   // The watch asks for what an awake kick has not saved yet; a run's own socket reads from then on.
-  const byId = 'ws://console.test/api/trunkline/live?replay=true&thread_id=saved-thread'
+  const byId = 'ws://console.test/api/trunkline/live?replay=batch&thread_id=saved-thread'
   assert.deepEqual(LiveSocket.opened.map((socket) => socket.url), [byKey, byId, byKey, byId])
   assert.equal(transition.mock.callCount(), 0)
   assert.deepEqual(useConsole.getState().live.filter((item) => item.kind === 'user').map((item) => item.text), ['hello', 'continue'])
@@ -305,6 +307,57 @@ const older = (id: string, cursor: string | null): OlderPage => ({
 const settle = async () => {
   for (let tick = 0; tick < 5; tick++) await new Promise((done) => setTimeout(done, 0))
 }
+
+test('archived history opens and resumes without a socket until the thread is restored', async () => {
+  const row = { ...thread, id: 'archived', status: 'archived' as const }
+  const key = ['opened-thread', row.id]
+  queryClient.setQueryData(key, row)
+  const saved = opened([said('saved')], null)
+  const reads = mock.method(api, 'getThreadDetail', async () =>
+    liveThreadDetail({ ...saved.reads!, thread: queryClient.getQueryData<ApiThread>(key)! }))
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', row.id)
+  actions.sendDirective('should not be sent')
+  await actions.resumeLiveUpdates()
+  assert.equal(reads.mock.callCount(), 1)
+  assert.equal(useConsole.getState().detail?.sendKey, undefined)
+  assert.equal(useConsole.getState().detail?.ledger.length, 1)
+  assert.deepEqual(useConsole.getState().live, [])
+  assert.equal(LiveSocket.opened.length, 0)
+
+  await refreshArchivedThreads({ threadId: row.id, status: 'active' })
+  const watching = await socketOn('thread_id=archived')
+  assert.equal(useConsole.getState().detail?.sendKey, row.channel_thread_id)
+  watching.deliver({ event_kind: 'reflex_awake' }, result)
+  assert.ok(useConsole.getState().live.length)
+  await refreshArchivedThreads({ threadId: row.id, status: 'archived' })
+  await actions.resumeLiveUpdates()
+  assert.ok(watching.closed)
+  assert.equal(LiveSocket.opened.length, 1)
+  assert.equal(useConsole.getState().running, false)
+  assert.deepEqual(useConsole.getState().live, [])
+  assert.equal(useConsole.getState().detail?.sendKey, undefined)
+})
+
+test('archiving a project detaches a parked run without disturbing the open thread', async () => {
+  const row = { ...thread, id: 'parked', project_id: 'project' }
+  queryClient.setQueryData(['opened-thread', row.id], row)
+  mock.method(api, 'getThreadDetail', async (id: string) => ({ ...detail, key: id, live: true, sendKey: id }))
+  mock.method(globalThis, 'fetch', async () => new Response(null, { status: 202 }))
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', row.id)
+  actions.sendDirective('continue')
+  const run = await socketOn('thread_key=parked')
+  await actions.selectThread('trunkline', 'other-open')
+  const other = await socketOn('thread_id=other-open')
+  await refreshArchivedThreads({ projectId: 'project' })
+  assert.ok(run.closed)
+  assert.ok(!other.closed)
+  await actions.selectThread('trunkline', row.id)
+  assert.ok(LiveSocket.opened.every(socket => socket.closed))
+  assert.deepEqual(useConsole.getState().live, [])
+  assert.equal(useConsole.getState().running, false)
+})
 
 test('catch-up keeps older pages that arrived in flight and counts newly bound chat only once', async () => {
   let current = opened([said('m4')], 'c4')
@@ -733,11 +786,36 @@ test('a watch reopened on a run still going shows the thread read again and the 
   read.mock.mockImplementation(async () => ({ ...detail, key: id, msgCount: 1 }))
   const resuming = actions.resumeLiveUpdates()
   // The relay replays the run the ledger does not hold yet.
-  ;(await socketOn(`thread_id=${id}`)).deliver(...unsaved)
+  ;(await socketOn(`thread_id=${id}`)).deliver(unsaved)
+  assert.deepEqual(useConsole.getState().live.flatMap(item => item.kind === 'stream' ? [item.text] : []), ['Hello back'])
   await resuming
   assert.equal(useConsole.getState().detail?.msgCount, 1)
   assert.deepEqual(useConsole.getState().live.flatMap(item => item.kind === 'stream' ? [item.text] : []), ['Hello back'])
   assert.equal(useConsole.getState().running, true)
+})
+
+test('a retained turn appears together and live deltas continue the restored reply', async () => {
+  const id = 'retained-turn'
+  mock.method(api, 'getThreadDetail', async () => ({ ...detail, key: id }))
+  await useConsole.getState().actions.selectThread('codex', id)
+  const watching = await socketOn(`thread_id=${id}`)
+  const delta = (content_delta: string) => ({ event_kind: 'part_delta', index: 1, delta: { part_delta_kind: 'text', content_delta } })
+  const updates: number[] = []
+  const stop = useConsole.subscribe(({ live }) => { if (live.length) updates.push(live.length) })
+  watching.deliver([
+    { event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'exec', tool_call_id: 'a', args: {} } },
+    { event_kind: 'function_tool_result', part: { part_kind: 'tool-return', tool_name: 'exec', tool_call_id: 'a', content: 'done' } },
+    { event_kind: 'part_start', index: 1, part: { part_kind: 'text', content: 'Start' } },
+    ...Array.from({ length: 1000 }, () => delta('.')),
+  ])
+  stop()
+  assert.deepEqual(updates, [2])
+  const [tool, reply] = useConsole.getState().live
+  assert.ok(tool.kind === 'tool' && tool.status === 'done' && tool.receivedAt === undefined)
+  assert.ok(reply.kind === 'stream' && reply.streaming)
+  assert.equal(reply.restoredLength, 1005)
+  watching.deliver(delta(' live'))
+  assert.deepEqual(useConsole.getState().live[1], { ...reply, text: 'Start' + '.'.repeat(1000) + ' live' })
 })
 
 test('interrupt requests are deduplicated and an idle reconnect clears their pending state', async () => {

@@ -120,12 +120,14 @@ from octomate.signals import DeferredActionBatchResponse, QuestionAnswer, StillA
 from octomate.tentacles.trunkline.activity import watch_activity
 from octomate.tentacles.trunkline.base import (
     ROUTE_SEP,
+    ReplayMode,
     RouteLockedError,
     TrunklineDirective,
     TrunklineSiphon,
     TrunklineTentacle,
 )
 from octomate.types.permissions import AgentPermissionMode, PermissionMode
+from octomate.types.threads import ThreadStatus
 
 
 class MessageQuery[T](PagedCriteria[T]):
@@ -539,16 +541,14 @@ def build_trunkline_router(
         except ValidationError as error:
             raise RequestValidationError(error.errors()) from error
 
-    @router.post("/threads/{thread_id}/archive", status_code=204, response_model=None)
-    async def archive_thread(
+    @router.patch("/threads/{thread_id}/status", status_code=204, response_model=None)
+    async def update_thread_status(
+        status: Annotated[ThreadStatus, Body(embed=True)],
         thread: Annotated[Thread, Security(controlled_thread, scopes=["api:write"])],
         threads: Annotated[ThreadManager, Depends(thread_manager)],
     ) -> None:
-        """Archive a thread owned by the current user, preserving its history."""
-        try:
-            await threads.archive(thread)
-        except FileNotFoundError as error:
-            raise HTTPException(404, str(error)) from error
+        """Archive or restore a thread owned by the current user."""
+        await threads.set_status(thread, status)
 
     @router.get("/threads/{thread_id}", response_model_exclude={"messages", "parent"})
     async def read_thread(
@@ -958,15 +958,13 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
             ),
         ] = None,
         replay: Annotated[
-            bool,
+            ReplayMode,
             Query(
-                description="Start with what a kick still awake on the thread "
-                "has said since its last run ended, which the thread's history "
-                "does not hold yet. Left off, the socket carries only what "
-                "happens from then on, as one opened for a request about to be "
-                "sent wants."
+                description="Replay events since the last completed run before "
+                "streaming live events. Use true for individual events, batch "
+                "for one JSON array, or false for live events only."
             ),
-        ] = False,
+        ] = "false",
     ) -> None:
         """The thread's events as they happen, for as long as the socket is open:
         what a directive, a batch answer or a thread operation sets going, and
@@ -1002,6 +1000,9 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
             await websocket.close(
                 code=1008, reason="Only the thread owner may read execution details"
             )
+            return
+        if thread is not None and thread.status == "archived":
+            await websocket.close(code=1008, reason="Thread is archived")
             return
         await siphon.watch(websocket, ThreadTopic(key), replay=replay)
 

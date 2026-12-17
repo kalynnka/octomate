@@ -52,7 +52,7 @@ function ThreadTab({ tab, active, focusable, before, onClose }: {
   onClose: () => void
 }) {
   const thread = useThreadSummary(tab.threadId)
-  const activity = useThreadActivity(tab.threadId, tab.draft ? tab.id : tab.channelId === 'trunkline' ? thread?.key : undefined)
+  const activity = useThreadActivity(tab.threadId, tab.draft ? tab.id : tab.channelId === 'trunkline' ? thread?.key : undefined, !!tab.draft || thread?.archived === false)
   const liveRunning = useConsole(s => s.selThreadId === tab.threadId && s.running)
   const threadRunning = Boolean(activity) || liveRunning
   const { data: nested } = useNestedSessions(tab.threadId, Boolean(tab.conversationId), threadRunning)

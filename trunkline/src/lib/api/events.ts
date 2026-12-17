@@ -507,6 +507,7 @@ export interface ArtifactAvailableEvent {
 
 export type ThreadEvent =
   | { event_kind: 'thread_title_changed'; thread_id: string; title: string | null; updated_at: string }
+  | { event_kind: 'thread_status_changed'; thread_id: string; status: ApiThread['status'] }
   | { event_kind: 'thread_project_bound'; thread_id: string; project_id: string; updated_at: string }
   | { event_kind: 'thread_handoff_recorded'; thread_id: string; handoff: ApiHandoff }
   | { event_kind: 'thread_message_recorded'; thread_id: string; message_id: string; updated_at: string }

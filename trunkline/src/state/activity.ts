@@ -137,6 +137,7 @@ export function observeActivity(id: string, byKey = false): () => void {
       clearTimeout(expiry)
       expiry = undefined
       useActivity.setState(state => {
+        if (!(key in state)) return state
         const next = { ...state }
         delete next[key]
         return next

@@ -27,6 +27,7 @@ import type {
   ActionBatchUpdatedEvent,
   ApiCommandDescriptor,
   ApiProjectInfo,
+  ApiThread,
   BatchResponseBody,
   ChannelAddress,
   CommandContextBody,
@@ -55,6 +56,7 @@ interface SidebarPrefs {
   collapsed: string[]
   pinnedProjects: string[]
   pinnedThreads: string[]
+  groupOrder?: Record<string, string[]>
 }
 
 export function toggleSidebarIds(ids: string[], id: string, targets: Iterable<string> = [id]) {
@@ -338,6 +340,7 @@ export interface ConsoleActions {
   selectThread(chId: string, thId: string, direction?: 'up' | 'down', conversationId?: string): Promise<void>
   resumeLiveUpdates(): Promise<void>
   refreshThreadProject(thId: string): Promise<void>
+  refreshThreadStatus(ids: Set<string>, status: ApiThread['status']): Promise<void>
   findMessage(id: string, reveal?: boolean): Promise<ChatMessage | undefined>
   /** Lazily page back until a turn/ledger card `uid` (or `${uid}.*`) is mounted, then jump to it. */
   revealLedgerUid(uid: string): Promise<boolean>
@@ -349,7 +352,8 @@ export interface ConsoleActions {
   setTheme(theme: ThemeMode): void
   setInterfaceSize(size: InterfaceSize): void
   toggleSidebar(): void
-  toggleSidebarItem(list: keyof SidebarPrefs, id: string, targets?: Iterable<string>): void
+  toggleSidebarItem(list: Exclude<keyof SidebarPrefs, 'groupOrder'>, id: string, targets?: Iterable<string>): void
+  setSidebarOrder(userId: string, order: string[]): void
   toggleSettings(): void
   setSettingsSection(sec: SettingsSection): void
   /** show a settings page, whatever was open: the address names it */
@@ -426,6 +430,7 @@ interface ConsoleState {
   detail: ThreadDetail | null
   /** live overlay items appended by the running turn */
   live: LedgerItem[]
+  replayVersion: number
   running: boolean
   /** Threads whose executing harness has acknowledged it can receive a stop. */
   readyThreads: string[]
@@ -565,10 +570,17 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     set(s => ({ detail, live: s.live.filter(item => !recorded.has(item.uid)) }))
   }
 
-  const push = (item: Omit<LedgerItem, 'uid'> & { uid?: string }) => {
+  const push = (item: Omit<LedgerItem, 'uid'> & { uid?: string }, replay?: Map<string, LedgerItem>) => {
     const withUid = { ...item, uid: item.uid ?? nextUid() } as LedgerItem
     if (withUid.kind === 'user' && withUid.userId === undefined) withUid.userId = useAuth.getState().user?.id
     if (get().detail?.ledger.some(item => item.uid === withUid.uid)) return withUid.uid
+    if (replay) {
+      replay.set(withUid.uid, withUid)
+      return withUid.uid
+    }
+    if ((withUid.kind === 'tool' && withUid.status === 'run') || (withUid.kind === 'think' && withUid.thinking)) {
+      withUid.receivedAt = Date.now()
+    }
     set((s) => ({ live: [...s.live, withUid] }))
     return withUid.uid
   }
@@ -657,22 +669,24 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // Runs streaming into each thread right now. Answering a feeler opens a second
   // one while the run that raised it is still holding the first, so a thread's
   // `running` lifts when the last of them closes rather than the first.
-  const streamingOn = new Map<string, number>()
+  const streamingOn = new Map<string, Set<AbortController>>()
+  const archived = (id: string) => queryClient.getQueryData<ApiThread>(['opened-thread', id])?.status === 'archived'
+  const readOnly = () => get().detail?.kind === 'native_thread' || archived(get().selThreadId)
   const setRunReady = (thId: string, ready: boolean) => set(s => ({
     readyThreads: ready ? [...s.readyThreads.filter(id => id !== thId), thId] : s.readyThreads.filter(id => id !== thId),
   }))
-  const streamStart = (thId: string) => {
-    streamingOn.set(thId, (streamingOn.get(thId) ?? 0) + 1)
+  const streamStart = (thId: string, controller: AbortController) => {
+    const streams = streamingOn.get(thId) ?? new Set<AbortController>()
+    streamingOn.set(thId, streams.add(controller))
     // The run's own socket carries the thread meanwhile; a watch would carry it twice.
     if (viewing?.thId === thId) {
       viewing.close()
       viewing = undefined
     }
   }
-  const streamEnd = (thId: string) => {
-    const left = (streamingOn.get(thId) ?? 1) - 1
-    if (left > 0) streamingOn.set(thId, left)
-    else {
+  const streamEnd = (thId: string, controller: AbortController) => {
+    const streams = streamingOn.get(thId)
+    if (streams?.delete(controller) && !streams.size) {
       streamingOn.delete(thId)
       setRunReady(thId, false)
     }
@@ -685,7 +699,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   const landedThread = async (from: string, address: ChannelAddress) => {
     await queryClient.invalidateQueries({ queryKey: ['thread-detail', from] })
     const [landed] = (await fetchThreadPage({ address })).items
-    if (landed) await queryClient.invalidateQueries({ queryKey: ['thread-detail', landed.id] })
+    if (landed) {
+      queryClient.setQueryData(['opened-thread', landed.id], landed)
+      await queryClient.invalidateQueries({ queryKey: ['thread-detail', landed.id] })
+    }
     return landed
   }
 
@@ -728,6 +745,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   // overlay. A run this console asked for streams over its own socket instead,
   // and the watch steps aside until that run ends.
   let viewing: { thId: string; conversationId?: string; close: () => void } | undefined
+  let interruptedTurn: { thId: string; items: Set<string> } | undefined
   // Pending while a watch the relay closed waits to be opened again.
   let rewatch: ReturnType<typeof setTimeout> | undefined
   import.meta.hot?.dispose(() => {
@@ -769,8 +787,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
    *  closes is opened again that way shortly after. */
   const watchOpen = async (thId = '', again?: 'catch-up' | 'refresh') => {
     clearTimeout(rewatch)
+    if (thId && archived(thId)) thId = ''
     const conversationId = get().selConversationId
     if (viewing?.thId === thId && viewing.conversationId === conversationId) return
+    if (interruptedTurn?.thId !== thId || conversationId) interruptedTurn = undefined
     if (viewing && !viewing.conversationId) setRunReady(viewing.thId, false)
     viewing?.close()
     viewing = undefined
@@ -779,23 +799,30 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     if (!conversationId && streamingOn.has(thId)) return
     if (!conversationId) setRunReady(thId, false)
     let socket: Awaited<ReturnType<typeof watchThread>> | undefined
-    const watching = { thId, conversationId, close: () => socket?.close() }
+    const controller = new AbortController()
+    const watching = { thId, conversationId, close: () => controller.abort() }
     // Reserve the watch before connecting so overlapping opens share it.
     viewing = watching
     let fold: TurnFold | undefined
     const turnItems = new Set<string>()
+    let restoring: Map<string, LedgerItem> | undefined
     let reflex = false
     let joined = false
     const shown = () => viewing === watching && get().selThreadId === thId && get().selConversationId === conversationId && (Boolean(conversationId) || !streamingOn.has(thId))
     const makeFold = (event: WireEvent) => new TurnFold({
       push: (item) => {
         if (!shown()) return 'stale'
-        const uid = push(item as LedgerItem)
+        const uid = push(item as LedgerItem, restoring)
         turnItems.add(uid)
         return uid
       },
       patch: (uid, patchObj) => {
         if (!shown()) return
+        const draft = restoring?.get(uid)
+        if (draft) {
+          Object.assign(draft, patchObj)
+          return
+        }
         const patch = (item: LedgerItem) => item.uid === uid ? { ...item, ...patchObj } as LedgerItem : item
         if (get().detail?.ledger.some(item => item.uid === uid)) {
           set(s => ({ detail: s.detail && { ...s.detail, ledger: s.detail.ledger.map(patch) } }))
@@ -883,14 +910,42 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         fold?.feed(event)
       }
     }
+    const replay = (events: WireEvent[]) => {
+      if (!shown()) return
+      const interrupted = interruptedTurn?.items
+      interruptedTurn = undefined
+      if (interrupted?.size) set(s => ({ live: s.live.filter(item => !interrupted.has(item.uid)) }))
+      // Fold retained deltas into unpublished rows. Events that edit the ledger
+      // directly must see the rows preceding them in the same replay.
+      const rows = new Map<string, LedgerItem>()
+      const flush = () => {
+        if (!rows.size) return
+        for (const item of rows.values()) {
+          if (item.kind === 'stream' && item.streaming) item.restoredLength = item.text.length
+        }
+        set(s => ({ live: [...s.live, ...rows.values()], replayVersion: s.replayVersion + 1 }))
+        rows.clear()
+      }
+      restoring = rows
+      try {
+        for (const event of events) {
+          if (['artifact_available', 'action_batch_answered', 'action_batch_updated', 'run_started', 'reflex_awake'].includes(event.event_kind)) flush()
+          onEvent(event)
+        }
+        flush()
+      } finally {
+        restoring = undefined
+      }
+    }
     try {
-      socket = await watchThread({ id: thId, replay: true }, onEvent)
+      socket = await watchThread({ id: thId, replay }, onEvent, controller.signal)
       if (!shown()) {
         socket.close()
         return
       }
       void socket.closed.then(() => {
         if (viewing !== watching) return
+        interruptedTurn = fold ? { thId, items: turnItems } : undefined
         // The relay closed it or the connection dropped: release the watch and
         // open it again shortly, as returning to the tab does at once.
         viewing = undefined
@@ -932,11 +987,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       joinsAwake?: boolean
     } = {},
   ) => {
+    const controller = new AbortController()
     const { quietClose = 'the run settled without a result', intercept, joinsAwake = false } = options
     // The thread the run streams into, until a run starts in another.
     let selId = from
     if (!joinsAwake && get().selThreadId === selId) set(s => ({ notices: [], live: s.live.filter(item => item.kind !== 'notice') }))
-    streamStart(selId)
+    streamStart(selId, controller)
     if (!joinsAwake) setRunReady(selId, false)
     const here = () => get().selThreadId === selId && !get().selConversationId
     // The run's overlay: the open panel's while its thread is shown, else parked.
@@ -952,9 +1008,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
     const moveTo = (thId: string) => {
       parked.delete(selId)
-      streamEnd(selId)
+      streamEnd(selId, controller)
       selId = thId
-      streamStart(thId)
+      streamStart(thId, controller)
     }
     const dotsUid = push({ kind: 'dots', label: 'relay · dispatching' } as LedgerItem)
     const clearDots = () => edit((live) => live.filter((it) => it.uid !== dotsUid))
@@ -1006,6 +1062,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       terminal = false
       await invalidateThreadConversations(selId)
       const detail = await api.getThreadDetail(selId)
+      if (controller.signal.aborted) return
       if (here()) {
         const opening = detail.ledger.findLast((item) => item.kind === 'session-open')
         const anchor = opening ? push({ ...opening, uid: nextUid() }) : undefined
@@ -1021,6 +1078,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
     const follow = async (address: ChannelAddress) => {
       const landed = await landedThread(selId, address)
+      if (controller.signal.aborted) return
       if (landed && address.channel_tentacle_id === 'trunkline' && address.channel_thread_id === selId) {
         const detail = here() ? await api.getThreadDetail(landed.id) : null
         const active = here()
@@ -1037,6 +1095,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         fold = turnFold()
       } else if (landed) {
         await actions.selectThread(landed.channel_tentacle_id, landed.id)
+        if (controller.signal.aborted) return
         moveTo(landed.id)
         set({ running: true })
         fold = turnFold()
@@ -1103,13 +1162,16 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     // Whether the run was still going when its socket closed.
     let outlived = false
     try {
-      socket = await watchThread(watch, onEvent)
+      socket = await watchThread(watch, onEvent, controller.signal)
+      if (controller.signal.aborted) return false
       const outcome = await request()
+      if (controller.signal.aborted) return false
       if (outcome) feed(outcome)
       // The relay closing the socket first means the run outlived what carried it here.
       const carried = await Promise.race([settled.then(() => true), socket.closed.then(() => false)])
       outlived = !carried
       await following
+      if (controller.signal.aborted) return false
       const closing = !carried
         ? 'the live socket closed — the run continues on the relay'
         : received === 0 ? quietClose : 'the run settled without a result'
@@ -1124,16 +1186,17 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
       return true
     } catch (err) {
+      if (controller.signal.aborted) return false
       const message = `relay error — ${err instanceof Error ? err.message : String(err)}`
       if (terminal) actions.reportThreadError(selId, message)
       else fold.abort(message, 'error')
       return false
     } finally {
       socket?.close()
-      clearDots()
-      streamEnd(selId)
+      streamEnd(selId, controller)
+      if (!controller.signal.aborted) clearDots()
       // The thread's last run settles it; one parked meanwhile is in the ledger now.
-      if (!streamingOn.has(selId)) {
+      if (!controller.signal.aborted && !streamingOn.has(selId)) {
         if (here()) {
           set((s) => ({ running: false, live: s.live.map((item) => item.kind === 'stream' && item.streaming ? { ...item, streaming: false } : item) }))
           // The run's socket is gone: a thread with a row is watched again, and
@@ -1186,10 +1249,37 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     void runLive(s.selThreadId, watch, () => resolveBatch(batchId, body), { quietClose: null, joinsAwake: true })
   }
 
+  const saveSidebarPrefs = (sidebarPrefs: SidebarPrefs) => {
+    set({ sidebarPrefs })
+    try {
+      localStorage.setItem('trk-thread-sidebar', JSON.stringify(sidebarPrefs))
+    } catch {
+      // Storage may be unavailable. Keep the preference for this session.
+    }
+  }
+
   const actions: ConsoleActions = {
     async resumeLiveUpdates() {
       const { selThreadId, ntOn } = get()
       if (selThreadId && !ntOn) await watchOpen(selThreadId, 'catch-up')
+    },
+    async refreshThreadStatus(ids, status) {
+      for (const id of ids) {
+        queryClient.removeQueries({ queryKey: ['thread-detail', id], fetchStatus: 'idle' })
+        if (status !== 'archived') continue
+        for (const controller of streamingOn.get(id) ?? []) controller.abort()
+        streamingOn.delete(id)
+        parked.delete(id)
+        setRunReady(id, false)
+      }
+      const { selThreadId, selConversationId } = get()
+      if (!ids.has(selThreadId)) return
+      const selection = ++threadSelection
+      if (status === 'active') return watchOpen(selThreadId, 'refresh')
+      void watchOpen()
+      set({ running: false, live: [], gatewayMode: null })
+      const detail = await readThread(selThreadId, selConversationId)
+      if (selection === threadSelection) showDetail(detail)
     },
     async refreshThreadProject(thId: string) {
       const queryKey = ['thread-detail', thId]
@@ -1421,13 +1511,11 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     toggleSidebar: () => set((s) => ({ sbFold: !s.sbFold })),
     toggleSidebarItem(list, id, targets) {
       const prefs = get().sidebarPrefs
-      const next = { ...prefs, [list]: toggleSidebarIds(prefs[list], id, targets) }
-      set({ sidebarPrefs: next })
-      try {
-        localStorage.setItem('trk-thread-sidebar', JSON.stringify(next))
-      } catch {
-        // Storage may be unavailable; prefs simply don't persist.
-      }
+      saveSidebarPrefs({ ...prefs, [list]: toggleSidebarIds(prefs[list], id, targets) })
+    },
+    setSidebarOrder(userId, order) {
+      const prefs = get().sidebarPrefs
+      saveSidebarPrefs({ ...prefs, groupOrder: { ...prefs.groupOrder, [userId]: order } })
     },
     toggleSettings() {
       set((s) => {
@@ -1512,7 +1600,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     },
     setGatewayMode: (mode) => set({ gatewayMode: mode }),
     async gateway(threadId, request) {
-      if (get().gatewayPending || get().running || get().selThreadId !== threadId) return
+      if (get().gatewayPending || get().running || get().selThreadId !== threadId || archived(threadId)) return
       set({ gatewayPending: { threadId, action: request.action }, gatewayMode: null, running: true })
       try {
         // The operation's own move confirms it; the last move says where it ended.
@@ -1575,7 +1663,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
 
     /* ---------------------------------------------------- feelers -------- */
     resolveApproval(uid: string, verdict: 'approved' | 'dismissed') {
-      if (get().detail?.kind === 'native_thread') return
+      if (readOnly()) return
       const card = [...(get().detail?.ledger ?? []), ...get().live].find(
         (it) => it.uid === uid,
       )
@@ -1598,7 +1686,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
     },
     answerAsk(uid: string, answers: AskAnswer[], via: string) {
-      if (get().detail?.kind === 'native_thread') return
+      if (readOnly()) return
       const card = [...(get().detail?.ledger ?? []), ...get().live].find(
         (it) => it.uid === uid,
       )
@@ -1854,7 +1942,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         actions.sendNewThread(text, attachmentIds)
         return
       }
-      if (s.detail?.kind === 'native_thread') return
+      if (readOnly()) return
       if (s.detail?.live) {
         const live = text.trim()
         if (!live && !attachmentIds.length && !reviews?.length) return
@@ -2019,7 +2107,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
      * rather than driven) cycles to nothing at all.
      */
     async cyclePermissionMode() {
-      if (!get().ntOn && get().detail?.kind === 'native_thread') return
+      if (!get().ntOn && readOnly()) return
       const vocabularies = await queryClient.fetchQuery({
         queryKey: ['permission-modes'],
         queryFn: api.permissionModes,
@@ -2042,7 +2130,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         set({ ntPermissionMode: mode })
         return
       }
-      if (s.detail?.kind === 'native_thread') return
+      if (readOnly()) return
       const session = s.detail?.sessions.at(-1)
       if (!session) return
       await api.setPermissionMode(session.conversationId, mode)
@@ -2067,7 +2155,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     },
     async setEffort(effort: EffortStep | null) {
       const s = get()
-      if (s.running || s.detail?.kind === 'native_thread') return
+      if (s.running || readOnly()) return
       if (s.ntOn) {
         set({ ntEffort: effort ?? 'auto' })
         return
@@ -2099,7 +2187,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     },
     async runCommand(context: CommandContextBody, command: ApiCommandDescriptor, args: string) {
       const s = get()
-      if (s.running || s.detail?.kind === 'native_thread') return
+      if (s.running || readOnly()) return
       const control = COMMAND_CONTROLS.get(command.id)?.action
       if (!control && (command.unavailable_reason || (!context.conversation_id && command.requires_conversation !== false))) return
       if (control) {
@@ -2219,6 +2307,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     selConversationId: undefined,
     detail: null,
     live: [],
+    replayVersion: 0,
     running: false,
     readyThreads: [],
     interruptingThreads: [],

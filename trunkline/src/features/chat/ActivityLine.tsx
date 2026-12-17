@@ -15,7 +15,7 @@ export function ActivityLine() {
   const detail = useConsole((s) => s.detail)
   const live = useConsole((s) => s.live)
   const ntOn = useConsole((s) => s.ntOn)
-  const activity = useThreadActivity(threadId, ntOn ? threadId : channel === 'trunkline' ? thread?.key ?? detail?.sendKey : undefined, Boolean(threadId) || ntOn)
+  const activity = useThreadActivity(threadId, ntOn ? threadId : channel === 'trunkline' ? thread?.key ?? detail?.sendKey : undefined, ntOn || thread?.archived === false)
   const text = activity?.text ?? live.findLast((item) => item.kind === 'dots')?.label
   const attention = activity?.attention ?? false
   const [shown, setShown] = useState({ threadId, status: text === undefined ? undefined : { text, attention } })

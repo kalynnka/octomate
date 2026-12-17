@@ -29,7 +29,8 @@ export function ChatHeader({ loading }: { loading: boolean }) {
   const sysDark = useConsole((s) => s.sysDark)
   const gatewayMode = useConsole((s) => s.gatewayMode)
   const { toggleTheme, setGatewayMode } = useConsole((s) => s.actions)
-  const eligibility = useThreadOperations(selThreadId, Boolean(selThreadId && detail && !ntOn && !running && !pending && !conversationId))
+  const archived = detail?.reads?.thread.status === 'archived'
+  const eligibility = useThreadOperations(selThreadId, Boolean(selThreadId && detail && !archived && !ntOn && !running && !pending && !conversationId))
   // The op the composer is expanded for, when it was opened on this thread.
   const expanded = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
   const expand = (action: Operation) => {
@@ -53,7 +54,8 @@ export function ChatHeader({ loading }: { loading: boolean }) {
   const menuId = useId()
   const openMenu = menu?.threadId === selThreadId ? menu.kind : null
   const busyReason = pending ? `Wait for ${pending.action} to finish.` : running ? 'Wait for the current run to finish.' : undefined
-  const threadReason = conversationId ? 'Open the parent thread to use thread operations.' : ntOn || !detail ? 'Open an existing thread first.' : undefined
+  const threadReason = archived ? 'Restore the thread to use thread operations.'
+    : conversationId ? 'Open the parent thread to use thread operations.' : ntOn || !detail ? 'Open an existing thread first.' : undefined
   const loadingReason = eligibility.isError ? eligibility.error.message : !eligibility.data ? 'Checking available destinations…' : undefined
   const unavailable: Record<Operation, string | undefined> = {
     // The relay's reason is the whole answer: an empty suggestion list leaves
@@ -175,7 +177,7 @@ export function ChatHeader({ loading }: { loading: boolean }) {
         <button
           ref={trigger}
           type="button"
-          disabled={Boolean(pending)}
+          disabled={archived || Boolean(pending)}
           aria-label="Choose thread operation"
           aria-expanded={openMenu === 'operations'}
           aria-controls={openMenu === 'operations' ? menuId : undefined}

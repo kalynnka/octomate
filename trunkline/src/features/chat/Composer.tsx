@@ -803,6 +803,10 @@ export function Composer() {
     },
   } as const
 
+  if (detail?.reads?.thread.status === 'archived') return (
+    <div className="trk-conversation-footer">Archived thread · Read-only</div>
+  )
+
   if (detail?.reads?.conversationId) return (
     <div className="trk-conversation-footer">
       <span>This task is directed by its parent thread.</span>

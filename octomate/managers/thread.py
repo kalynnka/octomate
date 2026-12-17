@@ -35,6 +35,7 @@ from sqlalchemy import (
     union,
     union_all,
 )
+from sqlalchemy import update as sql_update
 from starlette.datastructures import Headers
 
 from octomate.config.agents import AgentRouteModelName
@@ -45,6 +46,7 @@ from octomate.events import (
     ThreadHandoffRecordedEvent,
     ThreadMessageRecordedEvent,
     ThreadProjectBoundEvent,
+    ThreadStatusChangedEvent,
     ThreadTitleChangedEvent,
 )
 from octomate.managers.base import Locks, Manager
@@ -91,6 +93,8 @@ from octomate.schemas.thread import (
 )
 from octomate.schemas.user import UserProfile
 from octomate.thumbnails import store_attachment
+from octomate.types.conversations import ChatType
+from octomate.types.threads import ThreadStatus
 from octomate.utils import is_zh_char, separate_zh_chars
 
 
@@ -453,15 +457,17 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         does."""
         return thread_title(source.name or thread.title)
 
-    async def archive(self, thread: Thread) -> None:
-        """Archive the thread without changing its ledger or project binding."""
+    async def set_status(self, thread: Thread, status: ThreadStatus) -> None:
+        """Change the thread's status without touching its ledger or bindings."""
         async with async_session() as session:
-            stored = await session.get(Thread, thread.id, options=[noload("*")])
-            if stored is None:
-                raise FileNotFoundError("Thread not found")
-            stored.status = "archived"
+            await session.execute(
+                sql_update(Thread).filter_by(id=thread.id).values(status=status)
+            )
             await session.commit()
-        thread.status = "archived"
+        thread.status = status
+        await self.publish(
+            thread, ThreadStatusChangedEvent(thread_id=thread.id, status=status)
+        )
 
     async def rename(self, thread: Thread, title: str | None) -> Thread:
         """Give the thread the name the runtime running it grabbed for itself.
@@ -621,6 +627,31 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if thread is None:
                 return None
         return thread
+
+    async def archived_in_chat(
+        self,
+        channel_tentacle_id: str,
+        chat_type: ChatType,
+        chat_id: str,
+        channel_thread_ids: list[str],
+    ) -> set[str]:
+        """Return the archived platform keys, leaving unregistered keys available."""
+        if not channel_thread_ids:
+            return set()
+        key = func.coalesce(Thread["channel_thread_id"], "")
+        async with async_session() as session:
+            return set(
+                await session.scalars(
+                    select(key).where(
+                        Thread["channel_tentacle_id"] == channel_tentacle_id,
+                        Thread["chat_type"] == chat_type,
+                        Thread["chat_id"] == chat_id,
+                        Thread["parent_thread_id"].is_(None),
+                        Thread["status"] == "archived",
+                        key.in_(channel_thread_ids),
+                    )
+                )
+            )
 
     async def list_thread(
         self,

@@ -110,6 +110,20 @@ test('display labels drop ellipsis suffixes but keep punctuation inside a phrase
   assert.equal(activity.activityText({ ...thinking, display_text: '...' }), 'Thinking')
 })
 
+test('idle snapshots do not rerender the sidebar, but a real completion clears activity', async () => {
+  observe()
+  observe('second')
+  await tick()
+  const idle = activity.useActivity.getState()
+  const ended: WireEvent = { event_kind: 'run_ended' }
+  LiveSocket.last().deliver(update(ended), update(ended, 'id:second'))
+  assert.equal(activity.useActivity.getState(), idle)
+  LiveSocket.last().deliver(update(thinking))
+  assert.equal(text(), 'Thinking')
+  LiveSocket.last().deliver(update(ended))
+  assert.equal(text(), undefined)
+})
+
 test('a repeated label refreshes expiry without rerendering; later activity reappears', async () => {
   observe()
   await tick()

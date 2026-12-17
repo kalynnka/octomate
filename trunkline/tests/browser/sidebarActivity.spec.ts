@@ -31,6 +31,8 @@ for (const width of [1280, 390]) {
     const cursors: string[] = []
     let releasePage!: () => void
     const nextPage = new Promise<void>(resolve => { releasePage = resolve })
+    let releaseArchive!: () => void
+    const firstArchive = new Promise<void>(resolve => { releaseArchive = resolve })
     const operations: ThreadOperations = {
       source: null, barred: {},
       teleport: { destinations: [], here: null, routes: {}, reason: 'No destinations' },
@@ -79,13 +81,21 @@ for (const width of [1280, 390]) {
       if (path === '/api/trunkline/threads') {
         const params = new URL(route.request().url()).searchParams
         const cursor = params.get('cursor')
+        if (cursor?.startsWith('core:')) {
+          expect([...params.keys()]).toEqual(['cursor'])
+          const end = Number(cursor.slice(5)) + 5
+          return route.fulfill({ json: { items: native.slice(end - 5, end).filter(t => t.status === 'active'),
+            total: native.length, has_more: end < native.length, next_cursor: `core:${end}` } })
+        }
         if (cursor) {
           cursors.push(cursor)
           expect([...params.keys()]).toEqual(['cursor'])
           await nextPage
           return route.fulfill({ json: { items: [older, previous], total: 27, has_more: false, next_cursor: '' } })
         }
-        expect(params.get('limit')).toBe('25')
+        const project = JSON.parse(params.get('project_id') ?? '{}').in?.[0]
+        const limit = project ? 5 : 25
+        expect(params.get('limit')).toBe(String(limit))
         expect(params.getAll('order_by')).toEqual(['-updated_at', '-id'])
         expect(JSON.parse(params.get('parent_thread_id')!)).toEqual({ is_null: true })
         expect(params.has('query')).toBe(false)
@@ -97,6 +107,7 @@ for (const width of [1280, 390]) {
         const uploads = query === 'uploads' || query === 'native'
         if (uploads) expect(terms).toContainEqual({ kind: { eq: 'native_thread' } })
         const status = JSON.parse(params.get('status')!).eq
+        if (status === 'archived') await firstArchive
         const agents: string[] = JSON.parse(params.get('active_agent_tentacle_id') ?? '{}').in ?? []
         const channels: string[] = JSON.parse(params.get('channel_tentacle_id') ?? '{}').in ?? []
         if (channels.length) expect(JSON.parse(params.get('kind')!)).toEqual({ ne: 'native_thread' })
@@ -104,10 +115,12 @@ for (const width of [1280, 390]) {
           : uploads ? threads.filter(t => t.kind === 'native_thread')
           : query === 'octomate core' ? native : query ? [] : threads
         const matches = listing.filter(t => t.status === status
+          && (!project || t.project_id === project)
           && (!agents.length || agents.includes(t.active_agent_tentacle_id!))
           && (!channels.length || (t.kind !== 'native_thread' && channels.includes(t.channel_tentacle_id))))
         return route.fulfill({ json: {
-          items: matches.slice(0, 25), total: matches.length, has_more: matches.length > 25, next_cursor: 'next+threads/=',
+          items: matches.slice(0, limit), total: matches.length, has_more: matches.length > limit,
+          next_cursor: project ? `${project}:${limit}` : 'next+threads/=',
         } })
       }
       if (path === '/api/trunkline/agents') return route.fulfill({ json: [{ id: 'inkling' }, { id: 'codex_acp' }] })
@@ -120,10 +133,17 @@ for (const width of [1280, 390]) {
       }], total: 1, has_more: false, next_cursor: null } })
       if (path.endsWith('/conversations/messages') || path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path === '/api/projects') return route.fulfill({ json: { items: projects, has_more: false } })
-      if (path === '/api/trunkline/threads/older-result/archive' || path === '/api/projects/core/archive-threads') {
+      if (path === '/api/trunkline/threads/older-result/status') {
+        expect(route.request().method()).toBe('PATCH')
+        const { status } = route.request().postDataJSON()
+        writes.push(status)
+        older.status = status
+        return route.fulfill({ status: 204 })
+      }
+      if (path === '/api/projects/core/archive-threads') {
         expect(route.request().method()).toBe('POST')
         writes.push(path)
-        for (const thread of path.endsWith('/archive') ? [older] : native) thread.status = 'archived'
+        for (const thread of native) thread.status = 'archived'
         return route.fulfill({ status: 204 })
       }
       if (path === '/api/projects/other') {
@@ -171,7 +191,8 @@ for (const width of [1280, 390]) {
     expect(await core.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
     expect(await bottom('#trk-project-recent')).toBeCloseTo(await bottom('#trk-project-recent > :last-child'), 0)
     await expect(sidebar.locator('[data-project="native"] .trk-project-actions')).toHaveCount(0)
-    await expect(sidebar.locator('[data-thread-id]')).toHaveCount(recent.length)
+    await expect(sidebar.locator('[data-thread-id]')).toHaveCount(recent.length + 1)
+    await expect(sidebar.locator('#trk-project-other [data-thread-id="older-result"]')).toHaveCount(1)
     await expect(sidebar.getByRole('button', { name: /↓ \d+ more/i })).toHaveCount(0)
     await expect(nativeRows.first()).toHaveAttribute('data-thread-id', 'native-00')
     await expect(slackRows.first()).toHaveAttribute('data-thread-id', 'slack-0')
@@ -205,9 +226,17 @@ for (const width of [1280, 390]) {
     await expect(sidebar.locator('[data-thread-id="driven-03"]')).not.toHaveAttribute('data-running')
     await expect(sidebar.locator('[data-thread-id="driven-03"] .trk-thread-dot')).toBeHidden()
     await expect(nativeRows.nth(1)).toHaveAttribute('data-thread-id', 'native-00')
+    const otherGroup = sidebar.getByRole('button', { name: 'Other threads', exact: true })
+    const firstGroup = sidebar.locator('.trk-project-toggle').first()
+    await otherGroup.dragTo(firstGroup)
+    await expect(firstGroup).toHaveText('Other')
+    await expect(otherGroup).toHaveAttribute('aria-expanded', 'true')
     await page.reload({ waitUntil: 'domcontentloaded' })
     await expect(page.locator('#trk-chathead')).toContainText('Saved conversation 0')
     if (width === 390) await page.getByRole('button', { name: 'Show channels', exact: true }).first().click()
+    await expect(firstGroup).toHaveText('Other')
+    await otherGroup.press('Alt+ArrowDown')
+    await expect(firstGroup).toHaveText('Octomate core')
     // The snapshot restores both sections without sending another live event.
     await expect(nativeRows.first()).toHaveAttribute('data-thread-id', 'native-10')
     await expect(running).toHaveAttribute('data-running', '')
@@ -220,6 +249,8 @@ for (const width of [1280, 390]) {
     await expect.poll(() => [...sockets.values()].reduce((total, group) => total + group.size, 0)).toBe(3)
     await running.click()
     await expect(running).toHaveAttribute('aria-current', 'page')
+    await expect(running).toHaveCSS('border-top-left-radius', '0px')
+    await expect(running).toHaveCSS('border-bottom-left-radius', '0px')
     await expect.poll(() => [...sockets.values()].reduce((total, group) => total + group.size, 0)).toBe(3)
     if (width === 390) {
       await page.keyboard.press('Escape')
@@ -320,6 +351,31 @@ for (const width of [1280, 390]) {
     const loading = list.getByRole('status').filter({ hasText: 'Loading more threads' })
     await expect(sidebar.getByText(/Load older threads/)).toHaveCount(0)
     await expect(loading).toHaveCount(0)
+    await button('Recent').click()
+    await expect(button('Recent')).toHaveAttribute('aria-pressed', 'true')
+    await expect(sidebar.locator('.trk-sidebar-count')).toContainText('20 recent')
+    await expect(list.locator('.trk-project-heading')).toHaveCount(3)
+    await expect(core).toHaveClass(/trk-project-threads/)
+    await expect(nativeRows).toHaveCount(native.length)
+    await expect(list.locator('#trk-project-other [data-thread-id]')).toHaveCount(other.length)
+    await expect(slackRows).toHaveCount(3)
+    await expect(tailedRows).toHaveCount(0)
+    const latest = list.locator('[data-thread-id]')
+    await expect(latest).toHaveCount(20)
+    await expect(list.locator('.trk-thread-project')).toHaveCount(0)
+    await button('Octomate core threads').click()
+    await expect(core).toHaveAttribute('aria-hidden', 'true')
+    await button('Octomate core threads').click()
+    await pinned.hover()
+    await pinned.getByRole('button', { name: 'Pin thread' }).click()
+    await expect(core.locator('[data-thread-id="driven-05"]')).toHaveCount(1)
+    expect(await latest.evaluateAll(rows => rows.map(row => row.getAttribute('data-thread-id'))))
+      .toEqual([...native, ...other, ...slack, unassigned[0]].map(thread => thread.id))
+    await pinned.getByRole('button', { name: 'Unpin thread' }).click()
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await list.dispatchEvent('wheel', { deltaY: 100 })
+    await expect(loading).toHaveCount(0)
+    expect(cursors).toEqual([])
     await button('Live').press('Enter')
     await expect(pulse).toHaveCSS('color', pulseColor)
     await expect(sidebar.locator('[data-thread-id]')).toHaveCount(3)
@@ -370,6 +426,9 @@ for (const width of [1280, 390]) {
     await button('Clear agents').click()
     await expect(slackRows).toHaveCount(2)
     await button('Archived').click()
+    await expect(list).toHaveAttribute('aria-busy', 'true')
+    await expect(list.locator('[data-thread-id], .trk-channel-placeholder, .trk-thread-loading')).toHaveCount(0)
+    releaseArchive()
     await expect(sidebar.locator('[data-thread-id]')).toHaveCount(1)
     await expect(sidebar.locator('[data-thread-id="archived"]')).toBeVisible()
     await button('Reset filters').click()
@@ -385,7 +444,7 @@ for (const width of [1280, 390]) {
     await expect(shortcut).toBeHidden()
     expect(cursors).toEqual([])
     await expect(sidebar.locator('.trk-sidebar-count')).toContainText('27 active')
-    expect(watched.has(older.id)).toBe(false)
+    expect(watched.has(older.id)).toBe(true)
     await search.fill('Early')
     await search.fill('Early design')
     await expect(sidebar.locator('[data-thread-id="older-result"]')).toBeVisible()
@@ -465,6 +524,7 @@ for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 2000 })
       await expect.poll(() => list.evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true)
       await core.evaluate(el => { el.scrollTop = el.scrollHeight })
+      await list.dispatchEvent('wheel', { deltaY: 100 })
     } else {
       await list.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight - 50 })
     }
@@ -516,9 +576,13 @@ for (const width of [1280, 390]) {
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     expect(writes).toEqual([])
     const selected = sidebar.locator('[data-move-key="thread:older-result"]')
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
     await selected.hover()
     await selected.getByRole('button', { name: 'Archive thread', exact: true }).click()
+    await expect(selected).toHaveCSS('animation-name', 'trkThreadExit')
+    await expect(selected).toHaveAttribute('inert')
     await expect(selected).toHaveCount(0)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await actions.click()
     await menu.getByRole('menuitem', { name: 'Archive threads' }).click()
     await dialog.getByRole('button', { name: 'Archive threads' }).click()
@@ -528,11 +592,34 @@ for (const width of [1280, 390]) {
     await menu.getByRole('menuitem', { name: 'Remove project' }).click()
     await dialog.getByRole('button', { name: 'Remove project' }).click()
     await expect(sidebar.locator('[data-project="other"]')).toHaveCount(0)
-    expect(writes).toEqual(['/api/trunkline/threads/older-result/archive', '/api/projects/core/archive-threads', '/api/projects/other'])
+    expect(writes).toEqual(['archived', '/api/projects/core/archive-threads', '/api/projects/other'])
     await button('Archived').click()
     await expect(selected).toBeVisible()
     await expect(nativeRows).toHaveCount(native.length)
+    await expect(list.locator('.trk-project-threads')).toHaveCount(0)
+    expect(await bottom('#trk-project-core')).toBeCloseTo(await bottom('#trk-project-core > :last-child'), 0)
+    await page.setViewportSize({ width, height: 390 })
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+    const firstHeader = await heading.boundingBox()
+    const secondHeader = await list.locator('[data-project="other"] .trk-project-heading').boundingBox()
+    expect(firstHeader!.y).toBeCloseTo((await list.boundingBox())!.y, 0)
+    expect(secondHeader!.y).toBeCloseTo(firstHeader!.y + firstHeader!.height, 0)
+    await list.evaluate(el => { el.scrollTop = 0 })
+    expect((await list.locator('[data-project="other"] .trk-project-heading').boundingBox())!.y)
+      .toBeCloseTo(await bottom('#trk-project-core'), 0)
+    await page.setViewportSize({ width, height: 1000 })
+    const retained = await nativeRows.first().elementHandle()
     await expect(sidebar.getByRole('button', { name: 'Archive thread', exact: true })).toHaveCount(0)
+    await expect.poll(() => watched.has(older.id)).toBe(false)
+    await expect.poll(() => sockets.get(older.id)?.size ?? 0).toBe(0)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await selected.hover()
+    await selected.getByRole('button', { name: 'Restore thread', exact: true }).click()
+    await expect(selected).toHaveCSS('animation-name', 'trkThreadExit')
+    await expect(selected).toHaveCount(0)
+    expect(await nativeRows.first().evaluate((node, before) => node === before, retained)).toBe(true)
+    expect(writes.at(-1)).toBe('active')
+    await expect.poll(() => watched.has(older.id)).toBe(true)
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(errors).toEqual([])
   })

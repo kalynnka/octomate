@@ -9,6 +9,7 @@
  * history.
  */
 import { fetchOpeningThreads, fetchThread } from '@/lib/api/client'
+import { queryClient } from '@/lib/queryClient'
 import { settingsHints } from '@/features/settings/sections'
 import { useConsole, type SettingsSection } from '@/state/console'
 
@@ -59,6 +60,7 @@ export async function openPath(path: string, messageId?: string | null, signal?:
   const thread = head === 'threads' && tail ? await fetchThread(tail).catch(() => null) : null
   if (signal?.aborted) return
   if (thread) {
+    queryClient.setQueryData(['opened-thread', thread.id], thread)
     await selectThread(thread.channel_tentacle_id, thread.id, 'down', section === 'conversations' ? conversationId : undefined)
     if (messageId && !signal?.aborted && window.location.pathname === path) {
       const { findMessage, reportThreadError } = useConsole.getState().actions

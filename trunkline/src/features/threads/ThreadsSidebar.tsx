@@ -1,4 +1,4 @@
-import { Component, createRef, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, createRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Disclose, Fold } from '@/components/Fold'
 import { Icon } from '@/components/Icon'
@@ -7,10 +7,11 @@ import { ThreadActivity } from '@/components/ThreadActivity'
 import { TextSwap } from '@/components/TextSwap'
 import { ellipsis, label } from '@/components/text'
 import { refusalText } from '@/lib/api/auth'
-import { archiveThread } from '@/lib/api/client'
+import { updateThreadStatus } from '@/lib/api/client'
 import type { ApiProjectInfo } from '@/lib/api/events'
 import { useManagedProjects, useNestedSessions, useThreads, useThreadSummary } from '@/lib/api/hooks'
 import type { NestedSession, ThreadSummary } from '@/lib/api/types'
+import { queryClient } from '@/lib/queryClient'
 import { useRailDrag } from '@/lib/useRailDrag'
 import { useAuth } from '@/state/auth'
 import { toggleSidebarIds, useConsole } from '@/state/console'
@@ -200,12 +201,13 @@ function ThreadNest({ threadId, nestedCount, enabled, on, running, pick, childre
 
 interface ThreadListProps {
   pending: boolean
+  pendingGroups: Set<string>
   projectCount: number
   threadCount: number
   filters: ThreadFilters
   query: string
   order: string
-  loadMore?: () => void
+  loadMore: (projectId?: string) => void
   loadingMore: boolean
   children: ReactNode
 }
@@ -218,9 +220,11 @@ class ThreadList extends Component<ThreadListProps> {
   private touchY = 0
 
   private loadAtEnd(target: EventTarget, distance = 1) {
-    if (!this.props.loadMore || !(target instanceof Element)) return
+    if (!(target instanceof Element)) return
     const scroller = target.closest('.trk-project-threads') ?? this.list.current!
-    if (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= distance) this.props.loadMore()
+    if (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= distance) {
+      this.props.loadMore(scroller.closest<HTMLElement>('[data-project]')?.dataset.project)
+    }
   }
 
   private positions() {
@@ -229,23 +233,44 @@ class ThreadList extends Component<ThreadListProps> {
   }
 
   getSnapshotBeforeUpdate(previous: ThreadListProps) {
-    if (previous.pending || this.props.pending || previous.order === this.props.order
+    if (previous.pending || this.props.pending
       || previous.filters !== this.props.filters || previous.query !== this.props.query) return null
+    const list = this.list.current!
+    const settled = [...previous.pendingGroups].filter(id => !this.props.pendingGroups.has(id))
+    const countChanged = previous.threadCount !== this.props.threadCount || previous.projectCount !== this.props.projectCount
+    if (!settled.length && previous.order === this.props.order) return null
     // Older threads may fill a project above the reader. Keep the first visible section in place.
-    if (previous.threadCount !== this.props.threadCount || previous.projectCount !== this.props.projectCount) {
-      const list = this.list.current!
-      if (!list.scrollTop) return null
-      const top = list.getBoundingClientRect().top
-      const anchor = [...list.querySelectorAll<HTMLElement>('.trk-project-group')].find(group => group.getBoundingClientRect().bottom > top)
+    if (list.scrollTop && (settled.length || countChanged)) {
+      const anchor = [...list.querySelectorAll<HTMLElement>('.trk-project-group > .lt-fold')]
+        .find(fold => fold.getBoundingClientRect().bottom > fold.previousElementSibling!.getBoundingClientRect().bottom)
       return anchor ? { anchor, top: anchor.getBoundingClientRect().top } : null
     }
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return null
+    if (settled.length) {
+      const heights = settled.flatMap(id => {
+        const node = document.getElementById(`trk-project-${id}`)
+        return node ? [{ node, height: node.offsetHeight }] : []
+      })
+      return { heights }
+    }
+    if (countChanged) return null
     return { positions: new Map(this.positions().map(({ key, top }) => [key, top])) }
   }
 
   componentDidUpdate(_previous: ThreadListProps, _state: unknown, before: ReturnType<ThreadList['getSnapshotBeforeUpdate']>) {
     const list = this.list.current!
     if (!before || !list.clientHeight) return
+    if (before.heights) {
+      const style = getComputedStyle(list)
+      const timing = { duration: parseFloat(style.getPropertyValue('--motion-fast')), easing: style.getPropertyValue('--ease-out').trim() }
+      for (const { node, height } of before.heights) {
+        const end = node.offsetHeight
+        if (height !== end && node.isConnected && !node.inert) {
+          node.animate([{ height: `${height}px` }, { height: `${end}px` }], timing)
+        }
+      }
+      return
+    }
     const scale = list.getBoundingClientRect().height / list.clientHeight
     if (before.anchor) {
       const shift = before.anchor.getBoundingClientRect().top - before.top
@@ -308,22 +333,32 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   const query = search.trim()
   const pattern = query ? new RegExp('(' + query.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&') + ')', 'iu') : undefined
   const { agents, channels, mode } = filters
+  const recentOnly = mode === 'Recent'
+  const filtered = !!(query || agents.length || channels.length || mode !== 'All')
+  const { collapsed, pinnedProjects, pinnedThreads, groupOrder } = useConsole(s => s.sidebarPrefs)
+  const groupDrag = useRef<{ id: string; target?: HTMLElement } | null>(null)
   const projects = useManagedProjects('all', '', signedIn)
   const catalog = projects.data?.pages.flatMap(page => page.items ?? []) ?? []
   const projectIds = query ? catalog.filter(p => p.name.toLowerCase().includes(query.toLowerCase())).map(p => p.id) : []
-  const { threads, hits, total, isPending, isError, hasMore, loadingMore, loadMore } =
-    useThreads({ query, archived: mode === 'Archived', agents, channels, projectIds })
+  const sbFold = useConsole(s => s.sbFold)
+  const [preview, setPreview] = useState(false)
+  const folded = sbFold && !preview
+  const watchProjects = !filtered && !folded && signedIn
+  const [nearby, setNearby] = useState(new Map<string, boolean>())
+  const projectGroups = catalog.filter(p => p.enabled && nearby.has(p.id)).map(p => ({
+    id: p.id, open: watchProjects && !collapsed.includes(p.id) && !!nearby.get(p.id),
+  }))
+  const { threads, hits, rows: threadRows, total, isPending: pending, isRefetching, isError, hasMore, loadingMore, loadMore, projectPaging } =
+    useThreads({ query, archived: mode === 'Archived', agents, channels, projectIds }, projectGroups)
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = projects
   useEffect(() => {
     if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage()
   }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage])
 
-  const sbFold = useConsole(s => s.sbFold)
-  const { collapsed, pinnedProjects, pinnedThreads } = useConsole(s => s.sidebarPrefs)
   const userId = useAuth(s => s.user?.id)
   const archive = useMutation({
-    mutationFn: archiveThread,
-    onSuccess: (_, threadId) => refreshArchivedThreads({ threadId }),
+    mutationFn: updateThreadStatus,
+    onSuccess: (_, target) => refreshArchivedThreads(target),
   })
   const selThreadId = useConsole(s => s.selThreadId)
   const opened = useThreadSummary(selThreadId)
@@ -339,13 +374,36 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
   const dark = useConsole(s => s.theme === 'dark' || (s.theme === 'auto' && s.sysDark))
   const width = useConsole(s => s.widths.sb)
   const dragging = useConsole(s => s.railDrag === 'sb')
-  const { toggleSidebar, toggleSidebarItem, toggleTheme, selectThread, startNewThread, closeOverlays } = useConsole(s => s.actions)
+  const { toggleSidebar, toggleSidebarItem, setSidebarOrder, toggleTheme, selectThread, startNewThread, closeOverlays } = useConsole(s => s.actions)
   const dragStart = useRailDrag('sb', 'trk-sidebar-index', 220, 380)
   const [locked, setLocked] = useState(false)
-  const [preview, setPreview] = useState(false)
-  const folded = sbFold && !preview
+  useEffect(() => {
+    if (!watchProjects) return
+    const list = document.getElementById('trk-channel-list')
+    if (!list) return
+    const observer = new IntersectionObserver(entries => {
+      setNearby(previous => {
+        const next = new Map(previous)
+        for (const entry of entries) {
+          const id = (entry.target as HTMLElement).dataset.projectPage!
+          if (entry.isIntersecting || next.has(id)) next.set(id, entry.isIntersecting)
+        }
+        return next
+      })
+    }, { root: list, rootMargin: '100px 0px' })
+    // Sticky headings stay in view after scrolling past their threads.
+    list.querySelectorAll('[data-project-page]').forEach(node => observer.observe(node))
+    return () => observer.disconnect()
+  }, [watchProjects, projects.data])
+  const layoutKey = `trk-project-rows:${userId}`
+  const initialRows = useMemo<Record<string, number>>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(layoutKey) ?? '{}') ?? {}
+    } catch {
+      return {}
+    }
+  }, [layoutKey])
   const searchBox = useRef<HTMLInputElement>(null)
-  const [liveRows, setLiveRows] = useState(() => new Set<string>())
   const [read, setRead] = useState(() => new Map<string, Activity | undefined>())
   const activity = useActivity()
 
@@ -390,35 +448,90 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
     return { ...t, native, groupId, project, on, running, dot, activity: status, pinned: pinnedThreads.includes(t.id) }
   })
   const live = rows.filter(t => t.running)
-  const filtered = !!(query || agents.length || channels.length || mode !== 'All')
-  const matches = rows.filter(t => {
-    if (t.archived !== (mode === 'Archived') || (mode === 'Live' && !t.running && !liveRows.has(t.id))) return false
+  const candidates = rows.filter(t => {
+    if (t.archived !== (mode === 'Archived') || (mode === 'Live' && !t.running)) return false
     if (t.id !== 'THR-NEW') return !hits || hits.has(t.id)
+    if (recentOnly) return false
     if (channels.length && (t.native || !channels.includes(t.channelId))) return false
     if (agents.length && (!t.agentId || !agents.includes(t.agentId))) return false
     return !query || [t.tag, t.title, 'web trunkline', t.agentId, t.project].join(' ').toLowerCase().includes(query.toLowerCase())
   })
-  // Retain finished rows only in the current Live view until their exit completes.
-  const displayed = mode === 'Live' && !folded ? matches : []
-  if (displayed.length !== liveRows.size || displayed.some(t => !liveRows.has(t.id))) {
-    setLiveRows(new Set(displayed.map(t => t.id)))
+  const matches = recentOnly ? candidates.slice(0, 20) : candidates
+  // Keep departing rows in their slots until the fade ends, only within the same view.
+  const [shown, setShown] = useState({ filters, query, rows: matches })
+  const sameView = shown.filters === filters && shown.query === query
+  // Wait for a stale archive on entry, but keep visible rows mounted during a restore.
+  const loading = pending || (projects.isPending && matches.some(t => t.projectId)) ||
+    (mode === 'Archived' && isRefetching && (!sameView || !shown.rows.length))
+  const isPending = loading && (filtered || !managed.size)
+  const present = new Set(matches.map(t => t.id))
+  const displayed = isPending ? [] : [...matches]
+  if (sameView && !folded && !isPending && !isError) {
+    shown.rows.forEach((t, index) => {
+      if (t.id !== 'THR-NEW' && !present.has(t.id)) displayed.splice(index, 0, t)
+    })
   }
-  const count = mode === 'Live' ? matches.filter(t => t.running).length
+  if (!sameView || shown.rows.length !== displayed.length || displayed.some((t, i) => {
+    const prior = shown.rows[i]
+    return t.id !== prior.id || t.groupId !== prior.groupId || t.pinned !== prior.pinned ||
+      t.running !== prior.running || t.on !== prior.on || t.title !== prior.title
+  })) {
+    setShown({ filters, query, rows: displayed })
+  }
+  const count = mode === 'Live' ? matches.length
     : Math.max(matches.length, total + Number(matches.some(t => t.id === 'THR-NEW')))
-  const countLabel = filtered ? `${count} ${mode === 'Archived' ? 'archived' : 'matched'}` : `${count} active · ${live.length} live`
-  const loadOlder = hasMore && count > 0 && !loadingMore ? () => void loadMore({ cancelRefetch: false }) : undefined
+  const countLabel = recentOnly ? `${matches.length} recent`
+    : filtered ? `${count} ${mode === 'Archived' ? 'archived' : 'matched'}` : `${count} active · ${live.length} live`
+  const loadOlder = (projectId?: string) => {
+    const project = !filtered && projectId ? projectPaging.get(projectId) : undefined
+    if (project) project.loadMore?.()
+    else if (!recentOnly && hasMore && count > 0 && !loadingMore) void loadMore({ cancelRefetch: false })
+  }
   const groups = new Map<string, typeof rows>()
   if (!filtered) {
     for (const id of managed.keys()) groups.set(id, [])
   }
-  for (const row of matches) {
-    const id = row.pinned ? 'pinned' : row.groupId
+  for (const row of displayed) {
+    const id = row.pinned && !recentOnly ? 'pinned' : row.groupId
     if (!groups.has(id)) groups.set(id, [])
     groups.get(id)!.push(row)
   }
-  const rank = (id: string) => sections.get(id)?.rank ?? (pinnedProjects.includes(id) ? 1 : 2)
-  const ordered = [...groups].sort(([a], [b]) => rank(a) - rank(b))
-  if (mode !== 'Live') {
+  const saved = userId ? groupOrder?.[userId] ?? [] : []
+  const positions = new Map(saved.map((id, index) => [id, index]))
+  const pinnedGroup = (id: string) => id === 'pinned' || pinnedProjects.includes(id)
+  const rank = (id: string) => positions.get(id) ?? saved.length + (sections.get(id)?.rank ?? 2)
+  const compareGroups = (a: string, b: string) => Number(pinnedGroup(b)) - Number(pinnedGroup(a)) || rank(a) - rank(b)
+  const ordered = [...groups].sort(([a], [b]) => compareGroups(a, b))
+  const pendingGroups = new Set<string>()
+  const sizes = { ...initialRows }
+  for (const [id, page] of projectPaging) {
+    if (page.initial) pendingGroups.add(id)
+    else if (!page.retry && groups.has(id)) sizes[id] = Math.min(5, groups.get(id)!.length)
+  }
+  const layout = watchProjects && userId && projectPaging.size ? JSON.stringify(sizes) : undefined
+  useEffect(() => {
+    if (!layout) return
+    try {
+      sessionStorage.setItem(layoutKey, layout)
+    } catch {
+      // The layout is only a hint for the next refresh.
+    }
+  }, [layoutKey, layout])
+  const moveGroup = (from: string, to?: string) => {
+    if (!userId || !to || from === to || !groups.has(from) || pinnedGroup(from) !== pinnedGroup(to)) return
+    const visible = ordered.map(([id]) => id)
+    const index = visible.indexOf(to)
+    visible.splice(visible.indexOf(from), 1)
+    visible.splice(index, 0, from)
+    // Refill only visible slots. A search can hide groups between the two headings.
+    const ids = [...new Set([...saved, ...managed.keys(), ...groups.keys()])].sort(compareGroups)
+    let slot = 0
+    setSidebarOrder(userId, ids.map(id => groups.has(id) ? visible[slot++] : id))
+  }
+  const clearDrop = () => {
+    if (groupDrag.current?.target) delete groupDrag.current.target.dataset.drop
+  }
+  if (!recentOnly && mode !== 'Live') {
     for (const [, group] of ordered) group.sort((a, b) => Number(b.running) - Number(a.running))
   }
   const order = ordered.flatMap(([, group]) => group)
@@ -473,7 +586,7 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
           change={next => { setFilters(next); if (sbFold) toggleSidebar() }} />
         {!folded && <div id="trk-sidebar-index" className="trk-sidebar-index">
           <div className="trk-sidebar-count trk-dot-grid">
-            {isPending ? <Skeleton label="Loading threads" /> : isError ? 'Could not load threads' : <span>{countLabel}</span>}
+            {loading ? <Skeleton label="Loading threads" /> : isError ? 'Could not load threads' : <span>{countLabel}</span>}
             {live.some(t => t.dot) && <button type="button" className="trk-nav-button" aria-label="mark read" title="Dismiss all activity dots"
               onClick={() => setRead(new Map(live.map(t => [t.id, t.activity])))}>
               <Icon name="checkCheck" size={11} /><span>mark read</span>
@@ -494,13 +607,15 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
               onClick={() => { setSearch(''); searchBox.current?.focus() }}><Icon name="close" size={12} /></button> : <kbd>/</kbd>}
           </div>
           {archive.isError && <div className="trk-archive-error" role="alert">
-            {refusalText(archive.error) ?? 'Could not archive the thread. Try again.'}
+            {refusalText(archive.error) ?? 'Could not update the thread status. Try again.'}
             <button type="button" className="trk-nav-button" aria-label="Dismiss" onClick={archive.reset}><Icon name="close" size={12} /></button>
           </div>}
-          <ThreadList pending={isPending} filters={filters} query={query} loadMore={loadOlder} loadingMore={loadingMore}
+          <ThreadList pending={isPending} filters={filters} query={query}
+            pendingGroups={pendingGroups}
+            loadMore={loadOlder} loadingMore={!recentOnly && loadingMore}
             projectCount={catalog.length} threadCount={listing.length}
             order={ordered.map(([id, group]) => `${id}:${group.map(t => t.id).join(',')}`).join('|')}>
-            {isPending && [58, 39, 50].map((width, index) => (
+            {isPending && mode !== 'Archived' && [58, 39, 50].map((width, index) => (
               <div key={width} className="trk-channel-placeholder" aria-hidden="true">
                 <div className="trk-channel-placeholder-heading">
                   <span className="lt-skeleton" />
@@ -509,26 +624,69 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
                 <ThreadPlaceholders group={index} />
               </div>
             ))}
-            {!isPending && !isError && !matches.length && <div className="trk-sidebar-empty">
+            {!isPending && !isError && !ordered.length && <div className="trk-sidebar-empty">
               {filtered ? 'No threads match the current filters.' : 'No threads yet.'}
             </div>}
-            {!isPending && ordered.map(([id, group]) => {
-              const pinned = id === 'pinned'
+            {!isPending && ordered.map(([id, group], index) => {
               const section = sections.get(id)
               const project = managed.get(id)
               const projectPinned = pinnedProjects.includes(id)
               const name = section?.name ?? project?.name ?? group[0].project
               const open = !(query ? searchCollapsed : collapsed).includes(id)
-              return <section key={id} className="trk-project-group" data-project={id}>
-                <div className="trk-project-heading" data-move-key={`project:${id}`}
-                  data-exiting={mode === 'Live' && !group.some(t => t.running) ? '' : undefined}>
+              const paging = !filtered && open ? projectPaging.get(id) : undefined
+              const initial = !filtered && open && project && (!paging || paging.initial)
+              const reserved = initial ? Math.max(0, (initialRows[id] ?? 3) - group.length) : 0
+              const scrollable = mode !== 'Archived' && id !== 'recent' && (group.length > 5 || paging?.loadMore || paging?.loading)
+              return <section key={id} className="trk-project-group" data-project={id}
+                onDragOver={event => {
+                  const drag = groupDrag.current
+                  if (!drag || drag.id === id || pinnedGroup(drag.id) !== pinnedGroup(id)) return
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'move'
+                  if (drag.target === event.currentTarget && drag.target.dataset.drop) return
+                  clearDrop()
+                  drag.target = event.currentTarget
+                  const source = ordered.findIndex(([key]) => key === drag.id)
+                  drag.target.dataset.drop = source < index ? 'after' : 'before'
+                }}
+                onDragLeave={event => {
+                  if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+                  delete event.currentTarget.dataset.drop
+                }}
+                onDrop={event => {
+                  if (!groupDrag.current) return
+                  event.preventDefault()
+                  clearDrop()
+                  moveGroup(groupDrag.current.id, id)
+                  groupDrag.current = null
+                }}>
+                <div className="trk-project-heading" data-move-key={`project:${id}`} style={{ '--trk-group-index': index } as CSSProperties}
+                  data-exiting={(filtered || !project) && !group.some(t => present.has(t.id)) ? '' : undefined}>
                   <button type="button" className="trk-nav-button trk-project-toggle" aria-label={`${name} threads`} aria-expanded={open}
-                    aria-controls={`trk-project-${id}`} title={`⌘/Ctrl-click to ${open ? 'collapse' : 'expand'} all groups`}
+                    aria-controls={`trk-project-${id}`} title={`Drag to reorder · ⌘/Ctrl-click to ${open ? 'collapse' : 'expand'} all groups`}
+                    draggable aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                    onDragStart={event => {
+                      groupDrag.current = { id }
+                      event.dataTransfer.effectAllowed = 'move'
+                      event.dataTransfer.setData('application/x-trunkline-group', id)
+                    }}
+                    onDragEnd={() => { clearDrop(); groupDrag.current = null }}
+                    onKeyDown={event => {
+                      if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+                      event.preventDefault()
+                      moveGroup(id, ordered[index + (event.key === 'ArrowUp' ? -1 : 1)]?.[0])
+                    }}
                     onClick={event => toggleGroup(id, event.metaKey || event.ctrlKey)}>
                     <Disclose open={open} />
                     <Icon name={section?.icon ?? 'folder'} size={10} strokeWidth={1.8} />
                     <span style={ellipsis}>{name}</span>
                   </button>
+                  {paging?.loading && <span className="trk-project-loading lt-dots" role="status"
+                    aria-label={group.length ? 'Loading more threads' : 'Loading threads'}>
+                    <i /><i /><i />
+                  </span>}
+                  {paging?.retry && <button type="button" className="trk-nav-button trk-project-retry" onClick={() => void paging.retry?.()}
+                    aria-label={`Retry loading ${name} threads`}>Retry</button>}
                   {project?.enabled && <>
                     <ProjectActions project={project} pinned={projectPinned} />
                     <button type="button" className="trk-nav-button trk-project-new" aria-label={`New thread in ${name}`}
@@ -539,30 +697,35 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
                 </div>
                 <Fold open={open}>
                   <div id={`trk-project-${id}`} inert={!open} aria-hidden={!open}
-                    className={id !== 'recent' && group.length > 5 ? 'trk-project-threads trk-quiet-scroll' : undefined}>
+                    data-project-page={project?.id} aria-busy={initial || paging?.loading}
+                    className={scrollable ? 'trk-project-threads trk-quiet-scroll' : undefined}>
                     {group.map(t => {
+                      const pinned = t.pinned
                       const isDraft = t.id === 'THR-NEW'
-                      const exiting = mode === 'Live' && !t.running
+                      const exiting = !present.has(t.id)
+                      const archiveLabel = t.archived ? 'Restore thread' : 'Archive thread'
+                      const pick = (conversationId?: string) => {
+                        queryClient.setQueryData(['opened-thread', t.id], threadRows.get(t.id))
+                        return selectThread(t.channelId, t.id, !conversationId && order.indexOf(t) < currentIndex ? 'up' : 'down', conversationId)
+                      }
                       return <div key={t.id} data-move-key={`thread:${t.id}`} className={isDraft ? 'trk-thread-enter' : undefined}
                         data-exiting={exiting ? '' : undefined} inert={exiting}
                         onAnimationEnd={exiting ? event => {
                           if (event.target !== event.currentTarget) return
-                          setLiveRows(ids => {
-                            const next = new Set(ids)
-                            next.delete(t.id)
-                            return next
-                          })
+                          setShown(previous => ({ ...previous, rows: previous.rows.filter(row => row.id !== t.id) }))
                         } : undefined}>
                         <ThreadNest threadId={t.id} nestedCount={t.nestedCount} enabled={open && !isDraft}
                           on={t.on} running={t.running} selectedId={selConversationId}
-                          pick={session => selectThread(t.channelId, t.id, 'down', session.id)}>
+                          pick={session => pick(session.id)}>
                           <ThreadCard pattern={pattern} row={{ ...t, agent: t.agentId ?? t.agentLabel, channel: t.native ? undefined : t.channelId,
-                            project: pinned ? t.project : undefined, on: t.on && !selConversationId,
-                            pick: isDraft ? undefined : () => selectThread(t.channelId, t.id, order.indexOf(t) < currentIndex ? 'up' : 'down') }} />
+                            project: id === 'pinned' ? t.project : undefined, on: t.on && !selConversationId,
+                            pick: isDraft ? undefined : () => pick() }} />
                           {!isDraft && <>
-                            {!t.archived && t.ownerId === userId && <button type="button" className="trk-nav-button trk-thread-archive"
-                              title="Archive thread" aria-label="Archive thread" disabled={archive.isPending}
-                              onClick={() => archive.mutate(t.id)}><Icon name="archive" size={10} /></button>}
+                            {t.ownerId === userId && <button type="button" className="trk-nav-button trk-thread-archive"
+                              title={archiveLabel} aria-label={archiveLabel} disabled={archive.isPending}
+                              onClick={() => archive.mutate({ threadId: t.id, status: t.archived ? 'active' : 'archived' })}>
+                              <Icon name={t.archived ? 'archiveRestore' : 'archive'} size={10} />
+                            </button>}
                             <button type="button" className="trk-nav-button trk-sidebar-pin"
                               title={pinned ? 'Unpin thread' : 'Pin thread'} aria-label={pinned ? 'Unpin thread' : 'Pin thread'}
                               aria-pressed={pinned} onClick={() => toggleSidebarItem('pinnedThreads', t.id)}>
@@ -572,6 +735,8 @@ export function ThreadsSidebar({ signedIn }: { signedIn: boolean }) {
                         </ThreadNest>
                       </div>
                     })}
+                    {reserved > 0 && <div aria-hidden="true" className="trk-project-reserved"
+                      style={{ height: `calc(${reserved} * var(--trk-thread-h))` }} />}
                   </div>
                 </Fold>
               </section>

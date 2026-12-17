@@ -799,8 +799,15 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
 .trk-sidebar-search input::placeholder { color: var(--fg-3); }
 .trk-sidebar-search kbd { border: 1px solid var(--line-divider); padding: 1px 4px; font: inherit; font-weight: 700; }
 .trk-sidebar-search:focus-within kbd { display: none; }
-#trk-channel-list { flex: 1; overflow: hidden auto; isolation: isolate; overflow-anchor: none; }
+#trk-channel-list {
+  --trk-heading-h: var(--trk-group-h, 26px);
+  --trk-stack-limit: round(down, 33%, var(--trk-heading-h));
+  flex: 1; overflow: hidden auto; isolation: isolate; overflow-anchor: none;
+  scroll-padding-top: calc(var(--trk-stack-limit) + var(--trk-heading-h));
+}
 .trk-project-group {
+  /* Let the list contain each sticky heading past the end of its own threads. */
+  display: contents;
   --trk-row-action-size: 18px;
   --trk-row-action-inset: 7px;
   /* Each row has a 15px title, 4px gap, 9px tagline and a 1px divider. */
@@ -811,8 +818,14 @@ html[data-theme='dark'] .trk-dialog { --trk-dialog-panel: #baa58a; }
   overflow: hidden auto; overflow-anchor: none;
 }
 .trk-thread-row .trk-thread-pick { min-height: var(--trk-thread-h); }
+.trk-project-reserved {
+  background:
+    linear-gradient(transparent 24%, var(--skeleton-bed) 24% 46%, transparent 46%) 22px 0 / 58% var(--trk-thread-h) repeat-y,
+    linear-gradient(transparent 61%, var(--skeleton-bed) 61% 76%, transparent 76%) 22px 0 / 32% var(--trk-thread-h) repeat-y;
+}
 @media (prefers-reduced-motion: no-preference) {
   #trk-channel-list, .trk-project-threads { scroll-behavior: smooth; }
+  .trk-project-group > .lt-fold, .trk-project-toggle .lt-disclose { transition-duration: var(--motion-fast); }
   .trk-thread-row, .trk-thread-paging { animation: lt-fade-in var(--motion-fast) var(--ease-out); }
 }
 .trk-sidebar-empty { padding: 24px 14px; text-align: center; font: 400 10px/1.6 var(--font-mono); color: var(--fg-3); }
@@ -1035,19 +1048,26 @@ aside:is([data-dragging], :has(> .hov-resize:is(:hover, :focus-visible))) {
 #trk-chatlog .trk-user-message[tabindex="-1"]:focus-visible > .trk-user-bubble { outline: 2px solid var(--color-accent); outline-offset: 3px; }
 #trk-chatlog .trk-user-message[tabindex="-1"]:focus-visible { outline: none; }
 .trk-project-group > .lt-fold:not([data-folded]) > div:has(> div > [data-moving]) { overflow: visible; }
-.trk-project-group [data-moving] { position: relative; background-color: var(--card-bg); }
+.trk-project-group > .lt-fold { isolation: isolate; }
+.trk-project-group .lt-fold [data-moving] { position: relative; background-color: var(--card-bg); }
 .trk-project-group [data-move-key][data-exiting] {
-  animation: trkThreadExit var(--motion-entry) var(--ease-in-out) both;
+  animation: trkThreadExit var(--motion-base) var(--ease-in-out) both;
 }
 @keyframes trkThreadExit {
   to { opacity: 0; translate: -8px 0; }
 }
-.trk-project-heading[data-moving] { background-color: color-mix(in srgb, var(--color-ink) 2.5%, var(--card-bg)); }
 .trk-project-heading {
-  display: flex; align-items: center; height: var(--trk-group-h, 26px); padding-right: var(--trk-row-action-inset);
-  background: color-mix(in srgb, var(--color-ink) 2.5%, transparent); border-bottom: 1px solid var(--line-color);
+  position: sticky; z-index: 1;
+  top: min(calc(var(--trk-group-index) * var(--trk-heading-h)), var(--trk-stack-limit));
+  display: flex; align-items: center; height: var(--trk-heading-h); padding-right: var(--trk-row-action-inset);
+  background: color-mix(in srgb, var(--color-ink) 2.5%, var(--card-bg)); border-bottom: 1px solid var(--line-color);
 }
-.trk-project-heading:hover { background: var(--hover); }
+.trk-project-heading:hover { background: linear-gradient(var(--hover), var(--hover)) var(--card-bg); }
+.trk-project-group[data-drop="before"] > .trk-project-heading { box-shadow: inset 0 2px var(--sidebar-accent); }
+.trk-project-group[data-drop="after"] > .trk-project-heading { box-shadow: inset 0 -2px var(--sidebar-accent); }
+.trk-project-toggle[draggable="true"] { cursor: grab; }
+.trk-project-toggle[draggable="true"]:active { cursor: grabbing; }
+.trk-project-heading:has(> :focus-visible) { z-index: 2; }
 .trk-project-toggle {
   display: flex; align-items: center; gap: 5px; padding-left: 8px; min-width: 0; flex: 1; height: 100%;
   color: var(--fg-1); font: 600 9.5px/1 var(--font-mono);
@@ -1055,6 +1075,9 @@ aside:is([data-dragging], :has(> .hov-resize:is(:hover, :focus-visible))) {
 .trk-project-toggle .lt-disclose { display: grid; place-items: center; color: var(--fg-3); flex: 0 0 8px; }
 .trk-project-toggle .lt-disclose svg { width: 7px; height: 7px; }
 .trk-project-toggle > svg { color: var(--fg-3); flex-shrink: 0; }
+.trk-project-heading .trk-project-loading { gap: 3px; margin-inline: 6px; animation: lt-fade-in var(--motion-fast) ease-out 180ms both; }
+.trk-project-loading i { width: 4px; height: 4px; background: var(--fg-3); }
+.trk-project-heading .trk-project-retry { font: 600 8px var(--font-mono); color: var(--color-terra); }
 :is([data-project=recent], [data-project=native]) .trk-project-toggle { font-style: italic; }
 .trk-project-actions, .trk-project-new, .trk-sidebar-pin, .trk-thread-archive {
   display: grid; place-items: center; flex-shrink: 0; opacity: 0; color: var(--fg-3);
@@ -1127,6 +1150,7 @@ aside:is([data-dragging], :has(> .hov-resize:is(:hover, :focus-visible))) {
 .trk-thread-pick[data-attention]:hover { background: color-mix(in srgb, var(--color-gold) 11%, transparent); }
 .trk-thread-pick[data-attention] :is(.trk-thread-status, .trk-thread-dot) { color: var(--color-gold); }
 .trk-thread-pick[aria-current='page'] {
+  border-top-left-radius: 0; border-bottom-left-radius: 0;
   background: color-mix(in srgb, var(--sidebar-accent) 6%, var(--trk-wash-strong)); box-shadow: inset 3px 0 var(--sidebar-accent);
 }
 .trk-thread-pick[aria-current='page']:hover { background: color-mix(in srgb, var(--sidebar-accent) 8%, rgb(var(--ce-ink) / .085)); }
@@ -1787,6 +1811,7 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
   row-gap: 14px;
   min-width: 0;
 }
+.trk-ledger-col > .lt-entry[data-replayed] { animation: none; }
 .trk-messages-placeholder { display: grid; gap: 32px; padding: 36px 4%; overflow: hidden; }
 .trk-messages-placeholder > div { display: grid; gap: 12px; width: min(92%, 720px); }
 .trk-messages-placeholder .lt-skeleton,

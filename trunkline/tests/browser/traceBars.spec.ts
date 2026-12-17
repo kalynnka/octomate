@@ -11,6 +11,7 @@ const textRight = (locator: Locator) => locator.evaluate(el => {
 for (const width of [1280, 390]) {
   test(`quiet thinking and tool bars fold independently in history and live work at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
+    await page.clock.install()
     await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     const timestamp = '2026-11-04T02:00:00Z'
@@ -257,14 +258,19 @@ for (const width of [1280, 390]) {
     const position = await thinkingLabel.evaluate(el => getComputedStyle(el).backgroundPositionX)
     await expect.poll(() => thinkingLabel.evaluate(el => getComputedStyle(el).backgroundPositionX)).not.toBe(position)
     await liveThought.getByRole('button').screenshot({ path: `/private/tmp/trunkline-thinking-shimmer-${width}.png` })
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000))
+    send({ event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'ToolSearch', tool_call_id: 'load-tools', args: { query: 'files' } } })
+    await expect(liveThought.getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+    await page.clock.runFor(250)
+    await expect(liveGroup.locator('.trk-tool-toggle')).toHaveCount(0)
     send(
-      { event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'ToolSearch', tool_call_id: 'load-tools', args: { query: 'files' } } },
       { event_kind: 'function_tool_result', part: { part_kind: 'tool-return', tool_name: 'ToolSearch', tool_call_id: 'load-tools', content: 'Read is available.' } },
       { event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'codex_command_execution', tool_call_id: 'live-read', args: { command: 'cat OpenUsage.log', commandActions: [{ type: 'read', path: 'OpenUsage.log' }] } } },
       { event_kind: 'function_tool_result', part: { part_kind: 'tool-return', tool_name: 'codex_command_execution', tool_call_id: 'live-read', content: 'Menu bar item initialized.' } },
       { event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'exec_command', tool_call_id: 'config', args: { cmd: 'plutil -p /Applications/OpenUsage.app/Contents/Info.plist' } } },
     )
-    await expect(liveThought.getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+    await expect(liveGroup.locator('.trk-tool-toggle .trk-tool-status')).toHaveText(['done', 'done'])
+    await page.clock.resume()
     await expect(thinkingLabel).toHaveCSS('animation-name', 'none')
     const liveTool = log.locator('.trk-trace-row:has(.trk-tool-toggle)').last()
     await expect(liveTool.locator('.trk-tool-name')).toHaveText('Running plutil -p /Applications/OpenUsage.app/Contents/Info.plist')
@@ -454,11 +460,22 @@ for (const width of [1280, 390]) {
       const detail = useConsole.getState().detail!
       useConsole.setState({ live: [], detail: { ...detail, ledger: [], sessions: [{ ...detail.sessions[0], agent: 'codex' }] } })
     })
-    send(
-      { event_kind: 'run_started', address: { channel_tentacle_id: 'codex', chat_type: 'thread', chat_id: 'native-session', user_id: 'owner', channel_thread_id: null, shared: false } },
-      { event_kind: 'part_start', index: 0, part: { part_kind: 'thinking', content: 'Inspecting the native session.' } },
-      { event_kind: 'part_start', index: 1, part: { part_kind: 'text', content: 'The native agent is working.' } },
-    )
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000))
+    send({ event_kind: 'run_started', address: { channel_tentacle_id: 'codex', chat_type: 'thread', chat_id: 'native-session', user_id: 'owner', channel_thread_id: null, shared: false } })
+    const thoughts = log.locator('.trk-thinking-toggle')
+    for (const [index, part] of ([
+      { part_kind: 'thinking', content: '' },
+      { part_kind: 'thinking', content: 'Inspecting the native session.', provider_details: { reasoning_format: 'summary' } },
+    ] as const).entries()) {
+      send({ event_kind: 'part_start', index, part })
+      await page.clock.runFor(250)
+      await expect(thoughts).toHaveCount(index)
+      send({ event_kind: 'part_end', index, part })
+      await expect(thoughts).toHaveCount(index + 1)
+      await expect(thoughts.last()).toHaveAttribute('aria-expanded', 'false')
+    }
+    await page.clock.resume()
+    send({ event_kind: 'part_start', index: 2, part: { part_kind: 'text', content: 'The native agent is working.' } })
     await expect(log.locator('[data-agent-label]')).toHaveCount(1)
     await expect(log.locator('[data-agent-label]')).toHaveText('Octomate')
     await expect(log.getByRole('img', { name: 'Octomate(Codex)' })).toBeVisible()

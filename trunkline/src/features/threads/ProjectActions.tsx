@@ -6,6 +6,7 @@ import { refusalText } from '@/lib/api/auth'
 import { archiveProjectThreads, fetchThreadPage } from '@/lib/api/client'
 import type { ApiProjectInfo } from '@/lib/api/events'
 import { closeDialog } from '@/lib/dialog'
+import { queryClient } from '@/lib/queryClient'
 import { useConsole } from '@/state/console'
 import { refreshArchivedThreads, setProjectEnabled } from '@/state/threads'
 import { useWorkbench } from '@/state/workbench'
@@ -22,6 +23,7 @@ async function showProject(project: ApiProjectInfo) {
     if (useConsole.getState().selThreadId !== selThreadId) return
     if (!thread) throw new Error('Open a thread with an agent in this project to browse its files.')
     target = thread.id
+    queryClient.setQueryData(['opened-thread', target], thread)
     if (target !== selThreadId) await actions.selectThread(thread.channel_tentacle_id, target)
   }
   if (useConsole.getState().selThreadId !== target) return

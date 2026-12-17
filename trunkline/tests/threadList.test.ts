@@ -161,6 +161,56 @@ test('specific events update known rows and ordering without further reads', asy
   assert.deepEqual(errors, [])
 })
 
+test('archive and restore patch the same thread status', async () => {
+  const { updateThreadStatus } = await server.ssrLoadModule('/src/lib/api/client.ts')
+  const fetch = mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }))
+  for (const status of ['archived', 'active']) {
+    await updateThreadStatus({ threadId: thread.id, status })
+    const [path, request] = fetch.mock.calls.at(-1)!.arguments
+    assert.equal(path, `/api/trunkline/threads/${thread.id}/status`)
+    assert.equal(request?.method, 'PATCH')
+    assert.deepEqual(JSON.parse(String(request?.body)), { status })
+  }
+})
+
+test('restoring a thread keeps the other archived rows and their loaded pages during refresh', async () => {
+  const { refreshArchivedThreads } = await server.ssrLoadModule('/src/state/threads.ts')
+  const key = ['thread-pages', { archived: true }, '']
+  const archived = { ...thread, status: 'archived' as const }
+  const other = { ...archived, id: 'other' }
+  const older = { ...archived, id: 'older' }
+  const pageParams = ['', 'next']
+  queryClient.setQueryData(key, { pages: [snapshotPage([archived, other]), snapshotPage([older])], pageParams })
+  await refreshArchivedThreads({ threadId: thread.id, status: 'active' })
+  const cached = queryClient.getQueryData<{ pages: ApiPage<ApiThread>[]; pageParams: string[] }>(key)!
+  assert.deepEqual(cached.pages.map(page => page.items), [[other], [older]])
+  assert.deepEqual(cached.pageParams, pageParams)
+  assert.ok(queryClient.getQueryState(key)?.isInvalidated)
+})
+
+test('status events update open tabs and archived messages never rejoin the live list', async () => {
+  mock.method(api, 'listThreads', async () => snapshotPage([thread]))
+  const fetch = mock.method(globalThis, 'fetch', async () => Response.json({ ...thread, status: 'archived' }))
+  const key = ['opened-thread', thread.id]
+  queryClient.setQueryData(key, thread)
+  stop = watchThreads(error => errors.push(error))
+  await tick()
+  const socket = LiveSocket.last()
+  const change = { event_kind: 'thread_status_changed', thread_id: thread.id }
+  socket.deliver(
+    { ...change, status: 'archived' },
+    { event_kind: 'thread_message_recorded', thread_id: thread.id, message_id: 'saved', updated_at: thread.updated_at },
+  )
+  await tick()
+  assert.deepEqual(rows(), [])
+  assert.equal(queryClient.getQueryData<ApiThread>(key)?.status, 'archived')
+  assert.equal(fetch.mock.callCount(), 0)
+  socket.deliver({ ...change, status: 'active' })
+  await tick()
+  assert.equal(queryClient.getQueryData<ApiThread>(key)?.status, 'active')
+  assert.deepEqual(errors, [])
+})
+
 test('an unseen thread is fetched once while subsequent events wait for that row', async () => {
   mock.method(api, 'listThreads', async () => snapshotPage([]))
   let resolve!: (response: Response) => void

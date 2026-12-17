@@ -153,8 +153,8 @@ export async function archiveProjectThreads(id: string): Promise<void> {
   if (!res.ok) return refuse(res)
 }
 
-export async function archiveThread(id: string): Promise<void> {
-  const res = await apiFetch(`/api/trunkline/threads/${encodeURIComponent(id)}/archive`, { method: 'POST' })
+export async function updateThreadStatus({ threadId, status }: { threadId: string; status: ApiThread['status'] }): Promise<void> {
+  const res = await apiFetch(`/api/trunkline/threads/${encodeURIComponent(threadId)}/status`, { method: 'PATCH', json: { status } })
   if (!res.ok) return refuse(res)
 }
 
@@ -267,6 +267,7 @@ export interface ThreadPageFilters {
   agents: string[]
   channels: string[]
   projectIds: string[]
+  limit?: number
 }
 
 function threadSearch(query: string, projectIds: string[]) {
@@ -309,13 +310,14 @@ export function fetchThreadPage(
     params.set('chat_id', JSON.stringify({ eq: chat_id }))
     params.set('channel_thread_id', JSON.stringify(channel_thread_id === null ? { is_null: true } : { eq: channel_thread_id }))
   } else {
-    params.set('limit', String(THREAD_PAGE_SIZE))
+    params.set('limit', String(filters.limit ?? THREAD_PAGE_SIZE))
     params.append('order_by', '-updated_at')
     params.append('order_by', '-id')
     params.set('parent_thread_id', JSON.stringify({ is_null: true }))
     params.set('status', JSON.stringify({ eq: filters.archived ? 'archived' : 'active' }))
     if (THREAD_UUID.test(filters.query)) params.set('id', JSON.stringify({ eq: filters.query }))
     else if (filters.query) params.set('or', JSON.stringify(threadSearch(filters.query, filters.projectIds)))
+    else if (filters.projectIds.length) params.set('project_id', JSON.stringify({ in: filters.projectIds }))
     if (filters.agents.length) params.set('active_agent_tentacle_id', JSON.stringify({ in: filters.agents }))
     if (filters.channels.length) {
       params.set('kind', JSON.stringify({ ne: 'native_thread' }))
@@ -469,21 +471,21 @@ export const fetchThreadBatches = (id: string) =>
  * the relay closes the socket, which a run outliving the console never does.
  */
 export async function watchThread(
-  thread: ({ id: string } | { key: string }) & { replay?: boolean },
+  thread: ({ id: string } | { key: string }) & { replay?: (events: WireEvent[]) => void },
   onEvent: (event: WireEvent) => void,
   signal?: AbortSignal,
 ): Promise<{ close: () => void; closed: Promise<void> }> {
-  const query = (thread.replay ? 'replay=true&' : '') + ('id' in thread
+  const query = (thread.replay ? 'replay=batch&' : '') + ('id' in thread
     ? `thread_id=${encodeURIComponent(thread.id)}`
     : `thread_key=${encodeURIComponent(thread.key)}`)
   try {
-    return await openThreadSocket(query, onEvent, signal)
+    return await openThreadSocket(query, onEvent, signal, thread.replay)
   } catch (error) {
     if (signal?.aborted) throw error
     // Browsers hide a rejected handshake's HTTP status; check the cookie session.
     await fetchMe()
     signal?.throwIfAborted()
-    return openThreadSocket(query, onEvent, signal)
+    return openThreadSocket(query, onEvent, signal, thread.replay)
   }
 }
 
@@ -491,6 +493,7 @@ function openThreadSocket(
   query: string,
   onEvent: (event: WireEvent) => void,
   signal?: AbortSignal,
+  replay?: (events: WireEvent[]) => void,
 ): Promise<{ close: () => void; closed: Promise<void> }> {
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
   const socket = new WebSocket(`${scheme}://${location.host}/api/trunkline/live?${query}`)
@@ -511,7 +514,11 @@ function openThreadSocket(
         done()
       }
     })
-    socket.onmessage = (message) => onEvent(JSON.parse(String(message.data)) as WireEvent)
+    socket.onmessage = (message) => {
+      const data = JSON.parse(String(message.data)) as WireEvent | WireEvent[]
+      if (Array.isArray(data)) replay?.(data)
+      else onEvent(data)
+    }
     socket.onerror = close
     socket.onopen = () => resolve({ close, closed })
     signal?.addEventListener('abort', close, { once: true })

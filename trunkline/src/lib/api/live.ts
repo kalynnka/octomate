@@ -617,7 +617,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     // Directives only go to the console's own channel; anything else is a
     // read-only view of that channel's thread.
     sendKey:
-      !reads.conversationId && thread.kind !== 'native_thread' && thread.channel_tentacle_id === 'trunkline'
+      thread.status === 'active' && !reads.conversationId && thread.kind !== 'native_thread' && thread.channel_tentacle_id === 'trunkline'
         ? (thread.channel_thread_id ?? undefined)
         : undefined,
     msgCount: reads.totals.model + reads.totals.unbound,
