@@ -36,9 +36,10 @@ from octomate.managers.conversation import ConversationManager
 from octomate.nerve import Impulse, Nerve, ThreadTopic
 from octomate.schemas.annotations import MessageAgent
 from octomate.schemas.events import MessageEvent
+from octomate.schemas.files import File
 from octomate.schemas.messages import ModelResponse
 from octomate.schemas.runs import ExternalAgentRun
-from octomate.schemas.segments import TextSegment
+from octomate.schemas.segments import StoredFileData, TextSegment
 from octomate.schemas.thread import MessageBinding, ThreadKey
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.claude import tailer as tailer_mod
@@ -50,6 +51,7 @@ from octomate.tentacles.locks import SessionLocks
 from octomate.types.json import JsonObject
 from tests.support.managers import a_loaded_thread
 from tests.support.nerve import held, publish_transcript
+from tests.support.users import a_user, an_owned_profile
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
 
@@ -635,6 +637,90 @@ async def test_another_agents_message_opens_a_turn_as_that_agents() -> None:
         for message in rows
     ] == [("human", None, "list the files"), ("agent", "claude", "two findings")]
     assert said.message_id == rows[1].id
+
+
+async def test_native_media_in_opening_steering_and_queued_prompts() -> None:
+    app = Octomate()
+    owner = await a_user()
+    sender = an_owned_profile("claude", "lu", user=owner)
+    tailer = ClaudeTranscriptTailer(
+        app.conversations, app.threads, agent_tentacle_id="claude"
+    )
+    image: JsonObject = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "YQ=="},
+    }
+    document: JsonObject = {
+        "type": "document",
+        "title": "/laptop/report.pdf",
+        "source": {"type": "base64", "media_type": "application/pdf", "data": "Yg=="},
+    }
+    opening = prompt_record("first", "", 1)
+    opening["message"] = {
+        "role": "user",
+        "content": [
+            image,
+            {"type": "text", "text": "inspect"},
+            {"type": "tool_result", "content": [image]},
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": "!invalid",
+                },
+            },
+        ],
+    }
+    steering = prompt_record("first", "", 2)
+    del steering["promptSource"]
+    steering["uuid"] = "steer"
+    steering["message"] = {"role": "user", "content": [document]}
+    queued: JsonObject = {
+        **assistant_record("queued", 3, []),
+        "type": "attachment",
+        "attachment": {
+            "type": "queued_command",
+            "origin": {"kind": "human"},
+            "prompt": [image, document, {"type": "text", "text": "compare"}],
+        },
+    }
+    context: JsonObject = {**steering, "uuid": "injected", "isMeta": True}
+    records = [
+        opening,
+        steering,
+        context,
+        queued,
+        assistant_record("a", 4, [{"type": "text", "text": "done"}]),
+    ]
+    async with app.nerves.events.publish(SESSION_ADDRESS) as impulses:
+        for batch in (records[:-1], records):
+            state, _ = await tailer.attach_remote(
+                SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
+            )
+            await feed_records(tailer, state, batch)
+            if batch is records:
+                await tailer.finish_remote(state)
+            else:
+                tailer.detach_remote(state)
+    thread = await a_loaded_thread(app.threads, SESSION_KEY)
+    rows = [row for row in thread.messages if row.direction == "inbound"]
+    assert [row.message_text for row in rows] == ["inspect", None, "compare"]
+    ids = [
+        [
+            part.data.file_id
+            for part in row.segments
+            if isinstance(part.data, StoredFileData)
+        ]
+        for row in rows
+    ]
+    assert list(map(len, ids)) == [1, 1, 2]
+    async with async_session() as session:
+        assert len(await session.list(File)) == 4
+    image_id, pdf_id = ids[-1]
+    assert await app.files.read(image_id, owner_id=owner.id) == b"a"
+    assert await app.files.read(pdf_id, owner_id=owner.id) == b"b"
+    assert (await app.files.get(pdf_id, owner_id=owner.id)).name == "report.pdf"
 
 
 async def test_a_handback_queued_into_the_turn_is_that_agents_message() -> None:

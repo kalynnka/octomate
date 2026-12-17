@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
@@ -19,7 +20,14 @@ from typing import TYPE_CHECKING, ClassVar, overload
 from uuid import uuid4
 
 from anyio.abc import ObjectSendStream
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    WebSocket,
+    WebSocketDisconnect,
+    WebSocketException,
+)
 from fastapi.responses import JSONResponse
 from octomate_protocol.deepseek import (
     ErrResult,
@@ -392,7 +400,9 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         conversation_id = state.conversation.id
         await websocket.send_text(
             StreamWelcome(
-                conversation_id=conversation_id, offsets=offsets
+                conversation_id=conversation_id,
+                offsets=offsets,
+                accepts_attachment_chunks=True,
             ).model_dump_json()
         )
 
@@ -440,8 +450,11 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                             code=1008, reason="expected a transcript line"
                         )
                         return
+                files: dict[str, bytes] = {}
+                for key, size in message.attachment_sizes.items():
+                    files[key] = await self.receive_attachment(websocket, key, size)
                 async with contextlib.aclosing(
-                    self.session_tailer.feed_remote(state, message.line)
+                    self.session_tailer.feed_remote(state, message.line, files=files)
                 ) as decoded:
                     async for event in decoded:
                         yield event
@@ -453,6 +466,8 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                     await self.sense(state.awake_signal, source=turn)
         except WebSocketDisconnect:
             pass
+        except WebSocketException as error:
+            await websocket.close(code=error.code, reason=error.reason)
         except ValidationError:
             await websocket.close(code=1008, reason="unparseable stream message")
         finally:
@@ -462,6 +477,26 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             self.session_tailer.detach_remote(state)
         with contextlib.suppress(Exception):
             await websocket.close()
+
+    @staticmethod
+    async def receive_attachment(websocket: WebSocket, key: str, size: int) -> bytes:
+        """Consume only the announced bytes before advancing to the next event."""
+        data = bytearray()
+        while len(data) < size:
+            frame = await websocket.receive()
+            if frame["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect(frame["code"])
+            chunk = frame.get("bytes")
+            if not chunk or len(data) + len(chunk) > size:
+                raise WebSocketException(
+                    code=1008, reason="invalid DeepSeek attachment chunk"
+                )
+            data.extend(chunk)
+        if f"sha256:{hashlib.sha256(data).hexdigest()}" != key:
+            raise WebSocketException(
+                code=1008, reason="DeepSeek attachment checksum mismatch"
+            )
+        return bytes(data)
 
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
         """Read the live session's registry without creating a session or turn."""

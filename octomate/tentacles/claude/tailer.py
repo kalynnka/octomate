@@ -54,6 +54,7 @@ from octomate.tentacles.claude.transcript import (
     TranscriptModelUsage,
     TranscriptSystemLine,
     TranscriptUserLine,
+    TranscriptUserMessage,
     prompt_text,
     transcript_line_adapter,
 )
@@ -671,17 +672,21 @@ class ClaudeTranscriptTailer:
                     "mcp__octomate__"
                 ):
                     turn.native.observe_app(call_id, meta)
-        if isinstance(line, TranscriptUserLine) and (text := prompt_text(line.message)):
-            turn.interrupted = text.startswith(INTERRUPTED)
-            event = await turn.native.prompt(
-                message_id=line.uuid,
-                text=prompt_content(text, line.origin),
-                timestamp=line.timestamp,
-                metadata={"native_item_ids": [line.uuid]},
-                actor_kind="system" if turn.interrupted else "human",
-            )
-            if event is not None:
-                yield event
+        if isinstance(line, TranscriptUserLine):
+            text = prompt_text(line.message)
+            attachments = line.attachments()
+            if text or attachments:
+                turn.interrupted = text.startswith(INTERRUPTED)
+                event = await turn.native.prompt(
+                    message_id=line.uuid,
+                    text=prompt_content(text, line.origin),
+                    attachments=attachments,
+                    timestamp=line.timestamp,
+                    metadata={"native_item_ids": [line.uuid]},
+                    actor_kind="system" if turn.interrupted else "human",
+                )
+                if event is not None:
+                    yield event
         async for event in turn.accumulator.stream(
             line,
             conversation=state.conversation,
@@ -727,22 +732,28 @@ class ClaudeTranscriptTailer:
     async def fold_attachment(
         self, state: TailState, line: TranscriptAttachmentLine, end: int
     ) -> StreamEvents[str] | None:
-        """Record what another agent session said while the turn ran. Claude queues a
-        foreground subagent's hand-back into the turn as an attachment, where a
-        background one's opens a turn as a prompt line. Any other attachment is the
-        harness's own context and is left out."""
+        """Record human steering and peer hand-backs, excluding harness context."""
         turn = state.open_turn
         attached = line.attachment
-        if turn is None or turn.native is None or not isinstance(attached.prompt, str):
+        if turn is None or turn.native is None or attached.prompt is None:
             return None
-        if attached.origin is None or attached.origin.kind != "peer":
+        if attached.origin is None:
             return None
-        text = prompt_content(attached.prompt, attached.origin)
-        if not isinstance(text, TextContent):
-            return None
+        message = TranscriptUserMessage(role="user", content=attached.prompt)
+        text = prompt_content(prompt_text(message), attached.origin)
+        match attached.origin.kind:
+            case "human" if attached.type == "queued_command":
+                attachments = message.attachments()
+                if not attachments:
+                    return None
+            case "peer" if isinstance(text, TextContent):
+                attachments = []
+            case _:
+                return None
         event = await turn.native.prompt(
             message_id=line.uuid,
             text=text,
+            attachments=attachments,
             timestamp=line.timestamp,
             metadata={"native_item_ids": [line.uuid]},
         )
@@ -813,6 +824,7 @@ class ClaudeTranscriptTailer:
         event = await native.prompt(
             message_id=line.prompt_id,
             text=prompt_content(prompt_text(line.message), line.origin),
+            attachments=line.attachments(),
             timestamp=line.timestamp,
             metadata={"native_item_ids": [line.uuid]},
         )

@@ -73,6 +73,11 @@ class StreamLine(BaseModel):
     start: int
     end: int
     line: str
+    attachment_sizes: dict[str, NonNegativeInt] = Field(
+        default_factory=dict,
+        exclude_if=lambda sizes: not sizes,
+        description="Attachment IDs and byte counts in binary transfer order.",
+    )
     visualizations: list[HtmlSnapshot] = Field(
         default_factory=list,
         description="HTML snapshots explicitly referenced by this Codex assistant line, read on the client.",
@@ -119,6 +124,11 @@ class StreamWelcome(TranscriptOffsets):
 
     type: Literal["welcome"] = "welcome"
     conversation_id: UUID7
+    accepts_attachment_chunks: bool = Field(
+        default=False,
+        exclude_if=lambda enabled: not enabled,
+        description="The server accepts binary attachment chunks after a transcript line.",
+    )
     transcript: StreamSnapshotCursor | None = Field(
         default=None,
         description="Continuously upload bytes after this verified prefix; None disables upload.",

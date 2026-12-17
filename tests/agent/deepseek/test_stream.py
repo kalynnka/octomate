@@ -6,6 +6,7 @@ seqs, not bytes, because the client reads its dsh gateway rather than a file."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import AsyncGenerator
 from contextlib import ExitStack, asynccontextmanager
@@ -44,7 +45,9 @@ from octomate.events import (
 )
 from octomate.nerve import ThreadTopic
 from octomate.schemas.conversation import Conversation
+from octomate.schemas.segments import StoredFileData
 from octomate.schemas.thread import Kick, Thread, ThreadKey
+from octomate.schemas.user import User
 from octomate.tentacles.deepseek import DeepseekTentacle
 from octomate.types.json import JsonObject
 from tests.agent.deepseek.test_native_ingest import (
@@ -53,7 +56,7 @@ from tests.agent.deepseek.test_native_ingest import (
     SESSION_ID,
     turn_events,
 )
-from tests.support.managers import a_thread
+from tests.support.managers import a_loaded_thread, a_thread
 from tests.support.nerve import held
 from tests.support.users import a_api_key, a_user, auth_config
 
@@ -220,6 +223,115 @@ def test_entries_flow_over_the_socket_and_the_next_connect_resumes(
             assert welcome.offsets == {
                 welcome.conversation_id: 0 if reason == "unfinished" else 4
             }
+
+
+def test_attachment_only_prompt_keeps_files_in_prompt_order() -> None:
+    client, tentacle = stream_client()
+    app = tentacle.octomate
+    image, document = b"picture", b"notes"
+    image_id = "sha256:" + hashlib.sha256(image).hexdigest()
+    file_id = "sha256:" + hashlib.sha256(document).hexdigest()
+    events = turn_events(1, 0, "", "done")
+    events[1]["data"] = {
+        "source": {"kind": "user"},
+        "content": [
+            {
+                "type": "image",
+                "attachment": {
+                    "attachmentId": image_id,
+                    "bytes": len(image),
+                    "mediaType": "image/png",
+                    "width": 1,
+                    "height": 1,
+                },
+            },
+            {"type": "image", "mediaType": "image/png", "data": "bGVnYWN5"},
+            {
+                "type": "file",
+                "attachment": {
+                    "attachmentId": file_id,
+                    "bytes": len(document),
+                    "name": "notes.txt",
+                },
+            },
+        ],
+    }
+
+    async def verify(conversation_id: UUID7) -> None:
+        async with async_session() as session:
+            [owner] = await session.list(User)
+        thread = await a_loaded_thread(
+            app.threads, ThreadKey.model_validate(SESSION_ADDRESS)
+        )
+        [row] = [item for item in thread.messages if item.direction == "inbound"]
+        ids = [
+            part.data.file_id
+            for part in row.segments
+            if isinstance(part.data, StoredFileData)
+        ]
+        assert [await app.files.read(key, owner_id=owner.id) for key in ids] == [
+            image,
+            b"legacy",
+            document,
+        ]
+        assert (await app.files.get(ids[-1], owner_id=owner.id)).name == "notes.txt"
+        prompt, _ = await app.conversations.history(conversation_id)
+        assert prompt.metadata
+        assert prompt.metadata["attachment_ids"] == list(map(str, ids))
+        assert "bGVnYWN5" not in json.dumps(prompt.metadata)
+
+    with client:
+        assert client.portal is not None
+        with client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(hello_json())
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            assert welcome.accepts_attachment_chunks
+            for event in events:
+                line = StreamLine.model_validate_json(
+                    line_json(welcome.conversation_id, event)
+                )
+                if event["type"] == "user/message":
+                    line.attachment_sizes = {
+                        file_id: len(document),
+                        image_id: len(image),
+                    }
+                websocket.send_text(line.model_dump_json())
+                if line.attachment_sizes:
+                    websocket.send_bytes(document)
+                    websocket.send_bytes(image[:2])
+                    websocket.send_bytes(image[2:])
+            websocket.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect) as closed:
+                websocket.receive_text()
+            assert closed.value.code == 1000
+        client.portal.call(verify, welcome.conversation_id)
+
+
+@pytest.mark.parametrize("chunk", [b"bad", b"too large", b""])
+def test_invalid_attachment_keeps_the_resume_position(chunk: bytes) -> None:
+    client, _ = stream_client()
+    with client:
+        with client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(hello_json())
+            welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            key = "sha256:" + hashlib.sha256(b"png").hexdigest()
+            line = StreamLine(
+                conversation_id=welcome.conversation_id,
+                start=0,
+                end=1,
+                line="{}",
+                attachment_sizes={key: 3},
+            )
+            websocket.send_text(line.model_dump_json())
+            websocket.send_bytes(chunk)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                websocket.receive_text()
+            assert closed.value.code == 1008
+            assert "attachment" in closed.value.reason
+        with client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as websocket:
+            websocket.send_text(hello_json())
+            resumed = StreamWelcome.model_validate_json(websocket.receive_text())
+            assert resumed.offsets == {welcome.conversation_id: 0}
 
 
 def test_failed_turn_does_not_break_the_upload() -> None:
