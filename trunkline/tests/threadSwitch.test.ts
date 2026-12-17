@@ -1047,6 +1047,31 @@ for (const saved of [false, true]) {
   })
 }
 
+for (const start of ['live', 'batch', 'late-join']) {
+  test(`a native prompt survives the handoff from transcript catch-up to live output (${start})`, async () => {
+    const opening = { ...detail, key: `native-handoff-${start}` }
+    mock.method(api, 'getThreadDetail', async () => opening)
+    await useConsole.getState().actions.selectThread('codex', opening.key)
+    const watching = await socketOn(`thread_id=${opening.key}`)
+    const started: WireEvent = { event_kind: 'run_started', external: true, address: {
+      channel_tentacle_id: 'codex', chat_type: 'thread', chat_id: opening.key, user_id: 'owner', channel_thread_id: null, shared: false,
+    } }
+    const prompt: WireEvent = { event_kind: 'enqueued_messages', enqueue_id: 'native-prompt',
+      messages: [{ kind: 'request', parts: [{ part_kind: 'user-prompt', content: 'commit.' }], timestamp: null }],
+    }
+    if (start === 'batch') watching.deliver([started, prompt])
+    else if (start === 'late-join') watching.deliver(prompt)
+    else watching.deliver(started, prompt)
+    const first = useConsole.getState().live[0]
+    assert.ok(first?.kind === 'user' && first.text === 'commit.')
+    watching.deliver({ event_kind: 'reflex_awake' }, { ...started, agent_tentacle_id: 'codex' },
+      { event_kind: 'part_start', index: 0, part: { part_kind: 'text', content: 'Checking the staged changes.' } })
+    const { live } = useConsole.getState()
+    assert.equal(live[0], first)
+    assert.deepEqual(live.map(item => item.kind), ['user', 'stream'])
+  })
+}
+
 test("another agent's message opens a tailed turn under that agent's name", async () => {
   const opening = { ...detail, key: 'native-agent-message', ledger: [] }
   mock.method(api, 'getThreadDetail', async () => opening)

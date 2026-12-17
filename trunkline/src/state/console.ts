@@ -872,9 +872,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         makeFold(event).feed(event)
         return
       }
-      const joining = fold === undefined && ['part_start', 'part_delta', 'function_tool_call', 'output_tool_call'].includes(event.event_kind)
+      const joining = fold === undefined && ['enqueued_messages', 'part_start', 'part_delta', 'function_tool_call', 'output_tool_call'].includes(event.event_kind)
       if (event.event_kind === 'artifact_available') {
         set((s) => ({ live: withArtifact(s.live, event, s.detail?.ledger) }))
+      } else if (event.event_kind === 'reflex_awake' && fold && !reflex) {
+        // Native catch-up can deliver the prompt before the live reflex takes over the same turn.
+        reflex = true
       } else if (joining || event.event_kind === 'reflex_awake' || (event.event_kind === 'run_started' && !reflex)) {
         // A replay replaces only the unfinished turn, keeping earlier turns mounted.
         if (fold) set(s => ({ live: s.live.filter(item => !turnItems.has(item.uid)) }))
