@@ -110,7 +110,7 @@ class Installation:
             )
             contents = (
                 "[Unit]\nDescription=Octomate\n\n"
-                "[Service]\nType=simple\n"
+                "[Service]\nType=simple\nKillMode=mixed\n"
                 f"WorkingDirectory={directory}\n{environment}\n"
                 f"ExecStart={executable} service serve\n"
                 "Restart=on-failure\nRestartSec=10\nUMask=0077\n\n"

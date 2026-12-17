@@ -424,6 +424,7 @@ def test_systemd_escapes_environment_specifiers(tmp_path: Path) -> None:
     )
     installation.write_definition(8000)
     contents = installation.draft.read_text()
+    assert "KillMode=mixed" in contents.splitlines()
     assert r'Environment="PATH=/tools/100%%/\"bin\"\\extra"' in contents
 
 
