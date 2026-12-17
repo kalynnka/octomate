@@ -94,6 +94,9 @@ async def execution(
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     monkeypatch.setattr(codex_ink, "AsyncThread", lambda client, id: FakeThread(id))
     monkeypatch.setattr(
+        codex_ink.CodexInk, "generate_thread_title", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
         codex_ink,
         "AsyncTurnHandle",
         lambda client, thread_id, turn_id, *, _subscription: _subscription,
@@ -1012,7 +1015,7 @@ async def test_control_uses_and_persists_the_replacement_thread(
     monkeypatch.setattr(
         agent.ink,
         "open_thread",
-        AsyncMock(return_value=(FakeThread("forked"), "test-model")),
+        AsyncMock(return_value=(FakeThread("forked"), FakeThread("forked"))),
     )
     plan = AsyncMock()
     monkeypatch.setattr(agent.ink, "set_plan_mode", plan)
@@ -1785,10 +1788,14 @@ async def test_stop_at_completion_consumes_the_terminal_notification(
             yield event
         terminal_consumed = True
 
-    async def sync_name(conversation: Conversation, thread: AsyncThread) -> None:
+    async def sync_name(
+        conversation: Conversation,
+        thread: AsyncThread,
+        naming_task: asyncio.Task[str] | None,
+    ) -> None:
         if boundary == "completed":
             await invocation.interruption.request()
-        await sync_session_name(conversation, thread)
+        await sync_session_name(conversation, thread, naming_task)
 
     monkeypatch.setattr(FakeTurn, "stream", stream)
     monkeypatch.setattr(FakeTurn, "interrupt", interrupt)

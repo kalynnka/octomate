@@ -246,6 +246,11 @@ class FakeTurn:
 class FakeThread:
     def __init__(self, id: str) -> None:
         self.id = id
+        self.name = FakeCodex.thread_name
+        self.model = FakeCodex.model_name
+
+    async def set_name(self, name: str) -> None:
+        FakeCodex.thread_name = name
 
     async def read(self, *, include_turns: bool = False) -> ThreadReadResponse:
         FakeCodex.read_calls.append((self.id, include_turns))
@@ -310,7 +315,7 @@ class FakeThread:
 
 
 @pytest.fixture(autouse=True)
-def native_thread_handles(monkeypatch: pytest.MonkeyPatch) -> None:
+def native_thread_handles(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     def handle(client: AsyncCodex, thread_id: str) -> AsyncThread | FakeThread:
         if isinstance(client, FakeCodex):
             return FakeThread(thread_id)
@@ -330,6 +335,9 @@ def native_thread_handles(monkeypatch: pytest.MonkeyPatch) -> None:
         return AsyncTurnHandle(client, thread_id, turn_id, _subscription=_subscription)
 
     monkeypatch.setattr(codex_ink, "AsyncTurnHandle", turn_handle)
+    naming = AsyncMock(return_value=None)
+    monkeypatch.setattr(codex_ink.CodexInk, "generate_thread_title", naming)
+    return naming
 
 
 class FakeCodex:
@@ -705,12 +713,80 @@ async def test_driven_names_are_persisted_and_revised_without_reading_turns(
     assert FakeCodex.thread_calls[0].kind == ("resume" if resumed else "start")
 
 
-async def test_driven_child_name_does_not_rename_parent_thread(
-    monkeypatch: pytest.MonkeyPatch, in_memory_engine: AsyncEngine
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("generate", "Fix imports"),
+        ("existing", "Prior name"),
+        ("rename", "Manual name"),
+        ("generation_failed", None),
+        ("write_failed", None),
+    ],
+)
+async def test_driven_title_for_unnamed_root(
+    monkeypatch: pytest.MonkeyPatch,
+    in_memory_engine: AsyncEngine,
+    native_thread_handles: AsyncMock,
+    scenario: str,
+    expected: str | None,
 ) -> None:
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     reset_fake_codex(text_script("done", thread_id="thread-new"))
-    FakeCodex.thread_name = "Child work"
+    if scenario == "existing":
+        FakeCodex.thread_name = "Prior name"
+
+    async def suggest(thread: FakeThread, prompt: str) -> str:
+        assert (thread.id, thread.model, prompt) == (
+            "thread-new",
+            "runtime-model",
+            "work",
+        )
+        if scenario == "generation_failed":
+            raise CodexError("generation failed")
+        if scenario == "rename":
+            FakeCodex.thread_name = "Manual name"
+        return "Fix imports"
+
+    native_thread_handles.side_effect = suggest
+    if scenario == "write_failed":
+        monkeypatch.setattr(
+            FakeThread, "set_name", AsyncMock(side_effect=CodexError("write failed"))
+        )
+    agent = _tentacle(ConversationManager())
+    address = replace(KEY, chat_type="thread", channel_thread_id="task")
+    owner = await a_user("alice")
+    thread_id = (await agent.threads.enter(address, owner_id=owner.id)).id
+    conversation = await agent.conversations.ensure(
+        thread_id, agent_tentacle_id=agent.id
+    )
+    prompts = ["work", "continue"] if expected else ["work"]
+    async with agent:
+        for prompt in prompts:
+            async with invocation_for(
+                agent, conversation_address=address, thread_id=thread_id
+            ) as invocation:
+                result = await agent.run(
+                    prompt, conversation_address=address, invocation=invocation
+                )
+            assert result.output == "done"
+    conversation = await agent.conversations.get(conversation.id)
+    thread = await agent.threads.get(thread_id, with_messages=False)
+    assert thread is not None
+    assert thread.title == conversation.name == FakeCodex.thread_name == expected
+    assert len(conversation.runs) == len(FakeCodex.turn_calls) == len(prompts)
+    assert native_thread_handles.await_count == (0 if scenario == "existing" else 1)
+
+
+@pytest.mark.parametrize("name", [None, "Child work"])
+async def test_driven_child_name_does_not_rename_parent_thread(
+    monkeypatch: pytest.MonkeyPatch,
+    in_memory_engine: AsyncEngine,
+    native_thread_handles: AsyncMock,
+    name: str | None,
+) -> None:
+    monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
+    reset_fake_codex(text_script("done", thread_id="thread-new"))
+    FakeCodex.thread_name = name
     octomate = Octomate()
     address = replace(KEY, chat_type="thread", channel_thread_id="task")
     owner = await a_user("alice")
@@ -756,9 +832,8 @@ async def test_driven_child_name_does_not_rename_parent_thread(
             conversation_address=address,
             invocation=invocation,
         )
-    assert (
-        await octomate.conversations.get(child.id, with_runs=False)
-    ).name == "Child work"
+    native_thread_handles.assert_not_awaited()
+    assert (await octomate.conversations.get(child.id, with_runs=False)).name == name
     assert (
         await octomate.conversations.get(parent.id, with_runs=False)
     ).name == "Parent work"
@@ -791,11 +866,11 @@ async def test_driven_name_lookup_failure_keeps_the_run_result(
     assert result.output == "done"
     assert len(conversations.runs) == 1
     read.assert_awaited_once_with(include_turns=False)
-    assert "Codex session name lookup failed for thread-new" in caplog.text
+    assert "Codex session name sync failed for thread-new" in caplog.text
 
 
 def _tentacle(
-    conversations: FakeConversationManager,
+    conversations: ConversationManager,
     *,
     config: CodexConfig | None = None,
 ) -> CodexTentacle:
@@ -1340,7 +1415,7 @@ async def test_user_approval_mode_bridges_sdk_requests_to_cards(
         personality: Personality | None,
         sandbox: Sandbox,
         environment: codex_ink.TurnEnvironmentParams | None = None,
-    ) -> tuple[FakeThread, str]:
+    ) -> tuple[FakeThread, FakeThread]:
         # `user_review` is the one posture with no public SDK knob, so it is the
         # reviewer path the bridge exists for.
         assert approval_mode is None
@@ -1354,7 +1429,8 @@ async def test_user_approval_mode_bridges_sdk_requests_to_cards(
                 None,
             )
         )
-        return FakeThread("thread-new"), "runtime-model"
+        thread = FakeThread("thread-new")
+        return thread, thread
 
     monkeypatch.setattr(codex_pool, "SharedCodex", FakeCodex)
     monkeypatch.setattr(codex_ink.CodexInk, "start_thread", start_fake_thread)
@@ -3702,7 +3778,7 @@ async def test_a_teleport_mid_turn_interrupts_it_and_ends_it_as_a_deferral(
         personality: Personality | None,
         sandbox: Sandbox,
         environment: codex_ink.TurnEnvironmentParams | None = None,
-    ) -> tuple[FakeThread, str]:
+    ) -> tuple[FakeThread, FakeThread]:
         servers = config["mcp_servers"]
         assert isinstance(servers, dict)
         driven = servers["octomate_driven"]
@@ -3720,7 +3796,8 @@ async def test_a_teleport_mid_turn_interrupts_it_and_ends_it_as_a_deferral(
         client._client._start_turn = AsyncMock(
             return_value=(SimpleNamespace(turn=SimpleNamespace(id=turn.id)), turn)
         )
-        return FakeThread("thread-new"), "runtime-model"
+        thread = FakeThread("thread-new")
+        return thread, thread
 
     monkeypatch.setattr(codex_ink.CodexInk, "start_thread", start_binding_thread)
     tentacle = CodexTentacle(
@@ -4028,7 +4105,7 @@ async def test_thread_settings_preserve_reviewer_and_report_model(
     client._client.thread_resume.return_value.thread.id = "previous-thread"
     tentacle.ink.pool.core_client = client
     if resume:
-        thread, model_name = await tentacle.ink.resume_thread(
+        thread, opened = await tentacle.ink.resume_thread(
             thread_id="previous-thread",
             approval_mode=approval_mode,
             base_instructions=None,
@@ -4042,10 +4119,11 @@ async def test_thread_settings_preserve_reviewer_and_report_model(
         )
         params = client._client.thread_resume.call_args.args[1]
         assert isinstance(params, ThreadResumeParams)
+        assert params.exclude_turns is True
         assert thread.id == "previous-thread"
         client.thread_resume.assert_not_awaited()
     else:
-        thread, model_name = await tentacle.ink.start_thread(
+        thread, opened = await tentacle.ink.start_thread(
             approval_mode=approval_mode,
             base_instructions=None,
             config={},
@@ -4061,7 +4139,7 @@ async def test_thread_settings_preserve_reviewer_and_report_model(
         assert isinstance(params, ThreadStartParams)
         assert thread.id == "new-thread"
         client.thread_start.assert_not_awaited()
-    assert model_name == "runtime-model"
+    assert opened.model == "runtime-model"
     assert params.approval_policy is not None
     assert params.approval_policy.root is policy
     assert params.approvals_reviewer is reviewer

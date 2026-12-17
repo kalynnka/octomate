@@ -25,6 +25,7 @@ from pydantic.alias_generators import to_camel
 from pydantic_ai.messages import UserPromptPart
 
 from octomate.schemas.compactions import NativeContext
+from octomate.schemas.files import InlineAttachment
 from octomate.schemas.messages import ModelRequest
 from octomate.types.compactions import CompactionTrigger
 from octomate.types.json import JsonObject
@@ -130,6 +131,33 @@ class TranscriptUserMessage(TranscriptSchema):
     # `ValidatorIterator`, corrupting it. Plain dicts round-trip faithfully.
     content: str | list[JsonObject]
 
+    def attachments(self) -> list[InlineAttachment]:
+        """Read only top-level media, leaving tool results and links alone."""
+        if isinstance(self.content, str):
+            return []
+        files: list[InlineAttachment] = []
+        for block in self.content:
+            if block.get("type") not in ("image", "document"):
+                continue
+            match block.get("source"):
+                case {
+                    "type": "base64",
+                    "media_type": str(media_type),
+                    "data": str(data),
+                } if data:
+                    name = block.get("title") or block.get("name")
+                case _:
+                    continue
+            file = InlineAttachment.from_content(
+                data,
+                media_type,
+                name=name if isinstance(name, str) else "",
+                index=len(files) + 1,
+            )
+            if file is not None:
+                files.append(file)
+        return files
+
     def compaction_message(
         self, uuid: str, timestamp: AwareDatetime | None
     ) -> ModelRequest:
@@ -165,6 +193,7 @@ class TranscriptUserLine(TranscriptSessionLine):
     message: TranscriptUserMessage
     prompt_id: str = Field(alias="promptId")
     prompt_source: str | None = Field(default=None, alias="promptSource")
+    is_meta: bool = Field(default=False, alias="isMeta")
     permission_mode: str | None = Field(default=None, alias="permissionMode")
     is_compact_summary: bool = Field(default=False, alias="isCompactSummary")
     origin: TranscriptOrigin | None = None
@@ -177,6 +206,15 @@ class TranscriptUserLine(TranscriptSessionLine):
         alias="mcpMeta",
         description="MCP result metadata retained outside the model-facing tool result.",
     )
+
+    def attachments(self) -> list[InlineAttachment]:
+        if (
+            self.is_meta
+            or self.prompt_source == "system"
+            or (self.origin is not None and self.origin.kind != "human")
+        ):
+            return []
+        return self.message.attachments()
 
 
 class TranscriptAssistantLine(TranscriptSessionLine):
@@ -219,7 +257,8 @@ class TranscriptAttachment(TranscriptSchema):
     """What Claude attaches to a turn, as far as this build reads it: a message
     queued in while the turn ran says who wrote it. The rest stays as written."""
 
-    prompt: JsonValue = Field(
+    type: str | None = None
+    prompt: str | list[JsonObject] | None = Field(
         default=None, description="A queued message's text, or its content blocks."
     )
     origin: TranscriptOrigin | None = None
@@ -301,6 +340,14 @@ class TranscriptAiTitleLine(TranscriptSchema):
     ai_title: str = Field(alias="aiTitle")
 
 
+class TranscriptCustomTitleLine(TranscriptSchema):
+    """A name the user gave the Claude session."""
+
+    type: Literal["custom-title"]
+    session_id: str = Field(alias="sessionId")
+    custom_title: str = Field(alias="customTitle")
+
+
 class TranscriptLastPromptLine(TranscriptSchema):
     type: Literal["last-prompt"]
     session_id: str = Field(alias="sessionId")
@@ -342,6 +389,7 @@ TranscriptLine = Annotated[
     | TranscriptQueueOperationLine
     | TranscriptCostStateLine
     | TranscriptAiTitleLine
+    | TranscriptCustomTitleLine
     | TranscriptLastPromptLine
     | TranscriptModeLine
     | TranscriptPermissionModeLine

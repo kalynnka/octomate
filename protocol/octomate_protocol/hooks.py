@@ -10,7 +10,7 @@ class NativeHookEvent(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)
+    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)  # type: ignore[ty:incompatible-mutable-override]
     hook_event_name: str
     session_id: str
     transcript_path: str | None = None
@@ -19,5 +19,5 @@ class NativeHookEvent(BaseModel):
     agent_transcript_path: str | None = None
     session_name: str | None = Field(
         default=None,
-        description="Session title read by the hook client through the runtime SDK.",
+        description="Native session title supplied by the hook client when available.",
     )

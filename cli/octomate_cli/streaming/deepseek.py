@@ -10,8 +10,8 @@ endpoint, the event's dense `seq` standing where a file tail's byte offsets
 stand (`start = seq`, `end = seq + 1`). The server assembles the turns; the
 server never speaks to this machine's dsh.
 
-One safety rule is the only interpretation this client performs beyond
-framing: for a session whose last turn is still open, the gateway's reader
+User attachments travel as binary chunks after the referring entry. For a
+session whose last turn is still open, the gateway's reader
 *synthesizes* `turn/end {reason: interrupted}` closers in memory — and if the
 session's own process later completes the turn, the log's real events land on
 those same seqs with different content. Shipping the synthesis would advance
@@ -31,25 +31,35 @@ as a stale protocol).
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import fcntl
+import hashlib
 import os
+import shutil
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Generator
+from dataclasses import dataclass
 from http.cookiejar import CookieJar
 from pathlib import Path
 from time import monotonic
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from zipfile import BadZipFile, ZipFile
 
 from httpx2 import HTTPError
 from octomate_protocol.deepseek import (
+    AttachmentRef,
     ClientRequest,
     ErrResult,
+    ImageRef,
     RemoteItem,
     RemoteSessionFollow,
     ServerResponse,
+    prompt_media,
     remote_message_adapter,
 )
 from octomate_protocol.stream import (
@@ -76,6 +86,7 @@ from octomate_cli.streaming.files import (
     LOCK_GRACE,
     LOCK_POLL,
     REFUSED,
+    SNAPSHOT_CHUNK_SIZE,
     tail_path,
 )
 
@@ -155,6 +166,35 @@ class DshHistoryClient:
 
     def rpc(self, method: str, args: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return json_object_adapter.validate_python(self.call(method, args))
+
+    @contextlib.contextmanager
+    def session_files(self, session_id: str) -> Generator[ZipFile]:
+        """DSH serves ordinary files only in its authenticated session export."""
+        query = urlencode({"sessionId": session_id, "includeDescendants": "false"})
+        with tempfile.TemporaryFile() as archive:
+            with self.opener.open(
+                f"{self.url}/api/session.export?{query}", timeout=RPC_TIMEOUT
+            ) as response:
+                shutil.copyfileobj(response, archive)
+            with ZipFile(archive) as files:
+                yield files
+
+    def read_image(self, session_id: str, image: ImageRef) -> bytes:
+        result = self.rpc(
+            "session/attachment",
+            {
+                "request": {
+                    "sessionId": session_id,
+                    "attachment": image.model_dump(
+                        mode="json", by_alias=True, exclude_unset=True
+                    ),
+                }
+            },
+        )
+        data = result.get("data")
+        if not isinstance(data, str):
+            raise ValueError("Missing DSH image bytes")
+        return base64.b64decode(data, validate=True)
 
     def snapshot(self, session_id: str) -> dict[str, JsonValue]:
         request = urllib.request.Request(f"{self.url}/api/remote.mux")
@@ -250,6 +290,62 @@ def new_entries(
             },
         )
     return [collected[seq] for seq in sorted(collected) if seq >= cursor]
+
+
+@dataclass
+class AttachmentBatch:
+    """Resolve only human prompt references, sharing one export per history poll."""
+
+    client: DshHistoryClient
+    session_id: str
+    stack: contextlib.ExitStack
+    archive: ZipFile | None = None
+
+    def read(self, ref: AttachmentRef) -> bytes:
+        if isinstance(ref, ImageRef):
+            return self.client.read_image(self.session_id, ref)
+        if self.archive is None:
+            self.archive = self.stack.enter_context(
+                self.client.session_files(self.session_id)
+            )
+        digest = ref.attachment_id.removeprefix("sha256:")
+        member = self.archive.getinfo(f"files/{digest[:2]}/{digest}/{ref.name}")
+        if member.file_size != ref.bytes:
+            raise ValueError("DSH file size mismatch")
+        return self.archive.read(member)
+
+    def resolve(self, data: JsonValue) -> dict[str, bytes]:
+        files: dict[str, bytes] = {}
+        for ref in prompt_media(data):
+            if not isinstance(ref, AttachmentRef) or ref.attachment_id in files:
+                continue
+            key = ref.attachment_id
+            try:
+                content = self.read(ref)
+                if (
+                    len(content) != ref.bytes
+                    or f"sha256:{hashlib.sha256(content).hexdigest()}" != key
+                ):
+                    raise ValueError("DSH attachment does not match its reference")
+                files[key] = content
+            except (
+                DshCompatibilityError,
+                KeyError,
+                ValueError,
+                BadZipFile,
+                urllib.error.HTTPError,
+            ) as error:
+                print(
+                    f"octomate: skipping unavailable DSH attachment {key}: {error}",
+                    file=sys.stderr,
+                )
+        return files
+
+    @staticmethod
+    def chunks(files: dict[str, bytes]) -> Generator[bytes]:
+        for data in files.values():
+            for start in range(0, len(data), SNAPSHOT_CHUNK_SIZE):
+                yield data[start : start + SNAPSHOT_CHUNK_SIZE]
 
 
 def reason_kind(event: dict[str, JsonValue]) -> str | None:
@@ -350,27 +446,44 @@ async def stream_session(
             nonlocal cursor
             entries = await asyncio.to_thread(new_entries, history, session_id, cursor)
             sent = False
-            for entry in shippable(entries):
-                seq = seq_of(entry)
-                if seq is None or seq < cursor:
-                    continue
-                if seq > cursor:
-                    # The gateway skipped seqs it should serve densely; a
-                    # shipped gap would close the stream at 4000, so resync
-                    # by reconnecting instead.
-                    raise RuntimeError(
-                        f"seq gap from dsh: expected {cursor}, got {seq}"
+            with contextlib.ExitStack() as stack:
+                batch = AttachmentBatch(history, session_id, stack)
+                for entry in shippable(entries):
+                    seq = seq_of(entry)
+                    if seq is None or seq < cursor:
+                        continue
+                    if seq > cursor:
+                        # The gateway skipped seqs it should serve densely; a
+                        # shipped gap would close the stream at 4000, so resync
+                        # by reconnecting instead.
+                        raise RuntimeError(
+                            f"seq gap from dsh: expected {cursor}, got {seq}"
+                        )
+                    files: dict[str, bytes] = {}
+                    event = event_of(entry)
+                    if (
+                        welcome.accepts_attachment_chunks
+                        and event
+                        and event.get("type") == "user/message"
+                    ):
+                        files = await asyncio.to_thread(
+                            batch.resolve, event.get("data")
+                        )
+                    await websocket.send(
+                        StreamLine(
+                            conversation_id=welcome.conversation_id,
+                            start=seq,
+                            end=seq + 1,
+                            line=json_object_adapter.dump_json(entry).decode(),
+                            attachment_sizes={
+                                key: len(data) for key, data in files.items()
+                            },
+                        ).model_dump_json()
                     )
-                await websocket.send(
-                    StreamLine(
-                        conversation_id=welcome.conversation_id,
-                        start=seq,
-                        end=seq + 1,
-                        line=json_object_adapter.dump_json(entry).decode(),
-                    ).model_dump_json()
-                )
-                cursor = seq + 1
-                sent = True
+                    for chunk in batch.chunks(files):
+                        await websocket.send(chunk)
+                    cursor = seq + 1
+                    sent = True
             return sent
 
         receiver = asyncio.create_task(receive_server())

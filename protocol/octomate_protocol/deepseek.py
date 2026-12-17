@@ -11,6 +11,7 @@ from pydantic import (
     Field,
     JsonValue,
     TypeAdapter,
+    ValidationError,
 )
 from pydantic.alias_generators import to_camel
 from typing_extensions import TypedDict
@@ -28,6 +29,64 @@ PERMISSIVE = ConfigDict(
         validation_alias=to_camel, serialization_alias=to_camel
     ),
 )
+
+
+class AttachmentRef(BaseModel):
+    """A content-addressed file in a DSH user message."""
+
+    model_config = PERMISSIVE
+
+    attachment_id: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    bytes: int = Field(ge=0)
+    name: str = ""
+
+
+class ImageRef(AttachmentRef):
+    """The complete reference required by session/attachment."""
+
+    media_type: str = Field(pattern=r"^image/[a-zA-Z0-9.+-]+$")
+    width: int
+    height: int
+
+
+class InlineImage(BaseModel):
+    """An older DSH prompt can carry the encoded image directly."""
+
+    model_config = PERMISSIVE
+
+    media_type: str = Field(pattern=r"^image/[a-zA-Z0-9.+-]+$")
+    data: str = Field(min_length=1)
+    name: str = ""
+
+
+def prompt_media(data: JsonValue) -> list[AttachmentRef | InlineImage]:
+    """Only a person's own prompt authorizes resolving its attachment references."""
+    if not isinstance(data, dict) or not isinstance(
+        content := data.get("content"), list
+    ):
+        return []
+    source = data.get("source", {})
+    if not isinstance(source, dict) or source.get("kind", "user") not in (
+        "user",
+        "user-question-reply",
+    ):
+        return []
+    refs: list[AttachmentRef | InlineImage] = []
+    for block in content:
+        match block:
+            case {"type": "image", "attachment": ref}:
+                model = ImageRef
+            case {"type": "file", "attachment": ref}:
+                model = AttachmentRef
+            case {"type": "image", "data": str()} as ref:
+                model = InlineImage
+            case _:
+                continue
+        try:
+            refs.append(model.model_validate(ref))
+        except ValidationError:
+            continue
+    return refs
 
 
 class RpcError(BaseModel):

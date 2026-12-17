@@ -1762,9 +1762,21 @@ class CodexTentacle(AgentTentacle[str, None]):
                 self.live_turns.pop(conversation_id, None)
 
     async def sync_session_name(
-        self, conversation: Conversation, codex_thread: AsyncThread
+        self,
+        conversation: Conversation,
+        codex_thread: AsyncThread,
+        naming_task: asyncio.Task[str] | None,
     ) -> None:
-        name = await self.ink.thread_name(codex_thread)
+        suggested = None
+        if naming_task is not None:
+            try:
+                suggested = await asyncio.wait_for(naming_task, timeout=5)
+            except Exception:
+                logger.warning(
+                    "Codex session naming failed for %s", codex_thread.id, exc_info=True
+                )
+        async with asyncio.timeout(5):
+            name = await self.ink.sync_thread_name(codex_thread, suggested)
         if not name or not name.strip():
             return
         await self.conversations.set_name(conversation, name)
@@ -1937,7 +1949,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 self.ink.workspace(invocation, sandbox)
             )
             gateway_url, api_key = await self.driven_mcp(invocation)
-            codex_thread, model_name = await self.ink.open_thread(
+            codex_thread, opened = await self.ink.open_thread(
                 habitat=invocation.habitat,
                 home=invocation.home,
                 env=invocation.habitat.environment,
@@ -1995,6 +2007,23 @@ class CodexTentacle(AgentTentacle[str, None]):
                 environment=environment,
             )
             resources.enter_context(self.track_turn(conversation.id, turn))
+            naming_task = None
+            if (
+                conversation.parent_conversation_id is None
+                and not conversation.name
+                and not (opened.name or "").strip()
+                and prompt_text.strip()
+                and deferred_tool_results is None
+                and review is None
+                and approval is None
+            ):
+                naming_task = asyncio.create_task(
+                    self.ink.generate_thread_title(opened, prompt_text)
+                )
+                resources.push_async_callback(
+                    asyncio.gather, naming_task, return_exceptions=True
+                )
+                resources.callback(naming_task.cancel)
 
             async def interrupt() -> None:
                 try:
@@ -2120,7 +2149,20 @@ class CodexTentacle(AgentTentacle[str, None]):
                     # Stop here so the graph can move and resume the conversation.
                     interrupted = True
                     await turn.interrupt()
-            await self.sync_session_name(conversation, codex_thread)
+            try:
+                await self.sync_session_name(
+                    conversation,
+                    codex_thread,
+                    naming_task
+                    if accumulator.turn_status == TurnStatus.completed
+                    else None,
+                )
+            except Exception:
+                logger.warning(
+                    "Codex session name sync failed for %s",
+                    codex_thread_id,
+                    exc_info=True,
+                )
 
             run_id = str(uuid7())
             recorded_run = await self.conversations.record_agent_run(
@@ -2128,7 +2170,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 run_id=run_id,
                 messages=accumulator.messages,
                 name=run_name,
-                model_name=model_name,
+                model_name=opened.model,
                 context_window=accumulator.context_window,
                 context_used=accumulator.context_used,
                 permission_mode=permission_mode,
