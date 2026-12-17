@@ -29,12 +29,10 @@ from octomate_cli.emit import (
 from octomate_cli.tentacles.codex import CODEX_HOOK_PATH as CANONICAL_CODEX_HOOK_PATH
 from octomate_cli.tentacles.codex.hooks import HOOK_TIMEOUT as CANONICAL_HOOK_TIMEOUT
 from octomate_cli.tentacles.hooks import EMIT_SCRIPT
-from openai_codex import CodexError
-from openai_codex.generated.v2_all import ThreadReadResponse
 from pydantic import ValidationError
 
 SECRET = "the-hook-token"
-# Transport tests use a child event so they never launch a real Codex process.
+# Transport tests use a child event to skip the session index lookup.
 PAYLOAD = {"hook_event_name": "SubagentStop", "session_id": "s1", "turn_id": "t1"}
 
 
@@ -136,33 +134,6 @@ def test_an_undriven_session_is_not_marked(router: tuple[str, Received]) -> None
     assert "octomate_driven" not in received.body
 
 
-def test_claude_hooks_work_without_the_codex_extra(
-    router: tuple[str, Received], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    url, received = router
-    payload = {"hook_event_name": "Stop", "session_id": "s1"}
-    monkeypatch.setitem(sys.modules, "openai_codex", None)
-    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(payload)))
-
-    assert emit_module.main(url.replace(CODEX_HOOK_PATH, "/hooks/claude"), SECRET) == 0
-    assert received.body == payload
-
-
-def test_codex_lookup_names_the_missing_extra(
-    router: tuple[str, Received],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    url, received = router
-    payload = {"hook_event_name": "Stop", "session_id": "s1"}
-    monkeypatch.setitem(sys.modules, "openai_codex", None)
-    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(payload)))
-
-    assert emit_module.main(url, SECRET) == 1
-    assert "install octomate-cli[codex]" in capsys.readouterr().err
-    assert received.body is None
-
-
 def test_forwarding_preserves_unmodeled_fields_and_explicit_nulls(
     router: tuple[str, Received],
 ) -> None:
@@ -191,105 +162,125 @@ def test_forwarding_preserves_unmodeled_fields_and_explicit_nulls(
         '{"hook_event_name": "Stop", "session_id": "s1", "agent_id": []}',
     ],
 )
-def test_invalid_hook_payloads_fail_before_sdk_or_http_calls(
+def test_invalid_hook_payloads_fail_before_lookup_or_http_calls(
     monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
     monkeypatch.setattr(sys, "stdin", StringIO(raw))
     with (
-        patch("openai_codex.client.CodexClient") as client,
+        patch.object(emit_module, "codex_session_name") as lookup,
         patch.object(emit_module.urllib.request, "urlopen") as post,
         pytest.raises(ValidationError),
     ):
         emit_module.main("http://localhost/hooks/codex", SECRET)
 
-    client.assert_not_called()
+    lookup.assert_not_called()
     post.assert_not_called()
 
 
 @pytest.mark.parametrize("event", ["SessionStart", "UserPromptSubmit", "Stop"])
-@pytest.mark.parametrize("name", ["修复 session names", None, "", "  "])
-def test_codex_hooks_read_the_name_through_the_sdk(
+def test_codex_hooks_send_the_latest_indexed_name_without_the_sdk(
     router: tuple[str, Received],
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     event: str,
-    name: str | None,
 ) -> None:
     url, received = router
     payload = {**PAYLOAD, "hook_event_name": event}
     monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(payload)))
-    response = ThreadReadResponse.model_validate(
-        {
-            "thread": {
-                "id": "s1",
-                "sessionId": "s1",
-                "name": name,
-                "agentNickname": "Kepler",
-                "cliVersion": "0.147.0",
-                "createdAt": 0,
-                "updatedAt": 0,
-                "cwd": "/client/project",
-                "ephemeral": False,
-                "modelProvider": "openai",
-                "preview": "the opening line",
-                "source": "cli",
-                "status": {"type": "notLoaded"},
-                "turns": [],
-            }
-        }
+    monkeypatch.setitem(sys.modules, "openai_codex", None)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "session_index.jsonl").write_text(
+        '{"id":"s1","thread_name":"old"}\n'
+        '{"id":"s1","thread_name":"修复 session names"}\n'
+        '{"id":"s10","thread_name":"other"}\n'
+        '{"id":"s1","thread_name":42}\n'
+        '{"id":"s1","thread_name":"unfinished'
     )
-    with patch("openai_codex.client.CodexClient", autospec=True) as factory:
-        client = factory.return_value.__enter__.return_value
-        client.thread_read.return_value = response
 
-        assert emit_module.main(url, SECRET) == 0
-
-        client.initialize.assert_called_once_with()
-        client.thread_read.assert_called_once_with("s1", include_turns=False)
-        client.thread_resume.assert_not_called()
-        client.thread_start.assert_not_called()
-        factory.return_value.__exit__.assert_called_once()
-    expected = {**payload, "session_name": name} if name and name.strip() else payload
-    assert received.body == expected
+    assert emit_module.main(url, SECRET) == 0
+    assert received.body == {**payload, "session_name": "修复 session names"}
     assert received.authorization == f"Bearer {SECRET}"
 
 
+def test_reverse_lookup_skips_mentions_of_the_session_id_in_other_titles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "session_index.jsonl").write_text(
+        '{"id":"s1","thread_name":"first"}\n'
+        + '{"id":"other","thread_name":"unrelated"}\n' * 500
+        + '{"id":"s2","thread_name":"compare s1 with s1"}\n'
+    )
+
+    assert emit_module.codex_session_name("s1") == "first"
+    assert emit_module.codex_session_name("") is None
+
+
+@pytest.mark.parametrize("name", ["New name", "", "   "])
+def test_codex_default_home_respects_a_renamed_or_cleared_session(
+    router: tuple[str, Received], tmp_path: Path, name: str
+) -> None:
+    url, received = router
+    payload = {**PAYLOAD, "hook_event_name": "Stop"}
+    home = tmp_path / ".codex"
+    home.mkdir()
+    (home / "session_index.jsonl").write_text(
+        '{"id":"s1","thread_name":"old"}\n'
+        + json.dumps({"id": "s1", "thread_name": name})
+    )
+    result = emit(["--url", url], {TOKEN_ENV: SECRET, "HOME": str(tmp_path)}, payload)
+    assert result.returncode == 0
+    assert received.body == (
+        {**payload, "session_name": name} if name.strip() else payload
+    )
+
+
+@pytest.mark.parametrize("index", ["missing", "empty", "unreadable", "unmatched"])
+def test_an_unavailable_name_still_delivers_the_hook(
+    router: tuple[str, Received], tmp_path: Path, index: str
+) -> None:
+    url, received = router
+    payload = {**PAYLOAD, "hook_event_name": "UserPromptSubmit"}
+    path = tmp_path / "session_index.jsonl"
+    match index:
+        case "empty":
+            path.touch()
+        case "unreadable":
+            path.mkdir()
+        case "unmatched":
+            path.write_text('{"id":"s10","thread_name":"other"}')
+
+    result = emit(
+        ["--url", url], {TOKEN_ENV: SECRET, "CODEX_HOME": str(tmp_path)}, payload
+    )
+    assert result.returncode == 0
+    assert received.body == payload
+
+
 @pytest.mark.parametrize(
-    "error", [CodexError("not persisted yet"), OSError("cannot launch")]
+    ("path", "payload"),
+    [
+        ("/hooks/claude", {**PAYLOAD, "hook_event_name": "Stop"}),
+        (CODEX_HOOK_PATH, {**PAYLOAD, "hook_event_name": "Stop", "agent_id": "child"}),
+        (CODEX_HOOK_PATH, PAYLOAD),
+        (
+            CODEX_HOOK_PATH,
+            {**PAYLOAD, "hook_event_name": "Stop", "session_name": "provided"},
+        ),
+    ],
 )
-def test_a_name_lookup_failure_still_delivers_the_hook(
+def test_hooks_that_do_not_need_a_name_skip_the_index(
     router: tuple[str, Received],
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    error: CodexError | OSError,
+    path: str,
+    payload: dict[str, str],
 ) -> None:
     url, received = router
-    payload = {**PAYLOAD, "hook_event_name": "Stop"}
     monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(payload)))
-    with patch("openai_codex.client.CodexClient", autospec=True) as factory:
-        client = factory.return_value.__enter__.return_value
-        client.thread_read.side_effect = error
-
-        assert emit_module.main(url, SECRET) == 0
-
-        factory.return_value.__exit__.assert_called_once()
-    assert received.body == payload
-    assert "session name lookup for s1 failed" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("child", [False, True])
-def test_codex_names_are_not_requested_for_claude_or_child_hooks(
-    router: tuple[str, Received], monkeypatch: pytest.MonkeyPatch, child: bool
-) -> None:
-    url, received = router
-    path = CODEX_HOOK_PATH if child else "/hooks/claude"
-    payload = {**PAYLOAD, "hook_event_name": "Stop"}
-    if child:
-        payload["agent_id"] = "child"
-    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(payload)))
-    with patch("openai_codex.client.CodexClient", autospec=True) as factory:
+    with patch.object(emit_module, "codex_session_name") as lookup:
         assert emit_module.main(base_of(url) + path, SECRET) == 0
 
-        factory.assert_not_called()
+        lookup.assert_not_called()
     assert received.body == payload
 
 
@@ -483,8 +474,7 @@ def test_the_script_and_the_settings_class_agree_on_which_file_wins(
 
 def test_the_script_never_imports_the_octomate_package() -> None:
     """Why this script exists at all: importing the package builds `Octomate` and pulls
-    in pydantic-ai (~1.9s). Reading names needs the Codex SDK, but must not also
-    import the server package into every blocking hook."""
+    in pydantic-ai (~1.9s) on every blocking hook."""
     probe = (
         "import importlib.util, sys;"
         f"spec = importlib.util.spec_from_file_location('emit', {str(EMIT_SCRIPT)!r});"

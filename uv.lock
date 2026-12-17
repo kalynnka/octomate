@@ -2238,16 +2238,12 @@ dependencies = [
 claude = [
     { name = "claude-agent-sdk" },
 ]
-codex = [
-    { name = "openai-codex" },
-]
 
 [package.metadata]
 requires-dist = [
     { name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = ">=0.2.187" },
     { name = "httpx2", specifier = ">=2" },
     { name = "octomate-protocol", editable = "protocol" },
-    { name = "openai-codex", marker = "extra == 'codex'", specifier = ">=0.171.0" },
     { name = "pydantic", specifier = ">=2.12.5" },
     { name = "pydantic-settings", specifier = ">=2.14.1" },
     { name = "pyyaml", specifier = ">=6" },
@@ -2259,7 +2255,7 @@ requires-dist = [
     { name = "watchfiles", specifier = ">=1.1.1" },
     { name = "websockets", specifier = ">=15" },
 ]
-provides-extras = ["claude", "codex"]
+provides-extras = ["claude"]
 
 [[package]]
 name = "octomate-protocol"
