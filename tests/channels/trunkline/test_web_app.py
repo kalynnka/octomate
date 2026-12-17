@@ -1463,6 +1463,17 @@ async def test_a_new_thread_posted_by_the_console_carries_its_project(
             },
         )
         [listed] = (await client.get("/api/trunkline/threads")).json()["items"]
+        workspace = await client.get(
+            "/api/trunkline/threads",
+            params={
+                "project_id": json.dumps({"eq": offered[0]["id"]}),
+                "kind": '{"eq":"thread"}',
+                "active_agent_tentacle_id": '{"is_null":false}',
+                "order_by": ["-updated_at", "-id"],
+                "limit": 1,
+            },
+        )
+        assert workspace.json()["items"] == [listed]
         filed = (
             await client.get(f"/api/trunkline/threads/{listed['id']}/projects")
         ).json()
@@ -2115,6 +2126,58 @@ async def test_project_pages_validate_continuation_and_limits(tmp_path: Path) ->
             assert response.status_code == 422
 
 
+async def test_archive_thread_requires_ownership_and_keeps_history(
+    octomate: Octomate,
+) -> None:
+    agent, _ = build_scripted_agent([])
+    await _register(octomate, agent)
+    other = await a_user("other")
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://testserver",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        for owner, expected in [(CONSOLE_USER_ID, 204), (other.id, 403)]:
+            key = str(owner)
+            thread = await octomate.threads.ensure(
+                ThreadKey(
+                    channel_tentacle_id="slack",
+                    chat_type="thread",
+                    chat_id="C123",
+                    channel_thread_id=key,
+                ),
+                owner_id=owner,
+            )
+            await octomate.threads.record_inbounds(
+                [
+                    MessageEvent(
+                        tentacle_id="slack",
+                        message_id=key,
+                        chat_type="thread",
+                        chat_id="C123",
+                        user_id="U1",
+                        channel_thread_id=key,
+                        sender=UserProfile(
+                            channel_user_id="U1", user_id=CONSOLE_USER_ID
+                        ),
+                        segments=[TextSegment(data={"text": "Preserve this"})],
+                    )
+                ]
+            )
+            base = f"/api/trunkline/threads/{thread.id}"
+            assert (await client.post(f"{base}/archive")).status_code == expected
+            detail = (await client.get(base)).json()
+            assert detail["status"] == ("archived" if expected == 204 else "active")
+            history = (await client.get(f"{base}/messages")).json()
+            assert history["items"][0]["message_text"] == "Preserve this"
+
+        archived = await client.get(
+            "/api/trunkline/threads", params={"status": '{"eq":"archived"}'}
+        )
+        [item] = archived.json()["items"]
+        assert item["channel_thread_id"] == str(CONSOLE_USER_ID)
+
+
 async def test_thread_search_precedes_pagination(octomate: Octomate) -> None:
     agent, _ = build_scripted_agent([])
     await _register(octomate, agent)
@@ -2161,7 +2224,7 @@ async def test_thread_search_precedes_pagination(octomate: Octomate) -> None:
                 path,
                 params={
                     "cursor": newest["next_cursor"],
-                    "status": '{"eq":"closed"}',
+                    "status": '{"eq":"archived"}',
                     "offset": 1,
                 },
             )

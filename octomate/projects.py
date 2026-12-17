@@ -74,7 +74,7 @@ async def update_project(
     user: Annotated[User, Security(current_user, scopes=["api:write"])],
     manager: Annotated[ProjectManager, Depends(project_manager)],
 ) -> Project:
-    """Change metadata; enabled=false archives, enabled=true restores, retaining files."""
+    """Disabling archives the project and its threads. Restoring retains their status."""
     try:
         return await manager.update(user.id, project_id, body)
     except FileNotFoundError as error:
@@ -83,6 +83,21 @@ async def update_project(
         raise HTTPException(422, str(error)) from error
     except IntegrityError as error:
         raise HTTPException(409, "Project name or volume is already in use") from error
+
+
+@project_router.post(
+    "/{project_id}/archive-threads", status_code=204, response_model=None
+)
+async def archive_project_threads(
+    project_id: UUID7,
+    user: Annotated[User, Security(current_user, scopes=["api:write"])],
+    manager: Annotated[ProjectManager, Depends(project_manager)],
+) -> None:
+    """Archive threads filed under an owned project while keeping it available."""
+    try:
+        await manager.archive_threads(user.id, project_id)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @project_router.delete("/{project_id}", status_code=204, response_model=None)

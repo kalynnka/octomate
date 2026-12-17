@@ -442,6 +442,16 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         does."""
         return thread_title(source.name or thread.title)
 
+    async def archive(self, thread: Thread) -> None:
+        """Archive the thread without changing its ledger or project binding."""
+        async with async_session() as session:
+            stored = await session.get(Thread, thread.id, options=[noload("*")])
+            if stored is None:
+                raise FileNotFoundError("Thread not found")
+            stored.status = "archived"
+            await session.commit()
+        thread.status = "archived"
+
     async def rename(self, thread: Thread, title: str | None) -> Thread:
         """Give the thread the name the runtime running it grabbed for itself.
 

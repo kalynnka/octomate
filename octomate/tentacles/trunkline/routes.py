@@ -1,4 +1,4 @@
-"""The Trunkline console HTTP surface, mounted under `/api/trunkline`.
+"""The Trunkline HTTP API, mounted under `/api/trunkline`.
 
 Native readers may send an OAuth bearer in the Authorization header to HTTP
 reads and WebSocket handshakes. It must carry `api:read` for the configured
@@ -16,10 +16,7 @@ the owner only. Shared-session readers retain the browser's ledger and activity
 access without gaining ownership. All live connections authenticate at handshake;
 clients close them on sign-out and reconnect with a refreshed token.
 
-The console is an entry and a reader, and it reads the domain in the shape the
-domain has: a thread, the conversations under it, the runs under those, and the
-thread's chat messages. Every read answers with the transmuter itself rather
-than a console-shaped copy of it, so the payload is the row.
+Reads return the transmuters for threads, conversations, runs and messages.
 
 What a read leaves out it leaves out deliberately. A thread's messages are
 their own request, because a listing that carried every thread's ledger would
@@ -39,14 +36,14 @@ asks for the messages; the rest want the row.
 
 Directives create or continue threads on the trunkline channel itself. Directives,
 batch responses and thread operations are answered as soon as their kick is on
-its way, and what the run does reaches the console over `/live`: a websocket
+its way. The run publishes events over `/live`, a websocket
 that carries a thread's wire events for as long as it is open, named by the
 thread's row id or, for a Trunkline thread with no row yet, by the key its
 directives carry. The kick's `reflex_asleep` arrives there last.
 
 Thread operations act on a thread of any channel the user owns.
-`GET threads/{id}/operations` answers a `ThreadOperations`, which the console reads
-when its operation controls open. `GET threads/{id}/channels/{channel}/addresses`
+`GET threads/{id}/operations` returns `ThreadOperations`.
+`GET threads/{id}/channels/{channel}/addresses`
 lists one level of a connected channel's destinations as `ChannelAddress` rows
 whose `metadata` carries a `name`: a row with `metadata.inside` is a place to open,
 by passing that value back as `?inside=`, and `metadata.barred` says why a thread
@@ -62,10 +59,8 @@ Where the work happened — a thread's project and a run's directory — is read
 here and nowhere written: a thread's project is frozen when its row is written,
 and both are learned from the session that ran, so no endpoint takes either.
 
-A conversation's approval posture is the exception: it is the console's to
-change mid-thread, and the conversation is what
-remembers it. It is switched through PATCH, or — while the thread is still being
-composed and has no row to switch — carried on the directive that creates it."""
+The initial directive can set a conversation's approval mode. PATCH changes
+the mode on an existing conversation."""
 
 from dataclasses import replace
 from typing import Annotated, NotRequired, TypedDict
@@ -177,7 +172,8 @@ class DirectiveBody(BaseModel):
 
     text: str
     reviews: list[CommentData] = Field(
-        default_factory=list, description="File and line annotations in composer order."
+        default_factory=list,
+        description="File and line annotations in submission order.",
     )
     attachment_ids: list[UUID7] = Field(
         default_factory=list,
@@ -220,10 +216,10 @@ class DirectiveBody(BaseModel):
 
 
 class TeleportBody(TypedDict):
-    """A teleport asked from the console. `new_thread` is true unless sent; the
-    console sends none, so Teleport opens a thread at the destination picked. A
-    `prompt` is the user's next message in the Trunkline thread the move lands
-    in, and any other destination refuses it."""
+    """Teleport opens a new thread at the destination by default.
+
+    Only Trunkline destinations accept a `prompt` as the user's next message.
+    """
 
     destination: ChannelAddress
     new_thread: NotRequired[bool]
@@ -233,9 +229,8 @@ class TeleportBody(TypedDict):
 
 
 class SummonBody(TypedDict):
-    """A summon asked from the console: the agent and model that take the
-    conversation over where it is, the brief they start from, and the hint
-    recorded with the handoff."""
+    """The agent and model taking over a conversation, their starting brief
+    and the hint recorded with the handoff."""
 
     agent_id: str
     model: str
@@ -248,8 +243,7 @@ class AgentPostures(BaseModel):
     """An agent's approval modes and default, as `GET /permissions` lists them."""
 
     modes: tuple[PermissionMode, ...] = Field(
-        description="This agent's whole vocabulary, in the order a picker steps "
-        "through it."
+        description="Approval modes in the order defined by this agent."
     )
     default: AgentPermissionMode = Field(
         description="What a conversation of this agent's runs under when it declares "
@@ -353,7 +347,7 @@ def build_trunkline_router(
     *,
     channel_id: str,
 ) -> APIRouter:
-    """Build the console HTTP router bound to a registered TrunklineTentacle."""
+    """Build the HTTP router bound to a registered TrunklineTentacle."""
     registered = octomate.channels.get(channel_id)
     if not isinstance(registered, TrunklineTentacle):
         raise ValueError(
@@ -410,7 +404,7 @@ def build_trunkline_router(
         nerves: Annotated[Nerves, Depends(nervous_system)],
     ) -> None:
         prompt = body.get("prompt")
-        # Only a thread here takes a message from this console.
+        # Only Trunkline threads accept directives here.
         if prompt is not None and body["destination"].channel_tentacle_id != channel.id:
             raise HTTPException(
                 409, "A prompt can follow a teleport only into a Trunkline thread."
@@ -489,14 +483,10 @@ def build_trunkline_router(
         "/permissions", dependencies=[Security(current_user, scopes=["api:read"])]
     )
     async def permission_modes() -> dict[str, AgentPostures]:
-        """Each registered agent's approval vocabulary, in the order a picker steps
-        through it — a provider's own scale, never a shared one, so the list a
-        conversation may be given is keyed by the agent that reads it.
+        """Return approval modes and defaults for agents this instance runs.
 
-        Only the agents this instance runs: a posture is stored on a conversation,
-        and an agent nobody can be routed to has no conversation to store one on. The
-        tailed runtimes are absent for the same reason, which is what keeps the console
-        reporting their posture rather than offering to switch it."""
+        Each provider defines its own modes. Tailed runtimes are read-only.
+        """
         postures: dict[str, AgentPostures] = {}
         for agent_id, agent in octomate.agents.items():
             configured = agent.default_permission_mode
@@ -511,8 +501,7 @@ def build_trunkline_router(
 
     @router.get("/channels", dependencies=[Security(current_user, scopes=["api:read"])])
     async def list_channels() -> list[ChannelInfo]:
-        """The channels this instance actually connected — the sidebar's rail
-        mirrors this, so a channel disabled in config never appears."""
+        """List the channels connected to this instance."""
         return [
             ChannelInfo(id=channel_id, kind=type(tentacle).__name__)
             for channel_id, tentacle in octomate.channels.items()
@@ -520,16 +509,10 @@ def build_trunkline_router(
 
     @router.get("/agents", dependencies=[Security(current_user, scopes=["api:read"])])
     async def list_agents() -> list[AgentInfo]:
-        """The registered agents with their catalogs — every model each one can be
-        routed to, its model description, and the effort levels it takes.
+        """List registered agents, their full model catalogs and live session counts.
 
-        `GET /routes` answers the composer's question, which is narrower: the ids a
-        directive may name, with the entry agent's default alone. This answers the
-        Agents page's question, which is what the instance is made of, so it keeps
-        the models that question drops and adds what no route id carries.
-
-        The session counts are the live ones, read off the tentacle as the request
-        passes: what this instance is driving now, and what it is only reading.
+        Each catalog includes model descriptions and supported effort levels.
+        `GET /routes` lists only the route IDs a directive may name.
         """
         return [agent.info for agent in octomate.agents.values()]
 
@@ -556,12 +539,22 @@ def build_trunkline_router(
         except ValidationError as error:
             raise RequestValidationError(error.errors()) from error
 
+    @router.post("/threads/{thread_id}/archive", status_code=204, response_model=None)
+    async def archive_thread(
+        thread: Annotated[Thread, Security(controlled_thread, scopes=["api:write"])],
+        threads: Annotated[ThreadManager, Depends(thread_manager)],
+    ) -> None:
+        """Archive a thread owned by the current user, preserving its history."""
+        try:
+            await threads.archive(thread)
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from error
+
     @router.get("/threads/{thread_id}", response_model_exclude={"messages", "parent"})
     async def read_thread(
         thread: Annotated[Thread, Security(accessible_thread, scopes=["api:read"])],
     ) -> Thread:
-        """One thread and its handoffs, by row id — any channel's, not only the
-        console's own."""
+        """Read a thread and its handoffs by ID across all channels."""
         return thread
 
     @router.get(
@@ -959,10 +952,9 @@ def build_trunkline_live_router(channel: TrunklineTentacle) -> APIRouter:
         thread_key: Annotated[
             str | None,
             Query(
-                description="A Trunkline thread by the key its directives carry, "
-                "so a thread being composed can be watched before its first "
-                "directive; empty for the composer itself, which a command "
-                "sent before any thread exists answers on."
+                description="A Trunkline directive key can be watched before the "
+                "first directive creates a thread. An empty key receives command "
+                "responses before any thread exists."
             ),
         ] = None,
         replay: Annotated[

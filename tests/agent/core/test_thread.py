@@ -320,7 +320,7 @@ async def test_thread_round_trips_with_messages_and_handoffs() -> None:
         assert stored is not None
         await stored.messages
         await stored.handoffs
-        stored.status = "closed"
+        stored.status = "archived"
         await session.commit()
 
     async with async_session() as session:
@@ -333,7 +333,7 @@ async def test_thread_round_trips_with_messages_and_handoffs() -> None:
         await reloaded.messages
         await reloaded.handoffs
 
-    assert reloaded.status == "closed"
+    assert reloaded.status == "archived"
     assert reloaded.key == ThreadKey.model_validate(_address(user_id="alice"))
     assert reloaded.messages[0].message_text == "handoff this"
     assert reloaded.active_agent_tentacle_id == "claude"
