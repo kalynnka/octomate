@@ -154,6 +154,7 @@ async def test_finalize_waits_for_snapshot_receipt_before_eof(
             hello = client_message_adapter.validate_json(await websocket.recv())
             assert isinstance(hello, StreamHello)
             assert hello.protocol == STREAM_PROTOCOL
+            assert hello.first_line == (previous or prefix).decode().rstrip("\n")
             assert hello.catchup_end == len(previous + prefix)
             assert websocket.request is not None
             assert websocket.request.headers["Authorization"] == "Bearer test-token"
@@ -173,6 +174,7 @@ async def test_finalize_waits_for_snapshot_receipt_before_eof(
             assert isinstance(line, StreamLine)
             assert line.start == len(previous)
             assert line.line == prefix.decode().rstrip("\n")
+            request = None
             if upload_transcript:
                 request = client_message_adapter.validate_json(await websocket.recv())
                 assert isinstance(request, StreamSnapshotStart)
@@ -184,7 +186,7 @@ async def test_finalize_waits_for_snapshot_receipt_before_eof(
             with transcript.open("ab") as handle:
                 handle.write(later)
             await websocket.send(StreamFinalize().model_dump_json())
-            if upload_transcript:
+            if request is not None:
                 # Finalization can arrive while the preceding batch awaits storage.
                 await websocket.send(
                     StreamSnapshotStored(
@@ -222,6 +224,7 @@ async def test_finalize_waits_for_snapshot_receipt_before_eof(
             transcript,
             str(tmp_path),
             "test-token",
+            spool=tmp_path / "children.paths",
         )
         await finished
 
