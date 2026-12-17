@@ -249,6 +249,58 @@ async def test_records_runs_with_byte_ranges() -> None:
     assert kinds == ["ModelRequest", "ModelResponse", "ModelRequest", "ModelResponse"]
 
 
+async def test_manual_session_title_wins_across_turns_and_reconnects() -> None:
+    app = Octomate()
+    _, tailer = wired(app)
+    generated: JsonObject = {
+        "type": "ai-title",
+        "sessionId": SESSION_ID,
+        "aiTitle": "Generated",
+    }
+    manual: JsonObject = {
+        "type": "custom-title",
+        "sessionId": SESSION_ID,
+        "customTitle": "  我的标题  ",
+    }
+    records = [generated, *TURN_ONE, manual, generated, *TURN_TWO]
+    await stream_in(tailer, app.nerves.events, records)
+    thread = await a_loaded_thread(app.threads, SESSION_KEY)
+    assert thread.title == "我的标题"
+    assert (await tailer.ensure_session(SESSION_ID)).name == "我的标题"
+
+    async with app.nerves.events.publish(SESSION_ADDRESS) as impulses:
+        state, _ = await tailer.attach_remote(
+            SESSION_ID, CLIENT_PATH, SENDER, SESSION_ADDRESS, impulses
+        )
+        assert state.offset == total_bytes(records)
+        await feed_records(tailer, state, [generated], start=state.offset)
+        assert (await tailer.ensure_session(SESSION_ID)).name == "我的标题"
+        await feed_records(
+            tailer, state, [{**manual, "customTitle": "Renamed"}], start=state.offset
+        )
+        await tailer.finish_remote(state)
+    assert (await a_loaded_thread(app.threads, SESSION_KEY)).title == "Renamed"
+    assert (await tailer.ensure_session(SESSION_ID)).name == "Renamed"
+
+
+async def test_ignored_titles_do_not_block_generated_title_revisions() -> None:
+    app = Octomate()
+    _, tailer = wired(app)
+    await stream_in(
+        tailer,
+        app.nerves.events,
+        [
+            {"type": "ai-title", "sessionId": SESSION_ID, "aiTitle": "First"},
+            {"type": "custom-title", "sessionId": SESSION_ID, "customTitle": "  "},
+            {"type": "custom-title", "sessionId": "other", "customTitle": "Unrelated"},
+            {"type": "ai-title", "sessionId": SESSION_ID, "aiTitle": "Updated"},
+            {"type": "ai-title", "sessionId": "other", "aiTitle": "Unrelated"},
+        ],
+    )
+    assert (await a_loaded_thread(app.threads, SESSION_KEY)).title == "Updated"
+    assert (await tailer.ensure_session(SESSION_ID)).name == "Updated"
+
+
 @pytest.mark.parametrize("reconnect", [False, True])
 async def test_cost_state_fills_only_unreported_turn_usage(reconnect: bool) -> None:
     octomate = Octomate()

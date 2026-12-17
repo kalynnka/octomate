@@ -340,6 +340,14 @@ class TranscriptAiTitleLine(TranscriptSchema):
     ai_title: str = Field(alias="aiTitle")
 
 
+class TranscriptCustomTitleLine(TranscriptSchema):
+    """A name the user gave the Claude session."""
+
+    type: Literal["custom-title"]
+    session_id: str = Field(alias="sessionId")
+    custom_title: str = Field(alias="customTitle")
+
+
 class TranscriptLastPromptLine(TranscriptSchema):
     type: Literal["last-prompt"]
     session_id: str = Field(alias="sessionId")
@@ -381,6 +389,7 @@ TranscriptLine = Annotated[
     | TranscriptQueueOperationLine
     | TranscriptCostStateLine
     | TranscriptAiTitleLine
+    | TranscriptCustomTitleLine
     | TranscriptLastPromptLine
     | TranscriptModeLine
     | TranscriptPermissionModeLine

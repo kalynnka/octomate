@@ -50,6 +50,7 @@ from octomate.tentacles.claude.transcript import (
     TranscriptAssistantLine,
     TranscriptAttachmentLine,
     TranscriptCostStateLine,
+    TranscriptCustomTitleLine,
     TranscriptLine,
     TranscriptModelUsage,
     TranscriptSystemLine,
@@ -228,6 +229,8 @@ class ClaudeTranscriptTailer:
         # run commit here can't race a hook reserving the same run. Its own registry when the tailer runs standalone.
         self.locks = locks if locks is not None else SessionLocks()
         self.sessions: dict[str, TailState] = {}
+        # A new tail attaches each turn, often past the user's last rename.
+        self.manually_named_sessions: set[str] = set()
         # Each session's subagents that started and have not settled, as its hooks
         # report them. An interrupted one settles here, where its marker is read.
         self.working_subagents: dict[str, list[str]] = {}
@@ -278,6 +281,7 @@ class ClaudeTranscriptTailer:
 
     async def shutdown(self) -> None:
         self.sessions.clear()
+        self.manually_named_sessions.clear()
 
     async def attach_remote(
         self,
@@ -497,8 +501,8 @@ class ClaudeTranscriptTailer:
                 state_id == state.session_id
             ):
                 state.model_usage = line.model_usage
-            case TranscriptAiTitleLine():
-                await self.record_title(state, line.ai_title)
+            case TranscriptAiTitleLine() | TranscriptCustomTitleLine():
+                await self.record_title(state, line)
             case TranscriptAttachmentLine(is_sidechain=False):
                 if (event := await self.fold_attachment(state, line, end)) is not None:
                     yield event
@@ -576,16 +580,23 @@ class ClaudeTranscriptTailer:
                 )
                 (tail or state).compactions_pending = False
 
-    async def record_title(self, state: TailState, title: str) -> None:
-        """Carry the name Claude gave this session onto the rows that show it.
-
-        The transcript restates the title on every turn and revises it as the work
-        turns out to be about something else, so the comparison — not the write —
-        is what runs per line. The thread takes it too: a native thread is its
-        session, and a name about the work beats the line the thread opened with.
-        """
+    async def record_title(
+        self, state: TailState, line: TranscriptAiTitleLine | TranscriptCustomTitleLine
+    ) -> None:
+        """The latest manual name takes precedence over generated titles."""
         conversation = state.conversation
-        if conversation is None or conversation.name == title.strip():
+        if conversation is None or line.session_id != state.session_id:
+            return
+        match line:
+            case TranscriptCustomTitleLine():
+                title = line.custom_title.strip()
+                if title:
+                    self.manually_named_sessions.add(state.session_id)
+            case TranscriptAiTitleLine():
+                if state.session_id in self.manually_named_sessions:
+                    return
+                title = line.ai_title.strip()
+        if not title or conversation.name == title:
             return
         await self.conversation_manager.set_name(conversation, title)
         thread = await self.thread_manager.ensure(
