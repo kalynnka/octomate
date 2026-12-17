@@ -166,6 +166,15 @@ FileVariantAdapter: TypeAdapter[FileVariant] = TypeAdapter(FileVariant)
 
 
 @dataclass(frozen=True, kw_only=True)
+class InlineAttachment:
+    """User-supplied bytes embedded in a native transcript."""
+
+    name: str
+    media_type: str
+    data: bytes
+
+
+@dataclass(frozen=True, kw_only=True)
 class MaterializedFile(HabitatFileData):
     """An attachment copy retained for a thread, independently of its invocations."""
 
