@@ -118,6 +118,7 @@ from octomate.schemas.thread import (
     ThreadCommand,
     ThreadKey,
     ThreadMessage,
+    ThreadQuery,
 )
 from octomate.schemas.user import ProfileInfo, User, UserProfile
 from octomate.signals import DeferredActionBatchResponse, QuestionAnswer, StillAwake
@@ -541,14 +542,19 @@ def build_trunkline_router(
 
     @router.get(
         "/threads",
-        summary="This user's threads, most recently touched first",
-        response_model_exclude={"__all__": {"messages", "parent"}},
+        summary="Threads this user participates in",
+        response_model_exclude={"items": {"__all__": {"messages", "parent"}}},
     )
-    async def list_threads(
+    async def list_thread(
         threads: Annotated[ThreadManager, Depends(thread_manager)],
         user: Annotated[User, Security(current_user, scopes=["api:read"])],
-    ) -> list[Thread]:
-        return await threads.list_threads(user_id=user.id)
+        criteria: Annotated[ThreadQuery, Query()],
+    ) -> Page[Thread]:
+        """List threads the user participates in. Continue with the cursor alone."""
+        try:
+            return await threads.list_thread(criteria, user_id=user.id)
+        except ValidationError as error:
+            raise RequestValidationError(error.errors()) from error
 
     @router.get("/threads/{thread_id}", response_model_exclude={"messages", "parent"})
     async def read_thread(

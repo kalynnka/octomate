@@ -87,6 +87,12 @@ async def test_active_agent_uses_latest_root_conversation_or_handoff(
             options=[selectinload(Thread["conversations"]).noload("*")],
         )
         assert stored is not None
+        assert (
+            await session.count(
+                Thread, expressions=[Thread["active_agent_tentacle_id"] == "claude"]
+            )
+            == 1
+        )
     thread = stored
     assert [conversation.id for conversation in thread.conversations] == [
         older.id,

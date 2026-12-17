@@ -11,6 +11,7 @@ from pydantic import UUID7, JsonValue
 from sqlalchemy import (
     JSON,
     Boolean,
+    ColumnElement,
     Float,
     ForeignKey,
     Index,
@@ -18,12 +19,17 @@ from sqlalchemy import (
     MetaData,
     String,
     Uuid,
+    case,
+    select,
     text,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
+from sqlalchemy.sql.functions import coalesce
 from uuid_utils.compat import uuid7
 
 from octomate.models.base import Base, MapperArgs, UTCDateTime
+from octomate.models.conversation import Conversation
 from octomate.types.threads import (
     ChannelActorKind,
     KickOutcome,
@@ -35,7 +41,6 @@ from octomate.types.threads import (
 
 if TYPE_CHECKING:
     from octomate.models.artifacts import Artifact
-    from octomate.models.conversation import Conversation
     from octomate.models.messages import ModelMessage
     from octomate.models.project import Project
     from octomate.models.user import UserProfile
@@ -341,6 +346,20 @@ class Thread(Base, TransmuterProxiedMixin):
         lazy="raise_on_sql",
     )
 
+    # Only senders on the thread's own ledger or entry participate. A fork's
+    # inherited messages never grant access to the fork.
+    participants: Mapped[list[UserProfile]] = relationship(
+        "UserProfile",
+        secondary="thread_messages",
+        primaryjoin=(
+            "or_(Thread.id == foreign(ThreadMessage.thread_id), "
+            "Thread.entry_message_id == foreign(ThreadMessage.id))"
+        ),
+        secondaryjoin="UserProfile.id == foreign(ThreadMessage.sender_id)",
+        viewonly=True,
+        lazy="raise_on_sql",
+    )
+
     # What the thread shows: each of its ledgers' messages, up to that ledger's cut.
     messages: Mapped[list[ThreadMessage]] = relationship(
         "ThreadMessage",
@@ -379,6 +398,34 @@ class Thread(Base, TransmuterProxiedMixin):
         order_by="Conversation.id",
         lazy="noload",
     )
+
+    @hybrid_property
+    def active_agent_tentacle_id(self) -> str | None:
+        if self.handoffs:
+            return self.handoffs[-1].to_agent_tentacle_id
+        for conversation in reversed(self.conversations):
+            if not conversation.subagent_id:
+                return conversation.agent_tentacle_id
+        return self.channel_tentacle_id if self.kind == "native_thread" else None
+
+    @active_agent_tentacle_id.inplace.expression
+    @classmethod
+    def active_agent_expression(cls) -> ColumnElement[str | None]:
+        return coalesce[str | None](
+            select(Handoff.to_agent_tentacle_id)
+            .where(Handoff.thread_id == cls.id)
+            .correlate_except(Handoff)
+            .order_by(Handoff.id.desc())
+            .limit(1)
+            .scalar_subquery(),
+            select(Conversation.agent_tentacle_id)
+            .where(Conversation.thread_id == cls.id, Conversation.subagent_id == "")
+            .correlate_except(Conversation)
+            .order_by(Conversation.id.desc())
+            .limit(1)
+            .scalar_subquery(),
+            case((cls.kind == "native_thread", cls.channel_tentacle_id)),
+        )
 
     def __init__(self, **values: UUID7 | str | datetime | None) -> None:
         """A new thread, showing its own ledger. A row loaded from the database is

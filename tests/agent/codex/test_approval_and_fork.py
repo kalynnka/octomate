@@ -402,12 +402,11 @@ async def test_fork_copies_history_settings_and_preserves_source(
         source_thread, to_agent_tentacle_id=agent.id, to_model=context.model
     )
     existing_ids = {
-        thread.id
-        for thread in await agent.threads.list_threads(user_id=context.user_id)
+        thread.id for thread in await agent.threads.list_thread(user_id=context.user_id)
     }
     outcome = await deliver(agent, context, "fork")
     assert isinstance(outcome, CommandResult)
-    threads = await agent.threads.list_threads(user_id=context.user_id)
+    threads = await agent.threads.list_thread(user_id=context.user_id)
     [target] = [thread for thread in threads if thread.id not in existing_ids]
     assert target.title == "Original conversation"
     target = await agent.threads.get(target.id)
@@ -446,9 +445,7 @@ async def test_fork_copies_history_settings_and_preserves_source(
         await agent.command_approval(copied, "review-1")
     assert len(FakeCodex.turn_calls) == 1
     assert await deliver(agent, context, "fork") == outcome
-    assert len(await agent.threads.list_threads(user_id=context.user_id)) == len(
-        threads
-    )
+    assert len(await agent.threads.list_thread(user_id=context.user_id)) == len(threads)
     FakeCodex.script = text_script("Continued the fork", thread_id="thread-fork")
     async with invocation_for(
         agent,
@@ -483,7 +480,7 @@ async def test_fork_failure_leaves_source_and_publishes_no_destination(
     source = await agent.conversations.get(context.conversation.id)
     assert source.external_id == "thread-new"
     assert len(source.runs) == 1
-    assert len(await agent.threads.list_threads(user_id=context.user_id)) == 1
+    assert len(await agent.threads.list_thread(user_id=context.user_id)) == 1
     assert len(FakeCodex.turn_calls) == 1
 
 
@@ -502,4 +499,4 @@ async def test_fork_of_an_im_run_uses_the_authorized_parent_surface(
     )
     context = await recorded_context(agent, context)
     assert (await deliver(agent, context, "fork")).status == "completed"
-    assert len(await agent.threads.list_threads(user_id=context.user_id)) == 2
+    assert len(await agent.threads.list_thread(user_id=context.user_id)) == 2

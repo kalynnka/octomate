@@ -100,7 +100,7 @@ async def teleport_to_trunkline(case: ForkCase, client: httpx2.AsyncClient) -> T
         assert response.status_code == 202, response.text
         kinds = [event["event_kind"] for event in await settled(live)]
     assert "run_error" not in kinds
-    listed = await app.threads.list_threads(user_id=case.owner_id)
+    listed = await app.threads.list_thread(user_id=case.owner_id)
     [landed] = [one for one in listed if one.channel_tentacle_id == "trunkline"]
     stored = await app.threads.get(landed.id)
     assert stored is not None
@@ -335,7 +335,7 @@ async def test_thread_access_does_not_grant_transcript_ownership(
     assert "Only the thread owner" in response.text
     kick.assert_not_called()
     case.fork.assert_not_awaited()
-    listed = await app.threads.list_threads(user_id=other.id)
+    listed = await app.threads.list_thread(user_id=other.id)
     assert [thread.id for thread in listed] == [case.source.thread_id]
 
 
@@ -407,7 +407,7 @@ async def test_native_teleport_imports_completed_history_before_resuming(
                 source=source.key.address(owner.channel_user_id),
             ),
         )
-    listed = await app.threads.list_threads(user_id=case.owner_id)
+    listed = await app.threads.list_thread(user_id=case.owner_id)
     [landed] = [
         thread for thread in listed if thread.channel_tentacle_id == destination
     ]

@@ -153,7 +153,7 @@ async def test_native_identity_sessions_pending_requests_and_live_events(
         await session.commit()
     listing = await client.get("/api/trunkline/threads")
     assert listing.status_code == 200, listing.text
-    assert listing.json()[0]["id"] == str(thread.id)
+    assert listing.json()["items"][0]["id"] == str(thread.id)
     conversations = await client.get(
         f"/api/trunkline/threads/{thread.id}/conversations"
     )
@@ -395,7 +395,7 @@ async def test_session_access_matches_browser_for_shared_and_private_threads(
     )
     for reader in (connected.browser, client):
         listing = await reader.get("/api/trunkline/threads")
-        assert {row["id"] for row in listing.json()} == {str(shared.id)}
+        assert {row["id"] for row in listing.json()["items"]} == {str(shared.id)}
         assert (
             await reader.get(f"/api/trunkline/threads/{shared.id}")
         ).status_code == 200

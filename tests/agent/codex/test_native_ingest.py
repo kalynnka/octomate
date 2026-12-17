@@ -631,7 +631,7 @@ async def test_a_legacy_driven_flag_does_not_suppress_ingestion() -> None:
         ),
     )
 
-    [thread] = await octomate.threads.list_threads()
+    [thread] = await octomate.threads.list_thread()
     assert thread.key == ThreadKey(
         channel_tentacle_id="codex", chat_type="thread", chat_id=SESSION_ID
     )

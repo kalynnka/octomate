@@ -13,6 +13,7 @@ existing Octomate tools and linked MCP accounts.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -30,7 +31,7 @@ from octomate.nerve import AgentTopic, Impulse, Nerves, ThreadTopic
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.project import Project
-from octomate.schemas.thread import Thread, ThreadKey
+from octomate.schemas.thread import Thread, ThreadKey, ThreadQuery
 from octomate.schemas.triage import AgentRouteKey
 from octomate.schemas.user import UserProfile
 from octomate.signals import (
@@ -541,13 +542,21 @@ class AcpBroker:
         cwd = PurePosixPath(request.cwd) if request.cwd else None
         if cwd is not None and not cwd.is_absolute():
             raise ValueError("Workspace directory must be absolute")
-        rows = await app.threads.list_threads(
-            self.tentacle.id, chat_id=str(self.sender.user_id), limit=100, offset=offset
+        page = await app.threads.list_thread(
+            ThreadQuery.model_validate(
+                {
+                    "limit": 100,
+                    "offset": offset,
+                    "order_by": ("-updated_at", "-id"),
+                    "parent_thread_id": '{"is_null":true}',
+                    "owner_id": json.dumps({"eq": str(owner_id)}),
+                    "channel_tentacle_id": json.dumps({"eq": self.tentacle.id}),
+                    "chat_id": json.dumps({"eq": str(owner_id)}),
+                }
+            )
         )
         sessions: list[schema.SessionInfo] = []
-        for thread in rows:
-            if thread.owner_id != owner_id:
-                continue
+        for thread in page.items:
             workspace = await self.session_cwd(thread)
             if workspace is None:
                 continue
@@ -563,7 +572,7 @@ class AcpBroker:
             )
         return schema.ListSessionsResponse(
             sessions=sessions,
-            next_cursor=str(offset + len(rows)) if len(rows) == 100 else None,
+            next_cursor=str(offset + len(page.items)) if page.has_more else None,
         )
 
     async def prompt(self, request: schema.PromptRequest) -> schema.PromptResponse:
