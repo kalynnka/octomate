@@ -755,9 +755,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     clearTurnTimers()
   })
 
+  type ThreadReadMode = 'refresh' | 'catch-up' | 'settle'
   /** The thread as the relay holds it now. A read already under way may have
    *  begun before what prompted this one, so it finishes and the thread is read again. */
-  const readThread = async (thId: string, conversationId?: string, catchUp = false) => {
+  const readThread = async (thId: string, conversationId?: string, mode: ThreadReadMode = 'refresh') => {
     const queryKey = detailKey(thId, conversationId)
     const currentReads = () => {
       // The opening query can finish before its result reaches the screen.
@@ -767,10 +768,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       return reads?.thread.id === thId && reads.conversationId === conversationId ? reads : undefined
     }
     const queryFn = () => {
-      // A running turn or pending command can change rows already on screen.
-      const reads = catchUp && !get().running && currentReads()
-      if (!reads || reads.unbound.some(row => row.kind === 'command' && !row.outcome)) return api.getThreadDetail(thId, conversationId)
-      return api.getThreadDetail(thId, conversationId, currentReads)
+      if (mode === 'refresh' || !currentReads()) return api.getThreadDetail(thId, conversationId)
+      return api.getThreadDetail(thId, conversationId, currentReads, mode)
     }
     const query = { queryKey, queryFn, staleTime: 0, retry: false }
     if (queryClient.isFetching({ queryKey: query.queryKey, exact: true })) await queryClient.fetchQuery(query)
@@ -833,14 +832,14 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     const reading = () => queryClient.isFetching({ queryKey: detailKey(thId, conversationId), exact: true }) > 0
     /** Read the thread again: the ledger takes over every card but the unfinished
      *  turn's and the artifacts, and those too where it holds the same card. */
-    const reload = async (catchUp = false) => {
-      const detail = await readThread(thId, conversationId, catchUp)
+    const reload = async (mode: ThreadReadMode = 'settle') => {
+      const detail = await readThread(thId, conversationId, mode)
       if (!shown()) return
       const saved = new Set(detail.ledger.map((item) => item.uid))
       set((s) => ({
         detail,
         // Appending missed messages must not evict the row the reader is looking at.
-        ledgerN: catchUp && s.detail ? s.ledgerN + Math.max(0, detail.ledger.length - s.detail.ledger.length) : s.ledgerN,
+        ledgerN: mode !== 'refresh' && s.detail ? s.ledgerN + Math.max(0, detail.ledger.length - s.detail.ledger.length) : s.ledgerN,
         live: s.live.filter((item) => !saved.has(item.uid) && (turnItems.has(item.uid) || item.kind === 'artifact' || item.kind === 'notice')),
         running: fold !== undefined,
         readyThreads: fold ? s.readyThreads : s.readyThreads.filter(id => id !== thId),
@@ -961,7 +960,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       actions.reportThreadError(thId, `live updates did not connect — ${reason}`)
       return
     }
-    if (again) await reload(again === 'catch-up')
+    if (again) await reload(again)
   }
 
   /**
@@ -1476,7 +1475,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const s = get()
       if (s.ntOn || s.searchContext) return
       const log = document.getElementById('trk-chatlog')
-      if (log !== null && !nearChatBottom() && scrollTop < log.clientHeight * 2) actions.loadOlder()
+      if (log !== null && !nearChatBottom(2) && scrollTop < log.clientHeight * 2) actions.loadOlder()
     },
 
     /* ---------------------------------------------------- theme ---------- */

@@ -1251,6 +1251,20 @@ aside:is([data-dragging], :has(> .hov-resize:is(:hover, :focus-visible))) {
 .trk-user-message > .trk-message-references { max-width: 72%; margin: 0; }
 .trk-user-message > .trk-message-references .trk-reference-tags { justify-content: flex-end; }
 .trk-reference-tags { position: relative; display: flex; flex-wrap: wrap; gap: 4px; }
+.trk-message-references:has(.trk-reference-count) { width: fit-content; flex-flow: row-reverse wrap; }
+.trk-reference-tags:has(.trk-reference-count) { min-width: 0; max-width: 100%; flex-wrap: nowrap; }
+.trk-reference-tags:has(.trk-reference-count) > .trk-reference { min-width: 0; }
+.trk-reference-count {
+  order: -1; flex: none; min-height: 24px; padding: 2px 5px; border: 0; border-radius: var(--radius-soft-sm);
+  font: 10px/1.4 var(--font-mono); color: var(--fg-2); background: var(--trk-wash); cursor: pointer;
+}
+.trk-reference-count:hover, .trk-reference-count:focus-visible { color: var(--fg-1); background: var(--hover); }
+.trk-reference-extra { max-width: 100%; clip-path: inset(-2px); }
+.trk-reference-extra[inert] { display: none; clip-path: inset(-2px -2px -2px 100%); }
+@media (prefers-reduced-motion: no-preference) {
+  .trk-reference-extra { transition: clip-path var(--motion-base) var(--ease-out), display var(--motion-base) allow-discrete; }
+  @starting-style { .trk-reference-extra:not([inert]) { clip-path: inset(-2px -2px -2px 100%); } }
+}
 .trk-reference { display: inline-flex; max-width: min(100%, 28ch); font: 10px/1.4 var(--font-mono); }
 .trk-file-reference { display: inline-block; box-sizing: border-box; max-width: 100%; border: 0; padding: 0; background: transparent; color: var(--info-strong); font: inherit; text-align: inherit; text-decoration: none; cursor: pointer; }
 .trk-file-reference:focus-visible { outline: 2px solid var(--fg-2); outline-offset: 2px; }

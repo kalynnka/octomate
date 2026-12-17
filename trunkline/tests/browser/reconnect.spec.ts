@@ -172,12 +172,15 @@ for (const width of [1280, 390]) {
         user_id: 'owner', channel_thread_id: null, shared: false,
       } },
       { event_kind: 'part_start', index: 0, part: { part_kind: 'text', content: 'Live updates are back.' } },
-      { event_kind: 'run_ended' },
     ]
     for (const event of events) sockets.get('thread')!.at(-1)!.send(JSON.stringify(event))
     await expect(log.getByText('Live updates are back.', { exact: true })).toHaveCount(1)
-    await expect(log.locator('.trk-print-caret')).toHaveCount(0)
     expect(await log.evaluate(el => el.scrollTop)).toBe(scrollTop)
+    sockets.get('thread')!.at(-1)!.send(JSON.stringify({ event_kind: 'run_ended' }))
+    await expect(log.locator('.trk-print-caret')).toHaveCount(0)
+    await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
+    await expect(log.getByText('Live updates are back.', { exact: true })).toBeInViewport()
+    await expect(log.locator('#pm-saved-00')).toHaveCount(1)
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(errors).toEqual([])
     await page.screenshot({ path: `/private/tmp/trunkline-reconnect-${width}.png` })

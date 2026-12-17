@@ -365,7 +365,8 @@ export async function searchTimeline(id: string, conversationId: string | undefi
 
 const MESSAGE_PAGE_SIZE = 40
 
-type MessagePosition = string | { after: string } | { through: string }
+export type ForwardPosition = { after: string } | { from: string }
+type MessagePosition = string | ForwardPosition | { through: string }
 
 /** A cursor already carries its filters and ordering. Only a new catch-up read starts at +id. */
 function messageParams(position: MessagePosition | undefined, limit: number, unbound = false) {
@@ -373,7 +374,7 @@ function messageParams(position: MessagePosition | undefined, limit: number, unb
   if (typeof position === 'string') params.set('cursor', position)
   else if (position && 'through' in position) params.set('id', JSON.stringify({ le: position.through }))
   else if (position) {
-    params.set('id', JSON.stringify({ gt: position.after }))
+    params.set('id', JSON.stringify('from' in position ? { ge: position.from } : { gt: position.after }))
     params.set('order_by', '+id')
   }
   params.set('limit', String(limit))

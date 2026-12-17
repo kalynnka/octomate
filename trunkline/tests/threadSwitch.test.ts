@@ -381,6 +381,71 @@ test('catch-up keeps older pages that arrived in flight and counts newly bound c
   assert.equal(detail.msgCount, 6)
 })
 
+for (const count of [1, 43]) {
+  test(`a watched run appends ${count} saved rows without evicting loaded history`, async () => {
+    const watched = { ...thread, id: `watched-${count}` }
+    const messages = Array.from({ length: 80 + count }, (_, index) => ({
+      id: `m${String(index).padStart(3, '0')}`, run_id: 'run', kind: 'response' as const, timestamp: watched.created_at,
+      parts: [{ part_kind: 'text' as const, content: `Answer ${index}` }], thread_messages: [],
+    }))
+    const opening = liveThreadDetail({
+      ...opened([], null).reads!, thread: watched, modelMessages: messages.slice(0, 80),
+      cursors: { model: 'older', unbound: null }, totals: { model: 100, unbound: 0 },
+    })
+    const read = mock.method(api, 'getThreadDetail', async () => opening)
+    await useConsole.getState().actions.selectThread('trunkline', watched.id)
+    read.mock.restore()
+    useConsole.setState({ ledgerN: 60 })
+    const queries: Record<string, string>[] = []
+    mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+      const { pathname, searchParams } = new URL(String(input), 'http://console.test')
+      if (pathname.endsWith('/conversations/messages')) {
+        queries.push(Object.fromEntries(searchParams))
+        const start = searchParams.has('cursor') ? 120 : 80
+        const items = searchParams.has('id') || searchParams.has('cursor') ? messages.slice(start, start + 40) : messages.slice(-40).reverse()
+        return Response.json({ items, total: count, has_more: start + 40 < messages.length, next_cursor: 'more' })
+      }
+      if (pathname.endsWith('/messages')) return Response.json({ items: [], total: 0, has_more: false, next_cursor: '' })
+      return Response.json(pathname.endsWith(watched.id) ? watched : [])
+    })
+    const watching = await socketOn(`thread_id=${watched.id}`)
+    watching.deliver({ event_kind: 'reflex_awake' }, result, { event_kind: 'reflex_asleep' })
+    await settle()
+    const { detail, ledgerN, running, live } = useConsole.getState()
+    assert.equal(running, false)
+    assert.deepEqual(live, [])
+    assert.equal(detail?.ledger.length, 80 + count)
+    assert.equal(detail?.ledger.at(-ledgerN)?.uid, opening.ledger.at(-60)?.uid)
+    assert.equal(detail?.ledger.at(-1)?.uid, `${messages.at(-1)!.id}.0`)
+    assert.equal(detail?.reads?.cursors.model, 'older')
+    assert.equal(detail?.reads?.totals.model, 100 + count)
+    assert.deepEqual(queries, [
+      { id: '{"gt":"m079"}', order_by: '+id', limit: '40' },
+      ...(count > 40 ? [{ cursor: 'more', limit: '40' }] : []),
+    ])
+  })
+}
+
+test('settlement refreshes from the pending command without duplicating it or dropping earlier chat', async () => {
+  const command = { ...said('m3'), kind: 'command' as const, outcome: null }
+  const previous = opened([said('m2'), command, said('m4')], 'older')
+  const completed = { ...command, outcome: { status: 'completed', segments: [{ type: 'text', data: { text: 'Done' } }] } }
+  mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const { pathname, searchParams } = new URL(String(input), 'http://console.test')
+    if (pathname.endsWith('/conversations/messages')) return Response.json({ items: [], total: 0, has_more: false, next_cursor: '' })
+    if (pathname.endsWith('/messages')) {
+      assert.deepEqual(Object.fromEntries(searchParams), { unbound: 'true', id: '{"ge":"m3"}', order_by: '+id', limit: '40' })
+      return Response.json({ items: [completed, said('m4'), said('m5')], total: 3, has_more: false, next_cursor: '' })
+    }
+    return Response.json(pathname.endsWith('/thread-a') ? thread : [])
+  })
+  const saved = await api.getThreadDetail(thread.id, undefined, () => previous.reads, 'settle')
+  assert.deepEqual(saved.reads?.unbound, [said('m2'), completed, said('m4'), said('m5')])
+  assert.equal(saved.reads?.cursors.unbound, 'older')
+  assert.equal(saved.reads?.totals.unbound, 5)
+  assert.equal(saved.ledger.filter(item => item.uid === 'm3.outcome').length, 1)
+})
+
 test('a gap larger than one page restarts at the newest scoped page without walking the gap', async () => {
   const previous = { ...opened([], null).reads!, conversationId: 'child', modelMessages: [
     { id: 'm1', run_id: 'run', kind: 'request' as const, timestamp: null, parts: [], thread_messages: [] },
@@ -431,12 +496,12 @@ test('opening a short ledger at its bottom does not fetch older pages', async ()
   mock.method(api, 'getThreadDetail', async () => opened([said('m4')], 'c4'))
   const readOlder = mock.method(api, 'olderPage', async () => older('m3', null))
   await useConsole.getState().actions.selectThread('trunkline', 'thread-a')
-  const log = { scrollHeight: 1600, clientHeight: 900, scrollTop: 700 }
+  const log = { scrollHeight: 960, clientHeight: 900, scrollTop: 60 }
   mock.method(document, 'getElementById', (id: string) => id === 'trk-chatlog' ? log : null)
   useConsole.getState().actions.onChatScroll(log.scrollTop)
   await settle()
   assert.equal(readOlder.mock.callCount(), 0)
-  log.scrollTop = 500
+  log.scrollTop = 0
   useConsole.getState().actions.onChatScroll(log.scrollTop)
   await settle()
   assert.equal(readOlder.mock.callCount(), 1)

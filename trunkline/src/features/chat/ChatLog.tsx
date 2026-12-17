@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { nearChatBottom, useConsole } from '@/state/console'
+import { nearChatBottom, syncRails, useConsole } from '@/state/console'
 import { useAgents } from '@/lib/api/hooks'
 import { botLabel } from '@/lib/api/fold'
 import { AgentLabel, LedgerRow, TraceGroupRow } from './cards'
@@ -32,15 +32,12 @@ export function ChatLog() {
   const logRef = useRef<HTMLDivElement>(null)
   const ledgerRef = useRef<HTMLDivElement>(null)
   const arrivalsRef = useRef<MutationObserver | null>(null)
+  const touchY = useRef<number | null>(null)
   const following = useRef(true)
   const approval = useRef<AbortController | null>(null)
   const revealing = useRef<HTMLElement | null>(null)
   const opened = useRef<HTMLElement | null>(null)
   const dimensions = useRef({ height: 0, viewport: 0 })
-
-  useLayoutEffect(() => {
-    if (!running) approval.current?.abort()
-  }, [running])
 
   useLayoutEffect(() => {
     const records = arrivalsRef.current?.takeRecords()
@@ -82,12 +79,13 @@ export function ChatLog() {
     let width = log.clientWidth
     let first = column.firstElementChild
     let resizeFrame: number | undefined
+    let finished = false
     const followResize = () => {
       resizeFrame = undefined
-      if (width !== log.clientWidth || first !== column.firstElementChild) track.style.minHeight = ''
+      if (finished || width !== log.clientWidth || first !== column.firstElementChild) track.style.minHeight = ''
       first = column.firstElementChild
       const height = column.offsetHeight
-      if (height < ledgerHeight && nearChatBottom(2)) following.current = true
+      if (finished || (height < ledgerHeight && nearChatBottom(2))) following.current = true
       if (following.current && log.scrollHeight > log.clientHeight) {
         // Preserve the scroll range before a fold can clamp scrollTop. Keep
         // the natural height separate so new rows first fill the freed space.
@@ -105,6 +103,8 @@ export function ChatLog() {
           following.current = false
         } else log.scrollTop = log.scrollHeight
       }
+      if (finished) syncRails('chat')
+      finished = false
       ledgerHeight = height
       width = log.clientWidth
       dimensions.current = { height: log.scrollHeight, viewport: log.clientHeight }
@@ -115,6 +115,16 @@ export function ChatLog() {
     })
     observer.observe(log)
     observer.observe(column)
+    // A run can start and finish between paints, or replace live text with
+    // an equally tall saved reply that won't trigger the resize observer.
+    const unsubscribe = useConsole.subscribe((state, previous) => {
+      if (!previous.running || state.running || state.selThreadId !== threadId || state.selConversationId !== previous.selConversationId) return
+      approval.current?.abort()
+      revealing.current = null
+      opened.current = null
+      finished = true
+      resizeFrame ??= requestAnimationFrame(followResize)
+    })
     // A row that joins the tail of the ledger, or of an open group, unfolds, so what is
     // above it slides up to make room instead of jumping. A row swapped in for a taller
     // one, as when a lone call leaves its group, gives the difference back over the same
@@ -158,6 +168,7 @@ export function ChatLog() {
     log.addEventListener('ledger-jump', selectHistory)
     return () => {
       approval.current?.abort()
+      unsubscribe()
       observer.disconnect()
       if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
       arrivals.disconnect()
@@ -198,6 +209,12 @@ export function ChatLog() {
   const context = searchContext?.filter(row => !items.some(item => item.uid === row.uid))
   const renderedRows = traceRows(items, running)
   const earlier = visible.length < ledger.length || detail?.earlier === true
+  // Folded activity can leave the entire page in view, so an upward gesture fires no scroll event.
+  const loadAtTop = (target: EventTarget) => {
+    if (!earlier || ntOn || searchContext || logRef.current!.scrollTop > 1) return
+    if (target instanceof Element && target.closest('.trk-trace-viewport')?.scrollTop) return
+    loadOlder()
+  }
   const blank = ntOn && live.length === 0
   let assistantLabel: string | undefined
 
@@ -256,10 +273,20 @@ export function ChatLog() {
           }
         })
       }}
-      onWheelCapture={() => { revealing.current = null }}
-      onTouchMoveCapture={() => { revealing.current = null }}
+      onWheelCapture={event => {
+        revealing.current = null
+        if (event.deltaY < 0 && !event.ctrlKey) loadAtTop(event.target)
+      }}
+      onTouchStartCapture={event => { touchY.current = event.touches[0].clientY }}
+      onTouchMoveCapture={event => {
+        revealing.current = null
+        if (touchY.current === null || event.touches[0].clientY - touchY.current < 20) return
+        touchY.current = null
+        loadAtTop(event.target)
+      }}
       onKeyDownCapture={(event) => {
         if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) revealing.current = null
+        if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) loadAtTop(event.target)
       }}
       onScroll={(e) => {
         const log = e.currentTarget
@@ -284,6 +311,7 @@ export function ChatLog() {
           flex: 1,
           minHeight: 0,
           overflowY: 'scroll',
+          overscrollBehaviorY: 'none',
           overflowX: 'hidden',
         } as CSSProperties
       }

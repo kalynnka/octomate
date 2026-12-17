@@ -215,7 +215,10 @@ for (const width of [1280, 390]) {
     })
     expect(shortReads).toEqual([null, null])
     const earlier = log.getByRole('button', { name: '↑ load earlier messages', exact: true })
-    await earlier.click()
+    expect(await log.evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true)
+    await log.dispatchEvent('wheel', { deltaY: 100 })
+    expect(shortReads).toEqual([null, null])
+    await log.dispatchEvent('wheel', { deltaY: -100 })
     await expect(log.locator('.trk-agent-message')).toHaveCount(41)
     expect(shortReads).toEqual([null, null, '119'])
 

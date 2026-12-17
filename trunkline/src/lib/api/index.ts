@@ -28,7 +28,7 @@ import {
   patchPermissionMode,
 } from './client'
 import { queryClient } from '../queryClient'
-import type { HealthState } from './client'
+import type { ForwardPosition, HealthState } from './client'
 import type {
   ApiConversation,
   ApiMessageSearchHit,
@@ -54,16 +54,25 @@ export function awaitingEndpoint<T>(): T | undefined {
 }
 
 async function latestMessages<T extends { id: string }>(
-  after: string | undefined,
-  load: (position?: { after: string }) => Promise<ApiPage<T> | null>,
+  start: ForwardPosition | undefined,
+  load: (position?: string | ForwardPosition) => Promise<ApiPage<T> | null>,
+  settling: boolean,
 ): Promise<(ApiPage<T> & { append?: boolean }) | null> {
-  if (!after) return load()
-  const page = await load({ after })
+  let page = await load(start)
+  if (!page) return null
   // A relay that ignored the filter already returned a newest-first snapshot.
-  if (!page || page.items.some(item => item.id <= after)) return page
-  // A filtered cursor cannot page back across a gap. Start a contiguous window instead.
-  if (page.has_more) return load()
-  return { ...page, append: true }
+  if (start && page.items.some(item => 'after' in start ? item.id <= start.after : item.id < start.from)) return page
+  // Keep an observed turn contiguous even when it spans pages. Reopening a
+  // thread after an arbitrary gap still starts at the newest page.
+  if (!page.has_more) return start ? { ...page, append: true } : page
+  if (!settling) return start ? load() : page
+  const items = [...page.items]
+  while (page.has_more) {
+    page = await load(page.next_cursor)
+    if (!page) return null
+    items.push(...page.items)
+  }
+  return { ...page, items, append: !!start }
 }
 
 export const api = {
@@ -124,13 +133,21 @@ export const api = {
    * rather than one fat payload — the two pages are the only large ones, and they
    * come a page at a time.
    */
-  async getThreadDetail(id: string, conversationId?: string, resume?: () => ThreadReads | undefined): Promise<ThreadDetail> {
+  async getThreadDetail(
+    id: string, conversationId?: string, resume?: () => ThreadReads | undefined, mode: 'catch-up' | 'settle' = 'catch-up',
+  ): Promise<ThreadDetail> {
     const previous = resume?.()
+    const settling = mode === 'settle' && !!previous
+    const lastModel = previous?.modelMessages.at(-1)
+    const lastChat = previous?.unbound.at(-1)
+    // Command outcomes are written back to their original rows.
+    const pending = previous?.unbound.find(row => row.kind === 'command' && !row.outcome)
+    const chatStart = pending ? { from: pending.id } : lastChat && { after: lastChat.id }
     const [thread, model, unbound, conversations, projects, batches, usage] = await Promise.all([
       fetchThread(id),
-      latestMessages(previous?.modelMessages.at(-1)?.id, position => queryClient.fetchQuery(modelMessagePage(id, position, conversationId))),
+      latestMessages(lastModel && { after: lastModel.id }, position => queryClient.fetchQuery(modelMessagePage(id, position, conversationId)), settling),
       conversationId ? { items: [], total: 0, has_more: false, next_cursor: '', append: false }
-        : latestMessages(previous?.unbound.at(-1)?.id, position => fetchThreadUnbound(id, position)),
+        : latestMessages(chatStart, position => fetchThreadUnbound(id, position), settling),
       queryClient.fetchQuery(threadConversations(id)),
       fetchThreadProjects(id),
       fetchThreadBatches(id),
@@ -144,10 +161,11 @@ export const api = {
     // An older page may have landed while the socket was catching up.
     const current = resume?.() ?? previous
     const priorModel = model.append && current
-    const priorChat = unbound.append && current
+    const priorChat = unbound.append ? current : undefined
     const modelMessages = priorModel ? priorModel.modelMessages.concat(model.items) : [...model.items].reverse()
-    let chat = priorChat ? priorChat.unbound.concat(unbound.items) : [...unbound.items].reverse()
-    let chatTotal = priorChat ? priorChat.totals.unbound + unbound.items.length : unbound.total
+    const kept = pending ? priorChat?.unbound.filter(row => row.id < pending.id) : priorChat?.unbound
+    let chat = kept ? kept.concat(unbound.items) : [...unbound.items].reverse()
+    let chatTotal = priorChat ? priorChat.totals.unbound + chat.length - priorChat.unbound.length : unbound.total
     if (priorChat && model.items.length) {
       const bound = new Set(model.items.flatMap(message => message.thread_messages.map(row => row.id)))
       const remaining = chat.filter(row => !bound.has(row.id))
