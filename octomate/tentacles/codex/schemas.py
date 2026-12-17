@@ -77,6 +77,12 @@ class CodexModelCatalog(NamedTuple):
     configured_effort: ReasoningEffort | None
 
 
+class CodexThreadTitle(BaseModel, extra="forbid", str_strip_whitespace=True):
+    """Structured response from the temporary naming thread."""
+
+    title: str = Field(min_length=1, max_length=36)
+
+
 class ThreadSettingsUpdateResponse(BaseModel):
     """Native acknowledgement that a thread settings update was queued.
 

@@ -10,30 +10,84 @@ from unittest.mock import AsyncMock
 
 import pytest
 from httpx2 import URL
-from openai_codex import CodexConfig
+from openai_codex import AsyncThread, CodexConfig
 from openai_codex._message_router import _TurnSubscription
 from openai_codex.async_client import AsyncCodexClient
 from openai_codex.client import CodexClient
 from openai_codex.errors import TransportClosedError
 from openai_codex.generated.v2_all import (
+    AskForApprovalValue,
     McpToolCallThreadItem,
     ReviewTarget,
+    ThreadUnsubscribeResponse,
     UncommittedChangesReviewTarget,
 )
 from openai_codex.models import InitializeResponse
+from pydantic import ValidationError
 from pydantic_ai.messages import CompactionPart
 
 from octomate.config.agents import CodexConfig as AgentCodexConfig
 from octomate.schemas.compactions import NativeMessage
 from octomate.tentacles.codex.client import SharedCodex
 from octomate.tentacles.codex.ink import CodexInk
+from octomate.tentacles.codex.schemas import ThreadStartParams
 from octomate.types.json import JsonObject
+from tests.agent.codex.test_tentacle import FakeThread
 
 
 class CommandTransport(NamedTuple):
     ink: CodexInk
     incoming: Queue[JsonObject | None]
     outgoing: asyncio.Queue[JsonObject]
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+async def test_title_uses_an_isolated_turn_on_the_threads_client(
+    command_transport: CommandTransport, monkeypatch: pytest.MonkeyPatch, invalid: bool
+) -> None:
+    ink = command_transport.ink
+    thread = (await FakeThread("foreground").read()).thread
+    thread.model = "test-model"
+    client = SharedCodex(CodexConfig(), AsyncMock(), instrument=False)
+    ink.pool.bind_thread(client, thread.id)
+    ink.pool.bind_thread(client, "temporary")
+    rpc = AsyncMock()
+    rpc.thread_start.return_value.thread.id = "temporary"
+    monkeypatch.setattr(client, "_client", rpc)
+    monkeypatch.setattr(
+        ink, "local_mcp_servers", AsyncMock(return_value={"local": {"command": "mcp"}})
+    )
+    turn = AsyncMock()
+    turn.return_value.run.return_value.final_response = (
+        '{"title":" "}' if invalid else '{"title":"Fix imports"}'
+    )
+    monkeypatch.setattr(AsyncThread, "turn", turn)
+    if invalid:
+        with pytest.raises(ValidationError, match="title"):
+            await ink.generate_thread_title(thread, "work")
+    else:
+        assert await ink.generate_thread_title(thread, "work") == "Fix imports"
+    params = rpc.thread_start.call_args.args[0]
+    assert isinstance(params, ThreadStartParams)
+    assert params.ephemeral
+    assert params.thread_source == "thread_title"
+    assert params.model == "test-model"
+    assert params.model_provider == thread.model_provider
+    assert params.permissions == ":read-only"
+    assert params.environments == []
+    assert params.approval_policy is not None
+    assert params.approval_policy.root is AskForApprovalValue.never
+    assert params.config is not None
+    assert params.config["mcp_servers"] == {"local": {"enabled": False}}
+    assert params.config["features.shell_tool"] is False
+    assert params.config["web_search"] == "disabled"
+    assert turn.call_args.kwargs["output_schema"]["additionalProperties"] is False
+    rpc.request.assert_awaited_once_with(
+        "thread/unsubscribe",
+        {"threadId": "temporary"},
+        response_model=ThreadUnsubscribeResponse,
+    )
+    assert ink.pool.thread_routes == {thread.id: client}
 
 
 @pytest.mark.parametrize(
