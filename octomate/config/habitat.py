@@ -55,6 +55,7 @@ class BaseHabitatConfig(BaseModel):
     """The core API endpoint known to an isolated execution environment."""
 
     type: ClassVar[HabitatType]
+    project_scoped: ClassVar[bool] = False
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -84,6 +85,17 @@ class NativeHabitatConfig(BaseHabitatConfig):
     reh_dir: Path | None = Field(
         default=None,
         description="Service-installed VSCodium REH directory (version 1.143.17232 or newer). Required for workspace file connections; native agent execution does not need it.",
+    )
+
+
+class BubblewrapHabitatConfig(BaseHabitatConfig):
+    """A Linux workspace selected when creating a project."""
+
+    type: ClassVar[HabitatType] = HabitatType.workspace
+    project_scoped: ClassVar[bool] = True
+    provider: Literal["bubblewrap"] = "bubblewrap"
+    reh_dir: Path | None = Field(
+        default=None, description="Trusted VSCodium REH installation for file browsing."
     )
 
 
@@ -149,6 +161,6 @@ class SbxHabitatConfig(BaseHabitatConfig):
 
 
 type HabitatConfig = Annotated[
-    NativeHabitatConfig | SrtHabitatConfig | SbxHabitatConfig,
+    NativeHabitatConfig | SrtHabitatConfig | SbxHabitatConfig | BubblewrapHabitatConfig,
     Field(discriminator="provider"),
 ]

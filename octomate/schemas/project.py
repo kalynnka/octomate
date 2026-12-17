@@ -14,6 +14,7 @@ from pydantic import (
 )
 from uuid_utils.compat import uuid7
 
+from octomate.config.habitat import HabitatName
 from octomate.models import project as project_models
 from octomate.schemas.base import sqlalchemy_materia
 from octomate.schemas.volumes import Volume
@@ -39,6 +40,15 @@ class ProjectMetadata(BaseTransmuter):
     )
 
 
+class ProjectCreate(ProjectMetadata):
+    habitat: HabitatName | None = Field(
+        default=None, description="Named execution habitat for this project."
+    )
+    keep_alive: bool = Field(
+        default=False, description="Keep the project runtime until release or shutdown."
+    )
+
+
 class ProjectPromotion(ProjectMetadata):
     """Retain an owned active temporary volume in place."""
 
@@ -60,6 +70,8 @@ class ProjectInfo(ProjectSummary):
     """Project metadata with availability controls for owner-facing management."""
 
     enabled: bool
+    habitat: str | None = None
+    keep_alive: bool = False
 
 
 @sqlalchemy_materia.bless(project_models.Project)
@@ -80,6 +92,16 @@ class Project(ProjectMetadata):
         frozen=True,
         exclude=True,
         description="The required persistent volume, loaded with the project.",
+    )
+    habitat: HabitatName | None = Field(
+        default=None,
+        frozen=True,
+        description="Project execution habitat selected at creation.",
+    )
+    keep_alive: bool = Field(
+        default=False,
+        frozen=True,
+        description="Retain this project runtime while idle.",
     )
     enabled: bool = Field(
         default=True,

@@ -642,14 +642,21 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     void queryClient
       .fetchQuery({ queryKey: ['routes'], queryFn: api.routes, staleTime: 60_000 })
       .then(({ routes }) => {
-        const first = routes[0]
-        if (!first) return
         const s = get()
-        if (!s.ntOn || s.ntRouteId !== null) return
+        if (!s.ntOn) return
+        const habitat = s.ntProjects[0]?.habitat
+        const choices = habitat ? routes.filter(route => route.project_habitats?.includes(habitat)) : routes
+        if (choices.some(route => route.id === s.ntRouteId)) return
+        const first = choices[0]
+        if (!first) {
+          if (habitat) set({ ntAgent: 'Unavailable', ntModel: 'No compatible route', ntRouteId: null })
+          return
+        }
         set({
           ntAgent: first.agent,
           ntModel: first.model ?? 'Harness default',
           ntRouteId: first.id,
+          ...(first.agent !== s.ntAgent ? { ntPermissionMode: null, ntEffort: 'auto' as const } : {}),
         })
       })
   }
@@ -2019,8 +2026,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       set((s) => ({ ntMenu: s.ntMenu === menu ? null : menu, ...(pos ? { ntMenuPos: pos } : {}) }))
     },
     closeNtMenu: () => set({ ntMenu: null }),
-    setNtProjects: (projects: SelectedProject[]) =>
-      set((s) => ({ ntProjects: projects, ntWorktree: projects.length > 0 ? s.ntWorktree : false })),
+    setNtProjects(projects: SelectedProject[]) {
+      set((s) => ({ ntProjects: projects, ntWorktree: projects.length > 0 ? s.ntWorktree : false }))
+      if (projects[0]?.habitat || get().ntRouteId === null) seedRoutePicker()
+    },
     setNtWorktree: (worktree: boolean) =>
       set((s) => ({ ntWorktree: worktree && s.ntProjects.length > 0 })),
 
@@ -2169,6 +2178,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const body = text.trim()
       if ((!body && !attachmentIds.length) || s.running) return
       const { ntStarted: started } = s
+      if (!started && s.ntProjects[0]?.habitat && !s.ntRouteId) {
+        actions.reportThreadError(s.selThreadId, 'Select a route compatible with this project habitat.')
+        return
+      }
       const title = body.length > 46 ? `${body.slice(0, 46).trimEnd()}…` : body
 
       const threadId = s.selThreadId

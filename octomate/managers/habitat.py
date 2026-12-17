@@ -17,6 +17,7 @@ from pydantic import UUID7
 from uuid_utils.compat import uuid7
 
 from octomate.config.habitat import (
+    BubblewrapHabitatConfig,
     HabitatConfig,
     NativeHabitatConfig,
     SbxHabitatConfig,
@@ -31,6 +32,7 @@ from octomate.habitat import (
     WorkspaceHabitat,
 )
 from octomate.habitat.base import Habitat
+from octomate.habitat.bubblewrap import BubblewrapHabitat
 from octomate.habitat.sbx import SbxHabitat
 from octomate.habitat.srt import SrtHabitat
 from octomate.managers.workspaces import WorkspaceManager
@@ -203,6 +205,44 @@ class HabitatManager:
     residences: dict[UUID7, Residence] = field(default_factory=dict, init=False)
     closed: bool = field(default=False, init=False)
 
+    project_habitats: dict[str, HabitatManager] = field(
+        default_factory=dict, repr=False
+    )
+    project_agents: tuple[str, ...] = ()
+    runtimes: dict[UUID7, HabitatManager] = field(default_factory=dict, init=False)
+    project_id: UUID7 | None = None
+    project_name: str | None = None
+    keep_alive: bool = False
+
+    def for_projects(
+        self, selected: list[Project], *, agent_id: str | None = None
+    ) -> HabitatManager:
+        if not any(project.habitat for project in selected):
+            return self
+        if len(selected) != 1:
+            raise HabitatError(
+                "A sandboxed project must be the only project in a thread"
+            )
+        project = selected[0]
+        provider = self.project_habitats.get(project.habitat or "")
+        if provider is None or provider.closed:
+            raise HabitatError("The selected project habitat is unavailable")
+        if agent_id is not None and agent_id not in provider.project_agents:
+            raise HabitatError(
+                f"Agent {agent_id!r} cannot use habitat {provider.name!r}"
+            )
+        if project.id not in provider.runtimes:
+            provider.runtimes[project.id] = HabitatManager(
+                provider.config,
+                provider.nerve,
+                provider.workspaces,
+                name=f"{provider.name}@{project.id}",
+                project_id=project.id,
+                project_name=project.name,
+                keep_alive=project.keep_alive,
+            )
+        return provider.runtimes[project.id]
+
     @asynccontextmanager
     async def invoke(
         self,
@@ -236,6 +276,9 @@ class HabitatManager:
                 else []
             )
             project = selected[0] if selected else None
+            manager = self.for_projects(
+                selected, agent_id=conversation.agent_tentacle_id
+            )
             if thread.project_id is not None and owner_id is None:
                 raise UnregisteredProjectError(
                     "A project workspace requires a registered user"
@@ -252,7 +295,7 @@ class HabitatManager:
                     conversation_id=conversation.id,
                     thread_id=thread.id,
                 )
-                habitat = self.residence(scope).habitat
+                habitat = manager.residence(scope).habitat
             if scope is None:
                 resources.push_async_callback(habitat.stop)
                 await resources.enter_async_context(habitat.resources)
@@ -261,7 +304,7 @@ class HabitatManager:
                     thread.id,
                     project,
                     owner_id,
-                    habitat=self.config.provider,
+                    habitat=manager.config.provider,
                     additional_projects=selected[1:],
                     worktree=thread.worktree,
                 )
@@ -270,7 +313,7 @@ class HabitatManager:
                 await habitat.prepare(*workspace.volumes)
             else:
                 await resources.enter_async_context(
-                    self.enter(scope, invocation_id, *workspace.volumes)
+                    manager.enter(scope, invocation_id, *workspace.volumes)
                 )
             async with asyncio.TaskGroup() as tasks:
                 for volume in (
@@ -292,7 +335,13 @@ class HabitatManager:
     def residenced(self, user_id: UUID7, conversation_id: UUID7) -> bool:
         """Whether an invocation of the conversation is inside the user's sandbox now."""
         residence = self.residences.get(user_id)
-        return residence is not None and conversation_id in residence.conversations
+        if residence is not None and conversation_id in residence.conversations:
+            return True
+        return any(
+            runtime.residenced(user_id, conversation_id)
+            for provider in self.project_habitats.values()
+            for runtime in provider.runtimes.values()
+        )
 
     @asynccontextmanager
     async def connect(
@@ -306,6 +355,7 @@ class HabitatManager:
                 "External native session files are not available on core"
             )
         selected = await self.workspaces.projects_for(thread, owner_id)
+        manager = self.for_projects(selected, agent_id=thread.active_agent_tentacle_id)
         if thread.project_id is not None and not selected:
             raise FileNotFoundError("Project not found")
         async with AsyncExitStack() as resources:
@@ -314,13 +364,13 @@ class HabitatManager:
                     thread.id,
                     selected[0] if selected else None,
                     owner_id,
-                    habitat=self.config.provider,
+                    habitat=manager.config.provider,
                     additional_projects=selected[1:],
                     worktree=thread.worktree,
                 )
             )
             residence = await resources.enter_async_context(
-                self.enter(
+                manager.enter(
                     HabitatScope(user_id=owner_id, thread_id=thread.id),
                     uuid7(),
                     *workspace.volumes,
@@ -394,6 +444,17 @@ class HabitatManager:
         if owner_id is None:
             raise HabitatError("Running in a sandbox requires a registered user")
         match self.config:
+            case BubblewrapHabitatConfig() as config:
+                if self.project_id is None:
+                    raise HabitatError("Bubblewrap requires a project")
+                return BubblewrapHabitat(
+                    config=config,
+                    user_id=owner_id,
+                    name=self.name,
+                    host_path=self.workspaces.root(owner_id),
+                    project_id=self.project_id,
+                    keep_alive=self.keep_alive,
+                )
             case SrtHabitatConfig() as config:
                 return SrtHabitat(
                     config=config,
@@ -535,7 +596,10 @@ class HabitatManager:
                     ):
                         del residence.conversations[scope.conversation_id]
                     if not (
-                        residence.invocations or residence.connections or self.closed
+                        residence.invocations
+                        or residence.connections
+                        or self.closed
+                        or self.keep_alive
                     ):
                         residence.idle = asyncio.get_running_loop().call_later(
                             residence.habitat.idle_timeout, self.idle_out, residence
@@ -645,6 +709,9 @@ class HabitatManager:
 
     async def close(self) -> None:
         self.closed = True
+        async with asyncio.TaskGroup() as tasks:
+            for runtime in self.runtimes.values():
+                tasks.create_task(runtime.close())
         for residence in self.residences.values():
             if residence.idle is not None:
                 residence.idle.cancel()

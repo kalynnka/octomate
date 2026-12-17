@@ -26,6 +26,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from octomate.config.agents import AgentConfig
 from octomate.config.base import OctomateConfig
 from octomate.managers.artifacts import ArtifactManager
 from octomate.managers.auth import AuthManager
@@ -239,6 +240,22 @@ class Octomate(FastAPI):
             )
             for name, config in self.config.habitats.items()
         }
+        project_habitats = {
+            name: manager
+            for name, manager in self.habitats.items()
+            if manager.config.project_scoped
+        }
+        for manager in self.habitats.values():
+            if not manager.config.project_scoped:
+                manager.project_habitats = project_habitats
+                continue
+            manager.project_agents = tuple(
+                name
+                for name, agent in self.config.tentacles.items()
+                if isinstance(agent, AgentConfig)
+                and agent.enabled
+                and isinstance(manager.config, agent.project_habitats)
+            )
         self.deferred_actions = DeferredActionManager(nerve=self.nerves.events)
         self.commands = CommandManager(
             tentacles=self.tentacles,

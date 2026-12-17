@@ -71,6 +71,20 @@ test('subscribe before reading; events during the snapshot read are folded after
   assert.equal(state.habitats.find(row => row.name === 'research')?.event, null)
 })
 
+test('a new project runtime gets its own release target after the initial snapshot', async () => {
+  LiveSocket.last().onopen?.()
+  await tick()
+  const event = { ...workspace[2], name: 'lab@project' }
+  response = Promise.resolve(Response.json([...snapshot, {
+    name: event.name, provider: 'bubblewrap', type: 'workspace', project_name: 'My project', event: null,
+  }]))
+  LiveSocket.last().deliver(event)
+  await tick()
+  const runtime = habitats.useHabitats.getState().habitats.find(row => row.name === event.name)
+  assert.equal(runtime?.project_name, 'My project')
+  assert.equal(runtime?.event?.phase, 'ready')
+})
+
 test('reload shows the inventory even when the live socket never opens', async () => {
   await tick()
   assert.deepEqual(habitats.useHabitats.getState().habitats, snapshot)

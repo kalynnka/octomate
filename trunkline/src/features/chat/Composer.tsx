@@ -75,6 +75,7 @@ function RouteSelector() {
   const trigger = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLSpanElement>(null)
   const ntAgent = useConsole((s) => s.ntAgent)
+  const habitat = useConsole((s) => s.ntProjects[0]?.habitat)
   const ntModel = useConsole((s) => s.ntModel)
   const ntRouteId = useConsole((s) => s.ntRouteId)
   const ntEffort = useConsole((s) => s.ntEffort)
@@ -88,6 +89,7 @@ function RouteSelector() {
   const groups: RouteGroup[] = useMemo(() => {
     const byAgent = new Map<string, { id: string | null; model: string }[]>()
     for (const r of routesData?.routes ?? []) {
+      if (habitat && !r.project_habitats?.includes(habitat)) continue
       const models = byAgent.get(r.agent) ?? []
       models.push({ id: r.id, model: r.model ?? 'Harness default' })
       byAgent.set(r.agent, models)
@@ -98,7 +100,7 @@ function RouteSelector() {
       desc: 'bound agent',
       models,
     }))
-  }, [routesData])
+  }, [routesData, habitat])
   const open = ntMenu === 'sel'
   useEffect(() => {
     if (open) menu.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus()

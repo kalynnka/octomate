@@ -32,6 +32,13 @@ class HabitatStatus(BaseModel):
     name: str
     type: HabitatType
     provider: HabitatUsage
+    project_scoped: bool = Field(
+        default=False,
+        description="Selected at project creation and shared by its threads.",
+    )
+    project_name: str | None = Field(
+        default=None, description="Project holding this runtime."
+    )
     event: HabitatEvent | None = Field(
         description="Latest observation for this user; null before the first invocation or workspace connection."
     )
@@ -44,6 +51,8 @@ class HabitatStatus(BaseModel):
             name=manager.name,
             type=manager.config.type,
             provider=manager.config.provider,
+            project_scoped=manager.config.project_scoped,
+            project_name=manager.project_name,
             event=residence.status if residence is not None else None,
         )
 
@@ -55,7 +64,12 @@ async def list_habitats(
     response: Response,
 ) -> list[HabitatStatus]:
     response.headers["Cache-Control"] = "no-store"
-    return [HabitatStatus.of(manager, user.id) for manager in managers.values()]
+    return [
+        HabitatStatus.of(item, user.id)
+        for manager in managers.values()
+        for item in (manager, *manager.runtimes.values())
+        if item.project_id is None or user.id in item.residences
+    ]
 
 
 @habitat_router.delete("/{name}/runtime")
@@ -65,7 +79,18 @@ async def release_habitat(
     managers: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
 ) -> HabitatEvent:
     """Release this user's idle workspace or delete their hosted sandbox."""
-    manager = managers.get(name)
+    manager = managers.get(name.split("@", 1)[0])
+    if manager is not None and manager.config.project_scoped:
+        manager = next(
+            (
+                runtime
+                for runtime in manager.runtimes.values()
+                if runtime.name == name and user.id in runtime.residences
+            ),
+            None,
+        )
+    elif manager is not None and name != manager.name:
+        manager = None
     if manager is None:
         raise HTTPException(404, "Habitat not found")
     if manager.config.type == HabitatType.native:

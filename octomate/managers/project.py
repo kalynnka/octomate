@@ -62,6 +62,8 @@ class ProjectManager(Manager, Locks[UUID7]):
         )
         if len(projects) != len(ids):
             raise FileNotFoundError("Project not found")
+        if len(projects) > 1 and any(project.habitat for project in projects):
+            raise ValueError("A sandboxed project must be the only project in a thread")
         return list(projects)
 
     async def bind(
@@ -115,6 +117,8 @@ class ProjectManager(Manager, Locks[UUID7]):
         *,
         name: str,
         description: str | None = None,
+        habitat: str | None = None,
+        keep_alive: bool = False,
     ) -> Project:
         """Allocate an empty persistent volume and give it an owner-scoped name.
 
@@ -156,6 +160,8 @@ class ProjectManager(Manager, Locks[UUID7]):
                 volume=Relation(volume),
                 name=name,
                 description=description,
+                habitat=habitat,
+                keep_alive=keep_alive,
             )
             await AsyncPath(path).mkdir(parents=True)
             try:
@@ -315,6 +321,10 @@ class ProjectManager(Manager, Locks[UUID7]):
                 raise FileNotFoundError("Project not found")
             return None
         if thread is not None and not project.enabled:
+            if project.habitat:
+                raise FileNotFoundError(
+                    "Restore the archived project to use its habitat"
+                )
             return None
         await self.volumes.resolve(await project.volume)
         return project

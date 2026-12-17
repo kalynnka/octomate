@@ -30,7 +30,7 @@ class Volume(Base, TransmuterProxiedMixin):
     __tablename__ = "volumes"
     __table_args__ = (
         Index(
-            "uq_volumes_owner_usage",
+            "uq_volumes_owner_slot",
             "owner_id",
             "usage",
             unique=True,

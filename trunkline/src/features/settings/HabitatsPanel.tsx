@@ -8,6 +8,7 @@ import { closeDialog } from '@/lib/dialog'
 import { useDialogDrag } from '@/lib/useDialogDrag'
 
 function habitatStatusText(habitat: HabitatStatus): string {
+  if (habitat.project_scoped && !habitat.project_name) return 'Project option'
   if (habitat.type === 'native') return 'Native execution'
   const subject = habitat.type === 'workspace' ? 'Workspace' : 'Environment'
   return {
@@ -111,10 +112,12 @@ export function HabitatsPanel() {
           </div>)}
         </div>
         {habitats.map(habitat => <article key={habitat.name} className="trk-habitat" data-phase={habitat.event?.phase} aria-label={`Habitat ${habitat.name}`}>
-          <header><strong>{habitat.name}</strong><span style={mono(10)}>{habitat.provider}</span></header>
+          <header><strong>{habitat.project_name ? `${habitat.project_name} · ${habitat.name.split('@')[0]}` : habitat.name}</strong><span style={mono(10)}>{habitat.provider}</span></header>
           <div className="trk-habitat-phase">{habitatStatusText(habitat)}</div>
           {habitat.event?.event_kind === 'habitat_failed' && <p className="trk-habitat-error">{habitat.event.message}</p>}
-          <p>{habitat.type === 'native' ? 'Runs directly on the host.' : habitat.type === 'workspace'
+          <p>{habitat.project_scoped
+            ? 'Each project has its own workspace. Releasing it stops its background processes.'
+            : habitat.type === 'native' ? 'Runs directly on the host.' : habitat.type === 'workspace'
             ? 'Workspace operations are isolated. Harness services may run on the host.'
             : 'Harness processes run in your hosted environment.'}</p>
           {habitat.event?.thread_id && <a href={`/threads/${encodeURIComponent(habitat.event.thread_id)}`}>View triggering thread</a>}

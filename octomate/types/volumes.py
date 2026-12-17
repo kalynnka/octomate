@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator
 
-HabitatUsage = Literal["native", "srt", "sbx"]
+HabitatUsage = Literal["native", "srt", "sbx", "bubblewrap"]
 VolumeUsage = Literal["tree", "memory", "environments", "attachments"] | HabitatUsage
 
 PROFILE_DIRECTORY = "profiles"

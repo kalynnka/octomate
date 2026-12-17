@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     Uuid,
+    false,
     true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -64,6 +65,17 @@ class Project(Base, TransmuterProxiedMixin):
         String,
         nullable=True,
         comment="What this project is.",
+    )
+    habitat: Mapped[str | None] = mapped_column(
+        String(48),
+        comment="Named project execution habitat. Null keeps the agent default.",
+    )
+    keep_alive: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=false(),
+        comment="Retain this project's runtime after its last active thread disconnects.",
     )
     enabled: Mapped[bool] = mapped_column(
         Boolean,

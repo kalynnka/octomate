@@ -120,7 +120,17 @@ async def test_project_metadata_is_shared_but_archival_is_owner_only(
         assert (project.root / "uncommitted").read_text() == "keep"
     assert current.json()["description"] is None
     assert current.json()["volume_id"] == str(info.volume_id)
-    assert set(current.json()) == {"id", "volume_id", "name", "description", "enabled"}
+    assert current.json()["habitat"] is None
+    assert current.json()["keep_alive"] is False
+    assert set(current.json()) == {
+        "id",
+        "volume_id",
+        "name",
+        "description",
+        "enabled",
+        "habitat",
+        "keep_alive",
+    }
     archived = await clients.http.patch(
         f"/api/projects/{info.id}", json={"enabled": False}
     )

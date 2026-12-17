@@ -19,7 +19,9 @@ export type HabitatEvent = HabitatObservation & (
 export interface HabitatStatus {
   name: string
   type: 'native' | 'workspace' | 'hosted'
-  provider: 'native' | 'srt' | 'sbx'
+  provider: 'native' | 'srt' | 'sbx' | 'bubblewrap'
+  project_scoped?: boolean
+  project_name?: string | null
   event: HabitatEvent | null
 }
 
@@ -101,8 +103,15 @@ export function watchHabitats(): () => void {
     }
     current.onmessage = message => {
       const event = JSON.parse(String(message.data)) as HabitatEvent
-      updates = updates.then(() => {
+      updates = updates.then(async () => {
         if (stopped || socket !== current) return
+        if (event.name.includes('@') && !useHabitats.getState().habitats.some(row => row.name === event.name)) {
+          const response = await apiFetch('/api/habitats', { signal: reading.signal })
+          if (!response.ok) throw new Error(`Habitat snapshot failed: ${response.status}`)
+          const habitats = await response.json() as HabitatStatus[]
+          if (stopped || socket !== current) return
+          useHabitats.setState({ habitats })
+        }
         applyObservation(event)
       }).catch(fail)
     }

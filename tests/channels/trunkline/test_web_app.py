@@ -42,8 +42,8 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.auth import current_user
-from octomate.config import OctomateConfig
-from octomate.config.agents import DeepseekConfig, InklingConfig
+from octomate.config import BubblewrapHabitatConfig, NativeHabitatConfig, OctomateConfig
+from octomate.config.agents import CodexConfig, DeepseekConfig, InklingConfig
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.database import async_session
 from octomate.events import (
@@ -1194,6 +1194,44 @@ async def test_selected_route_routes_to_and_owns_the_chosen_agent(
     assert "from claude" in _streamed_text(payload)
     thread = await octomate.threads.ensure(_console_address())
     assert thread.active_agent_tentacle_id == "claude"
+
+
+async def test_project_routes_exclude_incompatible_agents_before_thread_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    host = Octomate(
+        config=OctomateConfig(
+            auth=auth_config(),
+            tentacles={"codex": CodexConfig()},
+            habitats={
+                "native": NativeHabitatConfig(),
+                "isolated": BubblewrapHabitatConfig(),
+            },
+        )
+    )
+    project = await host.projects.create(
+        CONSOLE_USER_ID, name="demo", habitat="isolated"
+    )
+    channel = await _register_routes(
+        host, {"other": build_non_stream_agent(), "codex": build_non_stream_agent()}
+    )
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=host), base_url="http://test"
+    ) as client:
+        response = await client.get("/api/trunkline/routes")
+        assert response.status_code == 200
+        assert {
+            row["agent"]: row.get("project_habitats", []) for row in response.json()
+        } == {"other": [], "codex": ["isolated"]}
+    with pytest.raises(ValueError, match="compatible"):
+        await _post(
+            channel,
+            "hello",
+            projects=[project.id],
+            model=f"other{ROUTE_SEP}{RECEPTION_MODEL}",
+        )
+    assert await host.threads.get(ThreadKey.model_validate(_console_address())) is None
 
 
 async def test_unchanged_selection_does_not_re_handoff(

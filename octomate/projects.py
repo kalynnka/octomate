@@ -8,12 +8,13 @@ from pydantic import UUID7, BaseModel
 from sqlalchemy.exc import IntegrityError
 
 from octomate.auth import current_user
-from octomate.dependencies import project_manager
+from octomate.dependencies import habitat_managers, project_manager
+from octomate.managers.habitat import HabitatManager
 from octomate.managers.project import ProjectManager
 from octomate.schemas.project import (
     Project,
+    ProjectCreate,
     ProjectInfo,
-    ProjectMetadata,
     ProjectPromotion,
 )
 from octomate.schemas.user import User
@@ -53,10 +54,17 @@ async def get_project(
 
 @project_router.post("", status_code=201, response_model=ProjectInfo)
 async def create_project(
-    body: Annotated[BaseModel, Create(ProjectMetadata)],
+    body: ProjectCreate,
+    habitats: Annotated[dict[str, HabitatManager], Depends(habitat_managers)],
     user: Annotated[User, Security(current_user, scopes=["api:write"])],
     manager: Annotated[ProjectManager, Depends(project_manager)],
 ) -> Project:
+    if body.habitat is not None:
+        selected = habitats.get(body.habitat)
+        if selected is None or not selected.config.project_scoped:
+            raise HTTPException(422, "Select an available project habitat")
+    elif body.keep_alive:
+        raise HTTPException(422, "Keep alive requires a project habitat")
     try:
         return await manager.create(user.id, **body.model_dump())
     except FileNotFoundError as error:

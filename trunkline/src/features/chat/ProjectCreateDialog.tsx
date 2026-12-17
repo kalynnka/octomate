@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type SubmitEvent } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import type { HabitatStatus } from '@/state/habitats'
 import { Button } from '@/components/Button'
 import { Icon } from '@/components/Icon'
 import { Field, Refusal } from '@/features/auth/parts'
-import { ApiError, refusalText } from '@/lib/api/auth'
+import { apiFetch, ApiError, refuse, refusalText } from '@/lib/api/auth'
 import { createProject, updateProject } from '@/lib/api/client'
 import type { ApiProjectInfo, ProjectUpdateBody } from '@/lib/api/events'
 import { closeDialog } from '@/lib/dialog'
@@ -25,6 +27,18 @@ function ProjectMetadataDialog({
   const drag = useDialogDrag(dialog)
   const [name, setName] = useState(project?.name ?? initialName)
   const [description, setDescription] = useState(project?.description ?? '')
+  const [habitat, setHabitat] = useState(project?.habitat ?? '')
+  const [keepAlive, setKeepAlive] = useState(project?.keep_alive ?? false)
+  const { data: choices = [], isError: habitatError } = useQuery({
+    queryKey: ['project-habitats'],
+    enabled: !editing,
+    queryFn: async ({ signal }) => {
+      const response = await apiFetch('/api/habitats', { signal })
+      if (!response.ok) return refuse(response)
+      const rows = await response.json() as HabitatStatus[]
+      return rows.filter(row => row.project_scoped && !row.project_name)
+    },
+  })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [nameInvalid, setNameInvalid] = useState(false)
@@ -59,6 +73,7 @@ function ProjectMetadataDialog({
       } else {
         saved = await createProject({
           name: trimmedName,
+          ...(habitat ? { habitat, keep_alive: keepAlive } : {}),
           ...(trimmedDescription ? { description: trimmedDescription } : {}),
         })
       }
@@ -138,6 +153,25 @@ function ProjectMetadataDialog({
                   />
                 </div>
               </Field>
+              {!editing && choices.length > 0 && (
+                <Field name="Habitat" hint="fixed at creation">
+                  <select className="trk-input" aria-label="Habitat" value={habitat}
+                    onChange={event => { setHabitat(event.target.value); setKeepAlive(false) }}>
+                    <option value="">Agent default</option>
+                    {choices.map(row => (
+                      <option key={row.name} value={row.name}>{row.name}</option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              {!editing && habitat && (
+                <label className="trk-dialog-hint">
+                  <input type="checkbox" checked={keepAlive} onChange={event => setKeepAlive(event.target.checked)} />
+                  {' '}Keep the workspace running across threads until release or server shutdown.
+                </label>
+              )}
+              {editing && habitat && <p className="trk-dialog-hint">{habitat} · {keepAlive ? 'Keep alive' : 'Release when idle'}</p>}
+              {habitatError && <p role="alert">Could not load habitats. Only the agent default is available.</p>}
               <Field name="Description" hint="optional">
                 <textarea
                   className="trk-input trk-textarea"

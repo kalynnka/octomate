@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from typing import ClassVar, Literal
 
 from octomate_protocol.config import HabitatType
@@ -10,6 +11,7 @@ from openai_codex.generated.v2_all import ReasoningEffort as CodexReasoningEffor
 from pydantic import ConfigDict, Field
 
 from octomate.config.agents.common import AgentConfig, ProtectedPaths
+from octomate.config.habitat import BaseHabitatConfig, BubblewrapHabitatConfig
 from octomate.types.permissions import CodexPermissionMode
 
 type CodexPersonality = Literal["none", "friendly", "pragmatic"]
@@ -38,6 +40,10 @@ class CodexConfig(AgentConfig):
         HabitatType.native,
         HabitatType.workspace,
         HabitatType.hosted,
+    )
+
+    project_habitats: ClassVar[tuple[builtins.type[BaseHabitatConfig], ...]] = (
+        BubblewrapHabitatConfig,
     )
 
     type: Literal["codex"] = "codex"  # ty: ignore[incompatible-mutable-override]

@@ -1,13 +1,13 @@
 import { test, expect } from '@playwright/test'
-import type { ApiProject, ApiProjectInfo, DirectiveBody } from '../../src/lib/api/events'
+import type { ApiProject, ApiProjectInfo, DirectiveBody, ProjectCreateBody } from '../../src/lib/api/events'
 
-test('creating a project from the new-thread picker selects it, supports worktree, and clears via No Project', async ({ page, browserName }) => {
+test('creating a project from the new-thread picker selects it, supports worktree, and clears via No Project', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   const projects: ApiProject[] = [
     { id: 'proj-arcanus', name: 'arcanus', root: '/work/arcanus', description: 'ORM persistence', enabled: true },
     { id: 'proj-octoverse', name: 'octoverse', root: '/work/octoverse', description: null, enabled: true },
   ]
-  const createdPayloads: { name: string; description?: string | null }[] = []
+  const createdPayloads: ProjectCreateBody[] = []
   const directives: DirectiveBody[] = []
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
@@ -19,18 +19,24 @@ test('creating a project from the new-thread picker selects it, supports worktre
     const path = url.pathname
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
+    if (path === '/api/habitats') return route.fulfill({ json: [
+      { name: 'native', provider: 'native' },
+      { name: 'isolated', provider: 'bubblewrap', project_scoped: true },
+      { name: 'isolated@existing', provider: 'bubblewrap', project_scoped: true, project_name: 'Existing' },
+    ] })
     if (path === '/api/trunkline/projects') {
       const query = (url.searchParams.get('query') ?? '').toLowerCase()
       const items = projects.filter(project => `${project.name} ${project.description ?? ''}`.toLowerCase().includes(query))
       return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: '' } })
     }
     if (path === '/api/projects' && route.request().method() === 'POST') {
-      const body = route.request().postDataJSON() as { name: string; description?: string | null }
+      const body = route.request().postDataJSON() as ProjectCreateBody
       createdPayloads.push(body)
       if (projects.some(existing => existing.name === body.name.trim())) {
         return route.fulfill({ status: 409, json: { detail: 'A project with this name already exists' } })
       }
       const created: ApiProjectInfo = {
+        ...body,
         id: 'proj-mora',
         volume_id: 'vol-mora',
         name: body.name.trim(),
@@ -50,7 +56,7 @@ test('creating a project from the new-thread picker selects it, supports worktre
       return route.fulfill({ json: [] })
     }
     if (path === '/api/trunkline/routes') {
-      return route.fulfill({ json: [{ id: 'codex:', agent: 'codex', model: null }] })
+      return route.fulfill({ json: [{ id: 'claude:', agent: 'claude', model: null }, { id: 'worker:', agent: 'worker', model: null, project_habitats: ['isolated'] }] })
     }
     return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
   })
@@ -77,6 +83,10 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await expect(dialog).toBeVisible()
   const nameInput = dialog.getByLabel('Project name')
   await expect(nameInput).toHaveValue('Mora')
+  const habitat = dialog.getByRole('combobox', { name: 'Habitat' })
+  await expect(habitat.locator('option')).toHaveCount(2)
+  await habitat.selectOption('isolated')
+  await dialog.getByRole('checkbox', { name: /Keep the workspace/ }).check()
   await dialog.screenshot({ path: '/private/tmp/trk-project-create-dialog.png' })
 
   // Duplicate name reports the server refusal inline and stays open.
@@ -84,16 +94,21 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await dialog.getByRole('button', { name: 'Create project', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('A project with this name already exists')
   await expect(nameInput).toHaveAttribute('aria-invalid', 'true')
-  if (browserName === 'webkit') expect(errors.shift()).toBe('Failed to load resource: the server responded with a status of 409 (Conflict)')
+  if (errors.length) expect(errors.shift()).toBe('Failed to load resource: the server responded with a status of 409 (Conflict)')
 
   // Valid submission creates and selects the project.
   await nameInput.fill('Mora')
   await dialog.getByLabel(/Description/).fill('Field telemetry workspace')
   await dialog.getByRole('button', { name: 'Create project', exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  expect(createdPayloads.at(-1)).toEqual({ name: 'Mora', description: 'Field telemetry workspace' })
+  expect(createdPayloads.at(-1)).toEqual({ name: 'Mora', description: 'Field telemetry workspace', habitat: 'isolated', keep_alive: true })
 
-  await expect(trigger).toContainText('Mora')
+  await expect(trigger).toContainText('Mora · isolated')
+  const routes = page.getByRole('button', { name: 'Agent, model and effort' })
+  await expect(routes).toContainText('worker')
+  await routes.click()
+  await expect(page.getByRole('button', { name: /claude/i })).toHaveCount(0)
+  await routes.press('Escape')
   await expect(page.locator('#trk-ntstrip')).toContainText('Field telemetry workspace')
   const worktree = page.getByRole('button', { name: 'Git worktree', exact: true })
   await expect(worktree).toBeVisible()
@@ -118,7 +133,7 @@ test('creating a project from the new-thread picker selects it, supports worktre
 
   // Re-select newly created project, toggle worktree, and verify directive payload.
   await trigger.click()
-  await menu.getByRole('button', { name: 'Mora Field telemetry workspace', exact: true }).click()
+  await menu.getByRole('button', { name: 'Mora isolated', exact: true }).click()
   await search.press('Escape')
   await worktree.click()
   await expect(worktree).toHaveAttribute('aria-pressed', 'true')
@@ -129,6 +144,7 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await expect.poll(() => directives.length).toBe(1)
   expect(directives[0].projects).toEqual(['proj-mora'])
   expect(directives[0].worktree).toBe(true)
+  expect(directives[0].model).toBe('worker:')
 
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   expect(errors).toEqual([])
@@ -163,6 +179,7 @@ test('settings projects panel creates, edits, archives, restores, and deletes pr
     const method = route.request().method()
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
+    if (path === '/api/habitats') return route.fulfill({ json: [] })
     if (path === '/api/projects' && method === 'GET') {
       const enabled = url.searchParams.get('enabled')
       const query = (url.searchParams.get('query') ?? '').toLowerCase()

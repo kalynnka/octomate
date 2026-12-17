@@ -572,6 +572,7 @@ export interface ApiChannelInfo {
 }
 
 export interface ApiRoute {
+  project_habitats?: string[]
   id: string // opaque — model names may embed ':', never split this
   agent: string
   model: string | null
@@ -840,6 +841,8 @@ export interface ApiConversation {
 
 /** Owner-facing project metadata returned by `/api/projects` (`ProjectInfo`). */
 export interface ApiProjectInfo {
+  habitat?: string | null
+  keep_alive?: boolean
   id: string
   volume_id: string
   name: string
@@ -860,6 +863,8 @@ export interface ApiProject extends Omit<ApiProjectInfo, 'volume_id'> {
 export type SelectedProject = Omit<ApiProject, 'root'> & { root?: string }
 
 export interface ProjectCreateBody {
+  habitat?: string
+  keep_alive?: boolean
   name: string
   description?: string | null
 }

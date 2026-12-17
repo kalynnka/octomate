@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import builtins
 from typing import Annotated, ClassVar
 
 from octomate_protocol.config import HabitatType
 from pydantic import BaseModel, Field, model_validator
 
-from octomate.config.habitat import HabitatName
+from octomate.config.habitat import BaseHabitatConfig, HabitatName
 from octomate.types.volumes import ProtectedPath
 
 type AgentRouteModelName = Annotated[str, Field(min_length=1)]
@@ -29,6 +30,9 @@ class AgentConfig(BaseModel):
         HabitatType.native,
         HabitatType.hosted,
     )
+
+    # A project can require a different execution transport from the agent default.
+    project_habitats: ClassVar[tuple[builtins.type[BaseHabitatConfig], ...]] = ()
 
     type: str
     habitat: HabitatName = Field(

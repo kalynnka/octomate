@@ -141,6 +141,10 @@ class OctomateConfig(BaseSettings):
                     f"Agent {name!r} selects unknown habitat {agent.habitat!r}"
                 )
             habitat = self.habitats[agent.habitat]
+            if habitat.project_scoped:
+                raise ValueError(
+                    f"Habitat {agent.habitat!r} must be selected at project creation"
+                )
             if habitat.type not in agent.habitat_types:
                 raise ValueError(
                     f"Agent {name!r} does not support {habitat.type} habitats; "

@@ -489,6 +489,22 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
         if ThreadKey.model_validate(address) in self.octomate.active_reflexes:
             raise StillAwake()
         projects = await self.chosen_projects(directive.user.id, directive.projects)
+        model = directive.model
+        if projects and projects[0].habitat:
+            habitat = self.octomate.habitats.get(projects[0].habitat)
+            if habitat is None or not habitat.config.project_scoped:
+                raise ValueError("The selected project habitat is unavailable")
+            routes = [
+                f"{route.agent}{ROUTE_SEP}{route.model or ''}"
+                for route in self.routable_agents()
+                if route.agent in habitat.project_agents
+            ]
+            if not routes:
+                raise ValueError("No available agent supports this project habitat")
+            if model is None:
+                model = routes[0]
+            if model not in routes:
+                raise ValueError("Select a model compatible with this project habitat")
         thread = await self.octomate.threads.ensure(
             address,
             project=projects[0] if projects else None,
@@ -496,7 +512,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
             worktree=directive.worktree,
             owner_id=directive.user.id,
         )
-        await self.claim_route(thread, directive.model)
+        await self.claim_route(thread, model)
         if directive.permission_mode is not None:
             await self.claim_posture(thread, directive.permission_mode)
         if directive.effort is not None:

@@ -158,6 +158,11 @@ class RouteInfo(BaseModel):
     id: str = Field(description="The route id a directive's `model` field names.")
     agent: str
     model: AgentRouteModelName | None
+    project_habitats: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda names: not names,
+        description="Project habitats this route can execute in.",
+    )
 
 
 class ChannelInfo(BaseModel):
@@ -463,6 +468,11 @@ def build_trunkline_router(
                 id=f"{agent_config.agent}{ROUTE_SEP}{agent_config.model or ''}",
                 agent=agent_config.agent,
                 model=agent_config.model,
+                project_habitats=[
+                    name
+                    for name, habitat in channel.octomate.habitats.items()
+                    if agent_config.agent in habitat.project_agents
+                ],
             )
             for agent_config in channel.routable_agents()
         ]

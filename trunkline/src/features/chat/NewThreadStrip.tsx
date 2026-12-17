@@ -101,7 +101,7 @@ export function NewThreadStrip() {
         >
           <Icon name="folder" size={10} style={{ flexShrink: 0, color: chosen ? 'var(--color-accent)' : 'var(--fg-3)' }} />
           <TextSwap style={{ ...ellipsis, minWidth: 0, flex: 1, textAlign: 'left', color: chosen ? 'var(--color-accent)' : 'var(--fg-2)' }}>
-            {chosen?.name ?? 'no project'}
+            {chosen?.habitat ? `${chosen.name} · ${chosen.habitat}` : chosen?.name ?? 'no project'}
           </TextSwap>
           {ntProjects.length > 1 && (
             <TextSwap style={{ flexShrink: 0, color: 'var(--color-accent)' }}>{` +${ntProjects.length - 1}`}</TextSwap>
@@ -214,7 +214,7 @@ export function NewThreadStrip() {
                   <ProjectOption
                     key={project.id}
                     name={project.name}
-                    subtitle={project.description ?? project.root ?? ''}
+                    subtitle={project.habitat ?? project.description ?? project.root ?? ''}
                     on
                     primary={index === 0}
                     onPick={() => {
@@ -233,11 +233,11 @@ export function NewThreadStrip() {
               className="trk-quiet-scroll trk-project-list"
               style={{ maxHeight: 'min(230px, calc(100dvh - 240px))', minHeight: 0 }}
             >
-              {!searching && (projects ?? []).filter(project => !ntProjects.some(selected => selected.id === project.id)).map((project) => (
+              {!searching && (projects ?? []).filter(project => !chosen?.habitat && (!project.habitat || !chosen) && !ntProjects.some(selected => selected.id === project.id)).map((project) => (
                 <ProjectOption
                   key={project.id}
                   name={project.name}
-                  subtitle={project.description ?? project.root ?? ''}
+                  subtitle={project.habitat ?? project.description ?? project.root ?? ''}
                   on={false}
                   onPick={() => {
                     setNtProjects([...ntProjects, project])
@@ -308,7 +308,7 @@ export function NewThreadStrip() {
           }}
           onCreated={(project) => {
             setCreating(false)
-            setNtProjects(ntProjects.some(selected => selected.id === project.id) ? ntProjects : [...ntProjects, project])
+            setNtProjects(project.habitat || chosen?.habitat ? [project] : [...ntProjects, project])
             setSearch('')
             setQuery('')
             trigger.current?.focus()
