@@ -159,7 +159,7 @@ function ProjectMetadataDialog({
                     onChange={event => { setHabitat(event.target.value); setKeepAlive(false) }}>
                     <option value="">Agent default</option>
                     {choices.map(row => (
-                      <option key={row.name} value={row.name}>{row.name}</option>
+                      <option key={row.name} value={row.name}>{row.name}{row.device_access ? ' · Device access' : ''}</option>
                     ))}
                   </select>
                 </Field>

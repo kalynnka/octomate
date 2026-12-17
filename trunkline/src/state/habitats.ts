@@ -21,6 +21,7 @@ export interface HabitatStatus {
   type: 'native' | 'workspace' | 'hosted'
   provider: 'native' | 'srt' | 'sbx' | 'bubblewrap'
   project_scoped?: boolean
+  device_access?: boolean
   project_name?: string | null
   event: HabitatEvent | null
 }

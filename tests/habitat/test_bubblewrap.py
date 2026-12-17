@@ -10,12 +10,18 @@ from typing import Literal
 
 import httpx2
 import pytest
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.auth import current_user
-from octomate.config import BubblewrapHabitatConfig, NativeHabitatConfig, OctomateConfig
+from octomate.config import (
+    BubblewrapHabitatConfig,
+    BubblewrapMount,
+    NativeHabitatConfig,
+    OctomateConfig,
+)
 from octomate.config.agents import ClaudeCodeConfig, CodexConfig
 from octomate.habitat import HabitatError
 from octomate.habitat.bubblewrap import BubblewrapHabitat
@@ -121,6 +127,8 @@ async def test_read_only_scope_hides_runtime(tmp_path: Path) -> None:
             assert "--unshare-all" in args
             assert "--die-with-parent" in args
             assert "--bind" not in args
+            assert "--dev-bind" not in args
+            assert "LD_LIBRARY_PATH" not in args
             assert str(habitat.host_home) not in args
             assert "TMUX_TMPDIR" not in args
         with pytest.raises(HabitatError, match="scope"):
@@ -130,10 +138,111 @@ async def test_read_only_scope_hides_runtime(tmp_path: Path) -> None:
         await habitat.stop()
 
 
+@pytest.mark.parametrize("device", ["relative", "/etc/passwd", "/dev", "/dev/../etc"])
+def test_only_explicit_device_paths_are_allowed(device: str) -> None:
+    with pytest.raises(ValidationError):
+        BubblewrapHabitatConfig(devices=(Path(device),))
+
+
+@pytest.mark.parametrize(
+    "target", ["/", "/proc/files", "/run/octomate", "/usr/bin", "../models"]
+)
+def test_mounts_cannot_replace_sandbox_paths(target: str) -> None:
+    with pytest.raises(ValidationError):
+        BubblewrapHabitatConfig.model_validate(
+            {"read_only_mounts": [{"source": "/data", "target": target}]}
+        )
+
+
+def test_read_only_mounts_cannot_overlap() -> None:
+    with pytest.raises(ValidationError, match="overlap"):
+        BubblewrapHabitatConfig.model_validate(
+            {
+                "read_only_mounts": [
+                    {"source": "/data", "target": "/models"},
+                    {"source": "/more", "target": "/models/extra"},
+                ]
+            }
+        )
+
+
+async def test_device_access_is_declared_by_the_service(
+    tmp_path: Path, in_memory_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    host = Octomate(
+        config=OctomateConfig(
+            auth=auth_config(),
+            habitats={
+                "native": NativeHabitatConfig(),
+                "accelerated": BubblewrapHabitatConfig(
+                    devices=(Path("/dev/accelerator"),)
+                ),
+            },
+        )
+    )
+    owner = await a_user()
+    host.dependency_overrides[current_user] = lambda: owner
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=host), base_url="http://test"
+    ) as client:
+        snapshot = await client.get("/api/habitats")
+        assert {row["name"]: row["device_access"] for row in snapshot.json()} == {
+            "native": False,
+            "accelerated": True,
+        }
+        assert "/dev/accelerator" not in snapshot.text
+        result = await client.post(
+            "/api/projects",
+            json={
+                "name": "unsafe",
+                "habitat": "accelerated",
+                "devices": ["/dev/other"],
+            },
+        )
+        assert result.status_code == 422
+
+
 requires_bubblewrap = pytest.mark.skipif(
     sys.platform != "linux" or not shutil.which("bwrap") or not shutil.which("tmux"),
     reason="Linux bubblewrap and tmux required",
 )
+
+
+@requires_bubblewrap
+async def test_device_and_read_only_directory_in_project(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "weights").write_text("original")
+    habitat = BubblewrapHabitat(
+        config=BubblewrapHabitatConfig(
+            devices=(Path("/dev/full"),),
+            read_only_mounts=(BubblewrapMount(source=shared, target=Path("/models")),),
+            environment={"MODEL_DIR": "/models"},
+        ),
+        project_id=uuid7(),
+        keep_alive=False,
+        host_path=tmp_path / "host",
+        user_id=uuid7(),
+    )
+    habitat.root.mkdir(parents=True)
+    try:
+        await habitat.start()
+        result = await habitat.run(
+            'test -c /dev/full && test "$(cat "$MODEL_DIR/weights")" = original && ! touch /models/new && touch local',
+            shell=True,
+            workdir=str(habitat.root),
+        )
+        assert result.exit_code == 0, result.stderr
+        assert (habitat.root / "local").is_file()
+        assert not (shared / "new").exists()
+
+        moved = shared.rename(tmp_path / "moved")
+        shared.symlink_to(moved, target_is_directory=True)
+        with pytest.raises(HabitatError, match="Unavailable read-only directory"):
+            habitat.launch(habitat.root, {})
+    finally:
+        await habitat.stop()
 
 
 @requires_bubblewrap

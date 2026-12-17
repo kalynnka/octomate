@@ -21,7 +21,7 @@ test('creating a project from the new-thread picker selects it, supports worktre
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
     if (path === '/api/habitats') return route.fulfill({ json: [
       { name: 'native', provider: 'native' },
-      { name: 'isolated', provider: 'bubblewrap', project_scoped: true },
+      { name: 'isolated', provider: 'bubblewrap', project_scoped: true, device_access: true },
       { name: 'isolated@existing', provider: 'bubblewrap', project_scoped: true, project_name: 'Existing' },
     ] })
     if (path === '/api/trunkline/projects') {
@@ -85,6 +85,7 @@ test('creating a project from the new-thread picker selects it, supports worktre
   await expect(nameInput).toHaveValue('Mora')
   const habitat = dialog.getByRole('combobox', { name: 'Habitat' })
   await expect(habitat.locator('option')).toHaveCount(2)
+  await expect(habitat.getByRole('option', { name: 'isolated · Device access' })).toHaveCount(1)
   await habitat.selectOption('isolated')
   await dialog.getByRole('checkbox', { name: /Keep the workspace/ }).check()
   await dialog.screenshot({ path: '/private/tmp/trk-project-create-dialog.png' })

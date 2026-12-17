@@ -1,7 +1,7 @@
 """Named execution habitats and their resource budgets."""
 
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, ClassVar, Literal, Self
 
 from octomate_protocol.config import HabitatType
 from pydantic import (
@@ -11,6 +11,7 @@ from pydantic import (
     Field,
     HttpUrl,
     StringConstraints,
+    model_validator,
 )
 
 DNS_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
@@ -76,6 +77,11 @@ class BaseHabitatConfig(BaseModel):
         description="Seconds after the last invocation or workspace connection before releasing the habitat runtime; persistent storage is retained.",
     )
 
+    @property
+    def device_access(self) -> bool:
+        """Whether this habitat grants access to additional host devices."""
+        return False
+
 
 class NativeHabitatConfig(BaseHabitatConfig):
     """Each harness runs directly on the host, inside its own sandbox."""
@@ -88,15 +94,86 @@ class NativeHabitatConfig(BaseHabitatConfig):
     )
 
 
+def absolute_mount_path(path: Path) -> Path:
+    if path.anchor != "/" or not path.name or ".." in path.parts or "\0" in str(path):
+        raise ValueError("Use an absolute path below the filesystem root without '..'")
+    return path
+
+
+type MountPath = Annotated[Path, AfterValidator(absolute_mount_path)]
+
+
+class BubblewrapMount(BaseModel):
+    """Operator-provided directory mounted read-only in the project namespace."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: MountPath = Field(
+        description="Trusted host directory shared with projects selecting this habitat."
+    )
+    target: MountPath = Field(description="Destination in the private filesystem.")
+
+
 class BubblewrapHabitatConfig(BaseHabitatConfig):
     """A Linux workspace selected when creating a project."""
 
     type: ClassVar[HabitatType] = HabitatType.workspace
     project_scoped: ClassVar[bool] = True
     provider: Literal["bubblewrap"] = "bubblewrap"
+    devices: tuple[MountPath, ...] = Field(
+        default=(),
+        description="Host character devices under /dev exposed at their original paths. Access is shared across projects.",
+    )
+    read_only_mounts: tuple[BubblewrapMount, ...] = Field(
+        default=(),
+        description="Extra read-only directories available to all projects using this habitat.",
+    )
+    environment: dict[
+        Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")],
+        Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")],
+    ] = Field(
+        default_factory=dict,
+        description="Non-secret environment defaults for sandbox commands. Workspace paths take precedence.",
+    )
     reh_dir: Path | None = Field(
         default=None, description="Trusted VSCodium REH installation for file browsing."
     )
+
+    @property
+    def device_access(self) -> bool:
+        return bool(self.devices)
+
+    @model_validator(mode="after")
+    def validate_mounts(self) -> Self:
+        for device in self.devices:
+            if not device.is_relative_to("/dev") or device == Path("/dev"):
+                raise ValueError("Device paths must be under /dev")
+        targets: list[Path] = []
+        for mount in self.read_only_mounts:
+            if mount.source.parts[1] in {"proc", "sys", "dev"}:
+                raise ValueError("Virtual filesystems cannot be shared as directories")
+            if mount.target.parts[1] in {
+                "bin",
+                "dev",
+                "etc",
+                "home",
+                "init.py",
+                "lib",
+                "lib64",
+                "proc",
+                "run",
+                "sys",
+                "tmp",
+                "usr",
+            }:
+                raise ValueError("Mount target conflicts with the sandbox filesystem")
+            if any(
+                mount.target.is_relative_to(other) or other.is_relative_to(mount.target)
+                for other in targets
+            ):
+                raise ValueError("Read-only mount targets must not overlap")
+            targets.append(mount.target)
+        return self
 
 
 class SrtHabitatConfig(BaseHabitatConfig):

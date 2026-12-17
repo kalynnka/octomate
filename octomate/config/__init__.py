@@ -41,6 +41,7 @@ from octomate.config.database import DatabaseSettings, database_settings
 from octomate.config.github import GithubConfig
 from octomate.config.habitat import (
     BubblewrapHabitatConfig,
+    BubblewrapMount,
     NativeHabitatConfig,
     SbxHabitatConfig,
     SrtHabitatConfig,
@@ -83,6 +84,7 @@ __all__ = [  # noqa: RUF022
     "ArtifactConfig",
     "GithubConfig",
     "BubblewrapHabitatConfig",
+    "BubblewrapMount",
     "NativeHabitatConfig",
     "SbxHabitatConfig",
     "SrtHabitatConfig",

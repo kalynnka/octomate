@@ -214,8 +214,22 @@ class BubblewrapHabitat(WorkspaceHabitat):
                     str(directory),
                 ]
             )
+        for device in self.config.devices:
+            if device.resolve() != device or not device.is_char_device():
+                raise HabitatError(f"Unavailable character device: {device}")
+            args.extend(["--dev-bind", str(device), str(device)])
+        for mount in self.config.read_only_mounts:
+            if mount.source.resolve() != mount.source or not mount.source.is_dir():
+                raise HabitatError(f"Unavailable read-only directory: {mount.source}")
+            if any(
+                mount.target.is_relative_to(path) or path.is_relative_to(mount.target)
+                for path in (*directories, *self.read_paths)
+            ):
+                raise HabitatError("Read-only mount conflicts with workspace storage")
+            args.extend(["--ro-bind", str(mount.source), str(mount.target)])
         settings = (
-            super().environment
+            self.config.environment
+            | super().environment
             | dict(env)
             | {
                 "HOME": "/home/sandbox",

@@ -36,6 +36,10 @@ class HabitatStatus(BaseModel):
         default=False,
         description="Selected at project creation and shared by its threads.",
     )
+    device_access: bool = Field(
+        default=False,
+        description="The habitat grants access to additional host devices.",
+    )
     project_name: str | None = Field(
         default=None, description="Project holding this runtime."
     )
@@ -52,6 +56,7 @@ class HabitatStatus(BaseModel):
             type=manager.config.type,
             provider=manager.config.provider,
             project_scoped=manager.config.project_scoped,
+            device_access=manager.config.device_access,
             project_name=manager.project_name,
             event=residence.status if residence is not None else None,
         )

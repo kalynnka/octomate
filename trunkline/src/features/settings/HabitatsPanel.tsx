@@ -112,7 +112,7 @@ export function HabitatsPanel() {
           </div>)}
         </div>
         {habitats.map(habitat => <article key={habitat.name} className="trk-habitat" data-phase={habitat.event?.phase} aria-label={`Habitat ${habitat.name}`}>
-          <header><strong>{habitat.project_name ? `${habitat.project_name} · ${habitat.name.split('@')[0]}` : habitat.name}</strong><span style={mono(10)}>{habitat.provider}</span></header>
+          <header><strong>{habitat.project_name ? `${habitat.project_name} · ${habitat.name.split('@')[0]}` : habitat.name}</strong><span style={mono(10)}>{habitat.provider}{habitat.device_access ? ' · Device access' : ''}</span></header>
           <div className="trk-habitat-phase">{habitatStatusText(habitat)}</div>
           {habitat.event?.event_kind === 'habitat_failed' && <p className="trk-habitat-error">{habitat.event.message}</p>}
           <p>{habitat.project_scoped
