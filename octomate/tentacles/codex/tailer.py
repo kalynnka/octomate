@@ -660,7 +660,11 @@ class CodexTranscriptTailer:
                         state, interrupted=kind == "turn_aborted"
                     ):
                         yield event
-                    if ended_id == state.drain_turn:
+                    # An interrupt can skip Stop. Release the tail before the next
+                    # prompt opens an edited rollout under the same session lock.
+                    if ended_id == state.drain_turn or (
+                        kind == "turn_aborted" and end > state.catchup_end
+                    ):
                         state.stop_event.set()
 
     def subagent_from_metadata(

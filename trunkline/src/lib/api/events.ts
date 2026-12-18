@@ -507,6 +507,7 @@ export interface ArtifactAvailableEvent {
 
 export type ThreadEvent =
   | { event_kind: 'thread_title_changed'; thread_id: string; title: string | null; updated_at: string }
+  | { event_kind: 'thread_status_changed'; thread_id: string; status: ApiThread['status'] }
   | { event_kind: 'thread_project_bound'; thread_id: string; project_id: string; updated_at: string }
   | { event_kind: 'thread_handoff_recorded'; thread_id: string; handoff: ApiHandoff }
   | { event_kind: 'thread_message_recorded'; thread_id: string; message_id: string; updated_at: string }
@@ -730,6 +731,7 @@ export interface ApiHandoff {
 }
 
 export interface ApiThread {
+  owner_id?: string | null
   nested_session_count?: number
   /** Derived from an explicit handoff or the thread’s own conversation. */
   active_agent_tentacle_id?: string | null
@@ -749,7 +751,7 @@ export interface ApiThread {
   project_id: string | null
   /** Whether this thread uses persistent Git worktrees for its selected projects. */
   worktree?: boolean
-  status: 'active' | 'closed'
+  status: 'active' | 'archived'
   created_at: string
   updated_at: string
   /** oldest first — the last one owns the thread */

@@ -155,15 +155,21 @@ async def watch_activity(
             if thread is None:
                 await websocket.close(code=1008, reason="no accessible thread")
                 return
-            additions[identity] = thread.key
-        for key in request.thread_keys:
-            if f"key:{key}" not in watching:
-                additions[f"key:{key}"] = ThreadKey(
-                    channel_tentacle_id=channel_id,
-                    chat_type="thread",
-                    chat_id=str(user_id),
-                    channel_thread_id=key or None,
-                )
+            if thread.status == "active":
+                additions[identity] = thread.key
+        keys = [key for key in request.thread_keys if f"key:{key}" not in watching]
+        archived = await threads.archived_in_chat(
+            channel_id, "thread", str(user_id), keys
+        )
+        for key in keys:
+            if key in archived:
+                continue
+            additions[f"key:{key}"] = ThreadKey(
+                channel_tentacle_id=channel_id,
+                chat_type="thread",
+                chat_id=str(user_id),
+                channel_thread_id=key or None,
+            )
         removed = [watching.pop(key) for key in list(watching) if key not in wanted]
         for task in removed:
             task.cancel()

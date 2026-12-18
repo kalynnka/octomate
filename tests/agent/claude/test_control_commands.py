@@ -91,4 +91,4 @@ async def test_fixed_command_reaches_the_configured_habitat(
     client.query.assert_awaited_once_with(f"/{command} {arguments}")
     assert isinstance(outcome, CommandResult)
     assert outcome.segments == [TextSegment(data={"text": "Reply from Claude"})]
-    assert len(await agent.threads.list_threads(user_id=context.user_id)) == 1
+    assert len(await agent.threads.list_thread(user_id=context.user_id)) == 1

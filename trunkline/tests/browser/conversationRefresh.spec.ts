@@ -50,7 +50,7 @@ for (const selected of [true, false]) test(`running ${selected ? 'selected' : 'b
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner' } })
     if (path.endsWith('/threads/thread')) return route.fulfill({ json: thread })
     if (path.endsWith('/threads/other')) return route.fulfill({ json: other })
-    if (path.endsWith('/threads')) return route.fulfill({ json: [thread, other] })
+    if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread, other], total: 2, has_more: false, next_cursor: '' } })
     if (path.endsWith('/threads/other/conversations')) return route.fulfill({ json: [] })
     if (path.endsWith('/conversations')) {
       metadataReads++

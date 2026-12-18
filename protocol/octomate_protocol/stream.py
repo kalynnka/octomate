@@ -47,6 +47,11 @@ class StreamHello(BaseModel):
     protocol: int
     session_id: str
     transcript_path: str
+    first_line: str | None = Field(
+        default=None,
+        exclude_if=lambda line: line is None,
+        description="Opening metadata for distinguishing a new rollout of the same session.",
+    )
     cwd: str = ""
     # The shipping client's own version (the octomate-cli package), logged at attach for
     # skew diagnosis. The Claude Code version is not carried here: it rides every

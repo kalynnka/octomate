@@ -861,7 +861,7 @@ async def test_group_context_excludes_nonhuman_messages_and_model_bindings() -> 
     assert channel.sub_threads == []
     assert len(rows) == 5
     assert task.id in {
-        row.id for row in await app.threads.list_threads(user_id=GATEWAY_OWNER.id)
+        row.id for row in await app.threads.list_thread(user_id=GATEWAY_OWNER.id)
     }
     [answer] = await _agent_rows(task.id, "task answer")
     visible = await app.threads.chat_message(request.sender, str(answer.id))

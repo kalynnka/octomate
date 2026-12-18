@@ -10,6 +10,7 @@ from pathlib import Path
 from anyio import Path as AsyncPath
 from arcanus import Cursor, Page, Relation
 from pydantic import UUID7, BaseModel
+from sqlalchemy import update as sql_update
 from uuid_utils.compat import uuid7
 
 from octomate.database import AsyncSession, async_session
@@ -220,8 +221,8 @@ class ProjectManager(Manager, Locks[UUID7]):
     ) -> Project:
         """Apply Project.Update metadata without moving storage or deleting work.
 
-        Setting enabled to false archives the project; true restores it. Passing
-        description=None clears it, while omitting it preserves the description.
+        Disabling also archives the project's threads. Restoring leaves them
+        archived. Passing description=None clears the description.
         The enabled filter restricts which projects the caller may update.
         """
         async with self.lock(owner_id), async_session() as session:
@@ -237,10 +238,31 @@ class ProjectManager(Manager, Locks[UUID7]):
             )
             if project is None:
                 raise FileNotFoundError("Project not found")
+            was_enabled = project.enabled
             project.absorb(update)
+            if was_enabled and not project.enabled:
+                await session.execute(
+                    sql_update(Thread)
+                    .filter_by(
+                        project_id=project_id, owner_id=owner_id, status="active"
+                    )
+                    .values(status="archived")
+                )
             await session.commit()
             await self.volumes.resolve(await project.volume)
             return project
+
+    async def archive_threads(self, owner_id: UUID7, project_id: UUID7) -> None:
+        """Archive active threads whose primary project matches the given ID."""
+        async with self.lock(owner_id), async_session() as session:
+            if not await session.count(Project, id=project_id, owner_id=owner_id):
+                raise FileNotFoundError("Project not found")
+            await session.execute(
+                sql_update(Thread)
+                .filter_by(project_id=project_id, owner_id=owner_id, status="active")
+                .values(status="archived")
+            )
+            await session.commit()
 
     async def delete(self, owner_id: UUID7, project_id: UUID7) -> None:
         """Permanently remove an archived project, its volume row, and managed files.
@@ -265,6 +287,13 @@ class ProjectManager(Manager, Locks[UUID7]):
             async with storage.lock:
                 if storage.uses:
                     raise ValueError("Cannot delete a project while it is in use")
+                await session.execute(
+                    sql_update(Thread)
+                    .filter_by(
+                        project_id=project_id, owner_id=owner_id, status="active"
+                    )
+                    .values(status="archived")
+                )
                 await session.delete(project)
                 await session.flush()
                 await session.delete(volume)

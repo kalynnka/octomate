@@ -64,7 +64,7 @@ for (const width of [1280, 390]) {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: [first, second] })
+      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [first, second], total: 2, has_more: false, next_cursor: '' } })
       if (path === `/api/trunkline/threads/${first.id}`) return route.fulfill({ json: first })
       if (path === `/api/trunkline/threads/${second.id}`) return route.fulfill({ json: second })
       if (path.endsWith('/conversations/messages') || path.endsWith('/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
@@ -88,10 +88,11 @@ for (const width of [1280, 390]) {
       const dock = el.closest('.trk-activity-dock')!
       const composerPanel = dock.closest('.trk-chat-history')!.nextElementSibling!
       const composer = composerPanel.getBoundingClientRect()
-      const above = composer.top - el.getBoundingClientRect().bottom
+      const strip = dock.closest('.trk-activity-strip')!.getBoundingClientRect()
+      const log = document.querySelector('#trk-chatlog')!.getBoundingClientRect()
       return {
         scrolls: dock.closest('#trk-chatlog') !== null, composer: composerPanel.querySelector('.trk-composer-frame') !== null,
-        gap: Math.round(composer.top - document.querySelector('#trk-chatlog')!.getBoundingClientRect().bottom) + Number(above < 0 || above > 8),
+        gap: Math.round(Math.max(Math.abs(composer.top - log.bottom), Math.abs(composer.top - strip.bottom))),
       }
     })
     const lastRow = () => page.locator('#trk-chatlog .trk-ledger-col').evaluate(el => el.lastElementChild?.textContent)
@@ -107,6 +108,8 @@ for (const width of [1280, 390]) {
     await expect(status).toHaveText('Pondering octopuses')
     if (width === 390) await page.keyboard.press('Escape')
     await expect(status).toHaveText('Pondering octopuses')
+    // Let the first phrase finish its minimum dwell on the simulated clock.
+    await page.clock.runFor(700)
     send(second, { event_kind: 'run_activity_changed', activity: 'thinking', display_text: '<img src=x onerror=alert(1)>' })
     await expect(status).toHaveText('<img src=x onerror=alert(1)>')
     await expect(activity.locator('img')).toHaveCount(0)
@@ -131,10 +134,17 @@ for (const width of [1280, 390]) {
       const { useConsole } = await import(path)
       useConsole.setState({ detail: { ...useConsole.getState().detail, ledger } })
     }, history)
+    const scrollMetrics = () => page.locator('#trk-chatlog').evaluate(log => [log.clientHeight, log.scrollHeight])
+    const idleMetrics = await scrollMetrics()
     send(first, { event_kind: 'run_activity_changed', activity: 'working' })
     await expect(status).toHaveText('Working')
+    expect(await scrollMetrics()).toEqual(idleMetrics)
     expect(await lastRow()).toBe('Session ready')
     expect(await docked()).toEqual({ scrolls: false, composer: true, gap: 0 })
+    const strip = page.locator('.trk-activity-strip')
+    expect(await strip.evaluate(el => (el as HTMLElement).offsetHeight)).toBe(16)
+    await expect(strip).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    expect(await strip.evaluate(el => getComputedStyle(el, '::before').backgroundImage)).toContain('linear-gradient')
     await page.screenshot({ animations: 'disabled', path: `/private/tmp/trunkline-status/activity-start-${width}.png` })
     await page.clock.fastForward(120_001)
     await expect(activity).toHaveCount(0)

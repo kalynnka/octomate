@@ -272,6 +272,14 @@ for (const item of items) {
   })
 }
 
+test('live thinking stays folded until it has readable text', () => {
+  const item: LedgerItem = { kind: 'think', uid: 'blank', dur: '…', thinking: true, text: '  ' }
+  const render = () => renderToStaticMarkup(createElement(LedgerRow, { item, cardMax: '100%' }))
+  assert.ok(render().includes('aria-expanded="false"'))
+  item.text = 'Reading files'
+  assert.ok(render().includes('aria-expanded="true"'))
+})
+
 test('thinking renders Markdown while distinguishing summaries from normal reasoning', () => {
   const text = '**Awaiting macOS admin setup**\n\nCheck `permissions` and [the guide](https://example.com).\nNext step.\n\n<script>unsafe()</script>'
   for (const format of ['reasoning', 'summary'] as const) {

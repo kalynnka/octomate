@@ -6,7 +6,13 @@ from typing import Literal
 
 import pytest
 from anyio.abc import ObjectSendStream
-from octomate_protocol.stream import StreamEof, StreamHello, StreamLine, StreamWelcome
+from octomate_protocol.stream import (
+    StreamEof,
+    StreamFinalize,
+    StreamHello,
+    StreamLine,
+    StreamWelcome,
+)
 from pydantic_ai.messages import (
     EnqueuedMessagesEvent,
     ModelRequest,
@@ -179,6 +185,8 @@ async def test_only_the_new_turn_in_a_driven_session_wakes_a_native_reflex(
                     ).model_dump_json()
                 )
             if runtime == "codex":
+                if terminal == "turn_aborted":
+                    StreamFinalize.model_validate_json(socket.receive_text())
                 codex.upload_transcript(
                     socket,
                     welcome.conversation_id,

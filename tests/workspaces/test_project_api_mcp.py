@@ -4,6 +4,7 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx2
 import pytest
@@ -12,6 +13,7 @@ from fastmcp import Client
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from pydantic import JsonValue, SecretStr
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -161,6 +163,49 @@ async def test_project_metadata_is_shared_but_archival_is_owner_only(
         assert await session.get(Volume, info.volume_id) is None
 
 
+async def test_archive_threads_covers_the_whole_primary_project(
+    clients: Clients, in_memory_engine: AsyncEngine
+) -> None:
+    project = await clients.app.projects.create(clients.user.id, name="archive")
+    other = await clients.app.projects.create(clients.user.id, name="other")
+    for index in range(27):
+        await clients.app.threads.ensure(
+            ThreadKey(
+                channel_tentacle_id="trunkline",
+                chat_type="thread",
+                chat_id=str(clients.user.id),
+                channel_thread_id=f"item-{index}",
+            ),
+            owner_id=clients.user.id,
+            project=project if index else other,
+            additional_projects=[] if index else [project],
+            native=index == 1,
+        )
+    path = f"/api/projects/{project.id}"
+    queries = Mock()
+    event.listen(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    try:
+        response = await clients.http.post(f"{path}/archive-threads")
+    finally:
+        event.remove(in_memory_engine.sync_engine, "before_cursor_execute", queries)
+    assert response.status_code == 204
+    assert not any("FROM threads" in call.args[2] for call in queries.call_args_list)
+    [update] = [
+        call
+        for call in queries.call_args_list
+        if call.args[2].startswith("UPDATE threads ")
+    ]
+    assert not update.args[5]  # executemany
+    assert (await clients.http.get(path)).json()["enabled"] is True
+    async with async_session() as session:
+        rows = await session.list(Thread)
+        assert len(rows) == 27
+        for row in rows:
+            assert row.status == (
+                "archived" if row.project_id == project.id else "active"
+            )
+
+
 async def test_project_delete_protects_in_use_and_external_directories(
     clients: Clients, tmp_path: Path
 ) -> None:
@@ -184,6 +229,11 @@ async def test_project_delete_protects_in_use_and_external_directories(
         await clients.http.patch(f"/api/projects/{info.id}", json={"enabled": False})
     ).status_code == 200
     volume = await clients.app.volumes.resolve(await project.volume)
+    async with async_session() as session:
+        archived = await session.get(Thread, thread.id)
+        assert archived is not None
+        assert archived.status == "archived"
+        assert archived.project_id == project.id
     async with volume():
         busy = await clients.http.delete(f"/api/projects/{info.id}")
         assert busy.status_code == 409
@@ -194,6 +244,7 @@ async def test_project_delete_protects_in_use_and_external_directories(
     async with async_session() as session:
         reloaded = await session.get(Thread, thread.id)
         assert reloaded is not None
+        assert reloaded.status == "archived"
         assert reloaded.project_id is None
         assert await session.get(Volume, info.volume_id) is None
     assert (await clients.http.delete(f"/api/projects/{uuid7()}")).status_code == 404
@@ -390,6 +441,9 @@ async def test_foreign_and_missing_ids_are_indistinguishable(clients: Clients) -
     other = await a_user("bob")
     foreign = await clients.app.projects.create(other.id, name="private")
     for project_id in (foreign.id, uuid7()):
+        assert (
+            await clients.http.post(f"/api/projects/{project_id}/archive-threads")
+        ).status_code == 404
         assert (
             await clients.http.get(f"/api/projects/{project_id}")
         ).status_code == 404

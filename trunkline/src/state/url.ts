@@ -9,8 +9,11 @@
  * history.
  */
 import { fetchOpeningThreads, fetchThread } from '@/lib/api/client'
+import { queryClient } from '@/lib/queryClient'
 import { settingsHints } from '@/features/settings/sections'
+import { useAuth } from '@/state/auth'
 import { useConsole, type SettingsSection } from '@/state/console'
+import { threadTabId, useWorkbench, type WorkbenchTab } from '@/state/workbench'
 
 type ConsoleState = ReturnType<typeof useConsole.getState>
 
@@ -29,7 +32,7 @@ export function pathOf(state: ConsoleState): string | null {
 /** The newest thread, or the new-thread flow on an empty or unreachable relay. */
 async function openNewest(signal?: AbortSignal) {
   const { selectThread, startNewThread } = useConsole.getState().actions
-  const first = (await fetchOpeningThreads().catch(() => []))[0]
+  const first = (await fetchOpeningThreads().catch(() => undefined))?.items[0]
   if (signal?.aborted) return
   if (first) await selectThread(first.channel_tentacle_id, first.id)
   else startNewThread()
@@ -59,6 +62,7 @@ export async function openPath(path: string, messageId?: string | null, signal?:
   const thread = head === 'threads' && tail ? await fetchThread(tail).catch(() => null) : null
   if (signal?.aborted) return
   if (thread) {
+    queryClient.setQueryData(['opened-thread', thread.id], thread)
     await selectThread(thread.channel_tentacle_id, thread.id, 'down', section === 'conversations' ? conversationId : undefined)
     if (messageId && !signal?.aborted && window.location.pathname === path) {
       const { findMessage, reportThreadError } = useConsole.getState().actions
@@ -70,6 +74,49 @@ export async function openPath(path: string, messageId?: string | null, signal?:
   await openNewest(signal)
 }
 
+/** Keep the thread strip across a reload. Only the URL opens a conversation and reads its history. */
+function rememberThreadTabs(userId: string) {
+  const key = 'trk-thread-tabs:' + userId
+  type Tab = Pick<Extract<WorkbenchTab, { kind: 'thread' }>, 'threadId' | 'channelId' | 'conversationId' | 'pane'>
+  try {
+    const saved = sessionStorage.getItem(key)
+    if (saved && !useWorkbench.getState().tabs.length) {
+      sessionStorage.removeItem(key)
+      const { tabs, previewThread }: { tabs: Tab[]; previewThread: string | null } = JSON.parse(saved)
+      useWorkbench.setState({
+        tabs: tabs.map(({ threadId, channelId, conversationId, pane }) => ({
+          kind: 'thread', id: threadTabId(threadId, conversationId), threadId, channelId, conversationId, pane,
+        })),
+        previewThread,
+        split: tabs.some(tab => tab.pane === 'right'),
+      })
+      const current = window.location.pathname.split('/')[2]
+      for (const id of new Set(tabs.map(tab => tab.threadId))) {
+        if (id === current) continue
+        void queryClient.prefetchQuery({ queryKey: ['opened-thread', id], queryFn: async () => {
+          const thread = await fetchThread(id)
+          if (!thread) throw new Error('Thread unavailable')
+          return thread
+        } })
+      }
+    }
+  } catch {
+    // The URL remains usable when session storage is unavailable.
+  }
+  const save = () => {
+    const { tabs, previewThread } = useWorkbench.getState()
+    const saved = tabs.flatMap(tab => tab.kind === 'thread' && !tab.draft
+      ? [{ threadId: tab.threadId, channelId: tab.channelId, conversationId: tab.conversationId, pane: tab.pane }] : [])
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ tabs: saved, previewThread }))
+    } catch {
+      // Storage may be unavailable in this browser.
+    }
+  }
+  window.addEventListener('pagehide', save)
+  return () => window.removeEventListener('pagehide', save)
+}
+
 /**
  * Open what the address names, then keep the address on what the store has open
  * until the returned function stops it. A step into somewhere new is a history
@@ -77,6 +124,8 @@ export async function openPath(path: string, messageId?: string | null, signal?:
  * its way somewhere — the root, or a new thread now saved — is replaced instead.
  */
 export function followAddress(): () => void {
+  const userId = useAuth.getState().user?.id
+  const stopRemembering = userId && rememberThreadTabs(userId)
   let reading: AbortController | undefined
   let applying = false
   const read = () => {
@@ -109,6 +158,7 @@ export function followAddress(): () => void {
   read()
   return () => {
     reading?.abort()
+    if (stopRemembering) stopRemembering()
     unsubscribe()
     window.removeEventListener('popstate', read)
   }

@@ -87,6 +87,12 @@ async def test_active_agent_uses_latest_root_conversation_or_handoff(
             options=[selectinload(Thread["conversations"]).noload("*")],
         )
         assert stored is not None
+        assert (
+            await session.count(
+                Thread, expressions=[Thread["active_agent_tentacle_id"] == "claude"]
+            )
+            == 1
+        )
     thread = stored
     assert [conversation.id for conversation in thread.conversations] == [
         older.id,
@@ -314,7 +320,7 @@ async def test_thread_round_trips_with_messages_and_handoffs() -> None:
         assert stored is not None
         await stored.messages
         await stored.handoffs
-        stored.status = "closed"
+        stored.status = "archived"
         await session.commit()
 
     async with async_session() as session:
@@ -327,7 +333,7 @@ async def test_thread_round_trips_with_messages_and_handoffs() -> None:
         await reloaded.messages
         await reloaded.handoffs
 
-    assert reloaded.status == "closed"
+    assert reloaded.status == "archived"
     assert reloaded.key == ThreadKey.model_validate(_address(user_id="alice"))
     assert reloaded.messages[0].message_text == "handoff this"
     assert reloaded.active_agent_tentacle_id == "claude"

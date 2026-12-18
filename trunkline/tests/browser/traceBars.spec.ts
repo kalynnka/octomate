@@ -11,6 +11,7 @@ const textRight = (locator: Locator) => locator.evaluate(el => {
 for (const width of [1280, 390]) {
   test(`quiet thinking and tool bars fold independently in history and live work at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
+    await page.clock.install()
     await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
     const timestamp = '2026-11-04T02:00:00Z'
@@ -58,7 +59,7 @@ for (const width of [1280, 390]) {
       const path = new URL(route.request().url()).pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
-      if (path === '/api/trunkline/threads') return route.fulfill({ json: [thread] })
+      if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path === '/api/trunkline/threads/thread-a') return route.fulfill({ json: thread })
       if (path === '/api/trunkline/agents') return route.fulfill({ json: ['codex', 'reviewer', 'deepseek', 'custom', 'broken'].map(id => ({
         id,
@@ -96,8 +97,6 @@ for (const width of [1280, 390]) {
     const thought = page.locator('[id="pm-100.0"]')
     const read = page.locator('[id="pm-100.1"]')
     const search = page.locator('[id="pm-100.2"]')
-    await expect(log.locator('.trk-thinking-toggle')).toHaveCount(3)
-    await expect(log.locator('.trk-tool-toggle')).toHaveCount(2)
     const group = log.locator('details.trk-trace-group').first()
     const singleThought = log.locator('.trk-ledger-col > [id="pm-300.1"]')
     const contentLeft = (await log.locator('.trk-agent-icon').first().boundingBox())!.x
@@ -118,9 +117,12 @@ for (const width of [1280, 390]) {
     await expect(group.locator('summary > .lt-disclose')).toHaveCSS('transform', 'none')
     await expect(group).not.toHaveAttribute('open')
     await expect(read).not.toBeVisible()
-    await expect(group.locator('.trk-thinking-toggle')).toHaveCount(1)
+    await expect(group.locator('.trk-trace-items > [hidden]')).toHaveCount(3)
+    await expect(group.locator('.trk-trace-row')).toHaveCount(0)
     await expect(thought).not.toBeVisible()
     await group.locator('summary').press('Enter')
+    await expect(group.locator('.trk-thinking-toggle')).toHaveCount(1)
+    await expect(group.locator('.trk-tool-toggle')).toHaveCount(2)
     expect((await read.boundingBox())!.x).toBeGreaterThan((await group.boundingBox())!.x + 10)
     expect((await read.locator('button > svg').boundingBox())!.x).toBeGreaterThan((await group.locator('summary > svg').boundingBox())!.x)
     for (const row of [thought, read, search]) {
@@ -201,6 +203,9 @@ for (const width of [1280, 390]) {
     await group.locator('summary').press('Enter')
     await expect(read).not.toBeVisible()
     await page.getByRole('button', { name: 'Timeline panel', exact: true }).press('Enter')
+    const timelineGroup = page.locator('#trk-timeline [data-trace-key="trace-100.0"]')
+    await expect(timelineGroup).toHaveAttribute('aria-expanded', 'false')
+    await timelineGroup.press('Enter')
     await page.locator('#trk-timeline [data-uid="100.0"]').press('Enter')
     await expect(group).toHaveAttribute('open', '')
     await expect(thought).toBeFocused()
@@ -208,6 +213,9 @@ for (const width of [1280, 390]) {
     await expect(thought.getByRole('button')).toHaveAttribute('aria-expanded', 'true')
     await group.locator('summary').press('Enter')
     if (width === 390) await page.getByRole('button', { name: 'Timeline panel', exact: true }).press('Enter')
+    await expect(timelineGroup).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('#trk-timeline [data-uid="100.1"]')).toHaveCount(0)
+    await timelineGroup.press('Enter')
     await page.locator('#trk-timeline [data-uid="100.1"]').press('Enter')
     await expect(group).toHaveAttribute('open', '')
     await expect(read).toBeFocused()
@@ -235,9 +243,13 @@ for (const width of [1280, 390]) {
     const liveThought = log.locator('.trk-trace-row:has(.trk-thinking-toggle)').last()
     const liveGroup = log.locator('details.trk-trace-group').last()
     await expect(liveGroup.locator('summary')).toHaveText('Checking settings')
+    const liveTrace = page.locator('#trk-timeline [data-event="trace"]').last()
+    await expect(liveTrace).toHaveAttribute('aria-expanded', 'true')
     await liveGroup.locator('summary').press('Enter')
     send({ event_kind: 'part_delta', index: 0, delta: { part_delta_kind: 'thinking', content_delta: '\n\n**Inspecting logs**' } })
     await expect(liveGroup.locator('summary')).toHaveText('Inspecting logs')
+    await expect(liveTrace).toContainText('Inspecting logs')
+    await expect(liveTrace).toHaveAttribute('aria-expanded', 'false')
     await expect(liveGroup).not.toHaveAttribute('open')
     send({ event_kind: 'part_delta', index: 0, delta: { part_delta_kind: 'thinking', content_delta: '\n\n**Verifying visibility**' } })
     await expect(liveGroup.locator('summary')).toHaveText('Verifying visibility')
@@ -257,14 +269,19 @@ for (const width of [1280, 390]) {
     const position = await thinkingLabel.evaluate(el => getComputedStyle(el).backgroundPositionX)
     await expect.poll(() => thinkingLabel.evaluate(el => getComputedStyle(el).backgroundPositionX)).not.toBe(position)
     await liveThought.getByRole('button').screenshot({ path: `/private/tmp/trunkline-thinking-shimmer-${width}.png` })
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000))
+    send({ event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'ToolSearch', tool_call_id: 'load-tools', args: { query: 'files' } } })
+    await expect(liveThought.getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+    await page.clock.runFor(250)
+    await expect(liveGroup.locator('.trk-tool-toggle')).toHaveCount(0)
     send(
-      { event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'ToolSearch', tool_call_id: 'load-tools', args: { query: 'files' } } },
       { event_kind: 'function_tool_result', part: { part_kind: 'tool-return', tool_name: 'ToolSearch', tool_call_id: 'load-tools', content: 'Read is available.' } },
       { event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'codex_command_execution', tool_call_id: 'live-read', args: { command: 'cat OpenUsage.log', commandActions: [{ type: 'read', path: 'OpenUsage.log' }] } } },
       { event_kind: 'function_tool_result', part: { part_kind: 'tool-return', tool_name: 'codex_command_execution', tool_call_id: 'live-read', content: 'Menu bar item initialized.' } },
       { event_kind: 'function_tool_call', part: { part_kind: 'tool-call', tool_name: 'exec_command', tool_call_id: 'config', args: { cmd: 'plutil -p /Applications/OpenUsage.app/Contents/Info.plist' } } },
     )
-    await expect(liveThought.getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+    await expect(liveGroup.locator('.trk-tool-toggle .trk-tool-status')).toHaveText(['done', 'done'])
+    await page.clock.resume()
     await expect(thinkingLabel).toHaveCSS('animation-name', 'none')
     const liveTool = log.locator('.trk-trace-row:has(.trk-tool-toggle)').last()
     await expect(liveTool.locator('.trk-tool-name')).toHaveText('Running plutil -p /Applications/OpenUsage.app/Contents/Info.plist')
@@ -454,11 +471,22 @@ for (const width of [1280, 390]) {
       const detail = useConsole.getState().detail!
       useConsole.setState({ live: [], detail: { ...detail, ledger: [], sessions: [{ ...detail.sessions[0], agent: 'codex' }] } })
     })
-    send(
-      { event_kind: 'run_started', address: { channel_tentacle_id: 'codex', chat_type: 'thread', chat_id: 'native-session', user_id: 'owner', channel_thread_id: null, shared: false } },
-      { event_kind: 'part_start', index: 0, part: { part_kind: 'thinking', content: 'Inspecting the native session.' } },
-      { event_kind: 'part_start', index: 1, part: { part_kind: 'text', content: 'The native agent is working.' } },
-    )
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000))
+    send({ event_kind: 'run_started', address: { channel_tentacle_id: 'codex', chat_type: 'thread', chat_id: 'native-session', user_id: 'owner', channel_thread_id: null, shared: false } })
+    const thoughts = log.locator('.trk-thinking-toggle')
+    for (const [index, part] of ([
+      { part_kind: 'thinking', content: '' },
+      { part_kind: 'thinking', content: 'Inspecting the native session.', provider_details: { reasoning_format: 'summary' } },
+    ] as const).entries()) {
+      send({ event_kind: 'part_start', index, part })
+      await page.clock.runFor(250)
+      await expect(thoughts).toHaveCount(index)
+      send({ event_kind: 'part_end', index, part })
+      await expect(thoughts).toHaveCount(index + 1)
+      await expect(thoughts.last()).toHaveAttribute('aria-expanded', 'false')
+    }
+    await page.clock.resume()
+    send({ event_kind: 'part_start', index: 2, part: { part_kind: 'text', content: 'The native agent is working.' } })
     await expect(log.locator('[data-agent-label]')).toHaveCount(1)
     await expect(log.locator('[data-agent-label]')).toHaveText('Octomate')
     await expect(log.getByRole('img', { name: 'Octomate(Codex)' })).toBeVisible()

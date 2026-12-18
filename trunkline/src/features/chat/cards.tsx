@@ -3,13 +3,13 @@
  * design comp. Chat rows carry id "pm-{uid}" (session rules use their own
  * uid) so the timeline can jump to them.
  */
-import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { answerText, botLabel } from '@/lib/api/fold'
-import { markdownText } from '@/lib/markdown'
 import type { AgentBlock, AskAnswer, LedgerItem, MessageReply, QueueChip, ToolDetail } from '@/lib/api/types'
 import { useAuth } from '@/state/auth'
 import { useConsole } from '@/state/console'
+import { useNearViewport } from '@/lib/useNearViewport'
 import { useNestedSessions } from '@/lib/api/hooks'
 import { TextSwap } from '@/components/TextSwap'
 import { Brackets } from '@/components/Brackets'
@@ -18,7 +18,8 @@ import { Disclose, Fold } from '@/components/Fold'
 import { Markdown } from '@/components/Markdown'
 import { CopyButton } from '@/components/CopyButton'
 import { FileReference } from '@/components/FileReference'
-import { toolHeader, toolSummary, type TraceGroup } from './trace'
+import { toolHeader, type TraceGroup } from './trace'
+import { traceHeader } from './useChatRows'
 import { messageText, messageQuote, type ChatMessage } from './ledger'
 import { pathOf } from '@/state/url'
 import { ArtifactSkeleton } from '@/features/artifacts/ArtifactSkeleton'
@@ -65,7 +66,7 @@ function CapsLabel({ children, style }: { children: ReactNode; style?: CSSProper
 export function AgentLabel({ label, iconUrl, subagent = false }: { label: string; iconUrl?: string | null; subagent?: boolean }) {
   const [failed, setFailed] = useState<string>()
   const icon = iconUrl && failed !== iconUrl
-  return <span className="trk-agent-label" data-agent-label="" style={{ ...metaLine, color: 'var(--fg-3)', textTransform: 'none' }}>
+  return <span className="trk-agent-label" data-agent-label="" style={{ ...metaLine, textTransform: 'none' }}>
     {subagent ? <><Icon name="gitBranch" size={11} />{label}</> : icon ? <><span className="trk-agent-icon" role="img" aria-label={label} title={label} style={{ maskImage: `url(${JSON.stringify(iconUrl)})` }}>
       <img src={iconUrl} alt="" aria-hidden="true" crossOrigin="anonymous" referrerPolicy="no-referrer" onError={() => setFailed(iconUrl)} />
     </span>{label.replace(/\([^()]*\)$/, '')}</> : label}
@@ -125,6 +126,8 @@ export function ReplyPreview({ reply }: { reply: MessageReply }) {
 }
 
 function MessageActions({ item }: { item: ChatMessage }) {
+  const [near, observe] = useNearViewport('#trk-chatlog')
+  const [focused, setFocused] = useState(false)
   const path = useConsole(pathOf)
   const canQuote = useConsole(s => !!s.detail?.sendKey && !s.ntOn && !s.gatewayMode)
   const [menu, setMenu] = useState(false)
@@ -152,10 +155,11 @@ function MessageActions({ item }: { item: ChatMessage }) {
     }
   }, [menu])
   const trigger = useRef<HTMLButtonElement>(null)
+  if (!near && !focused && !menu) return <div ref={observe} className="trk-message-actions" />
   const link = path && item.messageId && path.startsWith('/threads/') && path !== '/threads/new'
     ? new URL(`${path}?message=${encodeURIComponent(item.messageId)}`, window.location.origin).href : null
-  return <div className="trk-message-actions" onBlur={event => {
-    if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false)
+  return <div ref={observe} className="trk-message-actions" onFocus={() => setFocused(true)} onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) { setFocused(false); setMenu(false) }
   }} onKeyDown={event => {
     if (menu && event.key === 'Escape') { setMenu(false); trigger.current?.focus() }
   }}>
@@ -178,7 +182,8 @@ function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' 
   const group = useConsole((s) => s.detail?.kind === 'group')
   const incoming = group && (!userId || item.userId !== userId)
   return (
-    <div id={`pm-${item.uid}`} className="lt-entry lt-message-entry trk-user-message" style={{ display: 'flex', flexDirection: 'column', alignItems: incoming ? 'flex-start' : 'flex-end', gap: 6 }}>
+    <div id={`pm-${item.uid}`} className="lt-entry lt-message-entry trk-user-message" data-outgoing={!incoming || undefined}
+      style={{ display: 'flex', flexDirection: 'column', alignItems: incoming ? 'flex-start' : 'flex-end', gap: 6 }}>
       <CapsLabel>{item.who} · {item.t}</CapsLabel>
       {item.chips && item.chips.length > 0 && <UserChips chips={item.chips} width="min(440px,72%)" />}
       <MessageReferences annotations={item.annotations} workspace={item.workspace} position="before" />
@@ -360,8 +365,12 @@ function CodeRow({ item, cardMax }: { item: Extract<LedgerItem, { kind: 'code' }
 }
 
 export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: string }) {
-  const key = `trace-${group.uid}`
+  const { key, summary, hasTools, live } = traceHeader(group)
   const open = useConsole(s => s.open[key] ?? group.active)
+  // Keep jump targets cheap until the first expansion. After that, preserve
+  // the mounted cards through closing animations and subsequent reopens.
+  const [visited, setVisited] = useState(open)
+  if (open && !visited) setVisited(true)
   const { toggleCardOpen } = useConsole(s => s.actions)
   const viewport = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -439,17 +448,12 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
       pane.removeEventListener('trace-reveal', reveal)
     }
   }, [open])
-  const content = group.items.map(item => <LedgerRow key={item.uid} item={item} cardMax="100%" />)
+  const content = group.items.map(item => visited
+    ? <LedgerRow key={item.uid} item={item} cardMax="100%" />
+    : <span key={item.uid} id={`pm-${item.uid}`} hidden />)
   const style = { '--trk-trace-max': cardMax,
     '--trk-trace-rows-height': (dragHeight ?? rowsHeight) === null ? undefined : `${dragHeight ?? rowsHeight}px`,
     '--trk-trace-reveal-height': revealHeight === null ? undefined : `${revealHeight}px` } as CSSProperties
-  const tools = group.items.filter(item => item.kind === 'tool')
-  const thinking = group.items.some(item => item.kind === 'think' && item.thinking)
-  const provided = group.items.findLast(item => item.kind === 'think' && item.format === 'summary' && item.text.trim())
-  const paragraphs = provided?.kind === 'think' ? provided.text.trim().split(/\n\s*\n/) : []
-  const heading = paragraphs.findLast(text => /^(?:#{1,6} .+|\*\*.+\*\*|__.+__)$/.test(text))
-  const summary = markdownText(heading ?? paragraphs[0] ?? '')
-    || (tools.length ? toolSummary(tools) : thinking ? 'Thinking' : 'Thought')
   return (
     <details className="trk-trace-group" data-trace-key={key} style={style} open={open}>
       <summary className="trk-trace-summary hov-wash" title={summary} onClick={event => {
@@ -457,8 +461,8 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
         toggleCardOpen(key, open)
       }}>
         <span className="trk-trace-hover-brackets" aria-hidden="true"><Brackets size={6} /></span>
-        <Icon name={tools.length ? 'wrench' : 'sparkle'} />
-        <span className="trk-trace-title trk-trace-label" data-running={thinking || tools.some(item => item.status === 'run') ? '' : undefined}>{summary}</span>
+        <Icon name={hasTools ? 'wrench' : 'sparkle'} />
+        <span className="trk-trace-title trk-trace-label" data-running={live ? '' : undefined}>{summary}</span>
         <Disclose />
       </summary>
       <div className="trk-trace-body">
@@ -553,13 +557,11 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
 }
 
 function ThinkRow({ item, cardMax }: { item: Extract<LedgerItem, { kind: 'think' }>; cardMax: string }) {
-  // Open while the model is still thinking, folded the moment it stops: the
-  // reasoning is worth watching live and worth getting out of the way after.
-  // An explicit toggle is remembered by uid and outlives the transition.
-  const open = useConsole((s) => s.open[item.uid] ?? item.thinking)
-  const { toggleCardOpen } = useConsole((s) => s.actions)
   // Native transcripts can record a reasoning block without readable text.
   const recorded = item.text.trim().length > 0
+  const autoOpen = item.thinking && recorded
+  const open = useConsole((s) => s.open[item.uid] ?? autoOpen)
+  const { toggleCardOpen } = useConsole((s) => s.actions)
   const badge = !recorded && !item.thinking ? 'Unavailable' : item.format === 'summary' ? 'Summary' : null
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -578,7 +580,7 @@ function ThinkRow({ item, cardMax }: { item: Extract<LedgerItem, { kind: 'think'
       style={{ '--trk-trace-max': cardMax } as CSSProperties}
     >
       {open && <Brackets />}
-      <button type="button" className="trk-thinking-toggle hov-wash" aria-expanded={open} onClick={() => toggleCardOpen(item.uid, item.thinking)}>
+      <button type="button" className="trk-thinking-toggle hov-wash" aria-expanded={open} onClick={() => toggleCardOpen(item.uid, autoOpen)}>
         {!open && <span className="trk-trace-hover-brackets" aria-hidden="true"><Brackets size={6} /></span>}
         <Icon name="sparkle" style={{ color: 'var(--fg-2)' }} />
         <span className="trk-trace-label" data-running={item.thinking ? '' : undefined} style={{ font: 'var(--meta)' }}>Thinking{badge && <> <span className="trk-thinking-format" title={badge === 'Summary' ? 'A summary of reasoning provided by the harness' : 'No readable reasoning text or summary was supplied'}><TextSwap>{`(${badge.toLowerCase()})`}</TextSwap></span></>}</span>
@@ -1046,6 +1048,7 @@ function RequestRow({ item, cardMax, i, preview, children }: {
 
 function ApprovalRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'approval' }>; cardMax: string; i?: number }) {
   const { resolveApproval } = useConsole((s) => s.actions)
+  const archived = useConsole(s => s.detail?.reads?.thread.status === 'archived')
   // The thread is private to the signed-in account, so its feelers wait on —
   // and were answered by — nobody else.
   const operator = useAuth((s) => s.user?.username ?? 'operator')
@@ -1087,7 +1090,7 @@ function ApprovalRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: '
           <span style={{ ...label(9, '.12em'), marginRight: 8 }}>Arguments</span>
           <code style={{ ...mono(12), whiteSpace: 'pre-wrap' }}>{JSON.stringify(item.args)}</code>
         </div>
-        <div data-approval-actions={item.batchId} style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 10, flexWrap: 'wrap' }}>
+        {!archived && <div data-approval-actions={item.batchId} style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 10, flexWrap: 'wrap' }}>
           <span
             onClick={() => resolveApproval(item.uid, 'approved')}
             className="trk-action hov-panel"
@@ -1102,7 +1105,7 @@ function ApprovalRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: '
           >
             Dismiss
           </span>
-        </div>
+        </div>}
       </div>
     </RequestRow>
   )
@@ -1114,6 +1117,7 @@ const ASK_BODY_CLAMP = 46
 
 function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' }>; cardMax: string; i?: number }) {
   const { answerAsk } = useConsole((s) => s.actions)
+  const archived = useConsole(s => s.detail?.reads?.thread.status === 'archived')
   const single = item.questions.length === 1
   // A lone single-choice question answers on its first pick; anything else is submitted.
   const immediate = single && !item.questions[0].multiSelect
@@ -1144,17 +1148,17 @@ function AskRow({ item, cardMax, i }: { item: Extract<LedgerItem, { kind: 'ask' 
     return <div className="lt-entry" style={{ maxWidth: cardMax, ...microMeta }}>Request closed · {item.title}</div>
   }
 
-  if (item.nativeCallId || item.state === 'answered') {
+  if (archived || item.nativeCallId || item.state === 'answered') {
     const answered = item.state === 'answered'
     const first = item.questions[0].answer
     return (
       <RequestRow item={item} cardMax={cardMax} i={i} preview={first === undefined ? '' : answerText(first) || 'Skipped'}>
         <div style={answered ? undefined : { padding: '11px 16px' }}>
-          {!answered && <div style={{ ...cardKind, color: 'var(--fg-1)' }}>{item.title} · {item.nativeAgent}</div>}
+          {!answered && <div style={{ ...cardKind, color: 'var(--fg-1)' }}>{item.title}{item.nativeAgent && ` · ${item.nativeAgent}`}</div>}
           {item.questions.map((question, index) => (
             <div key={index} style={{ marginTop: answered && index === 0 ? 0 : 8, whiteSpace: 'pre-wrap' }}>
               <p style={{ margin: 0, ...serif(13), lineHeight: 1.7, color: 'var(--fg-1)' }}>{question.body}</p>
-              {item.nativeCallId && question.options.length > 0 && (
+              {(archived || item.nativeCallId) && question.options.length > 0 && (
                 <ul style={{ margin: '5px 0', paddingLeft: 20, ...serif(12.5), color: 'var(--fg-2)' }}>
                   {question.options.map((option, optionIndex) => <li key={optionIndex}>{option.label}{option.desc && ` — ${option.desc}`}</li>)}
                 </ul>
@@ -1441,8 +1445,8 @@ function StreamRow({ item, cardMax, showAgentLabel, children }: { item: Extract<
   const running = useConsole((s) => s.running)
   const streaming = item.streaming && running
   const target = useRef(item.text)
-  const printed = useRef('')
-  const [text, setText] = useState('')
+  const [text, setText] = useState(() => item.text.slice(0, item.restoredLength ?? 0))
+  const printed = useRef(text)
   useLayoutEffect(() => { target.current = item.text }, [item.text])
   useLayoutEffect(() => {
     if (!streaming) return
@@ -1487,7 +1491,7 @@ function SystemRow({ info, children }: { info?: boolean; children: ReactNode }) 
 }
 
 /** Dispatch a ledger item to its card. `i` staggers entry animations. */
-export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }: { item: LedgerItem; cardMax: string; i?: number; showAgentLabel?: boolean; children?: ReactNode }) {
+export const LedgerRow = memo(function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }: { item: LedgerItem; cardMax: string; i?: number; showAgentLabel?: boolean; children?: ReactNode }) {
   const threadId = useConsole((s) => s.selThreadId)
   switch (item.kind) {
     case 'artifact':
@@ -1578,4 +1582,4 @@ export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }:
         </>
       )
   }
-}
+})

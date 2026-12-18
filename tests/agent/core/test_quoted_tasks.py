@@ -76,10 +76,10 @@ async def test_owner_can_resolve_a_task_by_its_entry_after_reload(
     assert await restarted.get(task.id, user_id=other.id) is None
     if platform_thread:
         assert task.id in {
-            row.id for row in await restarted.list_threads(user_id=owner.id)
+            row.id for row in await restarted.list_thread(user_id=owner.id)
         }
         assert task.id not in {
-            row.id for row in await restarted.list_threads(user_id=other.id)
+            row.id for row in await restarted.list_thread(user_id=other.id)
         }
     quoted = await restarted.quoted_task(surface, "entry", owner.id)
     assert quoted is not None
