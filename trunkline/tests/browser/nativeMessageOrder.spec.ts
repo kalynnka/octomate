@@ -22,8 +22,19 @@ const prompts: ApiThreadMessage[] = ['Render my message.', replyText, 'Is this s
   direction: 'inbound', actor_kind: 'human', agent_tentacle_id: null, sender: null, segments: [{ type: 'text', data: { text } }],
   created_at: timestamp, message_text: text,
 }))
-prompts[0].segments.unshift({ type: 'quote', data: { text: 'Original selection', annotation: 'My comment' } })
+prompts[0].segments.unshift({ type: 'quote', data: { text: 'Original **selection**\nwith `code`', annotation: 'My comment' } })
 prompts[0].segments[1].data.annotations = { source: 'codex', raw: 'raw', references: [], contexts: [] }
+prompts[2].segments.unshift(
+  { type: 'quote', data: { text: '### First selection' } },
+  { type: 'quote', data: { text: 'Second selection' } },
+)
+prompts[2].segments[2].data.annotations = {
+  source: 'codex', raw: 'raw', contexts: [],
+  references: ['first.png', 'second.png'].map(path => ({
+    path, roles: ['Unimported attachment'], start_line: null, end_line: null,
+    note: 'Server security settings blocked this attachment.',
+  })),
+}
 // Native prompts reach the ledger immediately; the model sequence is saved later.
 const requests: ApiModelMessage[] = prompts.map((row, index) => ({
   id: ['100', '103', '104'][index], run_id: 'run', kind: 'request', timestamp,
@@ -73,8 +84,24 @@ for (const width of [1280, 390]) {
         'pm-010', 'pm-101.0', 'pm-102.0', 'pm-012', 'pm-105.0',
       ])
       await expect(page.locator('[id="pm-102.0"]')).toContainText(`Answer: ${reply}`)
-      await expect(log.getByText('1. Original selection', { exact: true })).toBeVisible()
-      await expect(log.getByText('My comment', { exact: true })).toBeVisible()
+      const quote = log.locator('#pm-010 .trk-md blockquote')
+      await expect(quote).toHaveText('Original selection with code', { useInnerText: true })
+      await expect(quote.locator('strong')).toHaveText('selection')
+      await expect(quote.locator('code')).toHaveText('code')
+      await expect(log.locator('#pm-010 ol')).toHaveCSS('list-style-type', 'none')
+      await expect(log.locator('#pm-012 ol')).toHaveCSS('list-style-type', 'decimal')
+      await expect(log.locator('#pm-012 li blockquote')).toHaveText(['First selection', 'Second selection'])
+      await expect(log.locator('#pm-012 blockquote h3')).toHaveText('First selection')
+      const skipped = log.locator('#pm-012').getByRole('button', { name: /^Unavailable file:/ })
+      await expect(skipped).toHaveText(['first.png', 'second.png'])
+      await skipped.first().focus()
+      await expect(page.getByRole('tooltip')).toContainText('security settings')
+      await page.keyboard.press('Escape')
+      const comment = log.getByText('My comment', { exact: true })
+      await expect(comment).toBeVisible()
+      const request = log.getByText('Render my message.', { exact: true })
+      expect((await comment.boundingBox())?.x).toBe((await quote.locator('p').boundingBox())?.x)
+      expect((await request.boundingBox())?.x).toBe((await quote.boundingBox())?.x)
       await expect(page.locator('#pm-011')).toHaveCount(0)
       const toggle = page.locator('[id="pm-102.0"] button[aria-expanded]')
       await toggle.click()
@@ -83,6 +110,7 @@ for (const width of [1280, 390]) {
     }
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(errors).toEqual([])
+    await log.locator('#pm-010').scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath(`native-${width}.png`) })
   })
 }

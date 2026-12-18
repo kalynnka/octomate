@@ -1381,7 +1381,11 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 {"source": address.channel_tentacle_id, "raw": body}
             )
             for file in attachments:
-                annotations.reference(file.name, "Unimported attachment")
+                annotations.reference(
+                    file.name,
+                    "Unimported attachment",
+                    note="Server security settings blocked this attachment.",
+                )
 
         segments: list[MessageSegment] = []
         match annotations:

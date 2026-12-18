@@ -32,10 +32,9 @@ export function ActivityLine() {
     const timer = setTimeout(() => setShown({ threadId, status: { text, attention } }), since.current + DWELL - Date.now())
     return () => clearTimeout(timer)
   }, [changed, urgent, threadId, text, attention])
-  if (!shown.status) return null
   return (
     <div className="trk-activity-strip">
-      <div
+      {shown.status && <div
         className="trk-activity-dock"
         data-exiting={text === undefined ? '' : undefined}
         aria-hidden={text === undefined ? true : undefined}
@@ -46,7 +45,7 @@ export function ActivityLine() {
         }}
       >
         <LedgerRow item={{ kind: 'dots', uid: 'activity', label: shown.status.text, attention: shown.status.attention }} cardMax="100%" />
-      </div>
+      </div>}
     </div>
   )
 }

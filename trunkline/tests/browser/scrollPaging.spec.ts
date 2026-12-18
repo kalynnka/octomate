@@ -128,6 +128,7 @@ for (const width of [1280, 390]) {
       expect(await log.locator('.trk-agent-message').count()).toBeLessThanOrEqual(80)
     }
     await expect(log.locator('[id="pm-history-199.0"]')).toHaveCount(0)
+    await expect(latestButton).toHaveText(/^\d+\+ lines ↓$/)
     await expect(skeletons).toHaveCount(0)
 
     // The next page arrives late while the reader continues to move. Restoring

@@ -799,6 +799,9 @@ async def test_native_media_in_opening_steering_and_queued_prompts(
         assert isinstance(segment, TextSegment)
         assert "annotations" in segment.data
         assert segment.data["annotations"].references[0].path == "report.pdf"
+        assert segment.data["annotations"].references[0].note == (
+            "Server security settings blocked this attachment."
+        )
         request = prompts[1]
         assert isinstance(request, ModelRequest)
         [part] = request.parts

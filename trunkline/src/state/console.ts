@@ -301,7 +301,7 @@ export const goLedgerTarget = async (tgt?: string) => {
   if (!log) return
   const target = tgt ? (document.getElementById(tgt) ?? document.getElementById(`pm-${tgt}`)) : null
   if (!target) {
-    scrollChatBottom(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+    scrollChatBottom(!useConsole.getState().running && !matchMedia('(prefers-reduced-motion: reduce)').matches)
     return
   }
   log.dispatchEvent(new Event('ledger-jump'))
