@@ -175,7 +175,8 @@ for (const width of [1280, 390]) {
     const slackRows = sidebar.locator('#trk-project-recent [data-thread-id]')
     const tailedRows = sidebar.locator('#trk-project-native [data-thread-id]')
     await expect(nativeRows).toHaveCount(native.length)
-    await expect(sidebar.locator('[data-project="core"] .trk-project-heading')).toBeInViewport({ ratio: 1 })
+    // WebKit rounds the intersection of the sticky heading at fractional zoom.
+    await expect(sidebar.locator('[data-project="core"] .trk-project-heading')).toBeInViewport({ ratio: 0.998 })
     const actionCenter = (selector: string) => sidebar.locator(`[data-project="core"] ${selector}`).first().evaluate(button => {
       const { left, width } = button.getBoundingClientRect()
       return left + width / 2

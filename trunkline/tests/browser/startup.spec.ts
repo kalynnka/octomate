@@ -106,7 +106,8 @@ for (const [url, signedIn] of [['/', true], ['/threads/new', true], ['/threads/n
       const input = page.getByRole('textbox', { name: 'Directive', exact: true })
       if (url === '/') await expect(history).toBeVisible()
       else await expect(input).toBeVisible()
-      await expect(page.locator('.trk-project-heading')).toHaveCount(2)
+      const groups = url === '/' ? ['Core', 'Other'] : ['Core', 'Other', 'Recent']
+      await expect(page.locator('.trk-project-toggle')).toHaveText(groups)
       releaseThreads()
       await expect(input).toBeVisible()
       await expect(page.locator('.trk-thread-loading, .trk-timeline-placeholder, .trk-composer-placeholder')).toHaveCount(0)
