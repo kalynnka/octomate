@@ -1327,11 +1327,11 @@ html[data-theme='dark'] :is(.trk-dot-grid, .trk-reference-tooltip) { --trk-grain
 .trk-agent-message:has(> .trk-message-context) { width: 100%; }
 .trk-agent-message:has(> .trk-message-context) > :not(.trk-message-context, .trk-message-actions) { max-width: var(--trk-card-max); }
 .trk-user-message > .trk-message-context { align-self: flex-start; }
-.trk-agent-label { display: inline-flex; align-items: center; gap: 6px; }
+.trk-agent-label { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-3); }
 .trk-agent-icon { display: inline-flex; width: 10px; height: 10px; background: currentColor; mask: no-repeat center / contain; }
 .trk-agent-icon img { width: 100%; height: 100%; opacity: 0; }
 #trk-chatlog .trk-agent-icon { width: 14px; height: 14px; margin-block: -2px; }
-#trk-timeline .trk-agent-label { gap: 4px; }
+#trk-timeline .trk-agent-label { gap: 4px; color: inherit; }
 .trk-message-copy { opacity: 0; pointer-events: none; transition: opacity var(--motion-fast) var(--ease-out); }
 .lt-message-entry:hover > .trk-message-actions > .trk-message-copy,
 .lt-message-entry:focus-within > .trk-message-actions > .trk-message-copy { opacity: 1; pointer-events: auto; }

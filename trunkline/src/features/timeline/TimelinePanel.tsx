@@ -11,43 +11,30 @@ import type { SessionKind, SessionTone } from '@/lib/api/types'
 import { useThreadTimeline, type TlEvent, type TlKind } from './model'
 import { useTimelineSearch } from './useTimelineSearch'
 
+const WARM = 'color-mix(in srgb, var(--color-accent) 68%, var(--fg-1))'
+const MUTED = 'color-mix(in srgb, var(--fg-2) 60%, var(--fg-3))'
+
 interface DotSpec {
   tag: string
-  tagColor: string
-  rad: string
-  fill: string
-  bd: string
-  bs: 'solid' | 'dashed'
-  titleColor: string
+  color: string
+  round?: boolean
+  filled?: boolean
+  dashed?: boolean
 }
 
-/** Dot/tag styling per event kind — ported from the comp's KS map. */
 const KS: Record<TlKind, DotSpec> = {
-  turn: { tag: 'trn', tagColor: 'var(--color-teal)', rad: '9999px', fill: 'var(--color-teal)', bd: 'var(--color-teal)', bs: 'solid', titleColor: 'var(--fg-1)' },
-  msg: { tag: 'msg', tagColor: 'var(--fg-2)', rad: '9999px', fill: 'var(--fg-1)', bd: 'var(--fg-1)', bs: 'solid', titleColor: 'var(--fg-1)' },
-  think: { tag: 'thk', tagColor: 'var(--fg-3)', rad: '9999px', fill: 'var(--card-bg)', bd: 'var(--fg-3)', bs: 'solid', titleColor: 'var(--fg-2)' },
-  plan: { tag: 'pln', tagColor: 'var(--fg-3)', rad: '9999px', fill: 'var(--card-bg)', bd: 'var(--fg-3)', bs: 'solid', titleColor: 'var(--fg-2)' },
-  tool: { tag: 'tol', tagColor: 'var(--fg-3)', rad: '0', fill: 'var(--card-bg)', bd: 'var(--fg-3)', bs: 'solid', titleColor: 'var(--fg-2)' },
-  write: { tag: 'wrt', tagColor: 'var(--color-gold)', rad: '0', fill: 'var(--color-gold)', bd: 'var(--color-gold)', bs: 'solid', titleColor: 'var(--fg-1)' },
-  ask: { tag: 'ask', tagColor: 'var(--color-gold)', rad: '0', fill: 'var(--color-gold)', bd: 'var(--color-gold)', bs: 'solid', titleColor: 'var(--fg-1)' },
-  sub: { tag: 'sub', tagColor: 'var(--color-teal)', rad: '0', fill: 'var(--card-bg)', bd: 'var(--color-teal)', bs: 'dashed', titleColor: 'var(--fg-1)' },
-  card: { tag: 'crd', tagColor: 'var(--color-accent)', rad: '0', fill: 'var(--color-accent)', bd: 'var(--color-accent)', bs: 'solid', titleColor: 'var(--color-accent)' },
-  end: { tag: 'end', tagColor: 'var(--fg-3)', rad: '9999px', fill: 'var(--line-color)', bd: 'var(--line-color)', bs: 'solid', titleColor: 'var(--fg-3)' },
-  cancel: { tag: 'cancel', tagColor: 'var(--fg-3)', rad: '0', fill: 'var(--card-bg)', bd: 'var(--fg-3)', bs: 'solid', titleColor: 'var(--fg-2)' },
-  wait: { tag: 'nxt', tagColor: 'var(--color-accent)', rad: '0', fill: 'var(--card-bg)', bd: 'var(--color-accent)', bs: 'dashed', titleColor: 'var(--fg-3)' },
-}
-
-/** Conversation-header tick colour per kind; a kind not listed ticks in --fg-1. */
-const TICK: Partial<Record<TlKind, string>> = {
-  turn: 'var(--color-teal)',
-  msg: 'var(--fg-1)',
-  think: 'var(--fg-3)',
-  plan: 'var(--fg-3)',
-  tool: 'var(--fg-3)',
-  write: 'var(--color-gold)',
-  ask: 'var(--color-gold)',
-  sub: 'var(--color-teal)',
-  card: 'var(--color-accent)',
+  turn: { tag: 'trn', color: 'var(--color-accent)', round: true, filled: true },
+  msg: { tag: 'msg', color: WARM, round: true, filled: true },
+  think: { tag: 'thk', color: MUTED, round: true },
+  plan: { tag: 'pln', color: WARM, round: true },
+  tool: { tag: 'tol', color: 'var(--fg-2)' },
+  write: { tag: 'wrt', color: 'var(--color-accent)', filled: true },
+  ask: { tag: 'ask', color: 'var(--color-accent)', filled: true },
+  sub: { tag: 'sub', color: 'var(--fg-1)', dashed: true },
+  card: { tag: 'crd', color: WARM, filled: true },
+  end: { tag: 'end', color: MUTED, round: true, filled: true },
+  cancel: { tag: 'cancel', color: MUTED },
+  wait: { tag: 'nxt', color: 'var(--color-accent)', dashed: true },
 }
 
 /** Trailing row of the live run — not a ledger card, so it neither jumps nor counts. */
@@ -61,16 +48,16 @@ const SCAN_ROWS = 20
 
 const KIND_COLOR: Record<SessionKind, string> = {
   entry: 'var(--fg-3)',
-  summon: 'var(--color-terra)',
-  teleport: 'var(--color-teal)',
-  ingest: 'var(--color-teal)',
+  summon: WARM,
+  teleport: 'var(--fg-1)',
+  ingest: 'var(--fg-2)',
 }
 
 const TONE_COLOR: Record<SessionTone, string> = {
   accent: 'var(--color-accent)',
-  gold: 'var(--color-gold)',
-  sage: 'var(--color-sage)',
-  teal: 'var(--color-teal)',
+  gold: WARM,
+  sage: 'var(--fg-2)',
+  teal: 'var(--fg-1)',
   ghost: 'var(--fg-3)',
 }
 
@@ -324,7 +311,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                       display: 'block',
                                       width: 3,
                                       height: ev.k === 'sub' ? 9 : ev.k === 'msg' ? 7 : 5,
-                                      background: ev.live ? 'var(--color-accent)' : (TICK[ev.k] ?? 'var(--fg-1)'),
+                                      background: ev.live ? 'var(--color-accent)' : KS[ev.k].color,
                                     }}
                                   />
                                 ))}
@@ -342,13 +329,14 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                       const rows = results ? results[ri].rows : isLive ? [...run.events, WAIT_ROW] : run.events
                       const prompt = results?.[ri].prompt
                       if (results && !prompt && !rows.length) return null
-                      const key = `${ses.id}/${ri}`
+                      const lastBranch = rows.findLastIndex(ev => ev.k !== rows.at(-1)?.k) + 1
+                      const key = `${ses.id}/${run.head?.uid ?? 'open'}`
                       const runFolded = !prompt && !!tlFold[key]
                       const chip = run.head ? run.head.chip : ses.hop ? 'brief' : 'open'
                       // Only a user's own turn heads its run without a chip.
                       const user = chip === undefined
                       return (
-                        <Fragment key={ri}>
+                        <Fragment key={key}>
                           <button type="button" aria-expanded={prompt ? undefined : !runFolded} aria-controls={prompt ? undefined : `trk-run-${si}-${ri}`}
                             data-uid={run.head?.uid}
                             onClick={() => prompt && run.head ? revealLedgerUid(run.head.uid) : toggleFold(key)}
@@ -362,7 +350,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                               opacity: folded ? 0 : 1,
                               transform: folded ? 'translateY(-4px)' : 'none',
                               transition: FOLD_MOTION,
-                              transitionDelay: `${40 + ri * 50}ms`,
+                              transitionDelay: `${40 + Math.min(ri, 4) * 50}ms`,
                               animationDelay: `${Math.max(0, entry++ - scanFrom) * stagger}ms`,
                             }}
                           >
@@ -378,8 +366,8 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                 height: 9,
                                 boxSizing: 'border-box',
                                 borderRadius: user ? 9999 : 0,
-                                background: user ? 'var(--color-teal)' : 'var(--card-bg)',
-                                border: `1.5px solid ${user ? 'var(--color-teal)' : 'var(--color-terra)'}`,
+                                background: user ? 'var(--color-accent)' : 'var(--card-bg)',
+                                border: `1.5px solid ${user ? 'var(--color-accent)' : WARM}`,
                               }}
                             />
                             <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
@@ -400,8 +388,8 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                 <span className="trk-badge"
                                   style={{
                                     ...label(6.5, '.1em'),
-                                    color: 'var(--color-terra)',
-                                    border: '1px solid var(--color-terra)',
+                                    color: WARM,
+                                    border: '1px solid currentColor',
                                     padding: '0 3px',
                                     flexShrink: 0,
                                   }}
@@ -445,17 +433,18 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                             {rows.map((ev, ei) => {
                               const match = matches.get(ev)
                               const ks = KS[ev.k]
-                              const indent = ev.k === 'sub' ? 16 : 0
+                              const joined = rows[ei - 1]?.k === ev.k
+                              const continues = rows[ei + 1]?.k === ev.k
                               const file = ev.file
                               const wait = ev.k === 'wait'
                               const resolved = (ev.k === 'write' || ev.k === 'ask') && ev.resolved
-                              const tone = ev.live ? 'var(--color-accent)' : resolved ? 'var(--color-sage)' : undefined
-                              const badgeColor =
-                                ev.badge?.label === 'failed' ? 'var(--color-red)' : ev.badge?.tone === 'terra' ? 'var(--color-terra)' : 'var(--color-gold)'
+                              const tone = ev.live ? 'var(--color-accent)' : resolved ? MUTED : ks.color
+                              const badgeColor = ev.badge?.label === 'failed' ? 'var(--color-red)' : WARM
                               return (
-                                <div key={`${ev.tgt}-${ei}`} style={{ position: 'relative' }}>
+                                <div key={ev.tgt} style={{ position: 'relative' }}>
                                 <button type="button" disabled={wait}
                                   data-uid={wait ? undefined : ev.uid}
+                                  data-event={ev.k}
                                   onClick={wait ? undefined : () => match ? revealLedgerUid(ev.uid) : goLedgerTarget(ev.tgt)}
                                   title={
                                     wait
@@ -466,7 +455,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                   style={{
                                     display: 'block', width: '100%',
                                     position: 'relative',
-                                    padding: `4px ${file ? 36 : 12}px 4px ${60 + indent}px`,
+                                    padding: `4px ${file ? 36 : 12}px 4px 60px`,
                                     cursor: wait ? 'default' : 'pointer',
                                     // One or the other: React warns on a shorthand and
                                     // its longhand in one style, even undefined.
@@ -476,40 +465,46 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                     opacity: runFolded ? 0 : 1,
                                     transform: runFolded ? 'translateY(-4px)' : 'none',
                                     transition: FOLD_MOTION,
-                                    transitionDelay: runFolded ? '0ms' : `${40 + ei * 28}ms`,
+                                    transitionDelay: runFolded ? '0ms' : `${40 + Math.min(ei, 7) * 28}ms`,
                                   }}
                                 >
-                                  <span
+                                  {ei <= lastBranch && <span
                                     style={{
                                       position: 'absolute',
                                       left: 34,
                                       top: 0,
-                                      bottom: ei === rows.length - 1 ? 'calc(100% - 11px)' : 0,
+                                      bottom: ei === lastBranch ? 'calc(100% - 11px)' : 0,
                                       width: 1,
                                       background: DASH_V,
                                     }}
-                                  />
-                                  <span style={{ position: 'absolute', left: 34, top: 10, width: 13 + indent, height: 1, background: DASH_H }} />
+                                  />}
+                                  {!joined && <span style={{ position: 'absolute', left: 34, top: 10, width: 13, height: 1, background: DASH_H }} />}
+                                  {(joined || continues) && <span style={{
+                                    position: 'absolute', left: 50, top: joined ? 0 : 10, bottom: continues ? 0 : 'calc(100% - 11px)',
+                                    width: 1, background: tone, opacity: 0.35,
+                                  }} />}
                                   <i
                                     style={{
                                       position: 'absolute',
-                                      left: 47 + indent,
+                                      left: 47,
                                       top: 7,
                                       width: 7,
                                       height: 7,
                                       boxSizing: 'border-box',
-                                      borderRadius: ks.rad,
-                                      background: tone ?? ks.fill,
-                                      borderWidth: 1,
-                                      borderColor: tone ?? ks.bd,
-                                      borderStyle: ks.bs,
+                                      borderRadius: ks.round ? '50%' : 0,
+                                      background: ks.filled || ev.live ? tone : 'var(--card-bg)',
+                                      border: `1px ${ks.dashed ? 'dashed' : 'solid'} ${tone}`,
                                     }}
                                   />
-                                  {!wait && <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                                    <span style={{ width: 28, flexShrink: 0, ...label(6.5, '.14em'), color: tone ?? ks.tagColor }}>
+                                  {!wait && <div style={{ display: 'flex', alignItems: 'center', gap: 6, lineHeight: '13px' }}>
+                                    <span style={{ width: 28, flexShrink: 0, ...label(7.5, '.12em'), color: tone }}>
                                       {ks.tag}
                                     </span>
-                                    <span style={{ ...mono(9, ev.k === 'think' || ev.k === 'tool' ? 500 : 700), color: ks.titleColor, ...ellipsis, minWidth: 0 }}>
+                                    <span style={{
+                                      ...ellipsis, minWidth: 0,
+                                      ...(ev.k === 'think' ? { ...serif(11), fontStyle: 'italic' } : mono(9.5, ev.k === 'tool' ? 500 : 700)),
+                                      color: ev.k === 'think' || ev.k === 'end' ? MUTED : 'var(--fg-1)',
+                                    }}>
                                       {ev.k === 'msg' ? <AgentLabel label={ev.title} iconUrl={agents?.find(agent => agent.id === ev.agentId)?.icon_url} />
                                         : match?.title ?? <TextSwap style={{ ...ellipsis }}>{ev.title}</TextSwap>}
                                     </span>
@@ -540,8 +535,8 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                                       style={{
                                         marginTop: 1,
                                         paddingLeft: 34,
-                                        ...mono(8),
-                                        color: ev.live ? 'var(--color-accent)' : 'var(--fg-3)',
+                                        ...(ev.k === 'msg' ? serif(11) : mono(8)),
+                                        color: ev.live ? 'var(--color-accent)' : ev.k === 'msg' ? 'var(--fg-1)' : MUTED,
                                         lineHeight: 1.5,
                                         ...ellipsis,
                                       }}

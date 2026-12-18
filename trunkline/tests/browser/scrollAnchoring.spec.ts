@@ -238,7 +238,15 @@ for (const width of [1280, 390]) {
         return
       }
       if (readingHistory) {
-        await log.evaluate(el => { el.scrollTop -= 500 })
+        const drift = await log.evaluate(async el => {
+          // A streaming reply grows in the same frame as the first upward scroll.
+          el.scrollTop -= 500
+          const top = el.scrollTop
+          el.querySelector<HTMLElement>('.trk-ledger-col')!.style.paddingBottom = '60px'
+          for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame)
+          return el.scrollTop - top
+        })
+        expect(Math.abs(drift)).toBeLessThan(2)
         await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeGreaterThan(450)
       }
       const top = await log.evaluate(el => new Promise<number>(resolve => requestAnimationFrame(() => resolve(el.scrollTop))))

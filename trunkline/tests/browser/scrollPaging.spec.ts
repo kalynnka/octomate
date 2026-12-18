@@ -117,10 +117,11 @@ for (const width of [1280, 390]) {
       await document.fonts.ready
       await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished))
     })
-    const moving = await page.evaluate(async () => {
+    const { moving, retained } = await page.evaluate(async () => {
       const log = document.getElementById('trk-chatlog')!
       const rail = document.getElementById('trk-timeline')!
       const anchor = log.querySelector('.trk-agent-message')!
+      const event = rail.querySelector('[data-uid]')!
       const samples = [{ top: anchor.getBoundingClientRect().top, count: log.querySelectorAll('.trk-agent-message').length }]
       rail.scrollTop = 120
       const start = performance.now()
@@ -132,8 +133,9 @@ for (const width of [1280, 390]) {
         }
         requestAnimationFrame(sample)
       })
-      return samples
+      return { moving: samples, retained: event.isConnected }
     })
+    expect(retained).toBe(true)
     expect(moving.at(-1)!.count).toBeGreaterThan(40)
     const distance = moving.at(-1)!.top - moving[0]!.top
     expect(distance).toBeGreaterThan(100)

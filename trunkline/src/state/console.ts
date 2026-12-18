@@ -124,6 +124,7 @@ const RAIL_LEAD = 46
 
 let railFrame: number | undefined
 let railMotion: number | undefined
+let railIdle: number | undefined
 let railFollower: { pane: HTMLElement; top: number; target: number; position: number; velocity: number } | undefined
 
 /**
@@ -138,6 +139,8 @@ export const syncRails = (source: 'chat' | 'timeline') => {
   if (log === null || rail === null) return
   // Filtered results scroll independently until the reader picks a message.
   if (rail.hasAttribute('data-searching')) {
+    clearTimeout(railIdle)
+    rail.removeAttribute('data-scrolling')
     cancelAnimationFrame(railFrame ?? 0)
     cancelAnimationFrame(railMotion ?? 0)
     railMotion = undefined
@@ -146,16 +149,32 @@ export const syncRails = (source: 'chat' | 'timeline') => {
   }
   const [from, to] = source === 'chat' ? [log, rail] : [rail, log]
 
-  // Ignore only the position we wrote. Real input in either pane takes over
-  // immediately, without a timer that also blocks the reader's next scroll.
-  if (railFollower?.pane === from && Math.abs(from.scrollTop - railFollower.top) < 1) return
-  if (railFollower?.pane !== to) {
+  // A fold can clamp the last offset we wrote. Don't feed that layout
+  // adjustment back to the pane the reader is scrolling.
+  if (railFollower?.pane === from) {
+    if (Math.abs(from.scrollTop - railFollower.top) < 1) return
+    const max = from.scrollHeight - from.clientHeight
+    if (railFollower.top > max && Math.abs(from.scrollTop - max) < 2) {
+      railFollower.top = from.scrollTop
+      return
+    }
+  }
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const defer = source === 'chat' && !reduced && !nearChatBottom(2) && rail.scrollHeight > rail.clientHeight
+  clearTimeout(railIdle)
+  cancelAnimationFrame(railFrame ?? 0)
+  if (railFollower?.pane !== to || defer || reduced) {
     cancelAnimationFrame(railMotion ?? 0)
     railMotion = undefined
   }
-  cancelAnimationFrame(railFrame ?? 0)
-  railFrame = requestAnimationFrame(() => {
+  if (railFollower?.pane !== to) {
+    const top = to.scrollTop
+    railFollower = { pane: to, top, target: top, position: top, velocity: 0 }
+  }
+  const follower = railFollower
+  const align = () => {
     railFrame = undefined
+    rail.removeAttribute('data-scrolling')
     if (!from.isConnected || !to.isConnected || !from.clientHeight || !to.clientHeight) return
     const fromBounds = from.getBoundingClientRect()
     const toBounds = to.getBoundingClientRect()
@@ -169,7 +188,8 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     let before = { from: 0, to: 0 }
     let after = { from: fromMax, to: toMax }
     let previousCard: HTMLElement | undefined
-    for (const row of rail.querySelectorAll<HTMLElement>('[data-uid]')) {
+    const rows = position <= 0 || position >= fromMax || rail.closest('[data-folded]') ? [] : rail.querySelectorAll<HTMLElement>('[data-uid]')
+    for (const row of rows) {
       if (row.closest('[data-folded]')) continue
       const target = document.getElementById(`pm-${row.dataset.uid}`)
       if (target === null) continue
@@ -192,25 +212,22 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     }
     const progress = Math.max(0, Math.min(1, (position - before.from) / (after.from - before.from)))
     const top = position >= fromMax ? toMax : before.to + (after.to - before.to) * progress
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (railMotion !== undefined && railFollower?.pane === to && !reduced) {
-      railFollower.target = top
-      return
-    }
-    cancelAnimationFrame(railMotion ?? 0)
-    railMotion = undefined
-    const follower = { pane: to, top: to.scrollTop, target: top, position: to.scrollTop, velocity: 0 }
-    railFollower = follower
+    follower.target = top
+    if (railMotion !== undefined) return
+    follower.top = to.scrollTop
+    follower.position = follower.top
+    follower.velocity = 0
     const move = (next: number, maximum: number) => {
       // At fractional zoom WebKit can round the computed maximum short of the bottom.
       to.scrollTo({ top: next >= maximum ? to.scrollHeight : next, behavior: 'instant' })
       follower.top = to.scrollTop
     }
-    if (reduced || Math.abs(top - follower.top) < 1) {
+    if (Math.abs(top - follower.top) < 1) return
+    if (reduced) {
       move(top, toMax)
       return
     }
-    const frequency = 8 / parseFloat(getComputedStyle(to).getPropertyValue('--motion-entry'))
+    const frequency = 8 / parseFloat(getComputedStyle(to).getPropertyValue(source === 'chat' ? '--motion-base' : '--motion-entry'))
     let at = performance.now()
     const follow = (now: number) => {
       railMotion = undefined
@@ -231,7 +248,11 @@ export const syncRails = (source: 'chat' | 'timeline') => {
       if (!settled) railMotion = requestAnimationFrame(follow)
     }
     railMotion = requestAnimationFrame(follow)
-  })
+  }
+  // Measure the matching rows once after a burst, never on every wheel frame.
+  rail.toggleAttribute('data-scrolling', defer)
+  if (defer) railIdle = window.setTimeout(() => { railFrame = requestAnimationFrame(align) }, 90)
+  else railFrame = requestAnimationFrame(align)
 }
 
 let flashTimer: ReturnType<typeof setTimeout> | undefined
@@ -1458,7 +1479,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         flushSync(() => set({ ledgerN: count }))
         for (const { pane, height, top, anchor } of held) {
           const added = pane.scrollHeight - height
-          pane.scrollTo({ top: top + added, behavior: 'instant' })
+          if (added) pane.scrollTo({ top: top + added, behavior: 'instant' })
           pane.style.overflowAnchor = anchor
           if (railFollower?.pane !== pane) continue
           railFollower.top = pane.scrollTop

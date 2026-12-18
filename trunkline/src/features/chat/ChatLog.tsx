@@ -291,13 +291,19 @@ export function ChatLog() {
       onScroll={(e) => {
         const log = e.currentTarget
         // Layout can fire a scroll before ResizeObserver updates the anchor.
-        if (!log.hasAttribute('data-resizing-trace') && log.scrollHeight === dimensions.current.height && log.clientHeight === dimensions.current.viewport) {
+        // Moving above both the old and new tail is still a scroll into history.
+        const { height, viewport } = dimensions.current
+        const resized = log.scrollHeight !== height || log.clientHeight !== viewport
+        const leftTail = resized && log.scrollTop < height - viewport - 2 && !nearChatBottom(2)
+        if (!log.hasAttribute('data-resizing-trace') && (!resized || leftTail)) {
           if (following.current && approval.current?.signal.aborted === false && !nearChatBottom(2)) log.scrollTop = log.scrollHeight
           following.current = nearChatBottom(2)
           const track = ledgerRef.current!.parentElement!
           // Don't subtract fractional scroll rounding on every animation frame.
           const gap = following.current ? 0 : Math.floor(log.scrollHeight - log.scrollTop - log.clientHeight)
-          track.style.minHeight = `${Math.max(0, parseFloat(getComputedStyle(track).height) - gap)}px`
+          // Only the last viewport needs room for a collapsing card.
+          const reserve = gap < log.clientHeight ? parseFloat(getComputedStyle(track).height) - gap : 0
+          track.style.minHeight = reserve > 0 ? `${reserve}px` : ''
           dimensions.current.height = log.scrollHeight
         }
         onChatScroll(e.currentTarget.scrollTop)

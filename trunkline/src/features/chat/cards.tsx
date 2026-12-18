@@ -65,7 +65,7 @@ function CapsLabel({ children, style }: { children: ReactNode; style?: CSSProper
 export function AgentLabel({ label, iconUrl, subagent = false }: { label: string; iconUrl?: string | null; subagent?: boolean }) {
   const [failed, setFailed] = useState<string>()
   const icon = iconUrl && failed !== iconUrl
-  return <span className="trk-agent-label" data-agent-label="" style={{ ...metaLine, color: 'var(--fg-3)', textTransform: 'none' }}>
+  return <span className="trk-agent-label" data-agent-label="" style={{ ...metaLine, textTransform: 'none' }}>
     {subagent ? <><Icon name="gitBranch" size={11} />{label}</> : icon ? <><span className="trk-agent-icon" role="img" aria-label={label} title={label} style={{ maskImage: `url(${JSON.stringify(iconUrl)})` }}>
       <img src={iconUrl} alt="" aria-hidden="true" crossOrigin="anonymous" referrerPolicy="no-referrer" onError={() => setFailed(iconUrl)} />
     </span>{label.replace(/\([^()]*\)$/, '')}</> : label}

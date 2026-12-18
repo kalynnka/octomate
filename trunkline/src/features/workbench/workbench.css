@@ -154,6 +154,14 @@
 .trk-timeline-route { padding-left: 8px; font-size: 8px; color: var(--fg-2); }
 .trk-timeline-route button { margin-left: auto; color: var(--color-accent); }
 .trk-timeline-route button:enabled:hover { text-decoration: underline; }
+#trk-timeline { overflow-anchor: none; overscroll-behavior-y: contain; }
+#trk-timeline [data-event="msg"] {
+  background-image: linear-gradient(90deg, transparent 34px, color-mix(in srgb, var(--color-accent) 6%, transparent) 60px, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #trk-timeline { transition: opacity var(--motion-fast) var(--ease-out); }
+  #trk-timeline[data-scrolling] { opacity: .55; transition-delay: 100ms; }
+}
 .trk-timeline-match { white-space: normal; overflow-wrap: anywhere; color: var(--fg-2); }
 .trk-timeline-earlier { padding: 8px 0; border-bottom: 1px solid var(--line-divider); color: var(--fg-3); }
 .trk-timeline-earlier > div { padding: 0 10px 4px; }

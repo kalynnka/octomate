@@ -77,6 +77,32 @@ for (const zoom of [0.9, 1.3]) {
       expect(Math.abs(interrupted.source - interrupted.expectedSource)).toBeLessThan(2)
       expect(Math.abs(interrupted.target - interrupted.expectedTarget)).toBeLessThan(2)
 
+      if (source === 'chat') {
+        const burst = await offset.evaluate(async top => {
+          const log = document.getElementById('trk-chatlog')!
+          const rail = document.getElementById('trk-timeline')!
+          const start = top(rail)
+          let travel = 0
+          for (let i = 0; i < 16; i++) {
+            log.scrollTop = 54 + (7 + i * 0.7) * 300
+            await new Promise(requestAnimationFrame)
+            travel = Math.max(travel, Math.abs(top(rail) - start))
+          }
+          await new Promise(resolve => setTimeout(resolve, 650))
+          const aligned = top(rail) - (54 + (top(log) - 54) * 80 / 300)
+          const before = top(log)
+          // A fold clamps the timeline's offset. That scroll isn't reader input.
+          const content = rail.firstElementChild as HTMLElement
+          content.style.paddingBottom = '0'
+          await new Promise(resolve => setTimeout(resolve, 650))
+          content.style.paddingBottom = '500px'
+          return { travel, aligned, drift: top(log) - before }
+        })
+        expect(Math.abs(burst.drift)).toBeLessThan(2)
+        expect(burst.travel).toBeLessThan(2)
+        expect(Math.abs(burst.aligned)).toBeLessThan(2)
+      }
+
       await page.emulateMedia({ reducedMotion: 'reduce' })
       const positions = await offset.evaluate(async (top, source) => {
         const from = document.getElementById(source === 'chat' ? 'trk-chatlog' : 'trk-timeline')!

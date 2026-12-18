@@ -190,6 +190,17 @@ for (const width of [1280, 390]) {
     await expect(timeline.locator('[data-uid="reply.4"]')).toContainText('Use a ** b and *literal*. x ** y Read the guide & continue.')
     await expect(timeline.locator('[data-uid="reply.5"]')).toContainText('Read README.md')
     await expect(timeline.locator('[data-uid="reply.7"]')).toContainText('Ran code')
+    const markers = await timeline.evaluate(rail => ['reply.0', 'reply.1', 'reply.2', 'reply.5'].map(id => {
+      const row = rail.querySelector<HTMLElement>(`[data-uid="${id}"]`)!
+      const dot = row.querySelector<HTMLElement>(':scope > i')!
+      const title = row.querySelector<HTMLElement>(':scope > div > span:nth-child(2)')!
+      return { left: dot.offsetLeft, title: title.offsetLeft, color: getComputedStyle(dot).borderColor, style: getComputedStyle(title).fontStyle }
+    }))
+    expect(markers[1]).toEqual(markers[2])
+    expect(new Set(markers.map(dot => dot.left)).size).toBe(1)
+    expect(new Set(markers.map(dot => dot.title)).size).toBe(1)
+    expect(markers.map(dot => dot.style)).toEqual(['normal', 'italic', 'italic', 'normal'])
+    expect(new Set(markers.map(dot => dot.color)).size).toBe(3)
     await expect(timeline.locator('[data-uid] > svg')).toHaveCount(0)
     await expect(timeline.locator('.trk-trace-hover-brackets, .trk-timeline-status')).toHaveCount(0)
     for (const scheme of ['dark', 'light']) {
