@@ -127,6 +127,8 @@ class LarkTentacle(
             id=id,
             octomate=octomate,
             nerves=octomate.nerves,
+            files=octomate.files,
+            users=octomate.users,
             ink=LarkInk(config.app_id, config.app_secret),
             chromo=LarkChromo(),
             config=config,
@@ -154,7 +156,7 @@ class LarkTentacle(
             markdown=markdown_feeler,
             artifacts=LarkArtifactFeeler(
                 artifacts=self.octomate.artifacts,
-                users=self.octomate.users,
+                users=self.users,
                 ink=self.ink,
             ),
             timeline=LarkTimelineFeeler(

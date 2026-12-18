@@ -20,7 +20,6 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.database import async_session
-from octomate.managers.files import FileManager
 from octomate.managers.gateway import GatewayManager
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import OCTOMATE_MCP_PATH, octomate_mcp
@@ -65,12 +64,8 @@ async def owner(in_memory_engine: AsyncEngine) -> User:
 
 @pytest.fixture
 async def host(owner: User, library: Skill, tmp_path: Path) -> Octomate:
-    host = Octomate(
-        config=OctomateConfig(auth=auth_config()),
-        files=FileManager(
-            storage=opendal.AsyncOperator("fs", root=str(tmp_path / "contents"))
-        ),
-    )
+    host = Octomate(config=OctomateConfig(auth=auth_config()))
+    host.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path / "contents"))
     host.connect(FakeAgent(id="claude", octomate=host))
     await host.skills.install_pack(
         owner.id, library.name, [library], source=PreparedSkillSource()

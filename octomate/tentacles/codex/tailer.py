@@ -13,12 +13,10 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
-from io import BytesIO
 from pathlib import Path
 from typing import Literal, TypedDict
 
 from anyio.abc import ObjectSendStream
-from fastapi import UploadFile
 from octomate_protocol.visualizations import HtmlSnapshot
 from pydantic import UUID7, TypeAdapter, ValidationError
 from pydantic_ai import AgentRunResult
@@ -41,7 +39,6 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.usage import RequestUsage, RunUsage
-from starlette.datastructures import Headers
 from uuid_utils import UUID
 
 from octomate.events import (
@@ -189,14 +186,25 @@ class OpenTurn:
         Pair across representations rather than deduplicating by text: the user
         can send identical prompts twice in one turn, including while it runs.
         """
+        local_images: list[str] = []
         match line.type:
             case "event_msg" if payload_type(line) == "user_message":
                 text = line.payload.get("message")
                 if not isinstance(text, str):
                     return None
-                original = text
+                paths = line.payload.get("local_images")
+                if isinstance(paths, list):
+                    local_images = [
+                        path for path in paths if isinstance(path, str) and path
+                    ]
+                inline_paths: set[str] = set()
                 attachments: list[InlineAttachment] = []
-                for media, key in (("image", "images"), ("audio", "audio")):
+                for media, key in (
+                    ("image", "images"),
+                    ("audio", "audio"),
+                    ("video", "videos"),
+                    ("file", "files"),
+                ):
                     urls = line.payload.get(key)
                     if not isinstance(urls, list):
                         continue
@@ -223,13 +231,16 @@ class OpenTurn:
                         and part.text
                     ):
                         self.ide_context = part.text
-                original, text, attachments = item.prompt()
+                prompt = item.prompt()
+                text = prompt.text
+                attachments = prompt.attachments
+                inline_paths = prompt.inline_paths
             case _:
                 return None
-        if not text and not attachments:
+        if not text and not attachments and not local_images:
             return None
         for index, (source, previous, position) in enumerate(self.unpaired_prompts):
-            if source != line.type and previous == original:
+            if source != line.type and previous == text:
                 self.unpaired_prompts.pop(index)
                 if self.pending_image_prompt is not None and position == len(
                     self.messages
@@ -246,9 +257,14 @@ class OpenTurn:
                 return None
         else:
             position = len(self.messages) + int(self.pending_image_prompt is not None)
-            self.unpaired_prompts.append((line.type, original, position))
+            self.unpaired_prompts.append((line.type, text, position))
         context, self.ide_context = self.ide_context, None
-        return prompt_content(text, ide_context=context), attachments
+        return prompt_content(
+            text,
+            ide_context=context,
+            inline_paths=inline_paths,
+            local_images=local_images,
+        ), attachments
 
 
 @dataclass(frozen=True)
@@ -1128,18 +1144,10 @@ class CodexTranscriptTailer:
         events: list[ArtifactAvailableEvent] = []
         for position, snapshots in turn.visualizations.items():
             for snapshot in snapshots:
+                stored = await self.files.store_native_html(snapshot, owner_id=owner_id)
+                if stored is None:
+                    continue
                 reference = snapshot.reference
-                with BytesIO(snapshot.html.encode("utf-8")) as source:
-                    stored = await self.files.write(
-                        UploadFile(
-                            source,
-                            filename=reference.path.name,
-                            headers=Headers(
-                                {"content-type": "text/html; charset=utf-8"}
-                            ),
-                        ),
-                        owner_id=owner_id,
-                    )
                 message = await self.thread_manager.record_artifact(
                     conversation.thread_id,
                     HtmlArtifact(

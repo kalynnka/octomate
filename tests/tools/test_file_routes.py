@@ -18,7 +18,6 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.database import async_session
-from octomate.managers.files import FileManager
 from octomate.schemas.files import File
 from octomate.schemas.user import User
 from tests.channels.trunkline.test_oauth import NativeConnection
@@ -30,12 +29,8 @@ from tests.support.users import a_user, auth_config
 async def browser(
     in_memory_engine: AsyncEngine, tmp_path: Path
 ) -> AsyncIterator[tuple[Octomate, User, httpx2.AsyncClient]]:
-    app = Octomate(
-        config=OctomateConfig(auth=auth_config()),
-        files=FileManager(
-            storage=opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
-        ),
-    )
+    app = Octomate(config=OctomateConfig(auth=auth_config()))
+    app.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
     assert app.auth is not None
     user = User(
         username="alice",

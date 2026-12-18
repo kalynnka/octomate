@@ -22,7 +22,7 @@ from pydantic_ai import BinaryContent
 from pydantic_ai.messages import UserContent
 from typing_extensions import TypedDict
 
-from octomate.schemas.annotations import InternalMessageAnnotations
+from octomate.schemas.annotations import InternalMessageAnnotations, MessageQuote
 from octomate.schemas.comments import CommentData
 from octomate.types.json import JsonObject, JsonValue
 
@@ -168,9 +168,10 @@ class MarkdownSegment(Segment):
 
 
 class ReplySegment(Segment):
-    """Quote/reply to a previous message so the answer threads onto it. Set data.id
+    """Reply to a previous message so the answer threads onto it. Set data.id
     to the target's message id — the `#msg:<id>` handle shown beside each message in
-    the conversation. Put it first; the message threads onto the first reply it carries."""
+    the conversation. Put it first. The first reply sets the platform thread target.
+    Delivery removes all reply segments from the body, including any quoted text."""
 
     type: Literal["reply"] = "reply"
     data: ReplyData
@@ -180,6 +181,19 @@ class ReplySegment(Segment):
         if content:
             return f"[reply: {self.data['id']}] {content}"
         return f"[reply: {self.data['id']}]"
+
+
+class QuoteSegment(Segment):
+    """A selected passage in an imported prompt. Each passage stays in the message
+    body with its optional comment. The optional ID identifies the annotation
+    and never sets a platform reply target."""
+
+    type: Literal["quote"] = "quote"
+    data: MessageQuote
+
+    def __str__(self) -> str:
+        quote = "> " + self.data.text.replace("\n", "\n> ")
+        return f"{quote}\n{self.data.annotation}" if self.data.annotation else quote
 
 
 class CommentSegment(Segment):
@@ -278,6 +292,7 @@ MessageSegment = Annotated[
     | ReplySegment
     | CommentSegment
     | FileSegment
-    | CardSegment,
+    | CardSegment
+    | SkipJsonSchema[QuoteSegment],
     Discriminator("type"),
 ]

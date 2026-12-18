@@ -297,6 +297,8 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
             id=id,
             octomate=octomate,
             nerves=octomate.nerves,
+            files=octomate.files,
+            users=octomate.users,
             ink=TrunklineInk(),
             chromo=TrunklineChromo(),
             config=config,
@@ -462,7 +464,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
             raise ValueError("directive carried no text, reviews or attachments")
         for file_id in dict.fromkeys(directive.attachment_ids):
             try:
-                await self.octomate.files.get(file_id, owner_id=directive.user.id)
+                await self.files.get(file_id, owner_id=directive.user.id)
             except FileNotFoundError as error:
                 raise ValueError(
                     "An attachment is unavailable or belongs to another user"

@@ -16,7 +16,7 @@ import type {
   ApiThreadMessage,
   ApiUsage,
 } from './events'
-import { batchFeelers, botLabel, nativeQuestionAnswered, nativeQuestionReplies, promptText, promptContent, replayRun, segmentText, sentBlocks, spawnTitle, toolReturns, type NativeQuestionReply, type ReplayChild } from './fold'
+import { batchFeelers, botLabel, nativeQuestionAnswered, nativeQuestionReplies, replyCard, promptText, promptContent, replayRun, segmentText, sentBlocks, spawnTitle, toolReturns, type NativeQuestionReply, type ReplayChild } from './fold'
 import type {
   ChannelMeta,
   LedgerItem,
@@ -312,7 +312,7 @@ export function holdingBack(reads: ThreadReads): ThreadRead | null {
   return unbound === undefined || model > unbound ? 'model' : 'unbound'
 }
 
-export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
+export function liveThreadDetail(reads: ThreadReads, consumedReplies?: Set<string>): ThreadDetail {
   const { thread, modelMessages, unbound, conversations, projects, batches, usage: spent } = reads
   const project = projects[0] ?? null
   const messages = [...unbound, ...modelMessages.flatMap((message) => message.thread_messages)]
@@ -410,7 +410,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
             .map((message) => ({ key: nativeRuns.has(request.run_id) ? request.id : message.id, message, session: ranIn.get(request.run_id)?.id, workspace: runWorkspaces.get(request.run_id) })),
     ),
   ]
-  const questionReplies: NativeQuestionReply[] = []
+  const replyRows = new Map<string, NativeQuestionReply[]>()
   for (const { key, message, session, workspace } of said) {
     if (message.kind === 'artifact') {
       keyed.push({ key, session, item: { kind: 'artifact', uid: message.id, artifactId: message.artifact_id } })
@@ -421,7 +421,11 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     const annotations = message.segments.find(segment => segment.data.annotations)?.data.annotations
     if (message.direction === 'inbound' && message.actor_kind === 'human') {
       const review = readReview(text, message.segments)
-      questionReplies.push(...nativeQuestionReplies(text) ?? [])
+      const replies = nativeQuestionReplies(text)
+      if (replies) replyRows.set(message.id, replies)
+      const quotes = message.segments.flatMap(({ type, data }) => type === 'quote' && typeof data.text === 'string'
+        ? [{ text: data.text, id: typeof data.id === 'string' ? data.id : null, annotation: typeof data.annotation === 'string' ? data.annotation : null }]
+        : [])
       keyed.push({
         key,
         session,
@@ -434,7 +438,7 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
           userId: message.sender?.user_id,
           ...(review ?? { text: promptText(text) }),
           attachmentIds: message.segments.flatMap(segment => segment.type === 'file' && typeof segment.data.file_id === 'string' ? [segment.data.file_id] : []),
-          ...(annotations && { annotations, workspace }),
+          ...(annotations && { annotations: quotes.length ? { ...annotations, quotes } : annotations, workspace }),
           ...(reply && { reply }),
         },
       })
@@ -487,7 +491,8 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     for (const [n, part] of request.parts.entries()) {
       if (part.part_kind !== 'user-prompt') continue
       const { text, annotations } = promptContent(part.content)
-      questionReplies.push(...nativeQuestionReplies(text) ?? [])
+      const replies = nativeQuestionReplies(text)
+      if (replies) replyRows.set(`${request.id}.${n}`, replies)
       keyed.push({
         key: request.id,
         session: ranIn.get(request.run_id)?.id,
@@ -526,9 +531,6 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
       }
       if ((card.item.kind === 'agent' && card.item.blocks.some(block => block.type === 'p' && block.annotations)) || (card.item.kind === 'stream' && card.item.annotations)) {
         card.item.workspace = runWorkspaces.get(runId)
-      }
-      if (card.item.kind === 'ask' && card.item.nativeCallId) {
-        card.item = nativeQuestionAnswered(card.item, questionReplies)
       }
       const delivery = deliveries.get(card.message)
       if ((card.item.kind === 'agent' || card.item.kind === 'stream') && delivery && card.id === `${card.message}.${delivery.lastText}`) card.item.messageId = delivery.id
@@ -574,6 +576,13 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
   const back = holdingBack(reads)
   const horizon = back === null ? '' : back === 'model' ? modelMessages[0].id : unbound[0].id
   keyed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  const replies = [...replyRows.values()].flat()
+  const matched = new Set<NativeQuestionReply>()
+  for (const row of keyed) {
+    if (row.key >= horizon && row.item.kind === 'ask' && row.item.nativeCallId) {
+      row.item = { ...nativeQuestionAnswered(row.item, replies, matched), uid: row.item.uid }
+    }
+  }
   const shown = new Set<string>()
   const ledger: LedgerItem[] = []
   // Where each session starts in the ledger — its first card, which the timeline
@@ -583,7 +592,16 @@ export function liveThreadDetail(reads: ThreadReads): ThreadDetail {
     if (key < horizon || shown.has(item.uid)) continue
     shown.add(item.uid)
     if (item.kind === 'user' || item.kind === 'agent' || item.kind === 'stream') item.messageId ??= item.uid
-    ledger.push(item)
+    const answers = replyRows.get(item.uid)
+    if (answers && item.kind === 'user' && !item.attachmentIds?.length && !item.annotations && !item.reply) {
+      const remaining = answers.filter(reply => !matched.has(reply))
+      if (!remaining.length) {
+        consumedReplies?.add(item.uid)
+        continue
+      }
+      const fallback = thread.kind === 'native_thread' && replyCard(remaining)
+      ledger.push(fallback ? { ...fallback, uid: item.uid } : item)
+    } else ledger.push(item)
     if (session !== undefined && !anchors.has(session)) anchors.set(session, item.uid)
   }
   ledger.push(...waiting)
@@ -659,10 +677,12 @@ export function withOlderPage(detail: ThreadDetail, reads: ThreadReads, older: O
   const cursor = older.page.has_more ? older.page.next_cursor : null
   const cursors = { ...reads.cursors, [older.read]: cursor }
   const totals = { ...reads.totals, [older.read]: older.page.total }
+  const consumedReplies = new Set<string>()
   const fresh = liveThreadDetail(
     older.read === 'model'
       ? { ...reads, cursors, totals, modelMessages: [...older.page.items].reverse().concat(reads.modelMessages) }
       : { ...reads, cursors, totals, unbound: [...older.page.items].reverse().concat(reads.unbound) },
+    consumedReplies,
   )
   const shown = new Set(detail.ledger.map((item) => item.uid))
   const refreshed = new Map(fresh.ledger.map((item) => [item.uid, item]))
@@ -671,7 +691,7 @@ export function withOlderPage(detail: ThreadDetail, reads: ThreadReads, older: O
     msgCount: fresh.msgCount,
     earlier: fresh.earlier,
     reads: fresh.reads,
-    ledger: [...fresh.ledger.filter((item) => !shown.has(item.uid)), ...detail.ledger.map((item) => {
+    ledger: [...fresh.ledger.filter((item) => !shown.has(item.uid)), ...detail.ledger.filter(item => !consumedReplies.has(item.uid)).map((item) => {
       const updated = refreshed.get(item.uid)
       if (item.kind === 'user' && updated?.kind === 'user') return { ...item, text: updated.text, ...(updated.reply && { reply: updated.reply }) }
       if (item.kind === 'agent' && updated?.kind === 'agent' && updated.reply) return { ...item, reply: updated.reply }

@@ -22,6 +22,8 @@ const prompts: ApiThreadMessage[] = ['Render my message.', replyText, 'Is this s
   direction: 'inbound', actor_kind: 'human', agent_tentacle_id: null, sender: null, segments: [{ type: 'text', data: { text } }],
   created_at: timestamp, message_text: text,
 }))
+prompts[0].segments.unshift({ type: 'quote', data: { text: 'Original selection', annotation: 'My comment' } })
+prompts[0].segments[1].data.annotations = { source: 'codex', raw: 'raw', references: [], contexts: [] }
 // Native prompts reach the ledger immediately; the model sequence is saved later.
 const requests: ApiModelMessage[] = prompts.map((row, index) => ({
   id: ['100', '103', '104'][index], run_id: 'run', kind: 'request', timestamp,
@@ -38,7 +40,7 @@ const messages: ApiModelMessage[] = [
 ]
 
 for (const width of [1280, 390]) {
-  test(`native question answers follow the question after reload at ${width}px`, async ({ page }) => {
+  test(`native question answers follow the question after reload at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 950 })
     await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: width === 1280 ? 'dark' : 'light' })
     await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }))
@@ -68,14 +70,19 @@ for (const width of [1280, 390]) {
       if (reload) await page.reload()
       await expect(log.getByText('Yes, both are common Markdown.', { exact: true })).toBeVisible()
       expect(await log.locator('[id^="pm-"]').evaluateAll(nodes => nodes.map(node => node.id))).toEqual([
-        'pm-010', 'pm-101.0', 'pm-102.0', 'pm-011', 'pm-012', 'pm-105.0',
+        'pm-010', 'pm-101.0', 'pm-102.0', 'pm-012', 'pm-105.0',
       ])
       await expect(page.locator('[id="pm-102.0"]')).toContainText(`Answer: ${reply}`)
-      await expect(page.locator('#pm-011')).toHaveText(new RegExp(reply))
+      await expect(log.getByText('1. Original selection', { exact: true })).toBeVisible()
+      await expect(log.getByText('My comment', { exact: true })).toBeVisible()
+      await expect(page.locator('#pm-011')).toHaveCount(0)
+      const toggle = page.locator('[id="pm-102.0"] button[aria-expanded]')
+      await toggle.click()
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true')
       expect(await log.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
     }
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(errors).toEqual([])
-    await page.screenshot({ path: `/private/tmp/trunkline-native-message-order-${width}.png` })
+    await page.screenshot({ path: testInfo.outputPath(`native-${width}.png`) })
   })
 }

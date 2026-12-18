@@ -49,17 +49,17 @@ class ImageRef(AttachmentRef):
     height: int
 
 
-class InlineImage(BaseModel):
-    """An older DSH prompt can carry the encoded image directly."""
+class InlineMedia(BaseModel):
+    """A human prompt block carrying its own encoded bytes."""
 
     model_config = PERMISSIVE
 
-    media_type: str = Field(pattern=r"^image/[a-zA-Z0-9.+-]+$")
+    media_type: str = Field(pattern=r"^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$")
     data: str = Field(min_length=1)
     name: str = ""
 
 
-def prompt_media(data: JsonValue) -> list[AttachmentRef | InlineImage]:
+def prompt_media(data: JsonValue) -> list[AttachmentRef | InlineMedia]:
     """Only a person's own prompt authorizes resolving its attachment references."""
     if not isinstance(data, dict) or not isinstance(
         content := data.get("content"), list
@@ -71,15 +71,18 @@ def prompt_media(data: JsonValue) -> list[AttachmentRef | InlineImage]:
         "user-question-reply",
     ):
         return []
-    refs: list[AttachmentRef | InlineImage] = []
+    refs: list[AttachmentRef | InlineMedia] = []
     for block in content:
         match block:
             case {"type": "image", "attachment": ref}:
                 model = ImageRef
             case {"type": "file", "attachment": ref}:
                 model = AttachmentRef
-            case {"type": "image", "data": str()} as ref:
-                model = InlineImage
+            case {
+                "type": "image" | "video" | "audio" | "file" | "document",
+                "data": str(),
+            } as ref:
+                model = InlineMedia
             case _:
                 continue
         try:

@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import mimetypes
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
@@ -15,8 +16,11 @@ import opendal
 from anyio import CancelScope, to_thread
 from arcanus.materia.sqlalchemy import joinedload
 from fastapi import UploadFile
+from octomate_protocol.visualizations import HtmlSnapshot
+from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
+from octomate.config.base import AttachmentConfig
 from octomate.database import async_session
 from octomate.habitat import Habitat, ManagedHabitat
 from octomate.managers.base import Locks, Manager
@@ -25,12 +29,14 @@ from octomate.schemas.files import (
     File,
     FileVariant,
     FileVariantAdapter,
+    InlineAttachment,
     MaterializedFile,
     OutboundAttachment,
     Webp,
 )
 from octomate.schemas.segments import HabitatFileData, StoredFileData
 from octomate.schemas.workspaces import Workspace
+from octomate.thumbnails import thumbnail
 from octomate.types.files import AsyncFileStream, FileProviderName
 from octomate.utils import complete_on_cancel
 
@@ -117,10 +123,89 @@ class FileManager(Manager, Locks[uuid.UUID]):
             "fs", root=str(Path(".octomate/files").absolute())
         )
     )
+    attachments: AttachmentConfig = field(default_factory=AttachmentConfig)
 
     def __post_init__(self) -> None:
         if not self.storage.capability().write_with_if_not_exists:
             raise ValueError("File storage must support writes without overwriting")
+
+    @property
+    def accepts_html_snapshots(self) -> bool:
+        return (
+            self.attachments.native_collection != "disabled"
+            and self.attachments.html_snapshots
+        )
+
+    @property
+    def accepts_provider_files(self) -> bool:
+        return self.attachments.native_collection == "provider"
+
+    async def store_native_html(
+        self, snapshot: HtmlSnapshot, *, owner_id: uuid.UUID
+    ) -> FileVariant | None:
+        """Store a native snapshot only while the deployment allows HTML capture."""
+        if not self.accepts_html_snapshots:
+            return None
+        with BytesIO(snapshot.html.encode("utf-8")) as source:
+            upload = UploadFile(
+                source,
+                filename=snapshot.reference.path.name,
+                headers=Headers({"content-type": "text/html; charset=utf-8"}),
+            )
+            return await self.write(upload, owner_id=owner_id)
+
+    async def store_native_attachments(
+        self, attachments: list[InlineAttachment], *, owner_id: uuid.UUID | None
+    ) -> list[FileVariant]:
+        """Return stored files in prompt order, or an empty list when collection is disabled."""
+        if not attachments or self.attachments.native_collection == "disabled":
+            return []
+        if owner_id is None:
+            raise ValueError("Native attachments require a registered owner")
+
+        async def store(attachment: InlineAttachment) -> FileVariant:
+            with BytesIO(attachment.data) as source:
+                upload = UploadFile(
+                    source,
+                    filename=attachment.name,
+                    headers=Headers({"content-type": attachment.media_type}),
+                )
+                return await self.store_attachment(upload, owner_id=owner_id)
+
+        async with asyncio.TaskGroup() as group:
+            uploads = [group.create_task(store(item)) for item in attachments]
+        return [task.result() for task in uploads]
+
+    async def store_attachment(
+        self,
+        file: UploadFile,
+        *,
+        owner_id: uuid.UUID | None,
+        read_preview: Callable[[], Awaitable[bytes | None]] | None = None,
+    ) -> FileVariant:
+        """Read a supplied preview only for media that supports thumbnails."""
+        media_type = upload_media_type(file)
+        if not file.filename or not (
+            media_type.startswith(("image/", "video/"))
+            or media_type == "application/pdf"
+        ):
+            return await self.write(file, owner_id=owner_id)
+        await file.seek(0)
+        data = await file.read()
+        image = await thumbnail(
+            data, media_type, preview=await read_preview() if read_preview else None
+        )
+        with BytesIO(data) as source:
+            original = UploadFile(source, filename=file.filename, headers=file.headers)
+            if image is None:
+                return await self.write(original, owner_id=owner_id)
+            with BytesIO(image) as preview:
+                prepared = UploadFile(
+                    preview,
+                    filename=f"{PurePosixPath(file.filename).stem}.webp",
+                    headers=Headers({"content-type": "image/webp"}),
+                )
+                return await self.write(original, owner_id=owner_id, thumbnail=prepared)
 
     async def write(
         self,

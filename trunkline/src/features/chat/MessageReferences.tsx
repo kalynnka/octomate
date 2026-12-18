@@ -18,6 +18,7 @@ function ReferenceTag({ reference: ref, source, workspace }: { reference: FileRe
     {ref.note && <div>{ref.note}</div>}
   </div>
   const label = ref.path.split(/[\\/]/).at(-1) ?? ref.path
+  if (ref.roles.includes('Unimported attachment')) return <span className="trk-reference" title="Attachment not imported">{label}</span>
   return <span className="trk-reference">
     <FileReferenceControl path={reference} label={`${label}${lines}`} chip>
       <span>{ref.roles.join(' · ')} · {source}</span>

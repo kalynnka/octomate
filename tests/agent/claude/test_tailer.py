@@ -17,7 +17,12 @@ import anyio
 import pytest
 from anyio.abc import ObjectSendStream
 from pydantic import JsonValue
-from pydantic_ai.messages import EnqueuedMessagesEvent, ModelRequest, UserPromptPart
+from pydantic_ai.messages import (
+    EnqueuedMessagesEvent,
+    ModelRequest,
+    TextContent,
+    UserPromptPart,
+)
 from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
@@ -691,8 +696,13 @@ async def test_another_agents_message_opens_a_turn_as_that_agents() -> None:
     assert said.message_id == rows[1].id
 
 
-async def test_native_media_in_opening_steering_and_queued_prompts() -> None:
+@pytest.mark.parametrize("disabled", [False, True])
+async def test_native_media_in_opening_steering_and_queued_prompts(
+    disabled: bool,
+) -> None:
     app = Octomate()
+    if disabled:
+        app.config.attachments.native_collection = "disabled"
     owner = await a_user()
     sender = an_owned_profile("claude", "lu", user=owner)
     tailer = ClaudeTranscriptTailer(
@@ -706,6 +716,11 @@ async def test_native_media_in_opening_steering_and_queued_prompts() -> None:
         "type": "document",
         "title": "/laptop/report.pdf",
         "source": {"type": "base64", "media_type": "application/pdf", "data": "Yg=="},
+    }
+    video: JsonObject = {
+        "type": "video",
+        "name": "clip.mp4",
+        "source": {"type": "base64", "media_type": "video/mp4", "data": "Yw=="},
     }
     opening = prompt_record("first", "", 1)
     opening["message"] = {
@@ -734,7 +749,7 @@ async def test_native_media_in_opening_steering_and_queued_prompts() -> None:
         "attachment": {
             "type": "queued_command",
             "origin": {"kind": "human"},
-            "prompt": [image, document, {"type": "text", "text": "compare"}],
+            "prompt": [image, document, video, {"type": "text", "text": "compare"}],
         },
     }
     context: JsonObject = {**steering, "uuid": "injected", "isMeta": True}
@@ -745,7 +760,10 @@ async def test_native_media_in_opening_steering_and_queued_prompts() -> None:
         queued,
         assistant_record("a", 4, [{"type": "text", "text": "done"}]),
     ]
-    async with app.nerves.events.publish(SESSION_ADDRESS) as impulses:
+    async with (
+        app.nerves.events.subscribe(ThreadTopic(SESSION_KEY)) as live,
+        app.nerves.events.publish(SESSION_ADDRESS) as impulses,
+    ):
         for batch in (records[:-1], records):
             state, _ = await tailer.attach_remote(
                 SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
@@ -755,9 +773,18 @@ async def test_native_media_in_opening_steering_and_queued_prompts() -> None:
                 await tailer.finish_remote(state)
             else:
                 tailer.detach_remote(state)
+        prompts = [
+            impulse.event.messages[0]
+            for impulse in held(live)
+            if isinstance(impulse.event, EnqueuedMessagesEvent)
+        ]
     thread = await a_loaded_thread(app.threads, SESSION_KEY)
     rows = [row for row in thread.messages if row.direction == "inbound"]
-    assert [row.message_text for row in rows] == ["inspect", None, "compare"]
+    assert [row.message_text for row in rows] == [
+        "inspect",
+        "" if disabled else None,
+        "compare",
+    ]
     ids = [
         [
             part.data.file_id
@@ -766,10 +793,30 @@ async def test_native_media_in_opening_steering_and_queued_prompts() -> None:
         ]
         for row in rows
     ]
-    assert list(map(len, ids)) == [1, 1, 2]
+    if disabled:
+        assert not any(ids)
+        [segment] = rows[1].segments
+        assert isinstance(segment, TextSegment)
+        assert "annotations" in segment.data
+        assert segment.data["annotations"].references[0].path == "report.pdf"
+        request = prompts[1]
+        assert isinstance(request, ModelRequest)
+        [part] = request.parts
+        assert isinstance(part, UserPromptPart)
+        assert isinstance(part.content, list)
+        [content] = part.content
+        assert isinstance(content, TextContent)
+        assert content.metadata["annotations"] == segment.data[
+            "annotations"
+        ].model_dump(mode="json")
+        async with async_session() as session:
+            assert await session.count(File) == 0
+        return
+    assert list(map(len, ids)) == [1, 1, 3]
     async with async_session() as session:
-        assert len(await session.list(File)) == 4
-    image_id, pdf_id = ids[-1]
+        assert len(await session.list(File)) == 5
+    image_id, pdf_id, video_id = ids[-1]
+    assert await app.files.read(video_id, owner_id=owner.id) == b"c"
     assert await app.files.read(image_id, owner_id=owner.id) == b"a"
     assert await app.files.read(pdf_id, owner_id=owner.id) == b"b"
     assert (await app.files.get(pdf_id, owner_id=owner.id)).name == "report.pdf"

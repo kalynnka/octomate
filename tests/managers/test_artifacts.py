@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate import Octomate
 from octomate.database import async_session
 from octomate.managers.artifacts import ArtifactManager, ArtifactUnavailable
-from octomate.managers.files import FileManager
 from octomate.schemas.artifacts import (
     Artifact,
     CapturedMcpAppSource,
@@ -38,11 +37,9 @@ async def owner(in_memory_engine: AsyncEngine) -> User:
 
 @pytest.fixture
 def artifacts(tmp_path: Path) -> ArtifactManager:
-    return Octomate(
-        files=FileManager(
-            storage=opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
-        )
-    ).artifacts
+    app = Octomate()
+    app.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
+    return app.artifacts
 
 
 @pytest.fixture
