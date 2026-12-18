@@ -185,16 +185,15 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
     },
   ]))
 
-  const page1ModelMessages: ApiModelMessage[] = [
-    {
-      id: 'turn-4-b-resp',
-      run_id: 'run-4',
-      kind: 'response',
-      timestamp: iso(10),
-      thread_messages: [],
-      parts: [{ part_kind: 'text', content: `${runs[3].reply}\n\n${'Tail filler text. '.repeat(24)}` }],
-    },
-  ]
+  // Fill both panes so the older prompts stay buffered until a jump.
+  const page1ModelMessages: ApiModelMessage[] = Array.from({ length: 40 }, (_, i) => ({
+    id: `turn-4-b-${String(39 - i).padStart(2, '0')}`,
+    run_id: 'run-4',
+    kind: 'response',
+    timestamp: iso(10),
+    thread_messages: [],
+    parts: [{ part_kind: 'text', content: `${runs[3].reply} ${39 - i}` }],
+  }))
   const page2ModelMessages: ApiModelMessage[] = runs.flatMap((run, idx) => {
     const req: ApiModelMessage = {
       id: `turn-${run.id}-a-req`,
@@ -259,14 +258,15 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
     if (path.endsWith(`/${thread.id}/conversations/messages`)) {
       const cursor = url.searchParams.get('cursor')
       if (url.searchParams.has('id')) {
-        expect(url.searchParams.get('id')).toBe('{"gt":"turn-4-b-resp"}')
+        expect(url.searchParams.get('id')).toBe('{"gt":"turn-4-b-39"}')
         return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       }
       modelFetches.push(url.search)
+      const total = page1ModelMessages.length + page2ModelMessages.length
       if (!cursor) {
-        return route.fulfill({ json: { items: page1ModelMessages, total: 8, has_more: true, next_cursor: 'page-2' } })
+        return route.fulfill({ json: { items: page1ModelMessages, total, has_more: true, next_cursor: 'page-2' } })
       }
-      return route.fulfill({ json: { items: page2ModelMessages, total: 8, has_more: false, next_cursor: null } })
+      return route.fulfill({ json: { items: page2ModelMessages, total, has_more: false, next_cursor: null } })
     }
     if (path.endsWith(`/${thread.id}/messages`)) {
       return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
@@ -283,9 +283,10 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
   const ticks = dial.locator('.trk-dial-tick')
   await expect(ticks).toHaveCount(4)
 
-  // Zero /runs/briefs requests on initial load; only page 1 of model messages fetched.
+  // No briefs on initial load. The older page is buffered but not mounted.
+  const initialReads = ['?limit=40', '?cursor=page-2&limit=80']
+  await expect.poll(() => modelFetches).toEqual(initialReads)
   expect(briefFetches).toEqual([])
-  expect(modelFetches).toEqual(['?limit=40'])
   await expect(page.locator('#pm-turn-1-a-msg')).toHaveCount(0)
 
   // Moving across three uncached bars within one window batches their briefs.
@@ -325,14 +326,14 @@ test('turn dial derives bars from conversations with zero upfront brief fetches,
   await expect(firstCard).toContainText('First older prompt outside the initial page')
   await expect(firstCard).toContainText('first older reply')
   expect(briefFetches).toEqual([['run-2', 'run-3', 'run-4'], ['run-1']])
-  expect(modelFetches).toEqual(['?limit=40'])
+  expect(modelFetches).toEqual(initialReads)
 
-  // Clicking the unloaded older bar lazily loads page 2, mounts the bubble, and flashes it.
+  // Clicking the older bar consumes the buffer, mounts the bubble, and flashes it.
   await ticks.nth(0).click()
   const firstUserRow = page.locator('#pm-turn-1-a-msg')
   await expect(firstUserRow).toBeVisible()
   await expect(firstUserRow.locator('> .trk-user-bubble')).toHaveCSS('animation-name', 'trkFlash')
-  expect(modelFetches.filter((search) => search.includes('cursor='))).toEqual(['?cursor=page-2&limit=500'])
+  expect(modelFetches).toEqual(initialReads)
 
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   expect(errors).toEqual([])

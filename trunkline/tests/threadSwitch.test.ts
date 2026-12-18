@@ -334,9 +334,29 @@ test('archived history opens and resumes without a socket until the thread is re
   await actions.resumeLiveUpdates()
   assert.ok(watching.closed)
   assert.equal(LiveSocket.opened.length, 1)
+  assert.deepEqual(useWorkbench.getState().tabs, [])
+  assert.equal(useConsole.getState().selThreadId, '')
   assert.equal(useConsole.getState().running, false)
   assert.deepEqual(useConsole.getState().live, [])
   assert.equal(useConsole.getState().detail?.sendKey, undefined)
+})
+
+test('archiving closes every conversation of the thread and selects the next remaining tab', async () => {
+  mock.method(api, 'getThreadDetail', async (id: string) => ({ ...detail, key: id }))
+  const { selectThread } = useConsole.getState().actions
+  const { pin } = useWorkbench.getState()
+  await selectThread('trunkline', 'right')
+  pin('right')
+  await selectThread('trunkline', 'archive')
+  pin('archive')
+  await selectThread('trunkline', 'archive', 'down', 'nested')
+  pin('archive/nested')
+  await selectThread('trunkline', 'left')
+  await selectThread('trunkline', 'archive', 'down', 'nested')
+  await refreshArchivedThreads({ threadId: 'archive', status: 'archived' })
+  assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), ['left', 'right'])
+  assert.equal(useConsole.getState().selThreadId, 'right')
+  assert.equal(useConsole.getState().selConversationId, undefined)
 })
 
 test('archiving a project detaches a parked run without disturbing the open thread', async () => {
@@ -346,11 +366,13 @@ test('archiving a project detaches a parked run without disturbing the open thre
   mock.method(globalThis, 'fetch', async () => new Response(null, { status: 202 }))
   const actions = useConsole.getState().actions
   await actions.selectThread('trunkline', row.id)
+  useWorkbench.getState().pin(row.id)
   actions.sendDirective('continue')
   const run = await socketOn('thread_key=parked')
   await actions.selectThread('trunkline', 'other-open')
   const other = await socketOn('thread_id=other-open')
   await refreshArchivedThreads({ projectId: 'project' })
+  assert.deepEqual(useWorkbench.getState().tabs.map(tab => tab.id), ['other-open'])
   assert.ok(run.closed)
   assert.ok(!other.closed)
   await actions.selectThread('trunkline', row.id)
@@ -415,7 +437,8 @@ for (const count of [1, 43]) {
     assert.equal(running, false)
     assert.deepEqual(live, [])
     assert.equal(detail?.ledger.length, 80 + count)
-    assert.equal(detail?.ledger.at(-ledgerN)?.uid, opening.ledger.at(-60)?.uid)
+    assert.equal(detail?.ledger[20]?.uid, opening.ledger.at(-60)?.uid)
+    assert.equal(ledgerN, Math.min(60 + count, 80))
     assert.equal(detail?.ledger.at(-1)?.uid, `${messages.at(-1)!.id}.0`)
     assert.equal(detail?.reads?.cursors.model, 'older')
     assert.equal(detail?.reads?.totals.model, 100 + count)
@@ -467,17 +490,23 @@ test('a gap larger than one page restarts at the newest scoped page without walk
   assert.equal(detail.msgCount, 42)
 })
 
-test('a thread opens on one page and reads older pages only when requested', async () => {
+test('preloading buffers two chunks without advancing the visible history or its cursor', async () => {
   const pages: Record<string, OlderPage> = { c4: older('m3', 'c3'), c3: older('m2', 'c2'), c2: older('m1', null) }
   const asked: string[] = []
   mock.method(api, 'getThreadDetail', () => Promise.resolve(opened([said('m4')], 'c4')))
-  mock.method(api, 'olderPage', (_: string, read: string, cursor: string) => {
+  mock.method(api, 'olderPage', (_: string, read: string, cursor: string, _conversation: string | undefined, limit: number) => {
+    assert.equal(limit, 80)
     asked.push(`${read}:${cursor}`)
     return Promise.resolve(pages[cursor])
   })
   await useConsole.getState().actions.selectThread('trunkline', 'thread-a')
   await settle()
   assert.deepEqual(asked, [])
+  useConsole.getState().actions.preloadOlder()
+  useConsole.getState().actions.preloadOlder()
+  await settle()
+  assert.deepEqual(asked, ['unbound:c4'])
+  assert.equal(useConsole.getState().detail?.reads?.cursors.unbound, 'c4')
   assert.deepEqual(useConsole.getState().detail?.ledger.map(item => item.kind === 'user' && item.text), ['m4'])
   useConsole.getState().actions.reportThreadError('thread-a', 'An error after m4')
   useConsole.getState().actions.loadOlder()
@@ -492,11 +521,23 @@ test('a thread opens on one page and reads older pages only when requested', asy
   assert.equal(queryClient.getQueryData<ThreadDetail>(['thread-detail', 'thread-a'])?.ledger.length, 2)
 })
 
+test('a buffered page belongs to the selected thread even when cursor values repeat', async () => {
+  mock.method(api, 'getThreadDetail', async (id: string) => ({ ...opened([said('m4')], 'c4'), key: id }))
+  mock.method(api, 'olderPage', async (id: string) => older(id, null))
+  const { selectThread, preloadOlder, loadOlder } = useConsole.getState().actions
+  await selectThread('trunkline', 'thread-a')
+  preloadOlder()
+  await selectThread('trunkline', 'thread-b')
+  loadOlder()
+  await settle()
+  assert.deepEqual(useConsole.getState().detail?.ledger.map(item => item.kind === 'user' && item.text), ['thread-b', 'm4'])
+})
+
 test('opening a short ledger at its bottom does not fetch older pages', async () => {
   mock.method(api, 'getThreadDetail', async () => opened([said('m4')], 'c4'))
   const readOlder = mock.method(api, 'olderPage', async () => older('m3', null))
   await useConsole.getState().actions.selectThread('trunkline', 'thread-a')
-  const log = { scrollHeight: 960, clientHeight: 900, scrollTop: 60 }
+  const log = { scrollHeight: 960, clientHeight: 900, scrollTop: 60, style: { overflowAnchor: '' }, hasAttribute: () => false }
   mock.method(document, 'getElementById', (id: string) => id === 'trk-chatlog' ? log : null)
   useConsole.getState().actions.onChatScroll(log.scrollTop)
   await settle()
@@ -505,6 +546,7 @@ test('opening a short ledger at its bottom does not fetch older pages', async ()
   useConsole.getState().actions.onChatScroll(log.scrollTop)
   await settle()
   assert.equal(readOlder.mock.callCount(), 1)
+  assert.equal(useConsole.getState().ledgerN, 2)
 })
 
 test('a page landing after the reader moved on is dropped', async () => {

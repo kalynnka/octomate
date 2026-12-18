@@ -11,7 +11,9 @@
 import { fetchOpeningThreads, fetchThread } from '@/lib/api/client'
 import { queryClient } from '@/lib/queryClient'
 import { settingsHints } from '@/features/settings/sections'
+import { useAuth } from '@/state/auth'
 import { useConsole, type SettingsSection } from '@/state/console'
+import { threadTabId, useWorkbench, type WorkbenchTab } from '@/state/workbench'
 
 type ConsoleState = ReturnType<typeof useConsole.getState>
 
@@ -72,6 +74,49 @@ export async function openPath(path: string, messageId?: string | null, signal?:
   await openNewest(signal)
 }
 
+/** Keep the thread strip across a reload. Only the URL opens a conversation and reads its history. */
+function rememberThreadTabs(userId: string) {
+  const key = 'trk-thread-tabs:' + userId
+  type Tab = Pick<Extract<WorkbenchTab, { kind: 'thread' }>, 'threadId' | 'channelId' | 'conversationId' | 'pane'>
+  try {
+    const saved = sessionStorage.getItem(key)
+    if (saved && !useWorkbench.getState().tabs.length) {
+      sessionStorage.removeItem(key)
+      const { tabs, previewThread }: { tabs: Tab[]; previewThread: string | null } = JSON.parse(saved)
+      useWorkbench.setState({
+        tabs: tabs.map(({ threadId, channelId, conversationId, pane }) => ({
+          kind: 'thread', id: threadTabId(threadId, conversationId), threadId, channelId, conversationId, pane,
+        })),
+        previewThread,
+        split: tabs.some(tab => tab.pane === 'right'),
+      })
+      const current = window.location.pathname.split('/')[2]
+      for (const id of new Set(tabs.map(tab => tab.threadId))) {
+        if (id === current) continue
+        void queryClient.prefetchQuery({ queryKey: ['opened-thread', id], queryFn: async () => {
+          const thread = await fetchThread(id)
+          if (!thread) throw new Error('Thread unavailable')
+          return thread
+        } })
+      }
+    }
+  } catch {
+    // The URL remains usable when session storage is unavailable.
+  }
+  const save = () => {
+    const { tabs, previewThread } = useWorkbench.getState()
+    const saved = tabs.flatMap(tab => tab.kind === 'thread' && !tab.draft
+      ? [{ threadId: tab.threadId, channelId: tab.channelId, conversationId: tab.conversationId, pane: tab.pane }] : [])
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ tabs: saved, previewThread }))
+    } catch {
+      // Storage may be unavailable in this browser.
+    }
+  }
+  window.addEventListener('pagehide', save)
+  return () => window.removeEventListener('pagehide', save)
+}
+
 /**
  * Open what the address names, then keep the address on what the store has open
  * until the returned function stops it. A step into somewhere new is a history
@@ -79,6 +124,8 @@ export async function openPath(path: string, messageId?: string | null, signal?:
  * its way somewhere — the root, or a new thread now saved — is replaced instead.
  */
 export function followAddress(): () => void {
+  const userId = useAuth.getState().user?.id
+  const stopRemembering = userId && rememberThreadTabs(userId)
   let reading: AbortController | undefined
   let applying = false
   const read = () => {
@@ -111,6 +158,7 @@ export function followAddress(): () => void {
   read()
   return () => {
     reading?.abort()
+    if (stopRemembering) stopRemembering()
     unsubscribe()
     window.removeEventListener('popstate', read)
   }

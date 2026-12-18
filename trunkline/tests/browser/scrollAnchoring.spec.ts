@@ -276,6 +276,24 @@ for (const width of [1280, 390]) {
         expect(await log.evaluate(el => el.scrollTop)).toBeCloseTo(top, 0)
       } else {
         await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
+        // A replay can replace a tall provisional tail with a much shorter group.
+        const replay = (count: number) => page.evaluate(async count => {
+          const path = '/src/state/console.ts'
+          const { useConsole } = await import(path)
+          const live = Array.from({ length: count }, (_, i) => ({
+            uid: 'step-' + i, kind: 'think', thinking: false, text: 'Checking changes', dur: '',
+          }))
+          useConsole.setState({ live, running: true, replayVersion: useConsole.getState().replayVersion + 1 })
+        }, count)
+        await replay(12)
+        await expect(log.locator('.trk-trace-items > *')).toHaveCount(12)
+        await expect.poll(() => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
+        await replay(3)
+        await expect(log.locator('.trk-trace-items > *')).toHaveCount(3)
+        await expect.poll(() => log.evaluate(el => {
+          const column = el.querySelector('.trk-ledger-col')!
+          return el.getBoundingClientRect().bottom - column.getBoundingClientRect().bottom
+        })).toBeLessThan(60)
       }
       await expect(page.locator('vite-error-overlay')).toHaveCount(0)
       expect(errors).toEqual([])

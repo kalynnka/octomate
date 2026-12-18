@@ -3,13 +3,13 @@
  * design comp. Chat rows carry id "pm-{uid}" (session rules use their own
  * uid) so the timeline can jump to them.
  */
-import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { answerText, botLabel } from '@/lib/api/fold'
-import { markdownText } from '@/lib/markdown'
 import type { AgentBlock, AskAnswer, LedgerItem, MessageReply, QueueChip, ToolDetail } from '@/lib/api/types'
 import { useAuth } from '@/state/auth'
 import { useConsole } from '@/state/console'
+import { useNearViewport } from '@/lib/useNearViewport'
 import { useNestedSessions } from '@/lib/api/hooks'
 import { TextSwap } from '@/components/TextSwap'
 import { Brackets } from '@/components/Brackets'
@@ -18,7 +18,8 @@ import { Disclose, Fold } from '@/components/Fold'
 import { Markdown } from '@/components/Markdown'
 import { CopyButton } from '@/components/CopyButton'
 import { FileReference } from '@/components/FileReference'
-import { toolHeader, toolSummary, type TraceGroup } from './trace'
+import { toolHeader, type TraceGroup } from './trace'
+import { traceHeader } from './useChatRows'
 import { messageText, messageQuote, type ChatMessage } from './ledger'
 import { pathOf } from '@/state/url'
 import { ArtifactSkeleton } from '@/features/artifacts/ArtifactSkeleton'
@@ -125,6 +126,8 @@ export function ReplyPreview({ reply }: { reply: MessageReply }) {
 }
 
 function MessageActions({ item }: { item: ChatMessage }) {
+  const [near, observe] = useNearViewport('#trk-chatlog')
+  const [focused, setFocused] = useState(false)
   const path = useConsole(pathOf)
   const canQuote = useConsole(s => !!s.detail?.sendKey && !s.ntOn && !s.gatewayMode)
   const [menu, setMenu] = useState(false)
@@ -152,10 +155,11 @@ function MessageActions({ item }: { item: ChatMessage }) {
     }
   }, [menu])
   const trigger = useRef<HTMLButtonElement>(null)
+  if (!near && !focused && !menu) return <div ref={observe} className="trk-message-actions" />
   const link = path && item.messageId && path.startsWith('/threads/') && path !== '/threads/new'
     ? new URL(`${path}?message=${encodeURIComponent(item.messageId)}`, window.location.origin).href : null
-  return <div className="trk-message-actions" onBlur={event => {
-    if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false)
+  return <div ref={observe} className="trk-message-actions" onFocus={() => setFocused(true)} onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) { setFocused(false); setMenu(false) }
   }} onKeyDown={event => {
     if (menu && event.key === 'Escape') { setMenu(false); trigger.current?.focus() }
   }}>
@@ -361,8 +365,12 @@ function CodeRow({ item, cardMax }: { item: Extract<LedgerItem, { kind: 'code' }
 }
 
 export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: string }) {
-  const key = `trace-${group.uid}`
+  const { key, summary, hasTools, live } = traceHeader(group)
   const open = useConsole(s => s.open[key] ?? group.active)
+  // Keep jump targets cheap until the first expansion. After that, preserve
+  // the mounted cards through closing animations and subsequent reopens.
+  const [visited, setVisited] = useState(open)
+  if (open && !visited) setVisited(true)
   const { toggleCardOpen } = useConsole(s => s.actions)
   const viewport = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -440,17 +448,12 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
       pane.removeEventListener('trace-reveal', reveal)
     }
   }, [open])
-  const content = group.items.map(item => <LedgerRow key={item.uid} item={item} cardMax="100%" />)
+  const content = group.items.map(item => visited
+    ? <LedgerRow key={item.uid} item={item} cardMax="100%" />
+    : <span key={item.uid} id={`pm-${item.uid}`} hidden />)
   const style = { '--trk-trace-max': cardMax,
     '--trk-trace-rows-height': (dragHeight ?? rowsHeight) === null ? undefined : `${dragHeight ?? rowsHeight}px`,
     '--trk-trace-reveal-height': revealHeight === null ? undefined : `${revealHeight}px` } as CSSProperties
-  const tools = group.items.filter(item => item.kind === 'tool')
-  const thinking = group.items.some(item => item.kind === 'think' && item.thinking)
-  const provided = group.items.findLast(item => item.kind === 'think' && item.format === 'summary' && item.text.trim())
-  const paragraphs = provided?.kind === 'think' ? provided.text.trim().split(/\n\s*\n/) : []
-  const heading = paragraphs.findLast(text => /^(?:#{1,6} .+|\*\*.+\*\*|__.+__)$/.test(text))
-  const summary = markdownText(heading ?? paragraphs[0] ?? '')
-    || (tools.length ? toolSummary(tools) : thinking ? 'Thinking' : 'Thought')
   return (
     <details className="trk-trace-group" data-trace-key={key} style={style} open={open}>
       <summary className="trk-trace-summary hov-wash" title={summary} onClick={event => {
@@ -458,8 +461,8 @@ export function TraceGroupRow({ group, cardMax }: { group: TraceGroup; cardMax: 
         toggleCardOpen(key, open)
       }}>
         <span className="trk-trace-hover-brackets" aria-hidden="true"><Brackets size={6} /></span>
-        <Icon name={tools.length ? 'wrench' : 'sparkle'} />
-        <span className="trk-trace-title trk-trace-label" data-running={thinking || tools.some(item => item.status === 'run') ? '' : undefined}>{summary}</span>
+        <Icon name={hasTools ? 'wrench' : 'sparkle'} />
+        <span className="trk-trace-title trk-trace-label" data-running={live ? '' : undefined}>{summary}</span>
         <Disclose />
       </summary>
       <div className="trk-trace-body">
@@ -1488,7 +1491,7 @@ function SystemRow({ info, children }: { info?: boolean; children: ReactNode }) 
 }
 
 /** Dispatch a ledger item to its card. `i` staggers entry animations. */
-export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }: { item: LedgerItem; cardMax: string; i?: number; showAgentLabel?: boolean; children?: ReactNode }) {
+export const LedgerRow = memo(function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }: { item: LedgerItem; cardMax: string; i?: number; showAgentLabel?: boolean; children?: ReactNode }) {
   const threadId = useConsole((s) => s.selThreadId)
   switch (item.kind) {
     case 'artifact':
@@ -1579,4 +1582,4 @@ export function LedgerRow({ item, cardMax, i, showAgentLabel = true, children }:
         </>
       )
   }
-}
+})

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/components/Button'
 import { TextSwap } from '@/components/TextSwap'
 import { useConsole } from '@/state/console'
@@ -10,8 +10,14 @@ import { ThreadsSidebar } from '@/features/threads/ThreadsSidebar'
 import { SettingsRail } from '@/features/settings/SettingsRail'
 import { ReviewPanel } from '@/features/review/ReviewPanel'
 import { ChatMain } from '@/features/chat/ChatMain'
+import { ChatRows, useChatPage } from '@/features/chat/useChatRows'
 import { WorkbenchSidebar } from '@/features/workbench/WorkbenchSidebar'
 import { StatusBar } from './StatusBar'
+
+function ChatRowsProvider({ children }: { children: ReactNode }) {
+  const page = useChatPage()
+  return <ChatRows value={page}>{children}</ChatRows>
+}
 
 export function ConsoleShell({ signedIn }: { signedIn: boolean }) {
   const [threadListError, setThreadListError] = useState<string | null>(null)
@@ -138,8 +144,10 @@ export function ConsoleShell({ signedIn }: { signedIn: boolean }) {
         <ThreadsSidebar signedIn={signedIn} />
         {signedIn && <SettingsRail />}
         {signedIn && <ReviewPanel />}
-        <ChatMain />
-        <WorkbenchSidebar />
+        <ChatRowsProvider>
+          <ChatMain />
+          <WorkbenchSidebar />
+        </ChatRowsProvider>
       </div>
       <StatusBar />
       {/* Covers the status bar as well as the row: a touch anywhere outside

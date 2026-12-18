@@ -41,7 +41,7 @@ for (const width of [1280, 390]) {
       const path = new URL(route.request().url()).pathname
       requests.push(path)
       if (route.request().method() !== 'GET') writes.push(path)
-      if (path === '/api/trunkline/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+      if (path === '/api/trunkline/projects' || path === '/api/projects') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
       if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
       if (path === '/api/artifacts/config') return route.fulfill({ json: { path: '/artifacts' } })
       if (path === '/api/trunkline/threads') {
@@ -52,8 +52,10 @@ for (const width of [1280, 390]) {
       if (path.endsWith('/thread-a/messages')) {
         const params = new URL(route.request().url()).searchParams
         chatReads.push(params)
-        const items = params.has('id') ? missed : [...messages].reverse()
-        return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: '' } })
+        if (params.has('id')) return route.fulfill({ json: { items: missed, total: missed.length, has_more: false, next_cursor: '' } })
+        const older = params.has('cursor')
+        const items = older ? [{ ...messages[0], id: 'older' }] : [...messages].reverse()
+        return route.fulfill({ json: { items, total: 41, has_more: !older, next_cursor: older ? '' : 'previous' } })
       }
       if (path.endsWith('/thread-a/conversations/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: null } })
       if (path.endsWith('/thread-a/projects')) return route.fulfill({ json: [] })
@@ -104,10 +106,13 @@ for (const width of [1280, 390]) {
     const composer = page.getByPlaceholder('directive… or / for commands')
     await composer.fill('Keep this unsent draft')
     await page.evaluate(() => document.fonts.ready)
+    await expect.poll(() => chatReads.some(params => params.has('cursor'))).toBe(true)
+    await expect(log.locator('#pm-older')).toHaveCount(0)
     await log.evaluate(async el => {
       el.scrollTop = 400
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     })
+    await expect(log.locator('#pm-older')).toHaveCount(1)
     const scrollTop = await log.evaluate(el => el.scrollTop)
     await expect.poll(() => [...sockets.keys()].sort()).toEqual(['activity', 'thread', 'user'])
     const connected = Object.fromEntries([...sockets].map(([key, values]) => [key, values.length]))
@@ -157,7 +162,11 @@ for (const width of [1280, 390]) {
     await expect(log.locator('#pm-saved-40')).toHaveCount(1)
     await expect(log.locator('#pm-saved-00')).toHaveCount(1)
     const after = { unbound: 'true', id: '{"gt":"saved-39"}', order_by: '+id', limit: '40' }
-    expect(chatReads.map(params => Object.fromEntries(params))).toEqual([{ unbound: 'true', limit: '40' }, after, after])
+    await expect(log.locator('#pm-older')).toHaveCount(1)
+    expect(chatReads.filter(params => params.has('cursor')).map(params => Object.fromEntries(params)))
+      .toEqual([{ unbound: 'true', cursor: 'previous', limit: '80' }])
+    expect(chatReads.filter(params => !params.has('cursor')).map(params => Object.fromEntries(params)))
+      .toEqual([{ unbound: 'true', limit: '40' }, after, after])
     expect(requests.filter(path => path.startsWith('/api/trunkline/threads/thread-a')).length).toBe(historyReads + 6)
     expect(navigations).toBe(1)
     await expect(notice.locator('strong [data-text-current]')).toHaveCSS('opacity', '1')

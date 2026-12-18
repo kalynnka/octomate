@@ -1,12 +1,14 @@
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { goLedgerTarget, syncRails, useConsole } from '@/state/console'
 import { Icon } from '@/components/Icon'
 import { chipLabel, ellipsis, label, microSection, mono, serif } from '@/components/text'
 import { Disclose, Fold } from '@/components/Fold'
 import { Skeleton } from '@/components/Skeleton'
 import { TextSwap } from '@/components/TextSwap'
+import { useNearViewport } from '@/lib/useNearViewport'
 import { useAgents } from '@/lib/api/hooks'
 import { AgentLabel } from '@/features/chat/cards'
+import { traceHeader, useChatRows } from '@/features/chat/useChatRows'
 import type { SessionKind, SessionTone } from '@/lib/api/types'
 import { useThreadTimeline, type TlEvent, type TlKind } from './model'
 import { useTimelineSearch } from './useTimelineSearch'
@@ -40,11 +42,11 @@ const KS: Record<TlKind, DotSpec> = {
 /** Trailing row of the live run — not a ledger card, so it neither jumps nor counts. */
 const WAIT_ROW: TlEvent = { k: 'wait', title: '', sub: '', t: '', uid: '', tgt: '' }
 
+type TimelineRow = TlEvent & { trace?: { key: string; open: boolean; count: number } }
+
 const DASH_V = 'repeating-linear-gradient(180deg, var(--trk-vline) 0 3px, transparent 3px 6px)'
 const DASH_H = 'repeating-linear-gradient(90deg, var(--trk-vline) 0 2px, transparent 2px 4px)'
 const FOLD_MOTION = 'opacity var(--motion-base) var(--ease-out), transform var(--motion-base) var(--ease-out)'
-const SCAN_STEP = 12
-const SCAN_ROWS = 20
 
 const KIND_COLOR: Record<SessionKind, string> = {
   entry: 'var(--fg-3)',
@@ -79,6 +81,25 @@ function matchPreview(text: string, pattern: RegExp) {
   </span>
 }
 
+const skeletonRows = [72, 49, 86, 65, 47, 78, 55].map(width => <div key={width}>
+  <span className="lt-skeleton" style={{ width: width + '%' }} />
+  <span className="lt-skeleton" />
+</div>)
+
+function EarlierEvents() {
+  const pending = useConsole(s => s.loadingOlder)
+  return pending && <span className="trk-timeline-history lt-skeleton" aria-hidden="true" />
+}
+
+function HistoryHint() {
+  const pending = useConsole(s => s.loadingOlder)
+  if (!pending) return null
+  return <span className="trk-history-loading">
+    Loading earlier messages
+    <span className="lt-dots" aria-hidden="true"><i /><i /><i /></span>
+  </span>
+}
+
 /** Per-session event index of the thread. */
 export function TimelinePanel({ actions }: { actions?: ReactNode }) {
   const [filter, setFilter] = useState('')
@@ -86,6 +107,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
   const [searchFolds, setSearchFolds] = useState<Record<string, boolean>>({})
   const history = useTimelineSearch(query)
   const rail = useRef<HTMLDivElement>(null)
+  const events = useRef<HTMLDivElement>(null)
   const { data: agents } = useAgents(true, false)
   const {
     selThreadId,
@@ -93,7 +115,6 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
     sessions,
     runsBySession,
     route,
-    eventCount,
     eventTally,
     runCount,
     running,
@@ -103,7 +124,25 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
   const empty = useConsole(s => !s.selChannel)
   const ntOn = useConsole((s) => s.ntOn)
   const ntStarted = useConsole((s) => s.ntStarted)
-  const { toggleTimelineFold, openFile, revealLedgerUid } = useConsole((s) => s.actions)
+  const { toggleTimelineFold, revealLedgerUid, loadOlder } = useConsole((s) => s.actions)
+  const { renderedRows, earlier } = useChatRows()
+  const open = useConsole(s => s.open)
+  const traces = useMemo(() => {
+    const headers = new Map<string, TimelineRow>()
+    const visible = new Set<string>()
+    for (const row of renderedRows) {
+      if (row.kind === 'tool' || row.kind === 'think') visible.add(row.uid)
+      if (row.kind !== 'trace') continue
+      const { key, summary, hasTools, live } = traceHeader(row)
+      const expanded = open[key] ?? row.active
+      headers.set(row.uid, {
+        k: hasTools ? 'tool' : 'think', title: summary, live, sub: '', t: '', tgt: key, uid: row.uid,
+        trace: { key, open: expanded, count: row.items.length },
+      })
+      if (expanded) for (const item of row.items) visible.add(item.uid)
+    }
+    return { headers, visible }
+  }, [renderedRows, open])
 
   function toggleFold(key: string) {
     if (query) setSearchFolds(prev => ({ ...prev, [key]: !prev[key] }))
@@ -126,20 +165,48 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
     if (query) rail.current?.scrollTo({ top: 0 })
     syncRails('chat')
   }, [query])
+  const oldest = renderedRows[0]?.uid
+  const latest = renderedRows.at(-1)?.uid
+  const shown = useRef(new Set<string>())
+  useLayoutEffect(() => {
+    if (query || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    // Loading a run's prompt can remount its existing cards. Reveal only new
+    // anchors, starting beside the rows the reader was already looking at.
+    const cards = events.current!.querySelectorAll<HTMLElement>('[data-uid]')
+    const next = new Set<string>()
+    let delay = 0
+    for (let i = cards.length - 1; i >= 0; i--) {
+      const card = cards[i]
+      const uid = card.dataset.uid!
+      next.add(uid)
+      if (cards.length <= shown.current.size || shown.current.has(uid) || delay >= 100) continue
+      card.animate([{ opacity: 0.6 }, { opacity: 1 }], {
+        duration: 180, delay, easing: 'ease-out', fill: 'backwards',
+      })
+      delay += 5
+    }
+    shown.current = next
+  }, [oldest, latest, query])
+  useLayoutEffect(() => {
+    if (!running || query) return
+    // A live group scrolls internally once it fills its chat viewport.
+    // The timeline can keep growing without another chat scroll.
+    const pane = rail.current!
+    let end = pane.scrollHeight - pane.clientHeight
+    const observer = new ResizeObserver(() => {
+      // A new batch can extend the timeline before the last scroll event fires.
+      const wasAtEnd = end - pane.scrollTop < 2
+      end = pane.scrollHeight - pane.clientHeight
+      syncRails('live', wasAtEnd)
+    })
+    observer.observe(events.current!)
+    observer.observe(pane)
+    return () => observer.disconnect()
+  }, [running, query])
 
   const counts = selThreadId ? `${sessions.length} cnv · ${runCount} runs · ${eventTally} msg` : ''
-  const opened = useRef({ thread: selThreadId, at: Date.now() })
-  if (opened.current.thread !== selThreadId) opened.current = { thread: selThreadId, at: Date.now() }
-
-  // A loaded row scans in from its top. For two seconds after a thread opens the
-  // rows scan one after another down the rail; a row arriving later, such as a
-  // live message, scans at once. The rail opens on its tail, so only its last
-  // SCAN_ROWS take turns: waiting on the rows above, off screen, would leave the
-  // rows in view blank.
-  const scanFrom = Math.max(0, runCount + eventCount - SCAN_ROWS)
-  const stagger = Date.now() - opened.current.at < 2000 ? SCAN_STEP : 0
-  // Counts run heads and rows in render order.
-  let entry = 0
+  const browsing = !query && !ntOn && !loading && sessions.length > 0
+  const fillable = browsing && earlier && !Object.values(folds).some(Boolean)
 
   return (
     <>
@@ -166,26 +233,27 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
           {history.more && <button type="button" className="trk-nav-button" disabled={history.paging}
             onClick={() => void history.loadMore()}>{history.paging ? 'Loading…' : 'More results'}</button>}
         </div>
-      ) : (route !== '—' || loading) && (
+      ) : (route !== '—' || loading || (selThreadId && !ntOn)) && (
         <div className="trk-timeline-route trk-header-roll">
-          {route === '—' ? <span className="lt-skeleton" /> : <TextSwap title={route} style={ellipsis}>{route}</TextSwap>}
+          {loading && route === '—' ? <span className="lt-skeleton" /> : <TextSwap title={route} style={ellipsis}>{route}</TextSwap>}
+          <HistoryHint />
         </div>
       )}
       <div
         id="trk-timeline"
         ref={rail}
+        data-fillable={fillable ? '' : undefined}
         data-searching={query ? '' : undefined}
         className="trk-quiet-scroll"
         onScroll={() => syncRails('timeline')}
-        style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0, padding: '0 0 12px' }}
+        onWheel={event => {
+          if (!ntOn && !query && !event.ctrlKey && event.deltaY < 0 && event.currentTarget.scrollTop <= 1) loadOlder()
+        }}
+        style={{ overflowY: 'auto', overflowX: 'hidden', minHeight: 0, padding: '0 0 12px' }}
       >
-        {loading && <div className="trk-timeline-placeholder" aria-hidden="true">
-          <span className="lt-skeleton" />
-          <span className="lt-skeleton" />
-          {[72, 49, 86, 65, 47, 78, 55].map(width => <div key={width}>
-            <span className="lt-skeleton" style={{ width: width + '%' }} />
-            <span className="lt-skeleton" />
-          </div>)}
+        {loading && <div className="trk-timeline-placeholder trk-timeline-skeleton" aria-hidden="true">
+          <span className="lt-skeleton" /><span className="lt-skeleton" />
+          {skeletonRows}
         </div>}
         {history.error && <div role="alert" className="trk-timeline-error">{history.error}</div>}
         {pattern && history.hits.length > 0 && <div className="trk-timeline-earlier">
@@ -196,7 +264,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
             {matchPreview(hit.excerpt, pattern)}
           </button>)}
         </div>}
-        <div>
+        <div ref={events} className={browsing ? 'trk-timeline-fill' : undefined}>
           {sessions.map((ses, si) => {
             const kColor = KIND_COLOR[ses.kind]
             const runs = runsBySession[si]
@@ -321,15 +389,27 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                       </div>
                     </div>
                   </button>
+                  {browsing && si === 0 && <EarlierEvents />}
                 </div>
+                {browsing && si === 0 && <div className="trk-timeline-space lt-skeleton" aria-hidden="true" />}
                 <Fold open={!folded}>
                   <div id={`trk-session-${si}`} style={{ padding: '2px 0 8px' }}>
                     {runs.map((run, ri) => {
                       const isLive = running && si === sessions.length - 1 && ri === runs.length - 1
-                      const rows = results ? results[ri].rows : isLive ? [...run.events, WAIT_ROW] : run.events
+                      // Search still indexes every call. A folded group contributes just one scroll anchor.
+                      const rows: TimelineRow[] = results ? results[ri].rows : []
+                      if (!results) {
+                        for (const event of run.events) {
+                          const header = traces.headers.get(event.uid)
+                          if (header) rows.push(header)
+                          if ((event.k !== 'tool' && event.k !== 'think') || traces.visible.has(event.uid)) rows.push(event)
+                        }
+                        if (isLive) rows.push(WAIT_ROW)
+                      }
                       const prompt = results?.[ri].prompt
                       if (results && !prompt && !rows.length) return null
-                      const lastBranch = rows.findLastIndex(ev => ev.k !== rows.at(-1)?.k) + 1
+                      const branches = rows.map(ev => ev.trace?.key ?? ev.k)
+                      const lastBranch = branches.findLastIndex(kind => kind !== branches.at(-1)) + 1
                       const key = `${ses.id}/${run.head?.uid ?? 'open'}`
                       const runFolded = !prompt && !!tlFold[key]
                       const chip = run.head ? run.head.chip : ses.hop ? 'brief' : 'open'
@@ -341,7 +421,7 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                             data-uid={run.head?.uid}
                             onClick={() => prompt && run.head ? revealLedgerUid(run.head.uid) : toggleFold(key)}
                             title={prompt ? 'Jump to this moment in the ledger' : 'Fold / unfold run'}
-                            className="hov-wash trk-scan trk-nav-button"
+                            className="hov-wash trk-nav-button"
                             style={{
                               display: 'block', width: '100%',
                               position: 'relative',
@@ -351,7 +431,6 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                               transform: folded ? 'translateY(-4px)' : 'none',
                               transition: FOLD_MOTION,
                               transitionDelay: `${40 + Math.min(ri, 4) * 50}ms`,
-                              animationDelay: `${Math.max(0, entry++ - scanFrom) * stagger}ms`,
                             }}
                           >
                             {!runFolded && rows.length > 0 && (
@@ -430,127 +509,13 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
                           </button>
                           <Fold open={!runFolded}>
                             <div id={`trk-run-${si}-${ri}`}>
-                            {rows.map((ev, ei) => {
-                              const match = matches.get(ev)
-                              const ks = KS[ev.k]
-                              const joined = rows[ei - 1]?.k === ev.k
-                              const continues = rows[ei + 1]?.k === ev.k
-                              const file = ev.file
-                              const wait = ev.k === 'wait'
-                              const resolved = (ev.k === 'write' || ev.k === 'ask') && ev.resolved
-                              const tone = ev.live ? 'var(--color-accent)' : resolved ? MUTED : ks.color
-                              const badgeColor = ev.badge?.label === 'failed' ? 'var(--color-red)' : WARM
-                              return (
-                                <div key={ev.tgt} style={{ position: 'relative' }}>
-                                <button type="button" disabled={wait}
-                                  data-uid={wait ? undefined : ev.uid}
-                                  data-event={ev.k}
-                                  onClick={wait ? undefined : () => match ? revealLedgerUid(ev.uid) : goLedgerTarget(ev.tgt)}
-                                  title={
-                                    wait
-                                      ? 'Waiting for the next message from the live run'
-                                      : 'Jump to this moment in the ledger'
-                                  }
-                                  className={wait ? 'hov-wash trk-nav-button' : 'hov-wash trk-scan trk-nav-button'}
-                                  style={{
-                                    display: 'block', width: '100%',
-                                    position: 'relative',
-                                    padding: `4px ${file ? 36 : 12}px 4px 60px`,
-                                    cursor: wait ? 'default' : 'pointer',
-                                    // One or the other: React warns on a shorthand and
-                                    // its longhand in one style, even undefined.
-                                    ...(wait
-                                      ? { animation: 'trkWait 1.6s ease-in-out infinite' }
-                                      : { animationDelay: `${Math.max(0, entry++ - scanFrom) * stagger}ms` }),
-                                    opacity: runFolded ? 0 : 1,
-                                    transform: runFolded ? 'translateY(-4px)' : 'none',
-                                    transition: FOLD_MOTION,
-                                    transitionDelay: runFolded ? '0ms' : `${40 + Math.min(ei, 7) * 28}ms`,
-                                  }}
-                                >
-                                  {ei <= lastBranch && <span
-                                    style={{
-                                      position: 'absolute',
-                                      left: 34,
-                                      top: 0,
-                                      bottom: ei === lastBranch ? 'calc(100% - 11px)' : 0,
-                                      width: 1,
-                                      background: DASH_V,
-                                    }}
-                                  />}
-                                  {!joined && <span style={{ position: 'absolute', left: 34, top: 10, width: 13, height: 1, background: DASH_H }} />}
-                                  {(joined || continues) && <span style={{
-                                    position: 'absolute', left: 50, top: joined ? 0 : 10, bottom: continues ? 0 : 'calc(100% - 11px)',
-                                    width: 1, background: tone, opacity: 0.35,
-                                  }} />}
-                                  <i
-                                    style={{
-                                      position: 'absolute',
-                                      left: 47,
-                                      top: 7,
-                                      width: 7,
-                                      height: 7,
-                                      boxSizing: 'border-box',
-                                      borderRadius: ks.round ? '50%' : 0,
-                                      background: ks.filled || ev.live ? tone : 'var(--card-bg)',
-                                      border: `1px ${ks.dashed ? 'dashed' : 'solid'} ${tone}`,
-                                    }}
-                                  />
-                                  {!wait && <div style={{ display: 'flex', alignItems: 'center', gap: 6, lineHeight: '13px' }}>
-                                    <span style={{ width: 28, flexShrink: 0, ...label(7.5, '.12em'), color: tone }}>
-                                      {ks.tag}
-                                    </span>
-                                    <span style={{
-                                      ...ellipsis, minWidth: 0,
-                                      ...(ev.k === 'think' ? { ...serif(11), fontStyle: 'italic' } : mono(9.5, ev.k === 'tool' ? 500 : 700)),
-                                      color: ev.k === 'think' || ev.k === 'end' ? MUTED : 'var(--fg-1)',
-                                    }}>
-                                      {ev.k === 'msg' ? <AgentLabel label={ev.title} iconUrl={agents?.find(agent => agent.id === ev.agentId)?.icon_url} />
-                                        : match?.title ?? <TextSwap style={{ ...ellipsis }}>{ev.title}</TextSwap>}
-                                    </span>
-                                    {ev.badge && (
-                                      <span className="trk-badge"
-                                        style={{
-                                          ...label(6.5, '.08em'),
-                                          color: badgeColor,
-                                          border: `1px solid ${badgeColor}`,
-                                          padding: '0 3px',
-                                          flexShrink: 0,
-                                        }}
-                                      >
-                                        {ev.badge.label}
-                                      </span>
-                                    )}
-                                    <span style={{ flex: 1 }} />
-                                    <span style={{ ...mono(7.5), color: 'var(--fg-3)', flexShrink: 0 }}><TextSwap>{ev.t}</TextSwap></span>
-                                  </div>}
-                                  {wait && (
-                                    <div aria-label="Waiting for the next message" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 0' }}>
-                                      <span style={{ width: '46%', height: 5, background: 'var(--surface-sunken)' }} />
-                                      <span style={{ width: '18%', height: 5, background: 'var(--surface-sunken)' }} />
-                                    </div>
-                                  )}
-                                  {ev.sub && (
-                                    <div
-                                      style={{
-                                        marginTop: 1,
-                                        paddingLeft: 34,
-                                        ...(ev.k === 'msg' ? serif(11) : mono(8)),
-                                        color: ev.live ? 'var(--color-accent)' : ev.k === 'msg' ? 'var(--fg-1)' : MUTED,
-                                        lineHeight: 1.5,
-                                        ...ellipsis,
-                                      }}
-                                    >
-                                      {match?.sub ?? <TextSwap style={{ ...ellipsis }}>{ev.sub}</TextSwap>}
-                                    </div>
-                                  )}
-                                </button>
-                                {file && <button type="button" onClick={() => openFile(file)} title="Open in review panel"
-                                  aria-label={`Open ${file} in review panel`} className="trk-action trk-nav-button hov-border-accent"
-                                  style={{ position: 'absolute', top: 4, right: 12, ...mono(9, 700), color: 'var(--color-accent)', padding: '0 4px', border: '1px solid transparent' }}>→</button>}
-                                </div>
-                              )
-                            })}
+                              {rows.map((ev, ei) => (
+                                <EventCard key={ev.tgt} {...ev} match={matches.get(ev)}
+                                  iconUrl={ev.k === 'msg' ? agents?.find(agent => agent.id === ev.agentId)?.icon_url : undefined}
+                                  joined={branches[ei - 1] === branches[ei]} continues={branches[ei + 1] === branches[ei]}
+                                  branch={ei < lastBranch ? 'through' : ei === lastBranch ? 'last' : undefined}
+                                  runFolded={runFolded} foldDelay={40 + Math.min(ei, 7) * 28} />
+                              ))}
                             </div>
                           </Fold>
                         </Fragment>
@@ -690,3 +655,138 @@ export function TimelinePanel({ actions }: { actions?: ReactNode }) {
     </>
   )
 }
+
+type EventProps = TimelineRow & {
+  match?: { title?: ReactNode; sub?: ReactNode }
+  iconUrl?: string | null
+  joined: boolean
+  continues: boolean
+  branch?: 'through' | 'last'
+  runFolded: boolean
+  foldDelay: number
+}
+
+// Keep the title, preview and button at their natural height even offscreen.
+const EventCard = memo(function EventCard({
+  match, iconUrl, joined, continues, branch, runFolded, foldDelay, ...ev
+}: EventProps) {
+  const [near, observe] = useNearViewport('#trk-timeline')
+  const { toggleCardOpen, openFile, revealLedgerUid } = useConsole(s => s.actions)
+  const ks = KS[ev.k]
+  const trace = ev.trace
+  const file = ev.file
+  const wait = ev.k === 'wait'
+  const resolved = (ev.k === 'write' || ev.k === 'ask') && ev.resolved
+  const tone = ev.live ? 'var(--color-accent)' : resolved ? MUTED : ks.color
+  const badgeColor = ev.badge?.label === 'failed' ? 'var(--color-red)' : WARM
+  return (
+    <div style={{ position: 'relative' }}>
+      <button ref={observe} type="button" disabled={wait}
+        data-uid={wait || trace?.open ? undefined : ev.uid}
+        data-event={trace ? 'trace' : ev.k}
+        data-trace-key={trace?.key}
+        aria-expanded={trace?.open}
+        onClick={wait ? undefined : () => trace ? toggleCardOpen(trace.key, trace.open) : match ? revealLedgerUid(ev.uid) : goLedgerTarget(ev.tgt)}
+        title={
+          trace ? ev.title : wait
+            ? 'Waiting for the next message from the live run'
+            : 'Jump to this moment in the ledger'
+        }
+        className="hov-wash trk-nav-button"
+        style={{
+          display: 'block', width: '100%',
+          position: 'relative',
+          padding: `4px ${file ? 36 : 12}px 4px 60px`,
+          cursor: wait ? 'default' : 'pointer',
+          animation: wait ? 'trkWait 1.6s ease-in-out infinite' : undefined,
+          opacity: runFolded ? 0 : 1,
+          transform: runFolded ? 'translateY(-4px)' : 'none',
+          transition: FOLD_MOTION,
+          transitionDelay: runFolded ? '0ms' : `${foldDelay}ms`,
+        }}
+      >
+        {near || wait || match || ev.badge ? <>
+          {branch && <span
+            style={{
+              position: 'absolute',
+              left: 34,
+              top: 0,
+              bottom: branch === 'last' ? 'calc(100% - 11px)' : 0,
+              width: 1,
+              background: DASH_V,
+            }}
+          />}
+          {!joined && <span style={{ position: 'absolute', left: 34, top: 10, width: 13, height: 1, background: DASH_H }} />}
+          {(joined || continues) && <span style={{
+            position: 'absolute', left: 50, top: joined ? 0 : 10, bottom: continues ? 0 : 'calc(100% - 11px)',
+            width: 1, background: tone, opacity: 0.35,
+          }} />}
+          <i
+            style={{
+              position: 'absolute',
+              left: 47,
+              top: 7,
+              width: 7,
+              height: 7,
+              boxSizing: 'border-box',
+              borderRadius: ks.round ? '50%' : 0,
+              background: ks.filled || ev.live ? tone : 'var(--card-bg)',
+              border: `1px ${ks.dashed ? 'dashed' : 'solid'} ${tone}`,
+            }}
+          />
+          {!wait && <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 13, lineHeight: '13px' }}>
+            <span style={{ width: 28, flexShrink: 0, ...label(7.5, '.12em'), color: tone }}>
+              {trace ? <><Disclose open={trace.open} /> {trace.count}</> : ks.tag}
+            </span>
+            <span style={{
+              ...ellipsis, minWidth: 0,
+              ...(trace ? mono(9.5, 700) : ev.k === 'think' ? { ...serif(11), fontStyle: 'italic' } : mono(9.5, ev.k === 'tool' ? 500 : 700)),
+              color: trace ? 'var(--fg-1)' : ev.k === 'think' || ev.k === 'end' ? MUTED : 'var(--fg-1)',
+            }}>
+              {ev.k === 'msg' ? <AgentLabel label={ev.title} iconUrl={iconUrl} />
+                : match?.title ?? <TextSwap style={{ ...ellipsis }}>{ev.title}</TextSwap>}
+            </span>
+            {ev.badge && (
+              <span className="trk-badge"
+                style={{
+                  ...label(6.5, '.08em'),
+                  color: badgeColor,
+                  border: `1px solid ${badgeColor}`,
+                  padding: '0 3px',
+                  flexShrink: 0,
+                }}
+              >
+                {ev.badge.label}
+              </span>
+            )}
+            <span style={{ flex: 1 }} />
+            <span style={{ ...mono(7.5), color: 'var(--fg-3)', flexShrink: 0 }}><TextSwap>{ev.t}</TextSwap></span>
+          </div>}
+          {wait && (
+            <div aria-label="Waiting for the next message" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 0' }}>
+              <span style={{ width: '46%', height: 5, background: 'var(--surface-sunken)' }} />
+              <span style={{ width: '18%', height: 5, background: 'var(--surface-sunken)' }} />
+            </div>
+          )}
+        </> : <div style={{ ...ellipsis, ...mono(9.5), height: 13, lineHeight: '13px', paddingLeft: 34 }}>{ev.title}</div>}
+        {ev.sub && (
+          <div
+            style={{
+              marginTop: 1,
+              paddingLeft: 34,
+              ...(ev.k === 'msg' ? serif(11) : mono(8)),
+              color: ev.live ? 'var(--color-accent)' : ev.k === 'msg' ? 'var(--fg-1)' : MUTED,
+              lineHeight: 1.5,
+              ...ellipsis,
+            }}
+          >
+            {match?.sub ?? (near ? <TextSwap style={{ ...ellipsis }}>{ev.sub}</TextSwap> : ev.sub)}
+          </div>
+        )}
+      </button>
+      {file && <button type="button" onClick={() => openFile(file)} title="Open in review panel"
+        aria-label={`Open ${file} in review panel`} className="trk-action trk-nav-button hov-border-accent"
+        style={{ position: 'absolute', top: 4, right: 12, ...mono(9, 700), color: 'var(--color-accent)', padding: '0 4px', border: '1px solid transparent' }}>→</button>}
+    </div>
+  )
+})

@@ -48,6 +48,7 @@ const PATHS: Record<string, ReactNode> = {
   comment: <path d="M3 4h18v13H9l-6 4zM7 9h10M7 12h6" />,
   plus: <path d="M4 12h16M12 4v16" />,
   minus: <path d="M4 12h16" />,
+  arrowDownToLine: <path d="M12 3v13m-6-6 6 6 6-6M5 21h14" />,
   discard: <path d="M3 4v8h8M3 12l6-6a7 7 0 0 1 10 10l-5 5" />,
   externalLink: <><path d="M15 3h6v6m0-6L10 14" /><path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" /></>,
   refresh: <path d="M21 3v6h-6M3 21v-6h6M21 9a9.5 9.5 0 0 0-16.7-2M3 15a9.5 9.5 0 0 0 16.7 2" />,

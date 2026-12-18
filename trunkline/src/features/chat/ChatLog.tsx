@@ -1,25 +1,34 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { nearChatBottom, syncRails, useConsole } from '@/state/console'
+import { Fragment, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
+import { goLedgerTarget, nearChatBottom, syncRails, useConsole } from '@/state/console'
+import { useWorkbench } from '@/state/workbench'
+import { Icon } from '@/components/Icon'
+import { Skeleton } from '@/components/Skeleton'
 import { useAgents } from '@/lib/api/hooks'
 import { botLabel } from '@/lib/api/fold'
 import { AgentLabel, LedgerRow, TraceGroupRow } from './cards'
 import { MessageContext } from './MessageReferences'
-import { traceRows } from './trace'
-import { chatRows } from './ledger'
+import { useChatRows } from './useChatRows'
 import { label, mono, display, statusNote } from '@/components/text'
 
 const CARD_MAX = 'var(--trk-card-max)'
-const TRACE_REVEAL_DELAY = 300
+
+function EarlierMessages() {
+  const pending = useConsole(s => s.loadingOlder && !s.searchContext)
+  const loadOlder = useConsole(s => s.actions.loadOlder)
+  return <div className="trk-history-start">
+    <button type="button" className="trk-nav-button" onClick={loadOlder}
+      style={{ textAlign: 'center', ...statusNote, color: 'var(--fg-3)', padding: '2px 0' }}>
+      ↑ load earlier messages
+    </button>
+    {pending && <div className="trk-history-loading"><Skeleton label="Loading earlier messages" /></div>}
+  </div>
+}
 
 export function ChatLog() {
   const threadId = useConsole((s) => s.selThreadId)
+  const conversationId = useConsole(s => s.selConversationId)
   const { data: agents } = useAgents(true, false)
-  const detail = useConsole((s) => s.detail)
-  const live = useConsole((s) => s.live)
   const replayVersion = useConsole((s) => s.replayVersion)
-  const running = useConsole((s) => s.running)
-  const notices = useConsole((s) => s.notices)
-  const ledgerN = useConsole((s) => s.ledgerN)
   const searchContext = useConsole(s => s.searchContext)
   const ntOn = useConsole((s) => s.ntOn)
   const ntAgent = useConsole((s) => s.ntAgent)
@@ -28,8 +37,9 @@ export function ChatLog() {
   const mgmtOpen = useConsole((s) => s.mgmtOpen)
   const traceOn = useConsole((s) => s.traceOn) ?? true
   const pvOpen = useConsole((s) => s.pvOpen)
-  const { onChatScroll, loadOlder } = useConsole((s) => s.actions)
+  const { onChatScroll, loadOlder, preloadOlder } = useConsole((s) => s.actions)
   const logRef = useRef<HTMLDivElement>(null)
+  const thumbRef = useRef<HTMLDivElement>(null)
   const ledgerRef = useRef<HTMLDivElement>(null)
   const arrivalsRef = useRef<MutationObserver | null>(null)
   const touchY = useRef<number | null>(null)
@@ -40,7 +50,82 @@ export function ChatLog() {
   const dimensions = useRef({ height: 0, viewport: 0 })
 
   useLayoutEffect(() => {
+    const log = logRef.current!
+    const thumb = thumbRef.current!
+    let drag: AbortController | undefined
+    let frame: number | undefined
+    let y = 0
+    let size = 0
+    const grab = (event: PointerEvent) => {
+      if (event.target !== log || event.button !== 0 || log.offsetWidth === log.clientWidth) return
+      const bounds = log.getBoundingClientRect()
+      if (event.clientX < bounds.left + bounds.width * log.clientWidth / log.offsetWidth) return
+      log.setAttribute('data-dragging-thumb', '')
+      drag?.abort()
+      drag = new AbortController()
+      const release = () => {
+        drag?.abort()
+        drag = undefined
+        log.removeAttribute('data-dragging-thumb')
+        onChatScroll(log.scrollTop)
+      }
+      for (const type of ['pointerup', 'pointercancel', 'blur']) {
+        window.addEventListener(type, release, { capture: type !== 'blur', signal: drag.signal })
+      }
+    }
+    const geometry = (height: number, top: number) => {
+      const viewport = log.clientHeight
+      const length = Math.max(24, viewport * viewport / height)
+      return { length, start: (viewport - length) * top / (height - viewport) }
+    }
+    const prepend = (event: Event) => {
+      // A window shift can append cached messages at the bottom. They are already settled.
+      arrivalsRef.current?.takeRecords()
+      const { height, top } = (event as CustomEvent<{ height: number, top: number }>).detail
+      const viewport = log.clientHeight
+      if (height <= viewport || log.scrollHeight <= viewport || log.offsetWidth === log.clientWidth ||
+        !CSS.supports('selector(::-webkit-scrollbar-thumb)') ||
+        matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)').matches) return
+
+      // Ease only the range correction. Sample real scrolling on each frame
+      // and continue from the painted thumb if another page arrives.
+      const from = frame === undefined ? geometry(height, top) : { start: y, length: size }
+      const to = geometry(log.scrollHeight, log.scrollTop)
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      const start = performance.now()
+      const paint = () => {
+        const progress = (performance.now() - start) / 240
+        if (progress >= 1 || drag || log.clientHeight !== viewport || log.scrollHeight <= viewport) {
+          thumb.hidden = true
+          frame = undefined
+          return
+        }
+        const remaining = (1 - progress) ** 3
+        const current = geometry(log.scrollHeight, log.scrollTop)
+        size = current.length + (from.length - to.length) * remaining
+        y = Math.max(0, Math.min(viewport - size, current.start + (from.start - to.start) * remaining))
+        thumb.style.transform = `translateY(${y}px) scaleY(${size / viewport})`
+        frame = requestAnimationFrame(paint)
+      }
+      thumb.hidden = false
+      paint()
+    }
+    log.addEventListener('pointerdown', grab)
+    log.addEventListener('ledger-prepend', prepend)
+    return () => {
+      drag?.abort()
+      log.removeAttribute('data-dragging-thumb')
+      log.removeEventListener('pointerdown', grab)
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      thumb.hidden = true
+      log.removeEventListener('ledger-prepend', prepend)
+    }
+  }, [threadId, conversationId, onChatScroll])
+
+  useLayoutEffect(() => {
     const records = arrivalsRef.current?.takeRecords()
+    // A replay replaces the provisional tail. Don't keep its old fold reserve.
+    if (following.current) ledgerRef.current!.parentElement!.style.minHeight = ''
     if (!records?.length || !following.current || matchMedia('(prefers-reduced-motion: reduce)').matches) return
     // Reserve the full scroll range immediately. Only the tail unfolds, with
     // the same short timing whether the replay held ten events or thousands.
@@ -108,6 +193,7 @@ export function ChatLog() {
       ledgerHeight = height
       width = log.clientWidth
       dimensions.current = { height: log.scrollHeight, viewport: log.clientHeight }
+      log.toggleAttribute('data-history', !nearChatBottom())
     }
     const observer = new ResizeObserver(() => {
       // Measuring animated rows during resize delivery can trigger another layout in WebKit.
@@ -122,6 +208,7 @@ export function ChatLog() {
       approval.current?.abort()
       revealing.current = null
       opened.current = null
+      if (state.ledgerSkip) void goLedgerTarget()
       finished = true
       resizeFrame ??= requestAnimationFrame(followResize)
     })
@@ -181,34 +268,32 @@ export function ChatLog() {
   const cardMax = ['64%', '78%', '88%', '92%'][
     (sbFold ? 0 : 1) + (mgmtOpen ? 1 : 0) + (traceOn && !pvOpen ? 1 : 0)
   ]
-  const ledger = detail?.ledger ?? []
-  // Latest page first; scroll-top reveals earlier pages (loadOlder), reading
-  // them off the relay once the ones in hand run out.
-  const visible = ledger.slice(-ledgerN)
-  const saved = new Set(ledger.map((item) => item.uid))
-  const hidden = ledger.length - visible.length
-  // Keep parallel calls in order while giving fast results time to arrive before the first paint.
-  const [shownThrough, setShownThrough] = useState(0)
-  let nextTrace: number | undefined
-  const overlay = live.filter(item => {
-    if (saved.has(item.uid)) return false
-    if (item.kind !== 'tool' && item.kind !== 'think') return true
-    if (item.kind === 'tool' && item.status === 'waiting') return true
-    if (item.receivedAt === undefined || item.receivedAt <= shownThrough) return true
-    if (item.kind === 'think' ? item.thinking : item.status === 'run') nextTrace ??= item.receivedAt
-    return nextTrace === undefined
-  })
+  const { ledger, live, items, renderedRows, earlier, hidden, newer } = useChatRows()
+  const timeline = useWorkbench(s => s.sidebar === 'timeline')
+  const fill = useRef({ rows: 0, stalled: 0 })
+  useEffect(() => { fill.current = { rows: 0, stalled: 0 } }, [threadId, conversationId])
   useEffect(() => {
-    if (nextTrace === undefined) return
-    const timer = setTimeout(setShownThrough, nextTrace + TRACE_REVEAL_DELAY - Date.now(), nextTrace)
-    return () => clearTimeout(timer)
-  }, [nextTrace])
-  const items = chatRows(visible, overlay, notices
-    .filter(notice => notice.position >= hidden)
-    .map(notice => ({ ...notice, position: notice.position - hidden })))
+    if (ntOn || searchContext || !earlier) return
+    const frame = requestAnimationFrame(() => {
+      const log = logRef.current!
+      const rail = document.getElementById('trk-timeline')
+      preloadOlder()
+      if (newer) return
+      // Count progress in visible rows. Hundreds of calls can fold into a
+      // handful of rows, or successive pages can extend just one group.
+      const fillRail = timeline && traceOn && !pvOpen && rail && rail.clientHeight && rail.hasAttribute('data-fillable')
+      if ((fillRail && rail.scrollHeight < rail.clientHeight * 1.25) || log.scrollHeight <= log.clientHeight + 1) {
+        const rows = renderedRows.length
+        const stalled = rows > fill.current.rows ? 0 : fill.current.stalled + 1
+        fill.current = { rows, stalled }
+        if (stalled < 3) return loadOlder()
+      }
+      // Once filled, folding a group or resizing shouldn't bring back the placeholders.
+      if (fillRail) rail.setAttribute('data-filled', '')
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [threadId, conversationId, earlier, newer, hidden, ledger.length, renderedRows.length, ntOn, searchContext, timeline, traceOn, pvOpen, loadOlder, preloadOlder])
   const context = searchContext?.filter(row => !items.some(item => item.uid === row.uid))
-  const renderedRows = traceRows(items, running)
-  const earlier = visible.length < ledger.length || detail?.earlier === true
   // Folded activity can leave the entire page in view, so an upward gesture fires no scroll event.
   const loadAtTop = (target: EventTarget) => {
     if (!earlier || ntOn || searchContext || logRef.current!.scrollTop > 1) return
@@ -218,7 +303,7 @@ export function ChatLog() {
   const blank = ntOn && live.length === 0
   let assistantLabel: string | undefined
 
-  return (
+  return (<>
     <div
       id="trk-chatlog"
       ref={logRef}
@@ -306,7 +391,8 @@ export function ChatLog() {
           track.style.minHeight = reserve > 0 ? `${reserve}px` : ''
           dimensions.current.height = log.scrollHeight
         }
-        onChatScroll(e.currentTarget.scrollTop)
+        log.toggleAttribute('data-history', !nearChatBottom())
+        onChatScroll(log.scrollTop)
       }}
       style={
         {
@@ -334,12 +420,7 @@ export function ChatLog() {
           // start of thread
         </div>
       )}
-      {!ntOn && earlier && (
-        <button type="button" className="trk-nav-button" onClick={loadOlder}
-          style={{ textAlign: 'center', ...statusNote, color: 'var(--fg-3)', padding: '2px 0' }}>
-          ↑ load earlier messages
-        </button>
-      )}
+      {!ntOn && earlier && <EarlierMessages />}
       <div style={{ flexShrink: 0 }}>
         <div ref={ledgerRef} className="trk-ledger-col">
           {blank && (
@@ -391,5 +472,15 @@ export function ChatLog() {
         </div>
       </div>
     </div>
-  )
+    <button type="button" className="trk-jump-latest trk-nav-button" aria-label="Jump to latest message"
+      title="Jump to latest message" onClick={() => {
+        revealing.current = null
+        opened.current = null
+        if (searchContext) useConsole.setState({ searchContext: undefined })
+        void goLedgerTarget()
+      }}>
+      <Icon name="arrowDownToLine" size={16} />
+    </button>
+    <div className="trk-history-thumb" ref={thumbRef} hidden aria-hidden="true" />
+  </>)
 }

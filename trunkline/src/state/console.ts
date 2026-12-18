@@ -40,11 +40,12 @@ import type {
 } from '@/lib/api/events'
 import { queryClient } from '@/lib/queryClient'
 import { batchFeelers, TurnFold } from '@/lib/api/fold'
-import { holdingBack, liveThreadDetail, withOlderPage } from '@/lib/api/live'
+import { holdingBack, liveThreadDetail, withOlderPage, type OlderPage } from '@/lib/api/live'
 import { useAuth } from '@/state/auth'
 import { threadTabId, useWorkbench } from '@/state/workbench'
 import { COMMAND_CONTROLS } from '@/features/chat/commands'
 import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/ledger'
+import { moveLedgerEdge } from '@/features/chat/trace'
 import { withArtifact } from '@/features/artifacts/ledger'
 
 export type SettingsSection = '' | 'projects' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance'
@@ -107,12 +108,16 @@ export const applyThemeAttr = (dark: boolean) => {
 // the new rows — measuring scrollHeight now would stop short of the bottom.
 const scrollChatBottom = (smooth?: boolean) => {
   requestAnimationFrame(() => {
+    const outsideWindow = useConsole.getState().ledgerSkip > 0
+    if (outsideWindow) flushSync(() => useConsole.setState({ ledgerN: LEDGER_PAGE, ledgerSkip: 0 }))
     const el = document.getElementById('trk-chatlog')
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth && !outsideWindow ? 'smooth' : 'instant' })
+    if (outsideWindow) syncRails('chat')
   })
 }
 
 export const nearChatBottom = (distance = 120) => {
+  if (useConsole.getState().ledgerSkip) return false
   if (jumpMotion && !jumpMotion.signal.aborted) return false
   const el = document.getElementById('trk-chatlog')
   return el === null || el.scrollHeight - el.scrollTop - el.clientHeight < distance
@@ -124,8 +129,7 @@ const RAIL_LEAD = 46
 
 let railFrame: number | undefined
 let railMotion: number | undefined
-let railIdle: number | undefined
-let railFollower: { pane: HTMLElement; top: number; target: number; position: number; velocity: number } | undefined
+let railFollower: { pane: HTMLElement; sourceTop: number; top: number; target: number; position: number; velocity: number } | undefined
 
 /**
  * Hold the ledger and the timeline on the same moment. Both index the same
@@ -133,25 +137,26 @@ let railFollower: { pane: HTMLElement; top: number; target: number; position: nu
  * whichever one the reader scrolls, the other follows its progress between
  * matching rows. The ends map too, so neither pane jumps on reaching its tail.
  */
-export const syncRails = (source: 'chat' | 'timeline') => {
+export const syncRails = (trigger: 'chat' | 'timeline' | 'live', wasAtTimelineEnd = false) => {
   const log = document.getElementById('trk-chatlog')
   const rail = document.getElementById('trk-timeline')
   if (log === null || rail === null) return
   // Filtered results scroll independently until the reader picks a message.
   if (rail.hasAttribute('data-searching')) {
-    clearTimeout(railIdle)
-    rail.removeAttribute('data-scrolling')
     cancelAnimationFrame(railFrame ?? 0)
     cancelAnimationFrame(railMotion ?? 0)
     railMotion = undefined
     railFollower = undefined
     return
   }
+  // A reader can scroll up in the timeline even when the chat fits on screen.
+  if (trigger === 'live' && (!nearChatBottom(2) || (railFollower?.pane === log && !wasAtTimelineEnd))) return
+  const source = trigger === 'live' ? 'chat' : trigger
   const [from, to] = source === 'chat' ? [log, rail] : [rail, log]
 
   // A fold can clamp the last offset we wrote. Don't feed that layout
   // adjustment back to the pane the reader is scrolling.
-  if (railFollower?.pane === from) {
+  if (trigger !== 'live' && railFollower?.pane === from) {
     if (Math.abs(from.scrollTop - railFollower.top) < 1) return
     const max = from.scrollHeight - from.clientHeight
     if (railFollower.top > max && Math.abs(from.scrollTop - max) < 2) {
@@ -160,21 +165,26 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     }
   }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-  const defer = source === 'chat' && !reduced && !nearChatBottom(2) && rail.scrollHeight > rail.clientHeight
-  clearTimeout(railIdle)
+  const sourceTop = from.scrollTop
+  const previous = railFollower?.pane === to ? railFollower.sourceTop : railFollower?.top ?? sourceTop
+  const delta = sourceTop - previous
+  // The prepend already adjusted both panes, including the timeline driving chat.
+  if (source === 'timeline' && railFollower?.pane === log && !delta) return
+  const snap = reduced || (source === 'chat' && Math.abs(delta) > log.clientHeight && !nearChatBottom(2))
+  const catchUp = delta !== 0 && railFollower?.pane === to && Math.abs(railFollower.target - railFollower.top) > 2 * to.clientHeight
   cancelAnimationFrame(railFrame ?? 0)
-  if (railFollower?.pane !== to || defer || reduced) {
+  if (railFollower?.pane !== to || catchUp || snap) {
     cancelAnimationFrame(railMotion ?? 0)
     railMotion = undefined
   }
   if (railFollower?.pane !== to) {
     const top = to.scrollTop
-    railFollower = { pane: to, top, target: top, position: top, velocity: 0 }
+    railFollower = { pane: to, sourceTop, top, target: top, position: top, velocity: 0 }
   }
   const follower = railFollower
+  follower.sourceTop = sourceTop
   const align = () => {
     railFrame = undefined
-    rail.removeAttribute('data-scrolling')
     if (!from.isConnected || !to.isConnected || !from.clientHeight || !to.clientHeight) return
     const fromBounds = from.getBoundingClientRect()
     const toBounds = to.getBoundingClientRect()
@@ -183,35 +193,58 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     if (!fromScale || !toScale) return
     const fromMax = from.scrollHeight - from.clientHeight
     const toMax = to.scrollHeight - to.clientHeight
-    if (fromMax <= 0 || toMax <= 0) return
+    if (toMax <= 0 || (fromMax <= 0 && source === 'timeline')) return
     const position = from.scrollTop
+    // A folded timeline can have one row left while chat still has several
+    // screens. Interpolate the final half-screen to the end in both directions.
+    const fromTail = fromMax - Math.min(fromMax, from.clientHeight) / 2
+    const toTail = toMax - Math.min(toMax, to.clientHeight) / 2
     let before = { from: 0, to: 0 }
     let after = { from: fromMax, to: toMax }
-    let previousCard: HTMLElement | undefined
-    const rows = position <= 0 || position >= fromMax || rail.closest('[data-folded]') ? [] : rail.querySelectorAll<HTMLElement>('[data-uid]')
-    for (const row of rows) {
-      if (row.closest('[data-folded]')) continue
-      const target = document.getElementById(`pm-${row.dataset.uid}`)
-      if (target === null) continue
+    // Both panes are in ledger order. Bisect around the reading position,
+    // skipping indexed events without a mounted chat card.
+    const rows = position <= 0 || position >= fromMax ? [] : rail.querySelectorAll<HTMLElement>('[data-uid]:not([data-folded] *)')
+    // Spread the travel across short tool rows and long replies together.
+    // Count from the tail so prepending history never shifts these anchors.
+    const stride = source === 'chat' && !snap && (!jumpMotion || jumpMotion.signal.aborted) ? 4 : 1
+    const first = (rows.length - 1) % stride
+    const rowAt = (index: number) => rows[first + index * stride]
+    const cardAt = (index: number) => document.getElementById(`pm-${rowAt(index).dataset.uid}`)
+    let low = 0
+    let high = Math.ceil(rows.length / stride)
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2)
+      let index = mid
+      let target = cardAt(index)
+      while (!target && ++index < high) target = cardAt(index)
+      if (!target) {
+        high = mid
+        continue
+      }
       const group = target.closest<HTMLDetailsElement>('details.trk-trace-group')
       const pane = group?.querySelector('.trk-trace-viewport')
       const card = group && (!group.open || (pane && pane.scrollHeight > pane.clientHeight)) ? group : target
-      if (source === 'chat' && card === previousCard) continue
-      previousCard = card
-      const [fromRow, toRow] = source === 'chat' ? [card, row] : [row, card]
+      const fromRow = source === 'chat' ? card : rowAt(index)
       const start = position + (fromRow.getBoundingClientRect().top - fromBounds.top) / fromScale - RAIL_LEAD
-      if (start <= before.from) continue
-      if (start >= fromMax) break
-      const end = to.scrollTop + (toRow.getBoundingClientRect().top - toBounds.top) / toScale - RAIL_LEAD
-      const point = { from: start, to: Math.max(0, Math.min(toMax, end)) }
-      if (start > position) {
-        after = point
-        break
+      const next = index + 1
+      // A collapsed or independently scrolling trace maps to its first event.
+      if (source === 'chat' && card === group) {
+        while (index > 0 && group.contains(cardAt(index - 1))) index--
       }
-      before = point
+      const toRow = source === 'chat' ? rowAt(index) : card
+      const end = to.scrollTop + (toRow.getBoundingClientRect().top - toBounds.top) / toScale - RAIL_LEAD
+      if (start >= fromTail || end >= toTail) {
+        high = mid
+      } else if (end > 0 && start > position) {
+        high = mid
+        if (start < after.from) after = { from: start, to: end }
+      } else {
+        low = next
+        if (start > before.from && end > 0) before = { from: start, to: end }
+      }
     }
-    const progress = Math.max(0, Math.min(1, (position - before.from) / (after.from - before.from)))
-    const top = position >= fromMax ? toMax : before.to + (after.to - before.to) * progress
+    const progress = fromMax <= 0 ? 1 : Math.max(0, Math.min(1, (position - before.from) / (after.from - before.from)))
+    const top = position >= fromMax - 1 ? toMax : before.to + (after.to - before.to) * progress
     follower.target = top
     if (railMotion !== undefined) return
     follower.top = to.scrollTop
@@ -222,19 +255,22 @@ export const syncRails = (source: 'chat' | 'timeline') => {
       to.scrollTo({ top: next >= maximum ? to.scrollHeight : next, behavior: 'instant' })
       follower.top = to.scrollTop
     }
-    if (Math.abs(top - follower.top) < 1) return
-    if (reduced) {
+    const distance = Math.abs(top - follower.top)
+    if (distance < 1) return
+    if (snap || catchUp || (source === 'chat' && distance > 3 * to.clientHeight)) {
       move(top, toMax)
       return
     }
-    const frequency = 8 / parseFloat(getComputedStyle(to).getPropertyValue(source === 'chat' ? '--motion-base' : '--motion-entry'))
+    const duration = getComputedStyle(to).getPropertyValue(source === 'chat' ? '--motion-base' : '--motion-entry').trim()
+    const frequency = 8 / (parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000))
     let at = performance.now()
     const follow = (now: number) => {
       railMotion = undefined
       if (!from.isConnected || !to.isConnected || Math.abs(to.scrollTop - follower.top) >= 1) return
       const maximum = to.scrollHeight - to.clientHeight
       const target = Math.min(follower.target, maximum)
-      const elapsed = Math.min(now - at, 64)
+      // A slow history commit must not skip a large part of the follow motion.
+      const elapsed = Math.min(now - at, 32)
       const offset = follower.position - target
       const decay = Math.exp(-frequency * elapsed)
       const impulse = (follower.velocity + frequency * offset) * elapsed
@@ -249,10 +285,11 @@ export const syncRails = (source: 'chat' | 'timeline') => {
     }
     railMotion = requestAnimationFrame(follow)
   }
-  // Measure the matching rows once after a burst, never on every wheel frame.
-  rail.toggleAttribute('data-scrolling', defer)
-  if (defer) railIdle = window.setTimeout(() => { railFrame = requestAnimationFrame(align) }, 90)
-  else railFrame = requestAnimationFrame(align)
+  railFrame = requestAnimationFrame(align)
+  // A folded timeline can cross a whole page before chat catches up.
+  if (source === 'timeline' && delta < 0 && sourceTop < rail.clientHeight * 0.5 &&
+    (log.scrollHeight <= log.clientHeight + 1 || !nearChatBottom(2))) useConsole.getState().actions.loadOlder()
+  if (source === 'timeline' && delta > 0 && rail.scrollHeight - sourceTop < rail.clientHeight * 1.5) useConsole.getState().actions.loadNewer()
 }
 
 let flashTimer: ReturnType<typeof setTimeout> | undefined
@@ -262,9 +299,9 @@ export const goLedgerTarget = async (tgt?: string) => {
   jumpMotion?.abort()
   const log = document.getElementById('trk-chatlog')
   if (!log) return
-  const el = tgt ? (document.getElementById(tgt) ?? document.getElementById(`pm-${tgt}`)) : null
-  if (!el) {
-    scrollChatBottom(true)
+  const target = tgt ? (document.getElementById(tgt) ?? document.getElementById(`pm-${tgt}`)) : null
+  if (!target) {
+    scrollChatBottom(!matchMedia('(prefers-reduced-motion: reduce)').matches)
     return
   }
   log.dispatchEvent(new Event('ledger-jump'))
@@ -273,16 +310,21 @@ export const goLedgerTarget = async (tgt?: string) => {
   if (window.matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches) {
     useConsole.getState().actions.closeOverlays()
   }
+  const group = target.closest<HTMLDetailsElement>('details.trk-trace-group')
+  if (group && !group.open) flushSync(() => useConsole.getState().actions.toggleCardOpen(group.dataset.traceKey!, false))
+  // Expanding an unread group replaces the anchor with its full card.
+  const el = target.isConnected ? target : document.getElementById(target.id)
+  if (!el) {
+    motion.abort()
+    return
+  }
   const previous = jumpTarget
   jumpTarget = el
   const closingCard = previous !== null && previous !== el && previous.isConnected
     && previous.querySelector(':scope > :is(.trk-tool-toggle, .trk-thinking-toggle)[aria-expanded="true"]') !== null
   if (closingCard) useConsole.getState().actions.toggleCardOpen(previous.id.slice(3), true)
   if (previous !== el) previous?.classList.remove('trk-flash')
-  const group = el.closest<HTMLDetailsElement>('details.trk-trace-group')
-  const openingGroup = group !== null && !group.open
   const openingCard = el.querySelector(':scope > :is(.trk-tool-toggle, .trk-thinking-toggle)[aria-expanded="false"]') !== null
-  if (openingGroup) flushSync(() => useConsole.getState().actions.toggleCardOpen(group.dataset.traceKey!, false))
   if (openingCard) useConsole.getState().actions.toggleCardOpen(el.id.slice(3))
   const started = await new Promise<number>(resolve => requestAnimationFrame(resolve))
   if (!el.isConnected || motion.signal.aborted) {
@@ -365,7 +407,9 @@ export interface ConsoleActions {
   findMessage(id: string, reveal?: boolean): Promise<ChatMessage | undefined>
   /** Lazily page back until a turn/ledger card `uid` (or `${uid}.*`) is mounted, then jump to it. */
   revealLedgerUid(uid: string): Promise<boolean>
+  preloadOlder(): void
   loadOlder(): void
+  loadNewer(): void
   onChatScroll(scrollTop: number): void
   setSysDark(dark: boolean): void
   isDark(): boolean
@@ -457,8 +501,10 @@ interface ConsoleState {
   readyThreads: string[]
   /** Threads awaiting the live confirmation that their interrupted run ended. */
   interruptingThreads: string[]
-  /** how many trailing ledger items are rendered; scroll-top reveals more */
+  /** Both edges count from the newest saved item, so prepending to the cache leaves them stable. */
   ledgerN: number
+  ledgerSkip: number
+  loadingOlder: boolean
   /** A bounded window around an older search hit, separate from the continuous history. */
   searchContext?: ChatMessage[]
   notices: LocalNotice[]
@@ -554,6 +600,14 @@ const deliveryId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), 
 
 /** Ledger items rendered per page — the latest page first, earlier pages on scroll-top. */
 const LEDGER_PAGE = 40
+const HISTORY_BATCH = LEDGER_PAGE * 2
+const WINDOW_ROWS = 80
+const WINDOW_STEP = 12
+
+function historyWindow(ledger: LedgerItem[], start: number) {
+  const end = moveLedgerEdge(ledger, start, WINDOW_ROWS)
+  return { ledgerN: ledger.length - start, ledgerSkip: ledger.length - end }
+}
 
 /* Width lines the shell folds at: below TRACE_BREAK the timeline gives its
    column to the chat, below SIDEBAR_BREAK the thread tree collapses to the
@@ -630,23 +684,97 @@ export const useConsole = create<ConsoleState>()((set, get) => {
   const docsOf = (s: ConsoleState) => s.docs ?? s.detail?.docs ?? {}
   const cmtsOf = (s: ConsoleState) => s.cmts ?? s.detail?.comments ?? []
 
-  // Threads with a ledger page in flight; one page at a time for each.
-  const paging = new Map<string, Promise<void>>()
+  // A new selection can revisit the same thread before its old request lands.
+  let paging: { selection: number; pending: Promise<void>; waiting: boolean } | undefined
+  let ahead: { read: OlderPage['read']; cursor: string; request: Promise<OlderPage> } | undefined
   let olderFrame: number | undefined
+  let prependTop: number | undefined
+  let lastChatTop = Infinity
+
+  const nearHistory = () => {
+    const { ntOn, searchContext, traceOn, pvOpen } = get()
+    const log = document.getElementById('trk-chatlog')
+    if (!log || ntOn || searchContext) return false
+    if (log.scrollTop < log.clientHeight * 2) return true
+    const rail = document.getElementById('trk-timeline')
+    return traceOn !== false && !pvOpen && !!rail?.clientHeight && !rail.hasAttribute('data-searching') &&
+      rail.scrollTop < rail.clientHeight * (railFollower?.pane === log ? 1 : 0.25)
+  }
+
+  const commitHistory = (patch: ReturnType<typeof historyWindow>) => {
+    const sliding = patch.ledgerSkip || get().ledgerSkip
+    const held = ['trk-chatlog', 'trk-timeline'].flatMap(id => {
+      const pane = document.getElementById(id)
+      if (!pane || pane.hasAttribute('data-searching')) return []
+      const anchor = pane.style.overflowAnchor
+      pane.style.overflowAnchor = 'none'
+      // A sliding window can remove as much height at the far end as it adds
+      // here. Measure a retained card, not the change in total scroll height.
+      const initial = { pane, height: pane.scrollHeight, top: pane.scrollTop, anchor }
+      if (!pane.clientHeight || !sliding) return [{ ...initial, scale: 1, row: undefined, y: undefined }]
+      const bounds = pane.getBoundingClientRect()
+      const scale = bounds.height / pane.clientHeight
+      const rows = pane.querySelectorAll<HTMLElement>(id === 'trk-chatlog'
+        ? '.trk-ledger-col > [id^="pm-"], .trk-ledger-col > details[data-trace-key]'
+        : '[data-uid]:not([data-folded] *)')
+      const row = Array.from(rows).find(el => el.getBoundingClientRect().bottom > bounds.top + bounds.height / 3)
+      return [{ ...initial, scale, row, y: row?.getBoundingClientRect().top }]
+    })
+    // Commit and compensate before paint, using the position at insertion
+    // time so input received while the page was loading is never rewound.
+    flushSync(() => set({ ...patch, loadingOlder: false }))
+    for (const { pane, height, top, anchor, scale, row, y } of held) {
+      const retained = row?.isConnected ? row : row?.dataset.uid
+        ? pane.querySelector<HTMLElement>(`[data-uid="${CSS.escape(row.dataset.uid)}"]`) : null
+      const shift = retained && y !== undefined && scale
+        ? (retained.getBoundingClientRect().top - y) / scale
+        : top + pane.scrollHeight - height - pane.scrollTop
+      if (Math.abs(shift) >= 1) pane.scrollBy({ top: shift, behavior: 'instant' })
+      const added = pane.scrollTop - top
+      if (pane.id === 'trk-chatlog' && (added || sliding)) {
+        lastChatTop = prependTop = pane.scrollTop
+        pane.dispatchEvent(new CustomEvent('ledger-prepend', { detail: { height, top } }))
+      }
+      pane.style.overflowAnchor = anchor
+      if (!railFollower) continue
+      if (railFollower.pane !== pane) {
+        railFollower.sourceTop = pane.scrollTop
+        continue
+      }
+      railFollower.top = pane.scrollTop
+      railFollower.position += added
+      railFollower.target += added
+    }
+  }
 
   /** Fold one more page onto the open thread — of the read holding the other back. */
-  const pageBack = (thId: string, limit?: number) => {
+  const pageBack = (thId: string, limit?: number, mode?: 'preload' | 'scroll') => {
+    const selection = threadSelection
     const conversationId = get().selConversationId
     const reads = get().detail?.reads
     const read = reads === undefined ? null : holdingBack(reads)
     const cursor = read === null ? null : reads?.cursors[read]
-    const key = conversationId ?? thId
-    if (paging.has(key)) return paging.get(key)
+    if (paging?.selection === selection) return paging.pending
     if (get().selThreadId !== thId || read === null || !cursor) return
-    const pending = api.olderPage(thId, read, cursor, conversationId, limit).then(older => {
+    // A speculative read must not advance either cursor or change the search window.
+    const request = ahead?.read === read && ahead.cursor === cursor
+      ? ahead.request : api.olderPage(thId, read, cursor, conversationId, limit)
+    if (mode === 'preload') {
+      if (ahead?.request === request) return
+      ahead = { read, cursor, request }
+      void request.catch(() => { if (ahead?.request === request) ahead = undefined })
+      return
+    }
+    ahead = undefined
+    const timer = mode === 'scroll' ? setTimeout(() => {
+      if (selection !== threadSelection || paging?.selection !== selection) return
+      paging.waiting = true
+      if (nearHistory()) set({ loadingOlder: true })
+    }, 90) : undefined
+    const pending = request.then(older => {
       const current = get().detail
       // A reader who moved on, or a refresh that replaced the pages, has no use for it.
-      if (get().selThreadId !== thId || get().selConversationId !== conversationId || !current?.reads || current.reads.cursors[read] !== cursor) return
+      if (selection !== threadSelection || get().selThreadId !== thId || get().selConversationId !== conversationId || !current?.reads || current.reads.cursors[read] !== cursor) return
       const detail = withOlderPage(current, current.reads, older)
       set(s => ({
         ledgerN: Math.min(s.ledgerN, current.ledger.length),
@@ -655,13 +783,17 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       showDetail(detail)
       queryClient.setQueryData(detailKey(thId, conversationId), detail)
       // Reveal the page before the reader reaches the scroll boundary.
-      const log = document.getElementById('trk-chatlog')
-      if (log !== null && log.scrollTop < log.clientHeight * 2) actions.loadOlder()
+      if (mode === 'scroll' && (get().loadingOlder || nearHistory())) actions.loadOlder()
     }).catch((error: unknown) => {
+      if (selection !== threadSelection) return
       const reason = error instanceof Error ? error.message : String(error)
       actions.reportThreadError(thId, `earlier messages did not load — ${reason}`)
-    }).finally(() => paging.delete(key))
-    paging.set(key, pending)
+    }).finally(() => {
+      clearTimeout(timer)
+      if (selection === threadSelection && get().loadingOlder) set({ loadingOlder: false })
+      if (paging?.selection === selection) paging = undefined
+    })
+    paging = { selection, pending, waiting: false }
     return pending
   }
 
@@ -857,10 +989,16 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const detail = await readThread(thId, conversationId, mode)
       if (!shown()) return
       const saved = new Set(detail.ledger.map((item) => item.uid))
+      const { ledgerN, ledgerSkip, detail: previous } = get()
+      const added = mode !== 'refresh' && previous ? Math.max(0, detail.ledger.length - previous.ledger.length) : 0
+      // New arrivals leave a historical window in place. At the tail, retire old rows as needed.
+      const depth = ledgerN + added
+      const cap = added && !ledgerSkip && depth > WINDOW_ROWS
+        ? detail.ledger.length - moveLedgerEdge(detail.ledger, detail.ledger.length, -WINDOW_ROWS) : depth
       set((s) => ({
         detail,
-        // Appending missed messages must not evict the row the reader is looking at.
-        ledgerN: mode !== 'refresh' && s.detail ? s.ledgerN + Math.max(0, detail.ledger.length - s.detail.ledger.length) : s.ledgerN,
+        ledgerN: Math.min(depth, cap),
+        ledgerSkip: ledgerSkip ? ledgerSkip + added : 0,
         live: s.live.filter((item) => !saved.has(item.uid) && (turnItems.has(item.uid) || item.kind === 'artifact' || item.kind === 'notice')),
         running: fold !== undefined,
         readyThreads: fold ? s.readyThreads : s.readyThreads.filter(id => id !== thId),
@@ -1281,6 +1419,39 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
   }
 
+  const shiftHistory = (step: number) => {
+    if (olderFrame !== undefined) return
+    const selection = threadSelection
+    const reveal = () => {
+      olderFrame = undefined
+      const { detail, ledgerN, ledgerSkip, searchContext } = get()
+      if (selection !== threadSelection || !detail || searchContext) return
+      // Keep the native drag range fixed. Release rechecks the current position.
+      if (document.getElementById('trk-chatlog')?.hasAttribute('data-dragging-thumb')) return
+      const ledger = detail.ledger
+      const edge = ledger.length - (step < 0 ? ledgerN : ledgerSkip)
+      const next = moveLedgerEdge(ledger, Math.max(0, edge), step)
+      const start = step < 0 ? next : moveLedgerEdge(ledger, next, -WINDOW_ROWS)
+      commitHistory(historyWindow(ledger, start))
+    }
+    // A landing page and its loading indicator change in the same paint.
+    if (step < 0 && paging?.selection === selection) reveal()
+    else olderFrame = requestAnimationFrame(reveal)
+  }
+
+  const revealItem = (uid: string, index: number) => {
+    const { detail, ledgerN, ledgerSkip } = get()
+    if (index < 0 && ledgerSkip) flushSync(() => set({ ledgerN: LEDGER_PAGE, ledgerSkip: 0 }))
+    if (index >= 0 && detail) {
+      const depth = detail.ledger.length - index
+      if (depth > ledgerN || depth <= ledgerSkip) {
+        const start = moveLedgerEdge(detail.ledger, index, -WINDOW_STEP)
+        flushSync(() => set(historyWindow(detail.ledger, start)))
+      }
+    }
+    return goLedgerTarget(uid)
+  }
+
   const actions: ConsoleActions = {
     async resumeLiveUpdates() {
       const { selThreadId, ntOn } = get()
@@ -1296,13 +1467,24 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         setRunReady(id, false)
       }
       const { selThreadId, selConversationId } = get()
+      if (status === 'archived') {
+        const { tabs, close } = useWorkbench.getState()
+        const threads = tabs.filter(tab => tab.kind === 'thread')
+        const current = threads.findIndex(tab => tab.id === threadTabId(selThreadId, selConversationId))
+        for (const tab of threads) {
+          if (ids.has(tab.threadId)) close(tab.id)
+        }
+        if (!ids.has(selThreadId)) return
+        const next = threads.find((tab, index) => index > current && !ids.has(tab.threadId))
+          ?? threads.findLast(tab => !ids.has(tab.threadId))
+        return next ? actions.selectThread(next.channelId, next.threadId, 'down', next.conversationId) : actions.selectThread()
+      }
       if (!ids.has(selThreadId)) return
-      const selection = ++threadSelection
-      if (status === 'active') return watchOpen(selThreadId, 'refresh')
-      void watchOpen()
-      set({ running: false, live: [], gatewayMode: null })
-      const detail = await readThread(selThreadId, selConversationId)
-      if (selection === threadSelection) showDetail(detail)
+      threadSelection++
+      ahead = undefined
+      prependTop = undefined
+      set({ loadingOlder: false, ledgerSkip: 0, ledgerN: LEDGER_PAGE })
+      return watchOpen(selThreadId, 'refresh')
     },
     async refreshThreadProject(thId: string) {
       const queryKey = ['thread-detail', thId]
@@ -1326,6 +1508,9 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     /* ---------------------------------------------------- selection ------ */
     async selectThread(chId: string = '', thId: string = '', direction: 'up' | 'down' = 'down', conversationId?: string) {
       const selection = ++threadSelection
+      lastChatTop = Infinity
+      ahead = undefined
+      prependTop = undefined
       const previous = get()
       if (previous.ntOn && previous.selThreadId !== thId) {
         useWorkbench.setState(state => ({ tabs: state.tabs.map(tab =>
@@ -1351,6 +1536,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         running: !conversationId && streamingOn.has(thId),
         interruptingThreads: s.interruptingThreads.filter(id => id !== thId || streamingOn.has(thId)),
         ledgerN: LEDGER_PAGE,
+        ledgerSkip: 0,
+        loadingOlder: false,
         searchContext: undefined,
         notices: [],
         gatewayMode: null,
@@ -1400,17 +1587,14 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       const selection = threadSelection
       const thread = get().selThreadId
       while (selection === threadSelection && get().selThreadId === thread) {
-        const { detail, live, ledgerN } = get()
+        const { detail, live } = get()
         if (!detail) return
         const matches = (item: LedgerItem): item is ChatMessage =>
           (item.kind === 'user' || item.kind === 'agent' || item.kind === 'stream') && item.messageId === id
         const index = detail.ledger.findIndex(matches)
         const item = index < 0 ? live.find(matches) : detail.ledger[index]
         if (item && matches(item)) {
-          if (reveal) {
-            if (index >= 0 && ledgerN < detail.ledger.length - index) flushSync(() => set({ ledgerN: detail.ledger.length - index }))
-            await goLedgerTarget(item.uid)
-          }
+          if (reveal) await revealItem(item.uid, index)
           return item
         }
         if (!detail.earlier) return
@@ -1432,20 +1616,16 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         && get().selThreadId === thread
         && get().selConversationId === conversationId
       ) {
-        const { detail, live, ledgerN } = get()
+        const { detail, live } = get()
         const liveItem = live.find(matches)
         if (liveItem) {
-          await goLedgerTarget(liveItem.uid)
+          await revealItem(liveItem.uid, -1)
           return true
         }
         if (!detail) return false
         const index = detail.ledger.findIndex(matches)
         if (index >= 0) {
-          const item = detail.ledger[index]
-          if (ledgerN < detail.ledger.length - index) {
-            flushSync(() => set({ ledgerN: detail.ledger.length - index }))
-          }
-          await goLedgerTarget(item.uid)
+          await revealItem(detail.ledger[index].uid, index)
           return true
         }
         if (!detail.earlier) return false
@@ -1455,48 +1635,48 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       return false
     },
 
+    preloadOlder() {
+      const s = get()
+      if (!s.detail?.earlier || s.ledgerN + HISTORY_BATCH < s.detail.ledger.length) return
+      // Keep the opening request small. Once reading back, refill three chunks
+      // while two are still available, revealing one at a time.
+      const limit = s.ledgerN > LEDGER_PAGE ? HISTORY_BATCH + LEDGER_PAGE : HISTORY_BATCH
+      void pageBack(s.selThreadId, limit, 'preload')
+    },
+
     loadOlder() {
       const s = get()
       if (!s.detail) return
-      // The next relay page is read while a page of cards is still in hand, so a
-      // reader scrolling back seldom waits on one.
-      if (s.ledgerN + LEDGER_PAGE >= s.detail.ledger.length) void pageBack(s.selThreadId)
-      if (s.ledgerN >= s.detail.ledger.length || olderFrame !== undefined) return
-      olderFrame = requestAnimationFrame(() => {
-        olderFrame = undefined
-        const current = get()
-        if (current.selThreadId !== s.selThreadId || !current.detail) return
-        const count = Math.min(current.ledgerN + LEDGER_PAGE, current.detail.ledger.length)
-        const held = ['trk-chatlog', 'trk-timeline'].flatMap(id => {
-          const pane = document.getElementById(id)
-          if (!pane || pane.hasAttribute('data-searching')) return []
-          const anchor = pane.style.overflowAnchor
-          pane.style.overflowAnchor = 'none'
-          return [{ pane, height: pane.scrollHeight, top: pane.scrollTop, anchor }]
-        })
-        // Commit and compensate before paint, using the position at insertion
-        // time so input received while the page was loading is never rewound.
-        flushSync(() => set({ ledgerN: count }))
-        for (const { pane, height, top, anchor } of held) {
-          const added = pane.scrollHeight - height
-          if (added) pane.scrollTo({ top: top + added, behavior: 'instant' })
-          pane.style.overflowAnchor = anchor
-          if (railFollower?.pane !== pane) continue
-          railFollower.top = pane.scrollTop
-          railFollower.position += added
-          railFollower.target += added
-        }
-      })
+      if (s.ledgerN >= s.detail.ledger.length) {
+        void pageBack(s.selThreadId, HISTORY_BATCH, 'scroll')
+        return
+      }
+      shiftHistory(-WINDOW_STEP)
+    },
+
+    loadNewer() {
+      if (get().ledgerSkip) shiftHistory(WINDOW_STEP)
     },
 
     onChatScroll(scrollTop: number) {
-      // Every scroll of the ledger, the reader's and ours alike — which is what
-      // puts the timeline at the tail when a thread opens there.
+      // Both panes were already rebased. Replaying the compensating scroll
+      // starts a second alignment from the browser's rounded offsets.
+      const compensated = scrollTop === prependTop
+      const delta = scrollTop - lastChatTop
+      lastChatTop = scrollTop
+      prependTop = undefined
+      if (compensated) return
       syncRails('chat')
       const s = get()
       if (s.ntOn || s.searchContext) return
       const log = document.getElementById('trk-chatlog')
-      if (log !== null && !nearChatBottom(2) && scrollTop < log.clientHeight * 2) actions.loadOlder()
+      if (paging?.selection === threadSelection && paging.waiting) {
+        const loadingOlder = nearHistory()
+        if (loadingOlder !== s.loadingOlder) set({ loadingOlder })
+      }
+      if (!log) return
+      if (delta <= 0 && !nearChatBottom(2) && scrollTop < log.clientHeight * 2) actions.loadOlder()
+      else if (delta >= 0 && s.ledgerSkip && railFollower?.pane !== log && log.scrollHeight - scrollTop < log.clientHeight * 2) actions.loadNewer()
     },
 
     /* ---------------------------------------------------- theme ---------- */
@@ -2335,6 +2515,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     readyThreads: [],
     interruptingThreads: [],
     ledgerN: LEDGER_PAGE,
+    ledgerSkip: 0,
+    loadingOlder: false,
     notices: [],
     theme: loadTheme(),
     sysDark: false,

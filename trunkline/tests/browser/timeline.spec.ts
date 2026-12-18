@@ -158,6 +158,8 @@ for (const width of [1280, 390]) {
     await expect(panel.getByRole('status')).toHaveText('2 results')
     await search.fill('**')
     await expect(timeline.locator('mark')).toHaveText(['**', '**'])
+    await search.fill('README.md')
+    await expect(timeline.locator('[data-uid="reply.5"] mark')).toHaveText('README.md')
     await search.fill('not in this conversation')
     await expect(panel.getByRole('status')).toHaveText('No matches')
     await search.press('Escape')
@@ -174,6 +176,25 @@ for (const width of [1280, 390]) {
     await expect(identity.locator('.trk-agent-icon')).toHaveCSS('width', '10px')
     await expect(identity.locator('.trk-agent-icon')).toHaveCSS('height', '10px')
     await expect.poll(() => identity.locator('img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+    const thoughts = timeline.locator('[data-trace-key="trace-reply.1"]')
+    const tools = timeline.locator('[data-trace-key="trace-reply.5"]')
+    const chatTools = page.locator('#trk-chatlog [data-trace-key="trace-reply.5"]')
+    await expect(thoughts).toContainText('Preparing binary-search example')
+    await expect(tools).toHaveAttribute('aria-expanded', 'false')
+    await expect(timeline.locator('[data-event="tool"], [data-event="think"]')).toHaveCount(0)
+    await thoughts.click()
+    await expect(timeline.locator('[data-event="think"]')).toHaveCount(3)
+    await expect(timeline.locator('[data-uid="reply.1"]')).toHaveCount(1)
+    await tools.press('Enter')
+    await expect(chatTools).toHaveAttribute('open')
+    await expect(timeline.locator('[data-event="tool"]')).toHaveCount(2)
+    await tools.press('Enter')
+    await expect(chatTools).not.toHaveAttribute('open')
+    await expect(timeline.locator('[data-event="tool"]')).toHaveCount(0)
+    if (width === 390) await toggle.press('Enter')
+    await chatTools.locator('summary').press('Enter')
+    if (width === 390) await toggle.press('Enter')
+    await expect(tools).toHaveAttribute('aria-expanded', 'true')
     const reasoning = timeline.locator('[data-uid="reply.1"]')
     await expect(reasoning.locator(':scope > div > span').first()).toHaveText('thk')
     await expect(reasoning).toContainText('Trace the boundary. Inspect ownership. Check permissions.')
@@ -317,7 +338,10 @@ for (const width of [1280, 390]) {
     await toggle.click()
     // The first timeline selection after a real refresh must leave the tail,
     // without a preparatory chat scroll or waiting for entry animations.
+    await expect(thoughts).toHaveAttribute('aria-expanded', 'false')
+    await search.fill('binary-search')
     await summary.click()
+    await expect(page.locator('#trk-chatlog [data-trace-key="trace-reply.1"]')).toHaveAttribute('open')
     await expect(card).toBeFocused()
     await expect(card.getByRole('button')).toHaveAttribute('aria-expanded', 'true')
     await expect.poll(() => card.evaluate(el => {
@@ -325,6 +349,42 @@ for (const width of [1280, 390]) {
       const viewport = log.getBoundingClientRect()
       return Math.abs((el.getBoundingClientRect().top - viewport.top) / (viewport.height / log.clientHeight) - 46)
     })).toBeLessThan(2)
+    await test.step('follow live events after the chat group stops growing', async () => {
+      if (width === 390) await toggle.press('Enter')
+      await search.clear()
+      const arrive = (count: number, returnToEnd = false) => page.evaluate(async ({ count, returnToEnd }) => {
+        const path = '/src/state/console.ts'
+        const { useConsole } = await import(path)
+        const detail = useConsole.getState().detail
+        const tool = detail.ledger.find((row: { kind: string }) => row.kind === 'tool')
+        if (returnToEnd) {
+          const rail = document.getElementById('trk-timeline')!
+          rail.scrollTop = rail.scrollHeight
+        }
+        useConsole.setState({ running: true, detail: { ...detail, ledger: [tool] },
+          live: Array.from({ length: count }, (_, i) => ({ ...tool, uid: `live-${i}` })) })
+      }, { count, returnToEnd })
+      const gap = () => timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+      await arrive(36)
+      await expect(timeline.locator('[data-event="tool"]')).toHaveCount(37)
+      await expect.poll(gap).toBeLessThan(2)
+      await arrive(50)
+      await expect(timeline.locator('[data-event="tool"]')).toHaveCount(51)
+      await expect.poll(gap).toBeLessThan(2)
+      await timeline.evaluate(el => { el.scrollTop = 100 })
+      await expect.poll(gap).toBeGreaterThan(100)
+      await arrive(54)
+      await expect(timeline.locator('[data-event="tool"]')).toHaveCount(55)
+      const reading = await timeline.evaluate(async el => {
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+        return el.scrollTop
+      })
+      expect(Math.abs(reading - 100)).toBeLessThan(2)
+      // Reach the old bottom in the same frame as the next batch.
+      await arrive(60, true)
+      await expect(timeline.locator('[data-event="tool"]')).toHaveCount(61)
+      await expect.poll(gap).toBeLessThan(2)
+    })
     expect(errors).toEqual([])
   })
 }

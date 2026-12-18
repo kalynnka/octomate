@@ -455,6 +455,24 @@ for (const width of [1440, 390]) {
     await expect(empty).toHaveCount(0)
     await expect(input).toBeVisible()
     await expect(page.locator('#trk-timeline')).toContainText('pending')
+    await page.evaluate(async ([one, two]) => {
+      const path = '/src/state/console.ts'
+      const workbench = '/src/state/workbench.ts'
+      const { useConsole } = await import(path)
+      const { useWorkbench } = await import(workbench)
+      const { selectThread } = useConsole.getState().actions
+      await selectThread('trunkline', one)
+      useWorkbench.getState().pin(one)
+      await selectThread('trunkline', two)
+    }, [first.id, second.id])
+    await firstTab.click()
+    await expect(page).toHaveURL(new RegExp(first.id))
+    await page.reload()
+    await expect(firstTab).toHaveAttribute('aria-selected', 'true')
+    await expect(tabs.getByRole('tab')).toHaveCount(2)
+    await expect(tabs.getByRole('tab').first()).toHaveText(/CI triage/)
+    await expect(secondTab).toHaveCSS('font-style', 'italic')
+    await expect(firstTab).toHaveCSS('font-style', 'normal')
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     expect(errors).toEqual([])

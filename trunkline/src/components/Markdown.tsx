@@ -183,6 +183,7 @@ export const Markdown = memo(function Markdown({ text, cursor = false }: { text:
 
   return <>
     <div ref={root} className="trk-md" dangerouslySetInnerHTML={{ __html: html }} />
-    <MarkdownControls root={root} html={html} />
+    {(html.includes('class="trk-code-controls"') || html.includes('class="trk-markdown-file"')) &&
+      <MarkdownControls root={root} html={html} />}
   </>
 })
