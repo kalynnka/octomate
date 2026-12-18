@@ -1,8 +1,10 @@
+import json
 from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock
 
 import pytest
+from arcanus import Cursor, NestedCriteria
 from pydantic_ai.messages import PartDeltaEvent, TextPartDelta
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -21,10 +23,12 @@ from octomate.schemas.commands import CommandIntent, CommandResult
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import (
+    Thread,
     ThreadCommand,
     ThreadKey,
     ThreadLedger,
     ThreadMessage,
+    ThreadQuery,
 )
 from octomate.schemas.user import UserProfile
 from tests.support.managers import a_project, a_registry
@@ -105,10 +109,10 @@ async def test_first_participation_notifies_each_user_once_and_only_on_user_topi
         await app.threads.record_inbounds([prompt("bob", "2", key=key)])
         assert held(first) == held(second) == []
         assert held(channel) == held(thread_stream) == []
-        assert [row.id for row in await app.threads.list_threads(user_id=alice.id)] == [
+        assert [row.id for row in await app.threads.list_thread(user_id=alice.id)] == [
             thread.id
         ]
-        assert await app.threads.list_threads(user_id=carol.id) == []
+        assert (await app.threads.list_thread(user_id=carol.id)).total == 0
         assert await app.threads.get(thread.id, user_id=alice.id) is not None
         assert await app.threads.get(thread.id, user_id=carol.id) is None
         await app.users.ensure_profile(
@@ -129,13 +133,102 @@ async def test_first_participation_notifies_each_user_once_and_only_on_user_topi
         assert held(second) == []
         assert await app.threads.get(thread.id, user_id=carol.id) is not None
         assert await app.threads.get(thread.id, user_id=bob.id) is None
-        assert await app.threads.list_threads(user_id=bob.id) == []
+        assert (await app.threads.list_thread(user_id=bob.id)).total == 0
         assert wire_event_adapter.dump_python(notification.event, mode="json") == {
             "event_kind": "thread_title_changed",
             "thread_id": str(thread.id),
             "title": "Changed bindings",
             "updated_at": renamed.updated_at.isoformat().replace("+00:00", "Z"),
         }
+
+
+async def test_sidebar_search_is_scoped_to_participation_and_current_route(
+    app: Octomate, tmp_path: Path
+) -> None:
+    alice = await a_user("alice", profiles={"im": "alice"})
+    bob = await a_user("bob", profiles={"im": "bob"})
+    project = a_project(tmp_path / "Project 探索", owner_id=alice.id)
+    await a_registry(project)
+    thread = await app.threads.ensure(KEY, project=project, owner_id=alice.id)
+    await app.threads.record_inbounds([prompt("alice", "Opening")])
+    await app.threads.record_handoff(thread, to_agent_tentacle_id="first")
+    await app.threads.record_handoff(thread, to_agent_tentacle_id="second")
+    listing = app.threads.list_thread
+    criteria = ThreadQuery.model_validate(
+        {
+            "project_id": json.dumps({"in": [str(project.id)]}),
+            "active_agent_tentacle_id": '{"in":["second"]}',
+            "or": ['{"title":{"contains":"OPENING"}}', '{"chat_id":{"eq":"other"}}'],
+        }
+    )
+    page = await listing(criteria, user_id=alice.id)
+    assert [match.id for match in page.items] == [thread.id]
+    assert (await listing(criteria, user_id=bob.id)).total == 0
+    continued = ThreadQuery.model_validate({"cursor": page.next_cursor})
+    payload = Cursor[Thread](page.next_cursor).payload.model_dump_json()
+    assert "participants" not in payload
+    assert str(alice.id) not in payload
+    assert [e.dump() for e in continued.filters] == [e.dump() for e in criteria.filters]
+    assert (await listing(continued, user_id=bob.id)).total == 0
+    end = await listing(continued, user_id=alice.id)
+    assert end.total == 1
+    assert end.next_cursor == page.next_cursor
+    previous = ThreadQuery.model_validate(
+        {"active_agent_tentacle_id": '{"eq":"first"}'}
+    )
+    assert (await listing(previous, user_id=alice.id)).total == 0
+
+
+async def test_thread_cursors_cannot_choose_another_participant(app: Octomate) -> None:
+    assert "participants" not in NestedCriteria[Thread].model_fields
+    assert "participants" not in ThreadQuery.model_fields
+    alice = await a_user("alice", profiles={"im": "alice"})
+    bob = await a_user("bob", profiles={"im": "bob"})
+    listing = app.threads.list_thread
+    [mine] = await app.threads.record_inbounds([prompt("alice", "mine")])
+    for name in ("other", "newest"):
+        key = KEY.model_copy(update={"channel_thread_id": name})
+        await app.threads.record_inbounds([prompt("bob", name, key=key)])
+    first = await listing(ThreadQuery(limit=1), user_id=bob.id)
+    assert first.has_more
+    assert Cursor[Thread](first.next_cursor).criteria is None
+    query = ThreadQuery.model_validate({"cursor": first.next_cursor})
+    result = await listing(query, user_id=alice.id)
+    assert result.total == 1
+    assert [t.id for t in result.items] == [mine.thread_id]
+    assert Cursor[Thread](result.next_cursor).criteria is None
+
+
+async def test_agent_filter_and_order_survive_the_thread_cursor(app: Octomate) -> None:
+    native = await app.threads.ensure(
+        ThreadKey(channel_tentacle_id="codex", chat_type="thread", chat_id="session"),
+        native=True,
+    )
+    routed = await app.threads.ensure(KEY)
+    await app.conversations.ensure(routed.id, agent_tentacle_id="codex")
+    await app.threads.record_handoff(routed, to_agent_tentacle_id="claude")
+    await app.threads.ensure(KEY.model_copy(update={"channel_thread_id": "unrouted"}))
+    criteria = ThreadQuery.model_validate(
+        {
+            "active_agent_tentacle_id": '{"in":["codex","claude"]}',
+            "order_by": ["+active_agent_tentacle_id"],
+            "limit": 1,
+        }
+    )
+    first = await app.threads.list_thread(criteria)
+    assert first.total == 2
+    assert first.has_more
+    assert [(t.id, t.active_agent_tentacle_id) for t in first.items] == [
+        (routed.id, "claude")
+    ]
+    second = await app.threads.list_thread(
+        ThreadQuery.model_validate({"cursor": first.next_cursor})
+    )
+    assert second.total == 2
+    assert not second.has_more
+    assert [(t.id, t.active_agent_tentacle_id) for t in second.items] == [
+        (native.id, "codex")
+    ]
 
 
 @pytest.mark.parametrize("batch", [False, True])
@@ -343,9 +436,20 @@ async def test_subthreads_do_not_publish_listing_changes(app: Octomate) -> None:
         )
         await app.threads.rename(child, "Child title")
         assert held(live) == []
-        assert child.id not in {
-            row.id for row in await app.threads.list_threads(user_id=alice.id)
+        assert child.id in {
+            row.id for row in await app.threads.list_thread(user_id=alice.id)
         }
+        assert not (
+            await app.threads.list_thread(
+                ThreadQuery.model_validate(
+                    {
+                        "title": '{"contains":"Child title"}',
+                        "parent_thread_id": '{"is_null":true}',
+                    }
+                ),
+                user_id=alice.id,
+            )
+        ).items
 
 
 @pytest.mark.parametrize("change", ["rename", "message"])

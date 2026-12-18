@@ -442,7 +442,7 @@ async def test_fork_is_refused_before_any_runtime_operation(
     assert not calls_of("commands/execute")
     assert not calls_of("session/fork")
     assert not calls_of("session/create")
-    assert len(await app.threads.list_threads(user_id=signal.context.user_id)) == 1
+    assert len(await app.threads.list_thread(user_id=signal.context.user_id)) == 1
 
 
 @pytest.mark.parametrize("arguments", ["", "build it", "pause", "resume", "clear"])

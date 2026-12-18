@@ -35,7 +35,8 @@ test('profile page places the dossier stack on the left and channel profiles on 
     }
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/permissions')) return route.fulfill({ json: {} })
-    if (['/api/trunkline/threads', '/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
+    if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
+    if (['/api/trunkline/channels', '/api/trunkline/routes', '/api/trunkline/agents', '/api/mcp', '/api/mcp/tentacles'].includes(path)) {
       return route.fulfill({ json: [] })
     }
     return route.fulfill({ status: 404, json: { detail: `Unmocked test API: ${path}` } })
@@ -92,7 +93,7 @@ test('connecting a channel refreshes the profile promptly once the server comple
     }
     if (path === '/api/trunkline/threads') {
       threadFetches += 1
-      return route.fulfill({ json: [] })
+      return route.fulfill({ json: { items: [], total: 0, has_more: false, next_cursor: '' } })
     }
     if (path.endsWith('/health')) return route.fulfill({ json: { ok: true } })
     if (path.endsWith('/permissions')) return route.fulfill({ json: {} })

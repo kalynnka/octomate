@@ -82,7 +82,7 @@ from octomate.schemas.triage import GatewayAction
 from octomate.schemas.user import UserProfile
 from octomate.signals import DeferredActionBatchResponse, QuestionAnswer
 from octomate.types.deferred import DeferredResponseMode
-from octomate.types.threads import KickOutcome
+from octomate.types.threads import KickOutcome, ThreadStatus
 
 SubagentActivityKind = Literal["commission", "whisper", "subagent"]
 SubagentActivityStatus = Literal["completed", "failed", "timed_out", "cancelled"]
@@ -183,6 +183,14 @@ class ThreadTitleChangedEvent(BaseModel):
     updated_at: AwareDatetime
 
 
+class ThreadStatusChangedEvent(BaseModel):
+    """A participant's thread was archived or restored."""
+
+    event_kind: Literal["thread_status_changed"] = "thread_status_changed"
+    thread_id: UUID7
+    status: ThreadStatus
+
+
 class ThreadProjectBoundEvent(BaseModel):
     """A thread committed its project binding."""
 
@@ -228,6 +236,7 @@ class ThreadCommandOutcomeRecordedEvent(BaseModel):
 
 type ThreadEvent = (
     ThreadTitleChangedEvent
+    | ThreadStatusChangedEvent
     | ThreadProjectBoundEvent
     | ThreadHandoffRecordedEvent
     | ThreadMessageRecordedEvent
@@ -687,6 +696,10 @@ type WireEvent = (
 # events, which would log once per streamed delta.
 wire_event_adapter: TypeAdapter[WireEvent] = TypeAdapter(
     WireEvent,
+    config=ConfigDict(ser_json_bytes="base64"),
+)
+wire_event_batch_adapter: TypeAdapter[list[WireEvent]] = TypeAdapter(
+    list[WireEvent],
     config=ConfigDict(ser_json_bytes="base64"),
 )
 

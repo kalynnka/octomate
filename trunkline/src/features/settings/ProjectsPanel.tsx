@@ -9,11 +9,12 @@ import { ellipsis, mono } from '@/components/text'
 import { Refusal } from '@/features/auth/parts'
 import { ProjectCreateDialog, ProjectEditDialog } from '@/features/chat/ProjectCreateDialog'
 import { refusalText } from '@/lib/api/auth'
-import { deleteProject, updateProject } from '@/lib/api/client'
+import { deleteProject } from '@/lib/api/client'
 import type { ApiProjectInfo } from '@/lib/api/events'
 import { useManagedProjects, type ProjectFilter } from '@/lib/api/hooks'
 import { queryClient } from '@/lib/queryClient'
 import { useConsole } from '@/state/console'
+import { refreshArchivedThreads, setProjectEnabled } from '@/state/threads'
 
 function ProjectAvailability({
   project,
@@ -41,15 +42,7 @@ function ProjectAvailability({
     }
     setBusy(project.enabled ? 'archive' : 'restore')
     try {
-      const updated = await updateProject(project.id, { enabled: !project.enabled })
-      if (!updated.enabled) {
-        const state = useConsole.getState()
-        if (state.ntOn && !state.ntStarted && state.ntProjects.some(selected => selected.id === updated.id)) {
-          state.actions.setNtProjects(state.ntProjects.filter(selected => selected.id !== updated.id))
-        }
-      }
-      void queryClient.invalidateQueries({ queryKey: ['projects'] })
-      void queryClient.invalidateQueries({ queryKey: ['managed-projects'] })
+      const updated = await setProjectEnabled(project.id, !project.enabled)
       onChanged(updated)
     } catch (caught) {
       setError(refusalText(caught) ?? `Could not ${project.enabled ? 'archive' : 'restore'} this project.`)
@@ -69,6 +62,7 @@ function ProjectAvailability({
     setBusy('delete')
     try {
       await deleteProject(project.id)
+      await refreshArchivedThreads({ projectId: project.id, deleted: true })
       void queryClient.invalidateQueries({ queryKey: ['projects'] })
       void queryClient.invalidateQueries({ queryKey: ['managed-projects'] })
     } catch (caught) {
@@ -85,7 +79,7 @@ function ProjectAvailability({
         {project.enabled ? (
           <Button
             disabled={busy !== null}
-            title={arming === 'archive' ? `Click again to archive ${project.name}` : `Archive ${project.name}`}
+            title={arming === 'archive' ? `Click again to archive ${project.name} and its threads` : `Archive ${project.name} and its threads`}
             style={{
               color: arming === 'archive' ? 'var(--trk-on-fill)' : 'color-mix(in srgb, var(--color-red) 60%, var(--fg-1))',
               borderColor: 'var(--color-red)',
@@ -134,7 +128,8 @@ export function ProjectsPanel() {
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
-  const [editing, setEditing] = useState<ApiProjectInfo | null>(null)
+  const editing = useConsole(s => s.editingProject)
+  const setEditing = (editingProject?: ApiProjectInfo) => useConsole.setState({ editingProject })
   const [notice, setNotice] = useState<string | null>(null)
 
   useEffect(() => {
@@ -196,7 +191,7 @@ export function ProjectsPanel() {
           <Button onClick={() => { setNotice(null); setEditing(project) }}>Edit</Button>
           <ProjectAvailability
             project={project}
-            onChanged={(updated) => setNotice(updated.enabled ? `Restored ${updated.name}.` : `Archived ${updated.name}. Its files and thread bindings are retained.`)}
+            onChanged={(updated) => setNotice(updated.enabled ? `Restored ${updated.name}.` : `Archived ${updated.name} and its threads. Its files are retained.`)}
           />
         </div>
       ),
@@ -234,7 +229,7 @@ export function ProjectsPanel() {
       <p className="trk-settings-note">
         {filter === 'archived'
           ? 'Archived projects stay hidden from new threads. Restore a project to use it again, or delete it permanently to remove its managed volume.'
-          : 'Persistent volumes owned by your account. Archiving hides a project from new threads without deleting its files.'}
+          : 'Archiving a project moves its threads to Archived and keeps its files. Restoring the project leaves those threads archived.'}
       </p>
       {notice && <p className="trk-settings-note" role="status">{notice}</p>}
       <button
@@ -296,9 +291,9 @@ export function ProjectsPanel() {
         <ProjectEditDialog
           key={editing.id}
           project={editing}
-          onClose={() => setEditing(null)}
+          onClose={() => setEditing()}
           onUpdated={(updated) => {
-            setEditing(null)
+            setEditing()
             const state = useConsole.getState()
             if (state.ntOn && !state.ntStarted && state.ntProjects.some(selected => selected.id === updated.id)) {
               state.actions.setNtProjects(state.ntProjects.map(selected => selected.id === updated.id ? { ...selected, ...updated } : selected))

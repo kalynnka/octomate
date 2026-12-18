@@ -618,7 +618,7 @@ async def test_private_threads_and_mutations_are_isolated(
         assert posted.status_code == 202
         kinds = [event["event_kind"] for event in await settled(live)]
     assert "run_error" not in kinds
-    [thread] = (await client.get("/api/trunkline/threads")).json()
+    [thread] = (await client.get("/api/trunkline/threads")).json()["items"]
     assert thread["chat_id"] == alice["id"]
     assert "parent" not in thread
     path = f"/api/trunkline/threads/{thread['id']}"
@@ -647,7 +647,7 @@ async def test_private_threads_and_mutations_are_isolated(
         ),
     )
     bob = (await enroll(client, auth, "bob")).json()
-    assert (await client.get("/api/trunkline/threads")).json() == []
+    assert (await client.get("/api/trunkline/threads")).json()["items"] == []
     for suffix in ("", "/messages", "/conversations", "/projects", "/batches"):
         response = await client.get(path + suffix)
         assert response.status_code == 404, (suffix, response.text)
@@ -684,7 +684,7 @@ async def test_private_threads_and_mutations_are_isolated(
         )
         assert second.status_code == 202
         await settled(live)
-    [bob_thread] = (await client.get("/api/trunkline/threads")).json()
+    [bob_thread] = (await client.get("/api/trunkline/threads")).json()["items"]
     assert bob_thread["id"] != thread["id"]
     assert bob_thread["chat_id"] != thread["chat_id"]
     messages = (

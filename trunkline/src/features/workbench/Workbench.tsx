@@ -39,7 +39,7 @@ function EmptyThreadPane() {
     <h2 style={{ ...display(18, 600), margin: 0 }}>No thread open</h2>
     <div style={{ ...mono(10), lineHeight: 1.8, color: 'var(--fg-2)' }}>
       {folded ? <button type="button" onClick={toggleSidebar}>Browse threads</button> : 'Choose a thread in the sidebar'}
-      {' or '}<button type="button" onClick={startNewThread}>start a new thread</button>.
+      {' or '}<button type="button" onClick={() => startNewThread()}>start a new thread</button>.
     </div>
   </div>
 }
@@ -52,7 +52,7 @@ function ThreadTab({ tab, active, focusable, before, onClose }: {
   onClose: () => void
 }) {
   const thread = useThreadSummary(tab.threadId)
-  const activity = useThreadActivity(tab.threadId, tab.draft ? tab.id : tab.channelId === 'trunkline' ? thread?.key : undefined)
+  const activity = useThreadActivity(tab.threadId, tab.draft ? tab.id : tab.channelId === 'trunkline' ? thread?.key : undefined, !!tab.draft || thread?.archived === false)
   const liveRunning = useConsole(s => s.selThreadId === tab.threadId && s.running)
   const threadRunning = Boolean(activity) || liveRunning
   const { data: nested } = useNestedSessions(tab.threadId, Boolean(tab.conversationId), threadRunning)
@@ -215,7 +215,7 @@ export function Workbench({ children, opening }: { children: ReactNode; opening:
   }
 
   return <div ref={container} className="trk-workbench-panes" data-split={split || undefined}
-    style={{ '--workbench-ratio': `${ratio}%` } as CSSProperties}>
+    style={{ '--workbench-ratio': `${ratio}%`, '--thread-fraction': split ? ratio / 100 : 1 } as CSSProperties}>
     {renderPane('left')}
     {dragged && !split && <div className="trk-workbench-split-target" data-drop={drop?.pane === 'right' || undefined}
       onDragOver={event => dragOver(event, 'right')} onDragLeave={() => setDrop(null)} onDrop={dropTab}>

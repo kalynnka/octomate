@@ -216,9 +216,11 @@ const test = base.extend<{ workspace: Fixture }>({
     await context.route(url => url.pathname.startsWith('/api/'), route => {
       const path = new URL(route.request().url()).pathname
       if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
+      if (path.endsWith('/trunkline/profile')) return route.fulfill({ json: { mcps: [], profiles: [] } })
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts', sandbox_origin: 'http://127.0.0.1:8765' } })
-      if (path.endsWith('/threads')) return route.fulfill({ json: [thread, { ...thread, id: second, channel_thread_id: 'second-key' }] })
+      if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread, { ...thread, id: second, channel_thread_id: 'second-key' }], total: 2, has_more: false, next_cursor: '' } })
       if (path.endsWith(first) || path.endsWith(second)) return route.fulfill({ json: { ...thread, id: path.endsWith(second) ? second : first } })
+      if (path === '/api/projects') return route.fulfill({ json: { items: [{ id: 'project', name: 'kraken', volume_id: first, enabled: true }], has_more: false } })
       if (path.endsWith('/projects')) return route.fulfill({ json: [{ id: 'project', name: 'kraken', root: '/volumes/project', enabled: true, description: null }] })
       if (path.endsWith('/conversations/messages')) return route.fulfill({ json: { items: [], total: 0, has_more: false } })
       if (path.endsWith('/messages')) return route.fulfill({ json: { items: [{ kind: 'message', id: '01a25e57-b53f-7d30-90fe-3e188beae5c0', thread_id: first,
@@ -231,6 +233,36 @@ const test = base.extend<{ workspace: Fixture }>({
     })
     await provide(fixture)
   },
+})
+
+test('project actions find the latest workspace from outside the project', async ({ page, workspace }) => {
+  await page.goto('/threads/new')
+  await page.getByRole('button', { name: 'Actions for kraken' }).click()
+  const lookup = page.waitForRequest(request => new URL(request.url()).searchParams.has('project_id'))
+  await page.getByRole('menuitem', { name: 'Show in file tree' }).click()
+  const params = new URL((await lookup).url()).searchParams
+  expect(params.get('project_id')).toBe('{"eq":"project"}')
+  expect(params.get('kind')).toBe('{"eq":"thread"}')
+  expect(params.get('active_agent_tentacle_id')).toBe('{"is_null":false}')
+  expect(params.get('limit')).toBe('1')
+  await expect(page.getByRole('tree', { name: 'Workspace files' })).toContainText('README.md')
+  expect(workspace.connections).toHaveLength(1)
+})
+
+test('project actions reveal its workspace root and open its settings', async ({ page, workspace }) => {
+  await page.goto(`/threads/${first}`)
+  await expect(page.locator('#trk-projstrip')).toContainText('kraken')
+  const actions = page.getByRole('button', { name: 'Actions for kraken' })
+  await actions.click()
+  await page.getByRole('menuitem', { name: 'Show in file tree' }).click()
+  const tree = page.getByRole('tree', { name: 'Workspace files' })
+  await expect(tree).toContainText('README.md')
+  await expect(tree).toBeFocused()
+  expect(workspace.connections).toHaveLength(1)
+  await actions.click()
+  await page.getByRole('menuitem', { name: 'Project settings' }).click()
+  await expect(page).toHaveURL(/\/settings\/projects$/)
+  await expect(page.getByRole('dialog', { name: 'Edit project' }).locator('input').first()).toHaveValue('kraken')
 })
 
 for (const width of [1440, 390]) {

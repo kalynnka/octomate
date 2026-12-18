@@ -199,6 +199,7 @@ export function useThreadTimeline(searching = false) {
   const live = useConsole((s) => s.live)
   const running = useConsole((s) => s.running)
   const ledgerN = useConsole((s) => s.ledgerN)
+  const ledgerSkip = useConsole(s => searching ? 0 : s.ledgerSkip)
   const ntOn = useConsole((s) => s.ntOn)
   const ntStarted = useConsole((s) => s.ntStarted)
   const ntAgent = useConsole((s) => s.ntAgent)
@@ -239,14 +240,14 @@ export function useThreadTimeline(searching = false) {
   const route = ntOn ? `${ntAgent} · ${ntModel}` : sessions.at(-1)?.route ?? thread?.agentLabel ?? '—'
 
   const { runsBySession, runCount, eventCount, eventTally } = useMemo(
-    () => indexTimeline(sessions, detail, live, ledgerN, operator, searching),
-    [sessions, detail, live, ledgerN, operator, searching],
+    () => indexTimeline(sessions, detail, live, ledgerN, ledgerSkip, operator, searching),
+    [sessions, detail, live, ledgerN, ledgerSkip, operator, searching],
   )
   const dialRuns = projectTimelineRuns({
     runsBySession,
     sessions,
     route,
-    running,
+    running: running && !ledgerSkip,
     conversations: ntOn ? [] : (detail?.reads?.conversations ?? []),
     conversationId: selConversationId,
     liveUids: new Set(live.map((item) => item.uid)),
@@ -264,23 +265,34 @@ export function useThreadTimeline(searching = false) {
     eventCount,
     eventTally,
     runCount,
-    running,
+    running: running && !ledgerSkip,
   }
 }
 
+// Paging preserves saved item identities. The dial and timeline can share
+// their Markdown previews, while search needs the full message text.
+const savedEvents = new WeakMap<LedgerItem, { operator: string; agent: string; event: ReturnType<typeof eventOf> }>()
+
+function savedEvent(item: LedgerItem, operator: string, agent: string, searching: boolean) {
+  if (searching) return eventOf(item, operator, agent, true)
+  const cached = savedEvents.get(item)
+  if (cached?.operator === operator && cached.agent === agent) return cached.event
+  const event = eventOf(item, operator, agent)
+  savedEvents.set(item, { operator, agent, event })
+  return event
+}
+
+// Count cached messages without generating their Markdown previews. A turn is a heading.
+const countedKinds = new Set<LedgerItem['kind']>(['agent', 'stream', 'think', 'tool', 'plan', 'approval', 'ask', 'file', 'sub', 'end'])
+
 function indexTimeline(
   sessions: SessionInfo[], detail: ThreadDetail | null, live: LedgerItem[],
-  ledgerN: number, operator: string, searching: boolean,
+  ledgerN: number, ledgerSkip: number, operator: string, searching: boolean,
 ) {
   const buckets: TlEvent[][] = sessions.map(() => [])
   let indexed = 0
   if (detail && buckets.length) {
-    // The index follows the chat's window. The chat renders the ledger's last
-    // `ledgerN` cards and pages back from there, so a row outside that window
-    // points at a card that is not in the document — nothing to jump to, and
-    // nothing for the rails to line up on. A thread of a thousand turns then
-    // costs a page of rows rather than a thousand of them.
-    // Search can reveal a loaded card outside the window on selection.
+    // Only search needs previews outside the chat's mounted window.
     const page = searching ? 0 : Math.max(0, detail.ledger.length - ledgerN)
     // The ledger in hand may open mid-thread, after sessions whose cards are all
     // on older relay pages; it opens in the first session it holds a card of.
@@ -294,10 +306,9 @@ function indexTimeline(
       const next = sessions.findIndex((session, k) => k > si && session.anchor === item.uid)
       const opening = next >= 0
       if (opening) si = next
-      const e = isOpen ? null : eventOf(item, operator, sessions[si]?.route.split(' ')[0], searching)
-      // A turn heads its run rather than being one of its messages.
-      if (e && e.k !== 'turn') indexed++
-      if (index < page) return
+      if (countedKinds.has(item.kind)) indexed++
+      if (index < page || index >= detail.ledger.length - ledgerSkip) return
+      const e = isOpen ? null : savedEvent(item, operator, sessions[si].route.split(' ')[0], searching)
       if (opening && isOpen && item.tone === 'summon') {
         const from = sessions[si - 1].route.split(' ')[0]
         buckets[si].push({
@@ -313,7 +324,7 @@ function indexTimeline(
       if (e) buckets[si].push({ ...e, uid: item.uid })
     })
   }
-  if (buckets.length) {
+  if (buckets.length && !ledgerSkip) {
     const agent = sessions[sessions.length - 1]?.route.split(' ')[0]
     for (const item of live) {
       const e = eventOf(item, operator, agent, searching)

@@ -27,6 +27,23 @@ export function toolHeader(item: ToolItem) {
   return { title, icon: toolIcon[item.icon], status, color }
 }
 
+/** Walk the same groups the chat renders. A long tool sequence occupies one row. */
+export function moveLedgerEdge(ledger: LedgerItem[], edge: number, rows: number) {
+  const step = Math.sign(rows)
+  while (rows && edge + step >= 0 && edge + step <= ledger.length) {
+    const item = ledger[step > 0 ? edge : edge - 1]
+    edge += step
+    rows -= step
+    if (item.kind !== 'tool' && item.kind !== 'think') continue
+    for (;;) {
+      const next = ledger[step > 0 ? edge : edge - 1]
+      if ((next?.kind !== 'tool' && next?.kind !== 'think') || next.agentId !== item.agentId) break
+      edge += step
+    }
+  }
+  return edge
+}
+
 /** Consecutive thinking and calls share a group; results update calls in place. */
 export function traceRows(items: LedgerItem[], running: boolean): (LedgerItem | TraceGroup | ContextRow | AnnotatedMessage)[] {
   const rows: (LedgerItem | TraceGroup | ContextRow | AnnotatedMessage)[] = []

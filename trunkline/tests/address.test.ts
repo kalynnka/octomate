@@ -62,7 +62,7 @@ beforeEach(() => {
   mock.method(api, 'getThreadDetail', (id: string) => Promise.resolve({ ...detail, key: id }))
   mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const path = String(input)
-    if (path.endsWith('/api/trunkline/threads')) return Response.json(rows)
+    if (path.startsWith('/api/trunkline/threads?')) return Response.json({ items: rows, total: rows.length, has_more: false, next_cursor: '' })
     if (path.endsWith('/api/trunkline/routes')) return Response.json([])
     const thread = rows.find((each) => path.endsWith(`/threads/${each.id}`))
     return thread ? Response.json(thread) : new Response('{}', { status: 404 })
@@ -185,11 +185,11 @@ test('the root, or a thread this account cannot open, lands on the newest thread
 test('opening a draft supersedes a pending startup lookup immediately', async () => {
   let finish!: (response: Response) => void
   const pending = new Promise<Response>(resolve => { finish = resolve })
-  mock.method(globalThis, 'fetch', (url: string) => url.endsWith('/threads') ? pending : Promise.resolve(Response.json([])))
+  mock.method(globalThis, 'fetch', (url: string) => url.startsWith('/api/trunkline/threads?') ? pending : Promise.resolve(Response.json([])))
   const stop = followAddress()
   useConsole.getState().actions.startNewThread()
   assert.equal(window.location.pathname, '/threads/new')
-  finish(Response.json(rows))
+  finish(Response.json({ items: rows, total: rows.length, has_more: false, next_cursor: '' }))
   await settle()
   assert.equal(useConsole.getState().ntOn, true)
   assert.deepEqual(moves, ['replace /threads/new'])
