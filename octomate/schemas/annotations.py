@@ -31,11 +31,22 @@ class MessageAgent(BaseModel):
     name: str = Field(description="What the harness calls it; a subagent's type.")
 
 
+class MessageQuote(BaseModel):
+    """One selected passage and the user's optional comment on it."""
+
+    id: str | None = None
+    text: str = Field(min_length=1)
+    annotation: str | None = None
+
+
 class MessageAnnotations(BaseModel):
     raw: str = Field(
         description="Original harness text before separating injected context or citations."
     )
-    source: Literal["codex", "claude"]
+    source: Literal["codex", "claude", "deepseek"]
+    quotes: list[MessageQuote] = Field(
+        default_factory=list, exclude_if=lambda quotes: not quotes
+    )
     agent: MessageAgent | None = Field(
         default=None, description="Who wrote the prompt when no person did."
     )

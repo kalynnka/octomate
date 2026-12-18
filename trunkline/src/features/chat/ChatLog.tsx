@@ -1,16 +1,38 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { goLedgerTarget, nearChatBottom, syncRails, useConsole } from '@/state/console'
 import { useWorkbench } from '@/state/workbench'
-import { Icon } from '@/components/Icon'
 import { Skeleton } from '@/components/Skeleton'
 import { useAgents } from '@/lib/api/hooks'
 import { botLabel } from '@/lib/api/fold'
 import { AgentLabel, LedgerRow, TraceGroupRow } from './cards'
 import { MessageContext } from './MessageReferences'
 import { useChatRows } from './useChatRows'
-import { label, mono, display, statusNote } from '@/components/text'
+import { label, metaLine, mono, display, statusNote } from '@/components/text'
 
 const CARD_MAX = 'var(--trk-card-max)'
+
+// Inline formatting can split a single wrapped line into several text rectangles.
+function ledgerLineCenters(column: HTMLElement) {
+  const top = column.getBoundingClientRect().top
+  const nodes = document.createTreeWalker(column, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  const fragments: DOMRect[] = []
+  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    const parent = node.parentElement!
+    if (!node.textContent?.trim() || parent.closest('[hidden], [inert], [aria-hidden="true"], [data-folded]')) continue
+    const pane = parent.closest('.trk-trace-viewport, .trk-code-scroll, .trk-reply-text')?.getBoundingClientRect()
+    range.selectNodeContents(node)
+    for (const rect of range.getClientRects()) {
+      if (!rect.width || !rect.height || (pane && (rect.bottom <= pane.top || rect.top >= pane.bottom))) continue
+      fragments.push(rect)
+    }
+  }
+  const centers: number[] = []
+  for (const rect of fragments.sort((a, b) => a.top - b.top)) {
+    if (rect.top - top > (centers.at(-1) ?? -Infinity)) centers.push(rect.top - top + rect.height / 2)
+  }
+  return centers
+}
 
 function EarlierMessages() {
   const pending = useConsole(s => s.loadingOlder && !s.searchContext)
@@ -41,13 +63,28 @@ export function ChatLog() {
   const logRef = useRef<HTMLDivElement>(null)
   const thumbRef = useRef<HTMLDivElement>(null)
   const ledgerRef = useRef<HTMLDivElement>(null)
+  const jumpLabel = useRef<HTMLSpanElement>(null)
+  const lineCenters = useRef<number[] | null>(null)
   const arrivalsRef = useRef<MutationObserver | null>(null)
   const touchY = useRef<number | null>(null)
   const following = useRef(true)
-  const approval = useRef<AbortController | null>(null)
+  const followInput = useRef<AbortController | null>(null)
   const revealing = useRef<HTMLElement | null>(null)
   const opened = useRef<HTMLElement | null>(null)
   const dimensions = useRef({ height: 0, viewport: 0 })
+
+  const updateJump = () => {
+    const log = logRef.current!
+    if (!log.toggleAttribute('data-history', !nearChatBottom())) return
+    const column = ledgerRef.current!
+    const label = jumpLabel.current!
+    const edge = label.getBoundingClientRect().top - column.getBoundingClientRect().top
+    const lines = lineCenters.current ??= ledgerLineCenters(column)
+    const count = lines.length - lines.findLastIndex(center => center < edge) - 1
+    const more = useConsole.getState().ledgerSkip > 0
+    const text = count ? `${count}${more ? '+' : ''} ${count === 1 && !more ? 'line' : 'lines'} ↓` : 'Latest ↓'
+    if (label.textContent !== text) label.textContent = text
+  }
 
   useLayoutEffect(() => {
     const log = logRef.current!
@@ -193,7 +230,8 @@ export function ChatLog() {
       ledgerHeight = height
       width = log.clientWidth
       dimensions.current = { height: log.scrollHeight, viewport: log.clientHeight }
-      log.toggleAttribute('data-history', !nearChatBottom())
+      lineCenters.current = null
+      updateJump()
     }
     const observer = new ResizeObserver(() => {
       // Measuring animated rows during resize delivery can trigger another layout in WebKit.
@@ -205,7 +243,7 @@ export function ChatLog() {
     // an equally tall saved reply that won't trigger the resize observer.
     const unsubscribe = useConsole.subscribe((state, previous) => {
       if (!previous.running || state.running || state.selThreadId !== threadId || state.selConversationId !== previous.selConversationId) return
-      approval.current?.abort()
+      followInput.current?.abort()
       revealing.current = null
       opened.current = null
       if (state.ledgerSkip) void goLedgerTarget()
@@ -248,13 +286,13 @@ export function ChatLog() {
     arrivals.observe(column, { childList: true, subtree: true })
     arrivalsRef.current = arrivals
     const selectHistory = () => {
-      approval.current?.abort()
+      followInput.current?.abort()
       following.current = false
       revealing.current = null
     }
     log.addEventListener('ledger-jump', selectHistory)
     return () => {
-      approval.current?.abort()
+      followInput.current?.abort()
       unsubscribe()
       observer.disconnect()
       if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
@@ -300,6 +338,16 @@ export function ChatLog() {
     if (target instanceof Element && target.closest('.trk-trace-viewport')?.scrollTop) return
     loadOlder()
   }
+  // A folding approval or a streaming reply can restore an old scroll offset.
+  const followUntilInput = () => {
+    followInput.current?.abort()
+    const input = new AbortController()
+    followInput.current = input
+    for (const type of ['wheel', 'pointerdown', 'keydown']) {
+      window.addEventListener(type, () => input.abort(), { capture: true, passive: true, signal: input.signal })
+    }
+    opened.current = null
+  }
   const blank = ntOn && live.length === 0
   let assistantLabel: string | undefined
 
@@ -311,15 +359,7 @@ export function ChatLog() {
       onClickCapture={(event) => {
         if (!(event.target instanceof Element)) return
         if (event.target.closest('[data-approval-actions] .trk-action') && nearChatBottom()) {
-          // A collapsing approval can restore an old scroll offset during the reply.
-          // Keep following until the reader takes over in either pane.
-          approval.current?.abort()
-          const input = new AbortController()
-          approval.current = input
-          for (const type of ['wheel', 'pointerdown', 'keydown']) {
-            window.addEventListener(type, () => input.abort(), { capture: true, passive: true, signal: input.signal })
-          }
-          opened.current = null
+          followUntilInput()
           return
         }
         const toggle = event.target.closest<HTMLElement>('button[aria-expanded], summary')
@@ -381,7 +421,7 @@ export function ChatLog() {
         const resized = log.scrollHeight !== height || log.clientHeight !== viewport
         const leftTail = resized && log.scrollTop < height - viewport - 2 && !nearChatBottom(2)
         if (!log.hasAttribute('data-resizing-trace') && (!resized || leftTail)) {
-          if (following.current && approval.current?.signal.aborted === false && !nearChatBottom(2)) log.scrollTop = log.scrollHeight
+          if (following.current && followInput.current?.signal.aborted === false && !nearChatBottom(2)) log.scrollTop = log.scrollHeight
           following.current = nearChatBottom(2)
           const track = ledgerRef.current!.parentElement!
           // Don't subtract fractional scroll rounding on every animation frame.
@@ -391,7 +431,7 @@ export function ChatLog() {
           track.style.minHeight = reserve > 0 ? `${reserve}px` : ''
           dimensions.current.height = log.scrollHeight
         }
-        log.toggleAttribute('data-history', !nearChatBottom())
+        updateJump()
         onChatScroll(log.scrollTop)
       }}
       style={
@@ -472,14 +512,16 @@ export function ChatLog() {
         </div>
       </div>
     </div>
-    <button type="button" className="trk-jump-latest trk-nav-button" aria-label="Jump to latest message"
+    <button type="button" className="trk-jump-latest trk-nav-button" style={metaLine} aria-label="Jump to latest message"
       title="Jump to latest message" onClick={() => {
+        following.current = true
         revealing.current = null
-        opened.current = null
+        if (useConsole.getState().running) followUntilInput()
+        else opened.current = null
         if (searchContext) useConsole.setState({ searchContext: undefined })
         void goLedgerTarget()
       }}>
-      <Icon name="arrowDownToLine" size={16} />
+      <span ref={jumpLabel} />
     </button>
     <div className="trk-history-thumb" ref={thumbRef} hidden aria-hidden="true" />
   </>)

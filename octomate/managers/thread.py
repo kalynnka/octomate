@@ -7,14 +7,12 @@ import re
 import uuid
 from asyncio import TaskGroup
 from datetime import UTC, datetime
-from io import BytesIO
 from itertools import groupby
 
 from arcanus import Cursor, Page, Relation
 from arcanus.criteria import Ordering, with_identity_tiebreak
 from arcanus.expression import Expression
 from arcanus.materia.sqlalchemy import aliased, noload, selectinload
-from fastapi import UploadFile
 from pydantic import UUID7, AwareDatetime
 from pydantic_ai.messages import (
     BinaryContent,
@@ -36,7 +34,6 @@ from sqlalchemy import (
     union_all,
 )
 from sqlalchemy import update as sql_update
-from starlette.datastructures import Headers
 
 from octomate.config.agents import AgentRouteModelName
 from octomate.database import async_session
@@ -70,6 +67,7 @@ from octomate.schemas.segments import (
     FileSegment,
     MarkdownSegment,
     MessageSegment,
+    QuoteSegment,
     StoredFileData,
     TextSegment,
 )
@@ -92,7 +90,6 @@ from octomate.schemas.thread import (
     ThreadQuery,
 )
 from octomate.schemas.user import UserProfile
-from octomate.thumbnails import store_attachment
 from octomate.types.conversations import ChatType
 from octomate.types.threads import ThreadStatus
 from octomate.utils import is_zh_char, separate_zh_chars
@@ -1370,38 +1367,41 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 await self.redate_message(inbound, timestamp)
             return inbound
 
-        async def store(attachment: InlineAttachment) -> FileSegment:
-            with BytesIO(attachment.data) as source:
-                upload = UploadFile(
-                    source,
-                    filename=attachment.name,
-                    headers=Headers({"content-type": attachment.media_type}),
+        body = text.content if isinstance(text, TextContent) else text
+        annotations = (
+            MessageAnnotations.model_validate(text.metadata["annotations"])
+            if isinstance(text, TextContent)
+            else None
+        )
+        stored = await self.files.store_native_attachments(
+            attachments or [], owner_id=sender.user_id
+        )
+        if attachments and not stored:
+            annotations = annotations or MessageAnnotations.model_validate(
+                {"source": address.channel_tentacle_id, "raw": body}
+            )
+            for file in attachments:
+                annotations.reference(
+                    file.name,
+                    "Unimported attachment",
+                    note="Server security settings blocked this attachment.",
                 )
-                stored = await store_attachment(
-                    self.files, upload, owner_id=sender.user_id
-                )
-            return FileSegment(data=StoredFileData(file_id=stored.id))
 
         segments: list[MessageSegment] = []
-        if isinstance(text, TextContent):
-            segments.append(
-                TextSegment(
-                    data={
-                        "text": text.content,
-                        "annotations": MessageAnnotations.model_validate(
-                            text.metadata["annotations"]
-                        ),
-                    }
+        match annotations:
+            case MessageAnnotations():
+                segments.extend(
+                    QuoteSegment(data=quote) for quote in annotations.quotes
                 )
-            )
-        elif text or not attachments:
-            segments.append(TextSegment(data={"text": text}))
-        if attachments:
-            if sender.user_id is None:
-                raise ValueError("Native attachments require a registered owner")
-            async with TaskGroup() as group:
-                uploads = [group.create_task(store(item)) for item in attachments]
-            segments.extend(task.result() for task in uploads)
+                annotations.quotes = []
+                segments.append(
+                    TextSegment(data={"text": body, "annotations": annotations})
+                )
+            case None if body or not stored:
+                segments.append(TextSegment(data={"text": body}))
+        segments.extend(
+            FileSegment(data=StoredFileData(file_id=file.id)) for file in stored
+        )
         [inbound] = await self.record_inbounds(
             [
                 MessageEvent(

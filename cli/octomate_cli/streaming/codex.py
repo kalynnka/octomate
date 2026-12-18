@@ -21,7 +21,11 @@ class CodexSessionTail(SessionTail):
         self, conversation_id: UUID7, start: int, end: int, raw: bytes
     ) -> StreamLine:
         frame = await super().frame(conversation_id, start, end, raw)
-        if conversation_id != self.conversation_id or not self.cwd:
+        if (
+            not self.accepts_html_snapshots
+            or conversation_id != self.conversation_id
+            or not self.cwd
+        ):
             return frame
         workspace = Path(self.cwd)
         frame.visualizations = [

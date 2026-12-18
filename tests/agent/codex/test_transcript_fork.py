@@ -24,7 +24,6 @@ from octomate.config.agents import CodexConfig
 from octomate.database import async_session
 from octomate.habitat import NativeHabitat
 from octomate.managers.conversation import ConversationManager
-from octomate.managers.files import FileManager
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.files import File
 from octomate.schemas.runs import ExternalAgentRun
@@ -54,11 +53,8 @@ async def case(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> ForkCase:
-    octomate = Octomate(
-        files=FileManager(
-            storage=opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
-        )
-    )
+    octomate = Octomate()
+    octomate.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
     home = tmp_path / "codex"
     tentacle = CodexTentacle(
         octomate,

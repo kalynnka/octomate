@@ -16,7 +16,8 @@ export interface FileReference {
 
 export interface MessageAnnotations {
   raw: string
-  source: 'codex' | 'claude'
+  source: 'codex' | 'claude' | 'deepseek'
+  quotes?: { id?: string | null; text: string; annotation?: string | null }[]
   /** who wrote the prompt when no person did */
   agent?: { id: string; name: string } | null
   contexts: { title: string; text: string; rollout_ids: string[] }[]

@@ -138,6 +138,7 @@ export interface NativeQuestionReply {
   callId: string
   index?: number
   questionId?: string
+  question?: string
   answer: AskAnswer
 }
 
@@ -150,7 +151,9 @@ export function nativeQuestionReplies(text: string): NativeQuestionReply[] | nul
       if (!payload || typeof payload !== 'object' || !('kind' in payload) || payload.kind !== 'answer_to_pending_question' || !('tool' in payload) || payload.tool !== 'ask_user_question' || !('callId' in payload) || typeof payload.callId !== 'string') return null
       const callId = payload.callId
       const answers = deepseekAnswers(payload)
-      return answers?.length ? answers.map(answer => ({ ...answer, callId })) : null
+      if (!answers?.length) return null
+      const card = nativeQuestion(callId, 'ask_user_question', payload, 'DeepSeek')
+      return answers.map(answer => ({ ...answer, callId, question: card?.questions.find(q => q.nativeId === answer.questionId)?.body }))
     }
     const payload: unknown = JSON.parse(match[1])
     if (!Array.isArray(payload) || !payload.length) return null
@@ -160,7 +163,7 @@ export function nativeQuestionReplies(text: string): NativeQuestionReply[] | nul
       if (!reply || typeof reply !== 'object' || !('questionItemId' in reply) || typeof reply.questionItemId !== 'string' || !('question' in reply) || typeof reply.question !== 'string' || !('answer' in reply) || typeof reply.answer !== 'string') return null
       const id: unknown = JSON.parse(reply.questionItemId)
       if (!Array.isArray(id) || id.length !== 3 || id[0] !== 'request_user_input_async' || typeof id[1] !== 'string' || typeof id[2] !== 'number' || !Number.isInteger(id[2]) || id[2] < 0) return null
-      replies.push({ callId: id[1], index: id[2], answer: reply.answer })
+      replies.push({ callId: id[1], index: id[2], question: reply.question, answer: reply.answer })
     }
     return replies
   } catch {
@@ -169,14 +172,32 @@ export function nativeQuestionReplies(text: string): NativeQuestionReply[] | nul
   }
 }
 
+/** A native answer can reach the ledger before the tool call is committed or paged in. */
+export function replyCard(replies: NativeQuestionReply[]): Extract<LedgerItemDraft, { kind: 'ask' }> | undefined {
+  if (!replies.length) return
+  const questions: AskQuestion[] = []
+  for (const reply of replies) {
+    if (!reply.question || reply.callId !== replies[0].callId) return
+    questions.push({ body: reply.question, options: [], multiSelect: false, answer: reply.answer })
+  }
+  const deepseek = replies[0].questionId !== undefined
+  const nativeAgent = deepseek ? 'DeepSeek' : 'Codex'
+  return {
+    kind: 'ask', state: 'answered', title: questions.length === 1 ? 'Question' : 'Questions',
+    tool: deepseek ? 'ask_user_question' : 'request_user_input_async', nativeAgent, meta: 'Answered in ' + nativeAgent, questions,
+  }
+}
+
 export function nativeQuestionAnswered(
   card: Extract<LedgerItemDraft, { kind: 'ask' }>,
   replies: NativeQuestionReply[],
+  matched?: Set<NativeQuestionReply>,
 ): Extract<LedgerItemDraft, { kind: 'ask' }> {
   const answers = replies.filter(reply => reply.callId === card.nativeCallId)
   if (!answers.length) return card
   const questions = card.questions.map((question, index) => {
     const answer = answers.findLast(reply => reply.index === index || (reply.questionId !== undefined && reply.questionId === question.nativeId))
+    if (answer) matched?.add(answer)
     return answer ? { ...question, answer: answer.answer } : question
   })
   return { ...card, questions, state: questions.every(question => question.answer !== undefined) ? 'answered' : 'waiting' }
@@ -799,12 +820,22 @@ export class TurnFold {
         const contents = prompts.map(part => promptContent(part.content))
         const attachmentIds = requests.flatMap(message => message.metadata?.attachment_ids ?? [])
         const text = contents.map(content => content.text).join('\n')
-        for (const reply of nativeQuestionReplies(text) ?? []) {
+        const replies = nativeQuestionReplies(text) ?? []
+        const matched = new Set<NativeQuestionReply>()
+        for (const reply of replies) {
           const card = this.questions.get(reply.callId)
           if (!card) continue
-          const answered = { ...nativeQuestionAnswered(card, [reply]), uid: card.uid }
+          const answered = { ...nativeQuestionAnswered(card, [reply], matched), uid: card.uid }
           this.questions.set(reply.callId, answered)
           this.sink.patch(card.uid, answered)
+        }
+        if (replies.length && !attachmentIds.length && !contents.some(content => content.annotations)) {
+          if (matched.size === replies.length) break
+          const fallback = this.nativeAgent && replyCard(replies.filter(reply => !matched.has(reply)))
+          if (fallback) {
+            this.sink.push({ ...fallback, uid: event.enqueue_id })
+            break
+          }
         }
         this.sink.push({
           kind: 'user', uid: event.enqueue_id, messageId: event.enqueue_id, who: this.sender?.name || 'operator', userId: this.sender?.user_id,

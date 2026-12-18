@@ -427,9 +427,7 @@ async def test_a_stop_returns_before_the_late_reply_and_completion(
 def stream_client(*, storage: Path | None = None) -> tuple[TestClient, CodexTentacle]:
     octomate = Octomate(config=OctomateConfig(auth=auth_config()))
     if storage is not None:
-        octomate.files = FileManager(
-            storage=opendal.AsyncOperator("fs", root=str(storage))
-        )
+        octomate.files.storage = opendal.AsyncOperator("fs", root=str(storage))
     tentacle = octomate.connect(
         CodexTentacle(
             octomate,
@@ -561,8 +559,8 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
     transcript.write_bytes(data)
     client, tentacle = stream_client(storage=tmp_path / "storage")
     host = tentacle.octomate
+    host.config.attachments.html_snapshots = True
     host.config.artifacts.sandbox_origin = AnyHttpUrl("https://sandbox.example")
-    host.artifacts.files = host.files
 
     async def inspect_capture() -> tuple[HtmlArtifact, ThreadArtifact]:
         async with async_session() as session:
@@ -598,11 +596,13 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
         with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
             websocket.send_text(hello_json())
             welcome = StreamWelcome.model_validate_json(websocket.receive_text())
+            assert welcome.accepts_html_snapshots
             tail = CodexSessionTail(
                 SESSION_ID,
                 transcript,
                 welcome.conversation_id,
                 welcome.offsets,
+                accepts_html_snapshots=welcome.accepts_html_snapshots,
                 cwd=str(tmp_path),
             )
             outgoing = [

@@ -135,7 +135,7 @@ class Octomate(FastAPI):
     mcp: McpManager = field(init=False)
     artifacts: ArtifactManager = field(init=False)
     users: UserManager = field(init=False)
-    files: FileManager = field(default_factory=FileManager)
+    files: FileManager = field(init=False)
     skills: SkillManager = field(init=False)
 
     # Scoped API tokens, shared by MCP verification and hook guards.
@@ -223,6 +223,7 @@ class Octomate(FastAPI):
             projects=ProjectManager(volumes=volumes),
             volumes=volumes,
         )
+        self.files = FileManager(attachments=self.config.attachments)
         self.threads = ThreadManager(
             users=self.users,
             files=self.files,

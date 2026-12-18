@@ -1261,6 +1261,7 @@ aside:is([data-dragging], :has(> .hov-resize:is(:hover, :focus-visible))) {
 .trk-reference-chip { display: inline-flex; align-items: center; min-width: 0; gap: 4px; padding: 2px 5px; min-height: 24px; border-radius: var(--radius-soft-sm); font: 10px/1.4 var(--font-mono); white-space: nowrap; }
 .trk-reference-link:not([data-unavailable]) { text-decoration: underline; text-underline-offset: 2px; }
 .trk-file-reference[data-unavailable] { color: var(--fg-1); cursor: help; user-select: text; }
+.trk-file-reference[data-unavailable] > .trk-reference-name { color: var(--fg-2); text-decoration: underline dotted; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .trk-file-reference[data-unavailable] > code { display: block; min-width: 0; overflow-wrap: anywhere; font: .85em var(--font-mono); background: var(--trk-wash-strong); padding: 1px 5px; }
 .trk-reference-chip[data-unavailable] > code { font-size: 1em; overflow: hidden; text-overflow: ellipsis; }
 .trk-reference-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1310,6 +1311,12 @@ html[data-theme='dark'] :is(.trk-dot-grid, .trk-reference-tooltip) { --trk-grain
 .trk-composer-quote { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0 0; }
 .trk-composer-quote > blockquote { flex: 1; min-width: 0; }
 .trk-reply-text > .trk-md { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.trk-user-annotations { margin: 0; padding-left: 22px; }
+.trk-user-annotations:has(> :only-child) { padding-left: 0; list-style: none; }
+.trk-user-annotations > li::marker { color: var(--fg-2); }
+.trk-user-annotations > li + li { margin-top: 12px; }
+.trk-user-annotations > li > .trk-md ~ .trk-md { border-left: 2px solid transparent; padding-left: 12px; }
+.trk-user-annotations + .trk-md { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-divider); }
 .trk-draft-quote { color: var(--fg-2); }
 .trk-draft-quote-marker { color: transparent; background: linear-gradient(to right, var(--fg-3) 2px, transparent 2px); }
 .trk-quote-close { width: 40px; height: 40px; flex-basis: 40px; }
@@ -1995,16 +2002,17 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
 .trk-history-start:has(.trk-history-loading) button { visibility: hidden; }
 .trk-history-start .trk-history-loading { place-self: center; line-height: 0; }
 .trk-jump-latest.trk-nav-button {
-  position: absolute; z-index: 3; bottom: 28px; left: 50%; translate: -50% 4px;
-  display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%;
-  color: var(--fg-1); background: var(--surface-raised); border: 1px solid var(--line-color); box-shadow: var(--shadow-soft);
-  opacity: 0; visibility: hidden;
+  position: absolute; z-index: 3; bottom: 0; right: 12px;
+  display: grid; align-items: end; height: 44px; padding-inline: 8px;
+  color: var(--fg-3); visibility: hidden;
 }
-#trk-chatlog[data-history] + .trk-jump-latest { visibility: visible; opacity: 1; translate: -50% 0; }
-.trk-jump-latest:is(:hover, :focus-visible) { color: var(--color-accent); border-color: currentColor; }
+.trk-jump-latest > span { line-height: 16px; white-space: nowrap; }
+.trk-activity-strip:empty { display: none; }
+#trk-chatlog[data-history] + .trk-jump-latest { visibility: visible; }
+#trk-chatlog[data-history] ~ .trk-activity-strip { display: block; min-height: 16px; padding-right: 112px; }
+.trk-jump-latest:is(:hover, :focus-visible) { color: var(--fg-1); }
 @media (prefers-reduced-motion: no-preference) {
   .trk-history-loading { animation: lt-fade-in var(--motion-fast) var(--ease-out); }
-  .trk-jump-latest { transition: translate var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
 }
 .trk-chat-history[data-dial='true'] #trk-chatlog { padding-left: 52px; }
 .trk-composer-toolbar { flex-shrink: 0; }

@@ -95,6 +95,8 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
             id=id,
             octomate=octomate,
             nerves=octomate.nerves,
+            files=octomate.files,
+            users=octomate.users,
             ink=self.ink,
             chromo=self.chromo,
             config=config,
@@ -109,7 +111,7 @@ class DiscordTentacle(ChannelTentacle[discord.Message, DiscordOutboundMessage]):
             markdown=self.feelers.markdown,
             artifacts=DiscordArtifactFeeler(
                 artifacts=self.octomate.artifacts,
-                users=self.octomate.users,
+                users=self.users,
                 ink=self.ink,
             ),
             segments=self.feelers.segments,

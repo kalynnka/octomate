@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate import Octomate
 from octomate.config import OctomateConfig
 from octomate.database import async_session
-from octomate.managers.files import FileManager
 from octomate.managers.skills import SkillManager
 from octomate.schemas.skills import (
     ArchiveSkillSource,
@@ -40,12 +39,8 @@ def package() -> Skill:
 async def client(
     in_memory_engine: AsyncEngine, tmp_path: Path
 ) -> AsyncIterator[httpx2.AsyncClient]:
-    app = Octomate(
-        config=OctomateConfig(auth=auth_config()),
-        files=FileManager(
-            storage=opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
-        ),
-    )
+    app = Octomate(config=OctomateConfig(auth=auth_config()))
+    app.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
     assert app.auth is not None
     password = await app.auth.hash_password(SecretStr("correct horse battery staple"))
     async with async_session() as session:

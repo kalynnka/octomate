@@ -45,7 +45,7 @@ from octomate.events import (
 )
 from octomate.nerve import ThreadTopic
 from octomate.schemas.conversation import Conversation
-from octomate.schemas.segments import StoredFileData
+from octomate.schemas.segments import StoredFileData, TextSegment
 from octomate.schemas.thread import Kick, Thread, ThreadKey
 from octomate.schemas.user import User
 from octomate.tentacles.deepseek import DeepseekTentacle
@@ -225,9 +225,12 @@ def test_entries_flow_over_the_socket_and_the_next_connect_resumes(
             }
 
 
-def test_attachment_only_prompt_keeps_files_in_prompt_order() -> None:
+@pytest.mark.parametrize("provider", [False, True])
+def test_attachment_only_prompt_keeps_files_in_prompt_order(provider: bool) -> None:
     client, tentacle = stream_client()
     app = tentacle.octomate
+    if provider:
+        app.config.attachments.native_collection = "provider"
     image, document = b"picture", b"notes"
     image_id = "sha256:" + hashlib.sha256(image).hexdigest()
     file_id = "sha256:" + hashlib.sha256(document).hexdigest()
@@ -246,6 +249,12 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order() -> None:
                 },
             },
             {"type": "image", "mediaType": "image/png", "data": "bGVnYWN5"},
+            {
+                "type": "video",
+                "mediaType": "video/mp4",
+                "name": "movie.mp4",
+                "data": "dmlkZW8=",
+            },
             {
                 "type": "file",
                 "attachment": {
@@ -269,28 +278,39 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order() -> None:
             for part in row.segments
             if isinstance(part.data, StoredFileData)
         ]
-        assert [await app.files.read(key, owner_id=owner.id) for key in ids] == [
-            image,
-            b"legacy",
-            document,
-        ]
-        assert (await app.files.get(ids[-1], owner_id=owner.id)).name == "notes.txt"
+        expected = (
+            [image, b"legacy", b"video", document]
+            if provider
+            else [b"legacy", b"video"]
+        )
+        assert [await app.files.read(key, owner_id=owner.id) for key in ids] == expected
+        if provider:
+            assert (await app.files.get(ids[-1], owner_id=owner.id)).name == "notes.txt"
+        else:
+            segment = row.segments[0]
+            assert isinstance(segment, TextSegment)
+            assert "annotations" in segment.data
+            assert [ref.path for ref in segment.data["annotations"].references] == [
+                "Attachment 1",
+                "notes.txt",
+            ]
         prompt, _ = await app.conversations.history(conversation_id)
         assert prompt.metadata
         assert prompt.metadata["attachment_ids"] == list(map(str, ids))
         assert "bGVnYWN5" not in json.dumps(prompt.metadata)
+        assert "dmlkZW8=" not in json.dumps(prompt.metadata)
 
     with client:
         assert client.portal is not None
         with client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as websocket:
             websocket.send_text(hello_json())
             welcome = StreamWelcome.model_validate_json(websocket.receive_text())
-            assert welcome.accepts_attachment_chunks
+            assert welcome.accepts_attachment_chunks is provider
             for event in events:
                 line = StreamLine.model_validate_json(
                     line_json(welcome.conversation_id, event)
                 )
-                if event["type"] == "user/message":
+                if event["type"] == "user/message" and provider:
                     line.attachment_sizes = {
                         file_id: len(document),
                         image_id: len(image),
@@ -307,9 +327,11 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order() -> None:
         client.portal.call(verify, welcome.conversation_id)
 
 
-@pytest.mark.parametrize("chunk", [b"bad", b"too large", b""])
-def test_invalid_attachment_keeps_the_resume_position(chunk: bytes) -> None:
-    client, _ = stream_client()
+@pytest.mark.parametrize("chunk", [b"bad", b"too large", b"", None])
+def test_invalid_attachment_keeps_the_resume_position(chunk: bytes | None) -> None:
+    client, tentacle = stream_client()
+    if chunk is not None:
+        tentacle.octomate.config.attachments.native_collection = "provider"
     with client:
         with client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as websocket:
             websocket.send_text(hello_json())
@@ -323,7 +345,8 @@ def test_invalid_attachment_keeps_the_resume_position(chunk: bytes) -> None:
                 attachment_sizes={key: 3},
             )
             websocket.send_text(line.model_dump_json())
-            websocket.send_bytes(chunk)
+            if chunk is not None:
+                websocket.send_bytes(chunk)
             with pytest.raises(WebSocketDisconnect) as closed:
                 websocket.receive_text()
             assert closed.value.code == 1008

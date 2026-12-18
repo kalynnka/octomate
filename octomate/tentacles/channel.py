@@ -63,10 +63,11 @@ from octomate.tentacles.feelers.output import (
 )
 from octomate.tentacles.feelers.status import PlainTextStatusFeeler
 from octomate.tentacles.siphon import Siphon
-from octomate.thumbnails import store_attachment
 
 if TYPE_CHECKING:
     from octomate.base import Octomate
+    from octomate.managers.files import FileManager
+    from octomate.managers.user import UserManager
     from octomate.schemas.files import OutboundAttachment
     from octomate.tentacles.discord import DiscordTentacle
     from octomate.tentacles.lark import LarkTentacle
@@ -258,6 +259,8 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
     ink: ChannelInk[MessageT]
     chromo: Chromo[RawT, MessageT]
     nerves: Nerves
+    files: FileManager
+    users: UserManager
     config: ChannelConfig
 
     def __init__(
@@ -266,12 +269,16 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         octomate: Octomate,
         *,
         nerves: Nerves,
+        files: FileManager,
+        users: UserManager,
         ink: ChannelInk[MessageT],
         chromo: Chromo[RawT, MessageT],
         config: ChannelConfig,
     ) -> None:
         super().__init__(id=id, octomate=octomate)
         self.nerves = nerves
+        self.files = files
+        self.users = users
         self.config = config
         self.ink = ink
         self.chromo = chromo
@@ -302,7 +309,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
             oauth=oauth_feeler,
             artifacts=PlainTextArtifactFeeler(
                 artifacts=self.octomate.artifacts,
-                users=self.octomate.users,
+                users=self.users,
                 segments=segments_feeler,
             ),
         )
@@ -394,7 +401,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                 title = event.chat_name or await self.ink.get_group_name(event.chat_id)
             elif event.chat_type == "dm":
                 title = self.self_profile.name or None
-                profile = await self.octomate.users.profile(self.id, event.user_id)
+                profile = await self.users.profile(self.id, event.user_id)
                 owner_id = profile.user_id if profile is not None else None
             thread = await self.octomate.threads.ensure(
                 address,
@@ -652,14 +659,13 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         ]
         if not pending:
             return
-        sender = await self.octomate.users.ensure_profile(self.id, event.sender)
+        sender = await self.users.ensure_profile(self.id, event.sender)
         event.sender = sender
 
         async def store_segment(segment: FileSegment, resource: FileData) -> None:
             upload = await self.ink.download_file(resource, str(event.message_id))
             try:
-                stored = await store_attachment(
-                    self.octomate.files,
+                stored = await self.files.store_attachment(
                     upload,
                     owner_id=sender.user_id,
                     read_preview=partial(self.ink.download_thumbnail, resource),

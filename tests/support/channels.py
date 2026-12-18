@@ -391,6 +391,8 @@ class FakeChannelTentacle(ChannelTentacle[RawMessage, NativeMessage]):
             id=id,
             octomate=host,
             nerves=host.nerves,
+            files=host.files,
+            users=host.users,
             ink=self.recording_ink,
             chromo=chromo or FakeChromo(),
             config=config

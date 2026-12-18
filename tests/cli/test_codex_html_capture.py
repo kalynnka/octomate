@@ -16,9 +16,12 @@ from websockets.asyncio.client import ClientConnection
 ROOT = uuid7()
 
 
-@pytest.mark.parametrize("tail_type", [SessionTail, CodexSessionTail])
+@pytest.mark.parametrize(
+    ("tail_type", "enabled"),
+    [(SessionTail, True), (CodexSessionTail, False), (CodexSessionTail, True)],
+)
 async def test_native_frames_keep_raw_lines_and_attach_unique_snapshots(
-    tmp_path: Path, tail_type: type[SessionTail]
+    tmp_path: Path, tail_type: type[SessionTail], enabled: bool
 ) -> None:
     source = tmp_path / "counter.html"
     source.write_text("<button>上海 ✓</button>")
@@ -36,7 +39,16 @@ async def test_native_frames_keep_raw_lines_and_attach_unique_snapshots(
     )
     transcript = tmp_path / "rollout.jsonl"
     transcript.write_bytes(raw.encode() + b"\n")
-    tail = tail_type("native", transcript, ROOT, {ROOT: 0}, cwd=str(tmp_path))
+    tail = tail_type(
+        "native",
+        transcript,
+        ROOT,
+        {ROOT: 0},
+        cwd=str(tmp_path),
+        accepts_html_snapshots=enabled,
+    )
+    if not enabled:
+        source.unlink()
     socket = AsyncMock(spec=ClientConnection)
 
     assert await tail.pump(socket)
@@ -45,8 +57,8 @@ async def test_native_frames_keep_raw_lines_and_attach_unique_snapshots(
     assert frame.line == raw
     assert frame.start == 0
     assert frame.end == len(raw.encode()) + 1
-    assert len(frame.visualizations) == int(tail_type is CodexSessionTail)
-    if tail_type is CodexSessionTail:
+    assert len(frame.visualizations) == int(enabled and tail_type is CodexSessionTail)
+    if enabled and tail_type is CodexSessionTail:
         [snapshot] = frame.visualizations
         assert snapshot.reference.model_dump(mode="json") == reference
         assert snapshot.html == "<button>上海 ✓</button>"
@@ -72,6 +84,7 @@ async def test_capture_needs_the_root_rollout_and_a_workspace(
         ROOT,
         {ROOT: 0},
         cwd=str(tmp_path) if child else "",
+        accepts_html_snapshots=True,
     )
     id_ = uuid7() if child else ROOT
     frame = await tail.frame(id_, 0, len(raw) + 1, raw)
@@ -102,7 +115,12 @@ async def test_prompts_and_tool_output_cannot_trigger_file_reads(
         }
     )
     tail = CodexSessionTail(
-        "native", tmp_path / "rollout.jsonl", ROOT, {ROOT: 0}, cwd=str(tmp_path)
+        "native",
+        tmp_path / "rollout.jsonl",
+        ROOT,
+        {ROOT: 0},
+        cwd=str(tmp_path),
+        accepts_html_snapshots=True,
     )
     frame = await tail.frame(ROOT, 0, len(raw.encode()) + 1, raw.encode())
     assert frame.visualizations == []
@@ -135,7 +153,12 @@ async def test_native_capture_uses_the_same_bounded_file_checks(
         }
     )
     tail = CodexSessionTail(
-        "native", tmp_path / "rollout.jsonl", ROOT, {ROOT: 0}, cwd=str(workspace)
+        "native",
+        tmp_path / "rollout.jsonl",
+        ROOT,
+        {ROOT: 0},
+        cwd=str(workspace),
+        accepts_html_snapshots=True,
     )
     with pytest.raises((ValueError, OSError)):
         await tail.frame(ROOT, 0, len(raw.encode()) + 1, raw.encode())

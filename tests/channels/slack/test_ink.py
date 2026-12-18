@@ -18,7 +18,6 @@ from slack_sdk.web.async_chat_stream import AsyncChatStream
 from slack_sdk.web.async_client import AsyncWebClient
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from octomate.managers.files import FileManager
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import FileData, FileSegment, StoredFileData
 from octomate.schemas.user import UserProfile
@@ -238,8 +237,8 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
 ) -> None:
     channel = slack_channel(FakeSlackInk())
     channel.ink = SlackInk(SecretStr("test"))
-    files = FileManager(storage=opendal.AsyncOperator("fs", root=str(tmp_path)))
-    channel.octomate.files = files
+    files = channel.files
+    files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     user = await a_user("alice", profiles={channel.id: "U1"})
     original = BytesIO()
     Image.new("RGB", (160, 80), "red").save(original, "PNG")

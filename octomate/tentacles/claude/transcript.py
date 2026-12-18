@@ -137,7 +137,7 @@ class TranscriptUserMessage(TranscriptSchema):
             return []
         files: list[InlineAttachment] = []
         for block in self.content:
-            if block.get("type") not in ("image", "document"):
+            if block.get("type") not in ("image", "document", "audio", "video", "file"):
                 continue
             match block.get("source"):
                 case {
