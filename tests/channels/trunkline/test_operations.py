@@ -294,7 +294,8 @@ async def test_inherited_chat_does_not_grant_access_to_a_private_fork(
     for suffix in ("", "/messages", "/conversations", "/operations"):
         assert (await client.get(f"{path}{suffix}")).status_code == 200
     assert str(destination.id) in {
-        thread["id"] for thread in (await client.get("/api/trunkline/threads")).json()
+        thread["id"]
+        for thread in (await client.get("/api/trunkline/threads")).json()["items"]
     }
     messages = (await client.get(f"{path}/messages")).json()["items"]
     assert inherited.message_text in {message["message_text"] for message in messages}
@@ -315,7 +316,8 @@ async def test_inherited_chat_does_not_grant_access_to_a_private_fork(
     for suffix in ("", "/messages", "/conversations", "/operations"):
         assert (await client.get(f"{path}{suffix}")).status_code == 404
     assert str(destination.id) not in {
-        thread["id"] for thread in (await client.get("/api/trunkline/threads")).json()
+        thread["id"]
+        for thread in (await client.get("/api/trunkline/threads")).json()["items"]
     }
     linked = await case.app.users.profile("lark", "ou_bob")
     assert linked is not None
@@ -394,7 +396,7 @@ async def test_teleport_creates_independent_owned_destination(
         assert case.far.opened_dms == []
     # You asked for the move, so nothing runs there until you write.
     assert case.agent.turns == []
-    threads = await case.app.threads.list_threads(user_id=case.owner.id)
+    threads = await case.app.threads.list_thread(user_id=case.owner.id)
     landed = next(thread for thread in threads if thread.id != case.thread.id)
     assert landed.id != case.thread.id
     assert landed.title == "Radio check"
@@ -518,7 +520,7 @@ async def test_a_teleport_with_a_prompt_sends_it_where_it_lands(
     assert "run_error" not in [event["event_kind"] for event in events]
     [run] = case.agent.turns
     assert "Pick up the review" in str(run.prompt)
-    threads = await case.app.threads.list_threads(user_id=case.owner.id)
+    threads = await case.app.threads.list_thread(user_id=case.owner.id)
     [landed] = [thread for thread in threads if thread.id != case.thread.id]
     assert run.thread_id == landed.id
     stored = await case.app.threads.get(landed.id)
@@ -1039,7 +1041,7 @@ async def test_new_trunkline_destination_is_owned_and_independent(
         kinds = [event["event_kind"] for event in await settled(live)]
     assert "run_error" not in kinds
     assert "gateway" in kinds
-    listed = await case.app.threads.list_threads(user_id=case.owner.id)
+    listed = await case.app.threads.list_thread(user_id=case.owner.id)
     [landed] = [thread for thread in listed if thread.id != case.thread.id]
     assert landed.channel_tentacle_id == "trunkline"
     assert landed.chat_type == "thread"

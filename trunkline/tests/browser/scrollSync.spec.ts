@@ -17,7 +17,7 @@ for (const zoom of [0.9, 1.3]) {
           pane.style.cssText = 'height:400px;width:300px;padding:0;overflow:auto;overflow-anchor:none;flex-shrink:0'
           const content = document.createElement('div')
           content.style.padding = '100px 0 500px'
-          for (let index = 0; index < 20; index++) {
+          for (let index = 0; index < 240; index++) {
             const row = document.createElement('div')
             row.textContent = `Message ${index}`
             row.style.height = source === 'chat' ? '300px' : '80px'
@@ -77,6 +77,66 @@ for (const zoom of [0.9, 1.3]) {
       expect(Math.abs(interrupted.source - interrupted.expectedSource)).toBeLessThan(2)
       expect(Math.abs(interrupted.target - interrupted.expectedTarget)).toBeLessThan(2)
 
+      const burst = await offset.evaluate(async (top, source) => {
+        const from = document.getElementById(source === 'chat' ? 'trk-chatlog' : 'trk-timeline')!
+        const to = document.getElementById(source === 'chat' ? 'trk-timeline' : 'trk-chatlog')!
+        const fromHeight = source === 'chat' ? 300 : 80
+        const toHeight = source === 'chat' ? 80 : 300
+        const start = top(to)
+        const destination = from.firstElementChild!.childElementCount - 2
+        let travel = 0
+        for (let i = 1; i <= 16; i++) {
+          from.scrollTop = 54 + destination * i / 16 * fromHeight
+          await new Promise(requestAnimationFrame)
+          travel = Math.max(travel, Math.abs(top(to) - start))
+        }
+        // A long, uninterrupted gesture must move both panes before it ends.
+        const stops = new Set<number>()
+        const record = () => stops.add(top(to))
+        to.addEventListener('scroll', record)
+        await new Promise(resolve => setTimeout(resolve, 650))
+        to.removeEventListener('scroll', record)
+        const aligned = top(to) - (54 + (top(from) - 54) * toHeight / fromHeight)
+        const before = top(from)
+        if (source === 'chat') {
+          // A fold clamps the timeline's offset. That scroll isn't reader input.
+          const content = to.firstElementChild as HTMLElement
+          content.style.paddingBottom = '36px'
+          await new Promise(resolve => setTimeout(resolve, 650))
+          content.style.paddingBottom = '500px'
+        }
+        return { travel, aligned, drift: top(from) - before, stops: stops.size }
+      }, source)
+      expect(Math.abs(burst.drift)).toBeLessThan(2)
+      expect(burst.travel).toBeGreaterThan(400)
+      expect(burst.stops).toBeLessThanOrEqual(1)
+      expect(Math.abs(burst.aligned)).toBeLessThan(2)
+
+      if (source === 'chat') {
+        // A shorter timeline can hit its limit several rows before chat.
+        // Small wheel steps should move it while the gesture is still in progress.
+        const slow = await offset.evaluate(async top => {
+          const log = document.getElementById('trk-chatlog')!
+          const rail = document.getElementById('trk-timeline')!
+          const content = rail.firstElementChild as HTMLElement
+          // The last reachable anchor is only two pixels short of the bottom.
+          content.style.paddingBottom = '36px'
+          log.scrollTop = log.scrollHeight
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+          const start = top(rail)
+          const remaining = rail.scrollHeight - rail.clientHeight - rail.scrollTop
+          for (let i = 0; i < 12; i++) {
+            log.scrollTop -= 8
+            await new Promise(requestAnimationFrame)
+          }
+          const travel = start - top(rail)
+          content.style.paddingBottom = '500px'
+          return { remaining, travel }
+        })
+        expect(Math.abs(slow.remaining)).toBeLessThan(2)
+        expect(slow.travel).toBeGreaterThan(5)
+      }
+
       await page.emulateMedia({ reducedMotion: 'reduce' })
       const positions = await offset.evaluate(async (top, source) => {
         const from = document.getElementById(source === 'chat' ? 'trk-chatlog' : 'trk-timeline')!
@@ -84,12 +144,16 @@ for (const zoom of [0.9, 1.3]) {
         const fromHeight = source === 'chat' ? 300 : 80
         const toHeight = source === 'chat' ? 80 : 300
         const samples: { actual: number; expected: number; source: number; requested: number }[] = []
+        // Some indexed events (e.g. a context-only prompt) have no chat card.
+        const missing = document.getElementById('pm-row-4')!
+        missing.removeAttribute('id')
         for (const progress of [0.2, 0.35, 0.5, 0.65, 0.8]) {
           const requested = 100 + (3 + progress) * fromHeight - 46
           from.scrollTop = requested
           await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
           samples.push({ actual: top(to), expected: 54 + (top(from) - 54) * toHeight / fromHeight, source: top(from), requested })
         }
+        missing.id = 'pm-row-4'
         return samples
       }, source)
       for (const position of positions) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { after, afterEach, before, beforeEach, mock, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createServer, type ViteDevServer } from 'vite'
-import type { ApiThread, WireEvent } from '../src/lib/api/events.ts'
+import type { WireEvent } from '../src/lib/api/events.ts'
 import type { LedgerItem } from '../src/lib/api/types.ts'
 import { installLiveSocket, LiveSocket } from './liveSocket.ts'
 
@@ -108,6 +108,20 @@ test('display labels drop ellipsis suffixes but keep punctuation inside a phrase
   assert.equal(activity.activityText({ ...thinking, display_text: 'Working… · Input requested' }), 'Working · Input requested')
   assert.equal(activity.activityText({ ...thinking, display_text: 'Reading file...name' }), 'Reading file...name')
   assert.equal(activity.activityText({ ...thinking, display_text: '...' }), 'Thinking')
+})
+
+test('idle snapshots do not rerender the sidebar, but a real completion clears activity', async () => {
+  observe()
+  observe('second')
+  await tick()
+  const idle = activity.useActivity.getState()
+  const ended: WireEvent = { event_kind: 'run_ended' }
+  LiveSocket.last().deliver(update(ended), update(ended, 'id:second'))
+  assert.equal(activity.useActivity.getState(), idle)
+  LiveSocket.last().deliver(update(thinking))
+  assert.equal(text(), 'Thinking')
+  LiveSocket.last().deliver(update(ended))
+  assert.equal(text(), undefined)
 })
 
 test('a repeated label refreshes expiry without rerendering; later activity reappears', async () => {
@@ -219,7 +233,8 @@ test('30 threads and a draft share one socket, including subscription changes an
 
 test('expiry leaves ordering, timestamps, run ownership and pending controls untouched', async () => {
   const rows = [{ id: 'second', updated_at: '2026-11-04T02:00:00Z' }, { id: 'first', updated_at: '2026-11-04T01:00:00Z' }]
-  queryClient.setQueryData(['threads'], rows)
+  const page = { items: rows, total: rows.length, has_more: false, next_cursor: '' }
+  queryClient.setQueryData(['threads'], page)
   const pending: LedgerItem = { kind: 'ask', uid: 'ask', title: 'Choose', tool: 'ask', meta: '', questions: [], state: 'waiting', batchId: 'batch' }
   useConsole.setState({ selThreadId: 'second', running: true, live: [pending] })
   const state = useConsole.getState()
@@ -230,7 +245,7 @@ test('expiry leaves ordering, timestamps, run ownership and pending controls unt
   mock.timers.tick(120_000)
   assert.equal(text(), undefined)
   assert.equal(useConsole.getState(), state)
-  assert.deepEqual(queryClient.getQueryData<ApiThread[]>(['threads']), rows)
+  assert.deepEqual(queryClient.getQueryData(['threads']), page)
 })
 
 test('reconnect resumes subsequent events and ignores stale connection callbacks', async () => {

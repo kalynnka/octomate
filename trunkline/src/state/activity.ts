@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { ApiError, fetchMe } from '@/lib/api/auth'
 import type { WireEvent } from '@/lib/api/events'
 
-interface Activity {
+export interface Activity {
   text: string
   attention: boolean
   /** Browser timestamp (ms) of when the kick behind this status woke, when the server knows it. */
@@ -137,6 +137,7 @@ export function observeActivity(id: string, byKey = false): () => void {
       clearTimeout(expiry)
       expiry = undefined
       useActivity.setState(state => {
+        if (!(key in state)) return state
         const next = { ...state }
         delete next[key]
         return next

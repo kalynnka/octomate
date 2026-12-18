@@ -14,7 +14,12 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.config.channels import TrunklineChannelConfig
-from octomate.events import ReflexAsleepEvent, RunEndedEvent, wire_event_adapter
+from octomate.events import (
+    ReflexAsleepEvent,
+    RunEndedEvent,
+    wire_event_adapter,
+    wire_event_batch_adapter,
+)
 from octomate.nerve import EventTopic, Impulse, ThreadTopic, UserTopic
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import TextSegment
@@ -195,9 +200,10 @@ async def test_a_console_that_is_gone_ends_quietly() -> None:
     assert octomate.nerves.events.subscribers == {}
 
 
-async def test_a_replaying_console_that_opens_during_a_kick_starts_after_its_last_ended_run() -> (
-    None
-):
+@pytest.mark.parametrize("replay", ["true", "batch"])
+async def test_a_replaying_console_that_opens_during_a_kick_starts_after_its_last_ended_run(
+    replay: trunkline_base.ReplayMode,
+) -> None:
     octomate = Octomate()
     channel = TrunklineTentacle(
         "web", octomate, config=TrunklineChannelConfig(agents=["first"])
@@ -205,26 +211,36 @@ async def test_a_replaying_console_that_opens_during_a_kick_starts_after_its_las
     assert isinstance(channel.siphon, TrunklineSiphon)
     socket = ConsoleSocket()
     saved = PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="saved"))
+    retained = PartDeltaEvent(index=0, delta=TextPartDelta(content_delta=" there"))
     following = PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="again"))
     async with (
         octomate.nerves.events.subscribe(ThreadTopic(KEY)) as routed,
         octomate.nerves.events.publish(KEY.address("lu"), retain=True) as impulses,
     ):
-        for event in (saved, RunEndedEvent(), EVENT):
+        for event in (saved, RunEndedEvent(), EVENT, retained):
             await impulses.send(Impulse(event, KEY.address("lu")))
             await routed.receive()
         task = asyncio.create_task(
-            channel.siphon.watch(socket.websocket, ThreadTopic(KEY), replay=True)
+            channel.siphon.watch(socket.websocket, ThreadTopic(KEY), replay=replay)
         )
         await asyncio.sleep(0)
         await impulses.send(Impulse(following, KEY.address("lu")))
         await routed.receive()
-        # One turn of the loop pumps it down the socket.
+        # The individual replay yields once per retained event.
+        await asyncio.sleep(0)
         await asyncio.sleep(0)
         socket.leave()
         await task
 
-    assert socket.events == [EVENT, following]
+    if replay == "batch":
+        _, batch, live = socket.sent
+        assert wire_event_batch_adapter.validate_json(batch["text"]) == [
+            EVENT,
+            retained,
+        ]
+        assert wire_event_adapter.validate_json(live["text"]) == following
+    else:
+        assert socket.events == [EVENT, retained, following]
 
 
 async def test_a_console_that_opens_during_a_kick_without_replay_reads_from_then_on() -> (

@@ -37,78 +37,79 @@ before(async () => {
 after(async () => { await server?.close() })
 afterEach(() => {
   queryClient.clear()
-  Object.assign(useConsole.getInitialState(), { chFold: {}, sbFold: false, channelFocusHistory: [] })
-  useConsole.setState({ chFold: {}, sbFold: false, channelFocusHistory: [] })
+  const sidebarPrefs = { collapsed: [], pinnedProjects: [], pinnedThreads: [] }
+  Object.assign(useConsole.getInitialState(), { sidebarPrefs, sbFold: false })
+  useConsole.setState({ sidebarPrefs, sbFold: false })
 })
 
-test('switching channel focus opens the sidebar and preserves other expanded channels', () => {
-  useConsole.setState({ sbFold: true, chFold: { discord: true, trunkline: true } })
-  useConsole.getState().actions.focusChannel('discord')
-  assert.equal(useConsole.getState().sbFold, false)
-  assert.deepEqual(useConsole.getState().chFold, { discord: false, trunkline: true })
-  useConsole.getState().actions.focusChannel('trunkline')
-  assert.deepEqual(useConsole.getState().chFold, { discord: false, trunkline: false })
-  assert.equal(useConsole.getState().channelFocusHistory.at(-1), 'trunkline')
-  useConsole.getState().actions.focusChannel('trunkline')
-  assert.deepEqual(useConsole.getState().chFold, { discord: false, trunkline: false })
-})
-
-test('channel headers toggle independently and focus the last selected channel', () => {
-  useConsole.setState({ chFold: { discord: false, trunkline: false } })
-  useConsole.getState().actions.toggleChannel('discord')
-  assert.deepEqual(useConsole.getState().chFold, { discord: true, trunkline: false })
-  assert.equal(useConsole.getState().channelFocusHistory.at(-1), undefined)
-  useConsole.getState().actions.toggleChannel('discord')
-  assert.deepEqual(useConsole.getState().chFold, { discord: false, trunkline: false })
-})
-
-test('switching focus keeps expanded threads available and highlights only the new shortcut', () => {
+function renderSidebar() {
   queryClient.setQueryData(['channels'], channels)
-  queryClient.setQueryData(['threads'], threads)
-  for (const id of ['discord', 'trunkline']) {
-    useConsole.getState().actions.focusChannel(id)
-    Object.assign(useConsole.getInitialState(), { chFold: useConsole.getState().chFold, channelFocusHistory: useConsole.getState().channelFocusHistory })
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ThreadsSidebar)))
-    const active = channels.find((channel) => channel.id === id)!
-    assert.ok(html.includes(threads.find(thread => thread.channel_tentacle_id === id)!.title!))
-    const previous = id === 'discord' ? 'trunkline' : 'discord'
-    assert.ok(html.includes(threads.find(thread => thread.channel_tentacle_id === previous)!.title!))
-    assert.ok(!html.includes(`data-channel-threads="${previous}" aria-hidden="true"`))
-    assert.ok(!html.includes(`data-channel-threads="${id}" aria-hidden="true"`))
-    assert.ok(html.includes(`aria-label="Focus ${active.label}" aria-pressed="true"`))
-    assert.equal((html.match(/aria-label="Focus [^"]+" aria-pressed="true"/g) ?? []).length, 1)
-  }
+  return renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ThreadsSidebar, { signedIn: true })))
+}
+
+test('thread pins, project pins and collapsed sections are independent', () => {
+  const { toggleSidebarItem } = useConsole.getState().actions
+  toggleSidebarItem('pinnedProjects', 'project')
+  toggleSidebarItem('pinnedThreads', 'web-thread')
+  toggleSidebarItem('collapsed', 'recent')
+  toggleSidebarItem('collapsed', 'project')
+  toggleSidebarItem('collapsed', 'recent')
+  toggleSidebarItem('pinnedProjects', 'project')
+  assert.deepEqual(useConsole.getState().sidebarPrefs, {
+    collapsed: ['project'], pinnedProjects: [], pinnedThreads: ['web-thread'],
+  })
 })
 
-test('folding the focused channel restores the last expanded focus, then clears it', () => {
-  const { focusChannel, toggleChannel } = useConsole.getState().actions
-  focusChannel('discord')
-  focusChannel('trunkline')
-  focusChannel('trunkline')
-  toggleChannel('trunkline')
-  assert.equal(useConsole.getState().channelFocusHistory.at(-1), 'discord')
-  assert.equal(useConsole.getState().chFold.trunkline, true)
-  toggleChannel('discord')
-  assert.equal(useConsole.getState().channelFocusHistory.at(-1), undefined)
+test('bulk folding follows the clicked group and preserves groups outside the filter', () => {
+  const { toggleSidebarItem } = useConsole.getState().actions
+  const visible = ['pinned', 'project', 'native', 'recent']
+  toggleSidebarItem('collapsed', 'hidden')
+  toggleSidebarItem('collapsed', 'project')
+  toggleSidebarItem('collapsed', 'native', visible)
+  assert.deepEqual(useConsole.getState().sidebarPrefs.collapsed, ['hidden', 'project', 'pinned', 'native', 'recent'])
+  toggleSidebarItem('collapsed', 'recent')
+  toggleSidebarItem('collapsed', 'project', visible)
+  assert.deepEqual(useConsole.getState().sidebarPrefs.collapsed, ['hidden'])
 })
 
-test('folding an earlier channel leaves the current focus and skips it when restoring', () => {
-  const { focusChannel, toggleChannel } = useConsole.getState().actions
-  focusChannel('discord')
-  focusChannel('trunkline')
-  toggleChannel('discord')
-  assert.equal(useConsole.getState().channelFocusHistory.at(-1), 'trunkline')
-  toggleChannel('trunkline')
-  assert.equal(useConsole.getState().channelFocusHistory.at(-1), undefined)
+test('pinned threads appear only once before pinned projects, other projects and Recent', () => {
+  queryClient.setQueryData(['threads'], { items: [
+    ...threads, { ...threads[0], id: 'first', project_id: 'a', title: 'First' },
+    { ...threads[1], id: 'second', project_id: 'b', title: 'Second' },
+    { ...threads[1], id: 'old', status: 'archived', title: 'Archived conversation' },
+  ] })
+  queryClient.setQueryData(['managed-projects', 'all', ''], {
+    pages: [{ items: [{ id: 'a', name: 'Alpha', enabled: true }, { id: 'b', name: 'Beta', enabled: true }] }],
+    pageParams: [''],
+  })
+  useConsole.getInitialState().sidebarPrefs = { collapsed: ['b'], pinnedThreads: ['web-thread'], pinnedProjects: ['b'] }
+  const html = renderSidebar()
+  assert.deepEqual([...html.matchAll(/data-project="([^"]+)"/g)].map(match => match[1]), ['pinned', 'b', 'a', 'recent'])
+  assert.deepEqual([...html.matchAll(/data-thread-id="([^"]+)"/g)].map(match => match[1]), ['web-thread', 'second', 'first', 'discord-thread'])
+  assert.match(html, /aria-label="Beta threads" aria-expanded="false"/)
+  assert.match(html, /aria-label="Alpha threads" aria-expanded="true"/)
+  assert.ok(!html.includes('Archived conversation'))
 })
 
-test('the collapsed sidebar retains channel shortcuts and Settings without hidden thread actions', () => {
-  queryClient.setQueryData(['channels'], channels)
-  queryClient.setQueryData(['threads'], threads)
+test('a native runtime belongs to Agents without becoming a driven channel', () => {
+  queryClient.setQueryData(['agents'], [{ id: 'inkling' }, { id: 'claude' }])
+  queryClient.setQueryData(['threads'], { items: [
+    ...threads, { ...threads[0], id: 'native', kind: 'native_thread', channel_tentacle_id: 'codex' },
+  ] })
+  const html = renderSidebar()
+  assert.match(html, /data-filter="claude".*data-filter="codex".*data-filter="inkling"/s)
+  assert.ok(html.includes('aria-label="Uploads threads"'))
+  assert.ok(html.includes('data-native="true"'))
+  assert.ok(html.includes('data-channel="discord"'))
+  assert.ok(!html.includes('data-channel="codex"'))
+  assert.equal(html.match(/>Codex</g)?.length, 1)
+})
+
+test('the collapsed sidebar retains filters and Settings without hidden thread actions', () => {
+  queryClient.setQueryData(['threads'], { items: threads })
   useConsole.getInitialState().sbFold = true
-  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(ThreadsSidebar)))
-  assert.ok(html.includes('aria-label="Focus Discord"'))
-  assert.ok(html.includes('aria-label="Focus Trunkline"'))
+  const html = renderSidebar()
+  assert.ok(html.includes('aria-label="Thread filters"'))
   assert.ok(html.includes('aria-label="Settings"'))
   assert.ok(!html.includes('Discord conversation'))
   assert.ok(!html.includes('Web conversation'))

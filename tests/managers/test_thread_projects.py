@@ -69,7 +69,7 @@ async def test_selection_round_trips_through_thread_reads(
         await manager.get(key, with_messages=False),
         await manager.ensure(key, project=projects[1], owner_id=PROJECT_OWNER_ID),
         await manager.ensure(key, additional_projects=[projects[0]]),
-        *(await manager.list_threads()),
+        *(await manager.list_thread()),
     ]
     for loaded in reads:
         assert loaded is not None

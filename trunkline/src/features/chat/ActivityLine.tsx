@@ -15,7 +15,7 @@ export function ActivityLine() {
   const detail = useConsole((s) => s.detail)
   const live = useConsole((s) => s.live)
   const ntOn = useConsole((s) => s.ntOn)
-  const activity = useThreadActivity(threadId, ntOn ? threadId : channel === 'trunkline' ? thread?.key ?? detail?.sendKey : undefined, Boolean(threadId) || ntOn)
+  const activity = useThreadActivity(threadId, ntOn ? threadId : channel === 'trunkline' ? thread?.key ?? detail?.sendKey : undefined, ntOn || thread?.archived === false)
   const text = activity?.text ?? live.findLast((item) => item.kind === 'dots')?.label
   const attention = activity?.attention ?? false
   const [shown, setShown] = useState({ threadId, status: text === undefined ? undefined : { text, attention } })
@@ -34,17 +34,17 @@ export function ActivityLine() {
   }, [changed, urgent, threadId, text, attention])
   if (!shown.status) return null
   return (
-    <div
-      className="trk-activity-dock"
-      data-exiting={text === undefined ? '' : undefined}
-      aria-hidden={text === undefined ? true : undefined}
-      onAnimationEnd={(event) => {
-        // Gone once the last of its exit animations has played, however many the motion preference gives it.
-        const last = getComputedStyle(event.currentTarget).animationName.split(', ').at(-1)
-        if (event.target === event.currentTarget && text === undefined && event.animationName === last) setShown({ threadId, status: undefined })
-      }}
-    >
-      <div>
+    <div className="trk-activity-strip">
+      <div
+        className="trk-activity-dock"
+        data-exiting={text === undefined ? '' : undefined}
+        aria-hidden={text === undefined ? true : undefined}
+        onAnimationEnd={(event) => {
+          // Gone once the last of its exit animations has played, however many the motion preference gives it.
+          const last = getComputedStyle(event.currentTarget).animationName.split(', ').at(-1)
+          if (event.target === event.currentTarget && text === undefined && event.animationName === last) setShown({ threadId, status: undefined })
+        }}
+      >
         <LedgerRow item={{ kind: 'dots', uid: 'activity', label: shown.status.text, attention: shown.status.attention }} cardMax="100%" />
       </div>
     </div>

@@ -34,7 +34,7 @@ for (const width of [1280, 390]) {
       if (route.request().method() === 'POST') return route.fulfill({ status: 202, json: null })
       if (path.endsWith('/auth/me')) return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner' } })
       if (path.endsWith('/artifacts/config')) return route.fulfill({ json: { path: '/artifacts' } })
-      if (path.endsWith('/threads')) return route.fulfill({ json: [thread] })
+      if (path.endsWith('/threads')) return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
       if (path.endsWith('/thread-a')) return route.fulfill({ json: thread })
       if (path.endsWith('/thread-a/conversations')) return route.fulfill({ json: [{
         id: 'conversation', external_id: null, thread_id: thread.id, agent_tentacle_id: 'codex', subagent_id: '',
@@ -307,6 +307,10 @@ for (const width of [1280, 390]) {
     await group.locator(':scope > summary').click()
     await expect(pane).not.toBeVisible()
     if (width === 390) await page.getByRole('button', { name: 'Timeline panel', exact: true }).click()
+    const folded = page.locator('#trk-timeline [data-event="trace"]').last()
+    await expect(folded).toHaveAttribute('aria-expanded', 'false')
+    await folded.press('Enter')
+    await expect(group).toHaveAttribute('open')
     await page.locator(`#trk-timeline [data-uid="${selectedId}"]`).press('Enter')
     await expect(selected).toBeFocused()
     await expect(selected.locator(':scope > button')).toHaveAttribute('aria-expanded', 'true')
@@ -384,7 +388,9 @@ for (const width of [1280, 390]) {
     expect(box.x + box.width).toBeLessThanOrEqual(log.x + log.width)
     expect(box.y).toBeGreaterThan(square.y + square.height)
     expect(box.y + box.height).toBeGreaterThan(log.y + log.height)
-    await expect(menu).toBeInViewport({ ratio: 1 })
+    // Fractional zoom can round the popover's intersection ratio below one.
+    await expect(menu).toBeInViewport()
+    expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height)
     const background = await menu.evaluate(el => getComputedStyle(el).backgroundColor)
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     await menu.hover()

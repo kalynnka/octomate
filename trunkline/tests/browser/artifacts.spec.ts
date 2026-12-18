@@ -305,7 +305,7 @@ test('page refresh keeps an early-saved artifact after its originating tool card
   await page.route('**/api/trunkline/**', async route => {
     const path = new URL(route.request().url()).pathname
     if (path.includes('/artifacts/')) return route.fallback()
-    if (path === '/api/trunkline/threads') return route.fulfill({ json: [thread] })
+    if (path === '/api/trunkline/threads') return route.fulfill({ json: { items: [thread], total: 1, has_more: false, next_cursor: '' } })
     if (path === '/api/trunkline/threads/thread') return route.fulfill({ json: thread })
     const items = path.endsWith('/conversations/messages') ? [...messages].reverse() : [artifact]
     if (path.endsWith('/messages')) return route.fulfill({ json: { items, total: items.length, has_more: false, next_cursor: null } })

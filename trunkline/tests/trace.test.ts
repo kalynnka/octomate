@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { LedgerItem } from '../src/lib/api/types.ts'
 import type { MessageAnnotations } from '../src/lib/api/events.ts'
-import { toolSummary, traceRows } from '../src/features/chat/trace.ts'
+import { moveLedgerEdge, toolSummary, traceRows } from '../src/features/chat/trace.ts'
 
 const read: Extract<LedgerItem, { kind: 'tool' }> = {
   kind: 'tool', uid: 'read', name: 'Read', icon: 'file', status: 'done',
@@ -14,6 +14,19 @@ const annotations: MessageAnnotations = {
   contexts: [{ title: 'IDE context', text: '## Active file\n\nsrc/main.py', rollout_ids: [] }],
   references: [{ path: 'src/main.py', roles: ['Active file'], start_line: null, end_line: null, note: null }],
 }
+
+test('moving the history window in either direction keeps a whole trace together', () => {
+  const ledger: LedgerItem[] = [
+    { kind: 'user', uid: 'prompt', t: '', who: 'operator', text: 'Review this file.' },
+    { kind: 'think', uid: 'thinking', text: 'Inspecting', thinking: false, dur: '' },
+    ...Array.from({ length: 100 }, (_, i) => ({ ...read, uid: String(i) })),
+    { ...command, agentId: 'other' },
+  ]
+  assert.equal(moveLedgerEdge(ledger, 1, 1), 102)
+  assert.equal(moveLedgerEdge(ledger, ledger.length, -2), 1)
+  assert.equal(moveLedgerEdge(ledger, 0, 80), ledger.length)
+  assert.equal(moveLedgerEdge(ledger, ledger.length, -80), 0)
+})
 
 test('prompt context starts the assistant side before thinking and tools', () => {
   const prompt: LedgerItem = { kind: 'user', uid: 'prompt', t: '', who: 'operator', text: 'Review this file.', annotations }

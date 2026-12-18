@@ -7,7 +7,7 @@ from typing import Literal
 # Here rather than on either side because the ORM model and the schema both spell these
 # out, and a divergence between the two is only found at runtime.
 
-ThreadStatus = Literal["active", "closed"]
+ThreadStatus = Literal["active", "archived"]
 
 # A thread's surface: its `ChatType`, plus the native clients, whose threads are
 # ingested rather than driven by a channel.

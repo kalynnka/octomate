@@ -11,7 +11,7 @@ from io import BytesIO
 from itertools import groupby
 
 from arcanus import Cursor, Page, Relation
-from arcanus.criteria import Ordering
+from arcanus.criteria import Ordering, with_identity_tiebreak
 from arcanus.expression import Expression
 from arcanus.materia.sqlalchemy import aliased, noload, selectinload
 from fastapi import UploadFile
@@ -35,6 +35,7 @@ from sqlalchemy import (
     union,
     union_all,
 )
+from sqlalchemy import update as sql_update
 from starlette.datastructures import Headers
 
 from octomate.config.agents import AgentRouteModelName
@@ -45,6 +46,7 @@ from octomate.events import (
     ThreadHandoffRecordedEvent,
     ThreadMessageRecordedEvent,
     ThreadProjectBoundEvent,
+    ThreadStatusChangedEvent,
     ThreadTitleChangedEvent,
 )
 from octomate.managers.base import Locks, Manager
@@ -87,9 +89,12 @@ from octomate.schemas.thread import (
     ThreadMessage,
     ThreadMessageDirection,
     ThreadMessageFTS,
+    ThreadQuery,
 )
 from octomate.schemas.user import UserProfile
 from octomate.thumbnails import store_attachment
+from octomate.types.conversations import ChatType
+from octomate.types.threads import ThreadStatus
 from octomate.utils import is_zh_char, separate_zh_chars
 
 
@@ -127,6 +132,11 @@ def keyed(key: ThreadKey) -> list[Expression[bool]]:
         Thread["channel_thread_id"] == key.channel_thread_id,
         Thread["parent_thread_id"].is_(None),
     ]
+
+
+def participated_in(user_id: UUID7) -> Expression[bool]:
+    """Only participation in the thread's own ledger or entry grants access."""
+    return Thread["participants"].any(UserProfile["user_id"] == user_id)
 
 
 def shown_by(threads: Expression[bool]) -> ColumnElement[bool]:
@@ -447,6 +457,18 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         does."""
         return thread_title(source.name or thread.title)
 
+    async def set_status(self, thread: Thread, status: ThreadStatus) -> None:
+        """Change the thread's status without touching its ledger or bindings."""
+        async with async_session() as session:
+            await session.execute(
+                sql_update(Thread).filter_by(id=thread.id).values(status=status)
+            )
+            await session.commit()
+        thread.status = status
+        await self.publish(
+            thread, ThreadStatusChangedEvent(thread_id=thread.id, status=status)
+        )
+
     async def rename(self, thread: Thread, title: str | None) -> Thread:
         """Give the thread the name the runtime running it grabbed for itself.
 
@@ -598,15 +620,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 else [Thread["id"] == thread_id]
             )
             if user_id is not None:
-                expressions.append(
-                    Thread["messages"].any(
-                        (ThreadMessage["thread_id"] == Thread["id"])
-                        & ThreadMessage["sender"].has(UserProfile["user_id"] == user_id)
-                    )
-                    | Thread["entry_message"].has(
-                        ThreadMessage["sender"].has(UserProfile["user_id"] == user_id)
-                    )
-                )
+                expressions.append(participated_in(user_id))
             thread = await session.one_or_none(
                 Thread, expressions=expressions, options=options
             )
@@ -614,54 +628,74 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 return None
         return thread
 
-    async def list_threads(
+    async def archived_in_chat(
         self,
-        channel_tentacle_id: str | None = None,
-        *,
-        limit: int = 100,
-        user_id: UUID7 | None = None,
-        chat_id: str | None = None,
-        offset: int = 0,
-    ) -> list[Thread]:
-        """Threads most recently touched first — one channel's, or every
-        channel's when `channel_tentacle_id` is None. Sub-threads are not listed;
-        the threads a chat room's kicks work in are reached through the chat room.
-
-        Handoffs come with the rows (lazy="selectin", one batched pass); the
-        ledgers do not. A listing that loaded them would read every message of
-        every thread it names, and no caller has ever wanted that — the one
-        reader of a thread's messages asks for that thread.
-        """
-        # Sub-threads are left out: a listing names the surfaces a person can open,
-        # and the threads a chat room's kicks work in are reached through it.
-        expressions = [Thread["parent_thread_id"].is_(None)]
-        if user_id is not None:
-            expressions.append(
-                Thread["messages"].any(
-                    (ThreadMessage["thread_id"] == Thread["id"])
-                    & ThreadMessage["sender"].has(UserProfile["user_id"] == user_id)
-                )
-                | Thread["entry_message"].has(
-                    ThreadMessage["sender"].has(UserProfile["user_id"] == user_id)
+        channel_tentacle_id: str,
+        chat_type: ChatType,
+        chat_id: str,
+        channel_thread_ids: list[str],
+    ) -> set[str]:
+        """Return the archived platform keys, leaving unregistered keys available."""
+        if not channel_thread_ids:
+            return set()
+        key = func.coalesce(Thread["channel_thread_id"], "")
+        async with async_session() as session:
+            return set(
+                await session.scalars(
+                    select(key).where(
+                        Thread["channel_tentacle_id"] == channel_tentacle_id,
+                        Thread["chat_type"] == chat_type,
+                        Thread["chat_id"] == chat_id,
+                        Thread["parent_thread_id"].is_(None),
+                        Thread["status"] == "archived",
+                        key.in_(channel_thread_ids),
+                    )
                 )
             )
-        if channel_tentacle_id is not None:
-            expressions.append(Thread["channel_tentacle_id"] == channel_tentacle_id)
-        if chat_id is not None:
-            expressions.append(Thread["chat_id"] == chat_id)
+
+    async def list_thread(
+        self,
+        criteria: ThreadQuery | None = None,
+        *,
+        user_id: UUID7 | None = None,
+    ) -> Page[Thread]:
+        """Page matching threads without their ledgers, optionally scoped to a participant."""
+        criteria = criteria or ThreadQuery()
+        expressions = criteria.filters
+        if user_id is not None:
+            expressions = (participated_in(user_id), *expressions)
+        limit = criteria.limit
+        if criteria.cursor and criteria.cursor.limit is not None:
+            limit = min(criteria.cursor.limit, 100)
+        bookmark = criteria.bookmark
+        orders = with_identity_tiebreak(Thread, criteria.orders(Ordering[Thread]))
         async with async_session() as session:
             rows = await session.list(
                 Thread,
-                limit=limit,
-                offset=offset,
+                limit=limit + 1,
+                offset=criteria.offset if criteria.cursor is None else None,
                 options=[
                     selectinload(Thread["conversations"]).noload("*"),
                     selectinload(Thread["additional_projects"]),
                 ],
-                order_bys=[Thread["updated_at"].desc(), Thread["id"].desc()],
-                expressions=expressions,
+                order_bys=orders,
+                expressions=expressions
+                if bookmark is None
+                else [*expressions, bookmark],
             )
-        return list(rows)
+            total = await session.count(Thread, expressions=expressions)
+        items = tuple(rows[:limit])
+        return Page(
+            items=items,
+            total=total,
+            next_cursor=criteria.next_cursor(
+                Cursor[Thread],
+                items[-1] if items else None,
+                order_bys=orders,
+                limit=limit,
+            ),
+            has_more=len(rows) > len(items),
+        )
 
     async def publish(self, thread: Thread, *events: ThreadEvent) -> None:
         """Publish committed thread events to each eligible user's topic.

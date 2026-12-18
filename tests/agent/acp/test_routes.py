@@ -1220,6 +1220,10 @@ async def test_listing_sessions_does_not_create_or_touch_volumes(
             second,
             opened,
         ]
+        remaining = rpc(socket, "session/list", {"cursor": "1"})[-1]["result"]
+        assert isinstance(remaining, dict)
+        assert remaining["sessions"] == sessions[1:]
+        assert remaining.get("nextCursor") is None
     async with async_session() as session:
         assert {
             volume.id: volume.last_used_at for volume in await session.list(Volume)
