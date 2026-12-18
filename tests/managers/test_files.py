@@ -11,6 +11,7 @@ import pytest
 from anyio import Path as AsyncPath
 from arcanus.materia.sqlalchemy import AsyncSession, selectinload
 from fastapi import UploadFile
+from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.datastructures import Headers
@@ -24,6 +25,7 @@ from octomate.schemas.files import (
     Gif,
     Html,
     Image,
+    InlineAttachment,
     Jpeg,
     Json,
     Jsonl,
@@ -38,6 +40,29 @@ from tests.support.users import a_user
 @pytest.fixture
 def storage(tmp_path: Path) -> opendal.AsyncOperator:
     return opendal.AsyncOperator("fs", root=str(tmp_path / "contents"))
+
+
+async def test_disabled_native_collection_still_allows_explicit_uploads(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
+) -> None:
+    files = FileManager(storage=storage)
+    files.attachments.native_collection = "disabled"
+    files.attachments.html_snapshots = True
+    assert not files.accepts_html_snapshots
+    assert not files.accepts_provider_files
+    owner = await a_user()
+    item = InlineAttachment(name="notes.txt", media_type="text/plain", data=b"notes")
+    assert await files.store_native_attachments([item], owner_id=owner.id) == []
+    snapshot = HtmlSnapshot(
+        reference=HtmlReference(path=Path("/workspace/demo.html")), html="<p>Test</p>"
+    )
+    assert await files.store_native_html(snapshot, owner_id=owner.id) is None
+    stored = await files.store_attachment(
+        UploadFile(BytesIO(item.data), filename=item.name), owner_id=owner.id
+    )
+    assert await files.read(stored.id, owner_id=owner.id) == item.data
+    async with async_session() as session:
+        assert await session.count(File) == 1
 
 
 @pytest.mark.parametrize("data", [b"", bytes(range(256)), "你好".encode()])

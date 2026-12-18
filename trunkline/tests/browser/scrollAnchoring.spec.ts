@@ -157,6 +157,16 @@ for (const width of [1280, 390]) {
         renderDiagrams()
         await expect(log.locator('svg.pele')).toBeVisible()
         expect(await gap()).toBeGreaterThan(120)
+        const jump = page.getByRole('button', { name: 'Jump to latest message' })
+        await expect(jump).toBeVisible()
+        const idleColor = await jump.evaluate(el => getComputedStyle(el).color)
+        stream!.send(JSON.stringify({ event_kind: 'part_delta', index: 0, delta: { part_delta_kind: 'text', content_delta: ' New reply.'.repeat(60) + ' More news.' } }))
+        await expect(log).toContainText('New reply.')
+        await expect(jump).toHaveCSS('color', idleColor)
+        await jump.click()
+        await expect(log.getByText(/More news\./)).toBeVisible()
+        await expect.poll(gap).toBeLessThan(2)
+        await expect(jump).toBeHidden()
         expect(errors).toEqual([])
         return
       }

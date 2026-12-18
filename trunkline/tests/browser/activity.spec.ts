@@ -125,7 +125,7 @@ for (const width of [1280, 390]) {
       return useConsole.getState().detail?.sendKey
     })).toBe(first.channel_thread_id)
     const history: LedgerItem[] = [
-      { kind: 'agent', uid: 'previous-reply', label: 'Octomate', blocks: [{ type: 'p', text: 'The previous reply.' }] },
+      { kind: 'agent', uid: 'previous-reply', label: 'Octomate', blocks: [{ type: 'p', text: 'The previous reply. '.repeat(240) }] },
       { kind: 'end', uid: 'previous-run', label: 'run complete · 1 request' },
       { kind: 'system', uid: 'existing-system', text: 'Session ready', tone: 'info' },
     ]
@@ -145,7 +145,33 @@ for (const width of [1280, 390]) {
     expect(await strip.evaluate(el => (el as HTMLElement).offsetHeight)).toBe(16)
     await expect(strip).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
     expect(await strip.evaluate(el => getComputedStyle(el, '::before').backgroundImage)).toContain('linear-gradient')
+    await page.clock.runFor(300)
+    await page.locator('#trk-chatlog').hover()
+    await page.mouse.wheel(0, -480)
+    const jump = page.getByRole('button', { name: 'Jump to latest message' })
+    await expect(jump).toBeVisible()
+    // Leave ten wrapped lines, the run summary and the system message below the strip.
+    await page.locator('#trk-chatlog').evaluate(log => {
+      const paragraph = log.querySelector('#pm-previous-reply p')!
+      const edge = document.querySelector('.trk-activity-strip')!.getBoundingClientRect().top
+      const scale = log.getBoundingClientRect().height / log.clientHeight
+      log.scrollTop += (paragraph.getBoundingClientRect().bottom - edge) / scale - 10 * parseFloat(getComputedStyle(paragraph).lineHeight)
+    })
+    await expect(jump).toHaveText('12 lines ↓')
+    const count = (await jump.locator('span').boundingBox())!
+    const line = (await activity.boundingBox())!
+    expect(count.x).toBeGreaterThan(line.x + line.width)
+    expect(Math.abs(count.y + count.height / 2 - line.y - line.height / 2)).toBeLessThan(1)
     await page.screenshot({ animations: 'disabled', path: `/private/tmp/trunkline-status/activity-start-${width}.png` })
+    const idle = await jump.evaluate(el => getComputedStyle(el).color)
+    await jump.hover()
+    await expect(jump).not.toHaveCSS('color', idle)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await expect(jump.locator('span')).toHaveCSS('animation-name', 'none')
+    await expect(jump.locator('span')).toHaveCSS('background-image', 'none')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await jump.click()
+    await expect(jump).toBeHidden()
     await page.clock.fastForward(120_001)
     await expect(activity).toHaveCount(0)
     const composer = page.getByPlaceholder('directive… or / for commands')
@@ -189,7 +215,7 @@ for (const width of [1280, 390]) {
       part: { part_kind: 'tool-call', tool_call_id: 'status-tool', tool_name: 'codex_mcp_tool_call', args: {} },
     })
     await expect(status).toHaveText('Using tools')
-    expect(await lastRow()).toContain('codex_mcp_tool_call')
+    await expect.poll(lastRow).toContain('codex_mcp_tool_call')
     expect(await docked()).toEqual({ scrolls: false, composer: true, gap: 0 })
     await page.screenshot({ animations: 'disabled', path: `/private/tmp/trunkline-status/activity-tool-${width}.png` })
     const question: WireEvent = {

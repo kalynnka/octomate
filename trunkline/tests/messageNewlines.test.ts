@@ -60,10 +60,12 @@ test('file labels and paths stay escaped and unsafe protocols remain rejected', 
   assert.ok(!html.includes('href="javascript:'))
 })
 
-test('recognizing file links does not enable local file image requests', () => {
-  const html = renderToStaticMarkup(createElement(Markdown, { text: '![Local image](file:///work/private.png)' }))
+test('local images keep their labels as references without making image requests', () => {
+  const html = renderToStaticMarkup(createElement(Markdown, { text: '![Local image](file:///work/private.png)\n\n![](file:///work/other.png)' }))
   assert.ok(!html.includes('<img'))
-  assert.ok(html.includes('![Local image](file:///work/private.png)'))
+  assert.equal(html.match(/class="trk-markdown-file"/g)?.length, 2)
+  assert.ok(html.includes('data-label="![Local image](file:///work/private.png)"'))
+  assert.ok(html.includes('data-label="![](file:///work/other.png)"'))
 })
 
 test('the draft renders headings and bullets while leaving code and HTML literal', () => {

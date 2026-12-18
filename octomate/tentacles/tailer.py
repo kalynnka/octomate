@@ -35,7 +35,7 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.files import InlineAttachment
 from octomate.schemas.mcp import McpAppResultMeta
 from octomate.schemas.runs import ExternalAgentRun
-from octomate.schemas.segments import FileSegment, StoredFileData
+from octomate.schemas.segments import FileSegment, StoredFileData, TextSegment
 from octomate.schemas.user import UserProfile
 from octomate.signals import NativeAwakeSignal
 from octomate.tentacles.locks import SessionLocks
@@ -174,11 +174,12 @@ class NativeRun:
         the history and the ledger, and a reader is told the harness said it.
         A prompt whose annotations name an agent is that agent's message.
         """
-        agent = (
-            MessageAnnotations.model_validate(text.metadata["annotations"]).agent
+        annotations = (
+            MessageAnnotations.model_validate(text.metadata["annotations"])
             if isinstance(text, TextContent)
             else None
         )
+        agent = annotations.agent if annotations else None
         async with self.locks.hold(self.address.chat_id):
             inbound = await self.threads.record_native_prompt(
                 self.address,
@@ -197,6 +198,19 @@ class NativeRun:
         ]
         if attachment_ids:
             metadata = {**(metadata or {}), "attachment_ids": attachment_ids}
+        elif attachments:
+            for segment in inbound.segments:
+                if (
+                    not isinstance(segment, TextSegment)
+                    or "annotations" not in segment.data
+                ):
+                    continue
+                context = segment.data["annotations"].model_copy()
+                context.quotes = annotations.quotes if annotations else []
+                text = TextContent(
+                    segment.data["text"],
+                    metadata={"annotations": context.model_dump(mode="json")},
+                )
         request = ModelRequest(
             parts=[
                 UserPromptPart(

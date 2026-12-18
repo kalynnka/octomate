@@ -180,12 +180,15 @@ for (const kind of ['native_thread', 'thread'] as const) {
       conversations: [{ ...conversation, agent_tentacle_id: 'codex', runs: conversation.runs.map(run => ({ ...run, kind: 'external' })) }],
     }
     const whole = liveThreadDetail(source)
-    assert.deepEqual(whole.ledger.map(item => item.uid), ['011', '101.0', '102.0', '012', '013', '105.0'])
+    assert.deepEqual(whole.ledger.map(item => item.uid), ['011', '101.0', '102.0', '013', '105.0'])
     const question = whole.ledger.find(item => item.kind === 'ask')
     assert.equal(question?.kind === 'ask' && question.questions[0].answer, 'Yes')
-    assert.equal(whole.ledger.find(item => item.uid === '012')?.kind, 'user')
     const latest = liveThreadDetail({ ...source, modelMessages: messages.slice(3), cursors: { model: 'older', unbound: null } })
     assert.deepEqual(latest.ledger.map(item => item.uid), ['012', '013', '105.0'])
+    if (kind === 'native_thread') {
+      const first = latest.ledger[0]
+      assert.deepEqual(first.kind === 'ask' && first.questions.map(q => [q.body, q.answer]), [['Render Markdown?', 'Yes']])
+    }
     const paged = withOlderPage(latest, latest.reads!, { read: 'model', page: page(messages.slice(0, 3)) })
     assert.deepEqual(paged.ledger, whole.ledger)
   })
@@ -212,9 +215,7 @@ for (const [agent, bound] of [['coding', true], ['coding', false], ['deepseek', 
     const card = ledger.find(item => item.kind === 'ask')
     assert.equal(card?.kind === 'ask' && card.state, 'answered')
     assert.deepEqual(card?.kind === 'ask' && card.questions[0].answer, deepseek ? ['Yes'] : 'Yes')
-    const user = ledger.find(item => item.kind === 'user')
-    assert.deepEqual(user?.kind === 'user' && [user.who, user.text], ['Ada', 'Yes'])
-    assert.equal(user?.uid, '060')
+    assert.ok(!ledger.some(item => item.uid === '060'))
   })
 }
 

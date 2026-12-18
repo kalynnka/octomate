@@ -23,11 +23,13 @@ from __future__ import annotations
 
 from ipaddress import IPv4Address
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from octomate_protocol.config import CONFIG_FILES, config_home
 from octomate_protocol.config import OCTOMATE_HOME_ENV as OCTOMATE_HOME_ENV
 from pydantic import (
+    BaseModel,
+    ConfigDict,
     Field,
     IPvAnyAddress,
     ValidationError,
@@ -79,6 +81,22 @@ def config_files() -> tuple[Path, ...]:
     )
 
 
+class AttachmentConfig(BaseModel):
+    """Controls which attachments Octomate collects from native sessions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    native_collection: Literal["disabled", "embedded", "provider"] = Field(
+        default="embedded",
+        description="Store no separate native attachments, only embedded bytes, or also authenticated provider attachments. Raw transcript retention is independent.",
+    )
+    html_snapshots: bool = Field(
+        default=False,
+        strict=True,
+        description="Allow the Codex CLI to read bounded assistant HTML visualizations from the session workspace. Requires attachment collection to be enabled.",
+    )
+
+
 class OctomateConfig(BaseSettings):
     """The deployment's settings: what the config home's files and the `OCTOMATE__`
     environment validate into."""
@@ -95,6 +113,7 @@ class OctomateConfig(BaseSettings):
     host: IPvAnyAddress = IPv4Address("127.0.0.1")
     port: Annotated[int, Field(ge=1, le=65535)] = 8000
 
+    attachments: AttachmentConfig = Field(default_factory=AttachmentConfig)
     artifacts: ArtifactConfig = Field(
         default_factory=ArtifactConfig,
         description="Shared artifact viewer path and isolated browser sandbox origin.",

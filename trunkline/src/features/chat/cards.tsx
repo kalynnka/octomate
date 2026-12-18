@@ -189,6 +189,7 @@ function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' 
       <MessageReferences annotations={item.annotations} workspace={item.workspace} position="before" />
       <div
         className="trk-user-bubble"
+        hidden={!!item.annotations?.references.length && !item.text && !item.annotations.quotes?.length && !item.attachmentIds?.length && !item.reviews?.length && !item.reply}
         style={{
           background: 'var(--card-bg)',
           border: '1px solid var(--line-divider)',
@@ -204,6 +205,12 @@ function UserRow({ item, children }: { item: Extract<LedgerItem, { kind: 'user' 
       >
         {item.reply && <ReplyPreview reply={item.reply} />}
         {item.attachmentIds?.length ? <div className="trk-message-attachments">{item.attachmentIds.map(id => <StoredAttachment key={id} id={id} />)}</div> : null}
+        {item.annotations?.quotes?.length ? <ol className="trk-user-annotations">
+          {item.annotations.quotes.map((quote, index) => <li key={quote.id ?? index}>
+            <Markdown text={`> ${quote.text.replace(/\r\n?|\n/g, '\n> ')}`} />
+            {quote.annotation && <Markdown text={quote.annotation} />}
+          </li>)}
+        </ol> : null}
         {item.reviews && <CommentNotes notes={item.reviews} />}
         {item.text && <Markdown text={item.text} />}
       </div>

@@ -9,20 +9,22 @@ import { FileReferenceLocation } from './fileReferenceContext'
 let opening: AbortController | undefined
 let closeTooltip: (() => void) | undefined
 
-export function FileReference({ path, label = path, chip = false, target, children }: { path: string; label?: string; chip?: boolean; target?: HTMLElement; children?: ReactNode }) {
+export function FileReference({ path, label = path, chip = false, target, children, unavailableReason }: { path: string; label?: string; chip?: boolean; target?: HTMLElement; children?: ReactNode; unavailableReason?: string }) {
   const location = useContext(FileReferenceLocation)
   const selectedThread = useConsole(s => s.selThreadId)
-  const [unavailable, setUnavailable] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const unavailable = !!unavailableReason || failed
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const request = useRef<AbortController>(undefined)
   useEffect(() => () => request.current?.abort(), [])
   const trigger = useRef<HTMLAnchorElement>(null)
-  const href = path.startsWith('/') ? `file://${encodeURI(path)}` : undefined
+  const href = !unavailableReason && path.startsWith('/') ? `file://${encodeURI(path)}` : undefined
   const openFile = async () => {
+    if (unavailableReason) { setOpen(true); return }
     const threadId = location?.threadId ?? selectedThread
-    if (!threadId) { setUnavailable(true); setOpen(true); return }
+    if (!threadId) { setFailed(true); setOpen(true); return }
     const suffix = path.match(/(?::(\d+)(?::\d+)?(?:[-–]\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/)
     const line = suffix ? Number(suffix[1] ?? suffix[2]) : undefined
     const address = suffix ? path.slice(0, -suffix[0].length) : path
@@ -33,7 +35,7 @@ export function FileReference({ path, label = path, chip = false, target, childr
         if (url.hostname && url.hostname !== 'localhost') throw new Error('Remote file URL')
         filename = decodeURIComponent(url.pathname)
       } else filename = decodeURIComponent(address.replace(/^sandbox:/i, ''))
-    } catch { setUnavailable(true); setOpen(true); return }
+    } catch { setFailed(true); setOpen(true); return }
     opening?.abort()
     const controller = new AbortController()
     opening = controller
@@ -55,14 +57,14 @@ export function FileReference({ path, label = path, chip = false, target, childr
             line: line && Number.isSafeInteger(line) ? line : undefined })
         }
         if (info.type & 2 && !(useConsole.getState().traceOn ?? true)) useConsole.getState().actions.toggleTrace()
-        setUnavailable(false)
+        setFailed(false)
         setOpen(false)
       } finally { client.close() }
     } catch (error) {
       if (controller.signal.aborted) return
       const missing = error instanceof WorkspaceError && error.code === 'EntryNotFound'
       setError(error instanceof Error && !missing ? error.message : '')
-      setUnavailable(true)
+      setFailed(true)
       setOpen(true)
     } finally { if (request.current === controller) setLoading(false) }
   }
@@ -131,11 +133,11 @@ export function FileReference({ path, label = path, chip = false, target, childr
       }}
     >
       {chip && !unavailable && <Icon name="file" size={12} />}
-      {unavailable ? <code>{label}</code> : <span className="trk-reference-name">{label}</span>}
+      {failed ? <code>{label}</code> : <span className="trk-reference-name">{label}</span>}
     </a>
     {shown && createPortal(<span ref={tooltip} id={tooltipId} role="tooltip" className="trk-reference-tooltip" onMouseEnter={stay} onMouseLeave={leave}>
       <strong>{path}</strong>
-      <span>{error || 'This file can’t be opened here yet. Ask the agent to show its contents or check the path.'}</span>
+      <span>{unavailableReason || error || 'This file can’t be opened here yet. Ask the agent to show its contents or check the path.'}</span>
       {children}
     </span>, document.body)}
   </>
