@@ -110,6 +110,15 @@ class PendingCompaction:
     last_item_id: str | None
 
 
+@dataclass
+class PendingImagePrompt:
+    """A legacy prompt held for one record in case its mirror supplies image bytes."""
+
+    message_id: str
+    timestamp: datetime
+    text: str | TextContent
+
+
 class RecordedStep(TypedDict):
     step: str
     status: Literal["pending", "in_progress", "completed"]
@@ -154,6 +163,7 @@ class OpenTurn:
         default_factory=list
     )  # Source representation and text awaiting their counterpart in a mixed rollout.
     ide_context: str | None = None  # Supplied IDE context awaiting its human prompt.
+    pending_image_prompt: PendingImagePrompt | None = None
 
     def build_result(self, conversation_id: str) -> AgentRunResult[str]:
         usage = RunUsage()
@@ -184,6 +194,7 @@ class OpenTurn:
                 text = line.payload.get("message")
                 if not isinstance(text, str):
                     return None
+                original = text
                 attachments: list[InlineAttachment] = []
                 for media, key in (("image", "images"), ("audio", "audio")):
                     urls = line.payload.get(key)
@@ -212,14 +223,19 @@ class OpenTurn:
                         and part.text
                     ):
                         self.ide_context = part.text
-                text, attachments = item.prompt()
+                original, text, attachments = item.prompt()
             case _:
                 return None
         if not text and not attachments:
             return None
         for index, (source, previous, position) in enumerate(self.unpaired_prompts):
-            if source != line.type and previous == text:
+            if source != line.type and previous == original:
                 self.unpaired_prompts.pop(index)
+                if self.pending_image_prompt is not None and position == len(
+                    self.messages
+                ):
+                    self.pending_image_prompt = None
+                    break
                 identity = context_item_id(line.payload)
                 if identity is not None and position < len(self.messages):
                     self.messages[position].metadata = {
@@ -228,7 +244,9 @@ class OpenTurn:
                     }
                 self.ide_context = None
                 return None
-        self.unpaired_prompts.append((line.type, text, len(self.messages)))
+        else:
+            position = len(self.messages) + int(self.pending_image_prompt is not None)
+            self.unpaired_prompts.append((line.type, original, position))
         context, self.ide_context = self.ide_context, None
         return prompt_content(text, ide_context=context), attachments
 
@@ -506,6 +524,20 @@ class CodexTranscriptTailer:
         state.message_identities.consume(line, state.session_id)
         if line.type == "response_item" and not is_injected_message(line.payload):
             state.last_item_id = context_item_id(line.payload)
+        turn = state.open_turn
+        prompt = None
+        if turn is not None and turn.native is not None:
+            prompt = turn.consume_prompt(line)
+            if (pending := turn.pending_image_prompt) is not None:
+                turn.pending_image_prompt = None
+                event = await turn.native.prompt(
+                    message_id=pending.message_id,
+                    text=pending.text,
+                    timestamp=pending.timestamp,
+                    metadata={**codex_metadata(), "native_item_ids": []},
+                )
+                if event is not None:
+                    yield event
         match line.type:
             case "compacted":
                 await self.record_compaction(state, line, start, end)
@@ -555,7 +587,6 @@ class CodexTranscriptTailer:
                     )
                 return
         kind = payload_type(line)
-        turn = state.open_turn
         if turn is None:
             return
         turn.end_offset = end
@@ -564,15 +595,22 @@ class CodexTranscriptTailer:
         if line.type == "turn_context":
             self.consume_turn_context(turn, line)
             return
-        if (
-            turn.native is not None
-            and (prompt := turn.consume_prompt(line)) is not None
-        ):
+        if turn.native is not None and prompt is not None:
             text, attachments = prompt
+            message_id = (
+                turn.turn_id if not turn.native.prompts else f"{turn.turn_id}:{start}"
+            )
+            if (
+                line.type == "event_msg"
+                and line.payload.get("local_images")
+                and not attachments
+            ):
+                turn.pending_image_prompt = PendingImagePrompt(
+                    message_id=message_id, timestamp=line.timestamp, text=text
+                )
+                return
             event = await turn.native.prompt(
-                message_id=turn.turn_id
-                if not turn.native.prompts
-                else f"{turn.turn_id}:{start}",
+                message_id=message_id,
                 text=text,
                 attachments=attachments,
                 timestamp=line.timestamp,

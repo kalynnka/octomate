@@ -299,8 +299,8 @@ class UserMessageItem(BaseModel):
         alias="internal_chat_message_metadata_passthrough"
     )
 
-    def prompt(self) -> tuple[str, list[InlineAttachment]]:
-        """Extract labelled input, dropping only wrappers around imported images."""
+    def prompt(self) -> tuple[str, str, list[InlineAttachment]]:
+        """Keep the legacy event's text for pairing before removing the file header."""
         kinds = self.metadata.content_item_kinds
         texts = {
             i: part.text
@@ -332,7 +332,8 @@ class UserMessageItem(BaseModel):
                 del texts[i - 1], texts[i + 1]
             if path and media == "image":
                 mentions.append(f"## {file.name}: {path}\nImage attachment: true")
-        text = "\n".join(texts.values())
+        original = "\n".join(texts.values())
+        text = original
         if mentions:
             header = "\n\n".join(
                 [
@@ -344,7 +345,7 @@ class UserMessageItem(BaseModel):
             )
             if text.lstrip("\n").startswith(header):
                 text = text.lstrip("\n").removeprefix(header).rstrip("\n")
-        return text, attachments
+        return original, text, attachments
 
 
 class CompletedUserMessageItem(BaseModel):
