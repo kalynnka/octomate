@@ -1378,6 +1378,12 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 ) from error
             raise
 
+    async def steer(
+        self, invocation: Invocation, prompt: str | list[UserContent]
+    ) -> None:
+        """Submit additional input to this invocation's running turn."""
+        raise NotImplementedError(f"Agent {self.id!r} does not support steering")
+
     @overload
     def run_stream_events(
         self,

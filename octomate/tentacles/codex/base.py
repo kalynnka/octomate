@@ -273,9 +273,7 @@ class CodexTentacle(AgentTentacle[str, None]):
     bearers: KnownBearers = field(init=False, repr=False)
     auth: AuthManager | None = field(init=False, repr=False)
     gateway_manager: GatewayManager = field(init=False, repr=False)
-    live_turns: dict[uuid.UUID, AsyncTurnHandle] = field(
-        default_factory=dict, init=False
-    )
+    live_turns: dict[UUID7, AsyncTurnHandle] = field(default_factory=dict, init=False)
     conversation_locks: SessionLocks = field(default_factory=SessionLocks, init=False)
     bridge_contexts: dict[str, CodexBridgeContext] = field(
         default_factory=dict, init=False
@@ -1777,14 +1775,23 @@ class CodexTentacle(AgentTentacle[str, None]):
 
     @contextlib.contextmanager
     def track_turn(
-        self, conversation_id: UUID7, turn: AsyncTurnHandle
+        self, invocation_id: UUID7, turn: AsyncTurnHandle
     ) -> Generator[None]:
-        self.live_turns[conversation_id] = turn
+        self.live_turns[invocation_id] = turn
         try:
             yield
         finally:
-            if self.live_turns.get(conversation_id) is turn:
-                self.live_turns.pop(conversation_id, None)
+            del self.live_turns[invocation_id]
+
+    async def steer(
+        self, invocation: Invocation, prompt: str | list[UserContent]
+    ) -> None:
+        turn = self.live_turns.get(invocation.id)
+        if turn is None:
+            raise RuntimeError(f"Invocation {invocation.id} has no active Codex turn")
+        await turn.steer(
+            prompt if isinstance(prompt, str) else self.ink.prepare_prompt(prompt)
+        )
 
     async def sync_session_name(
         self,
@@ -1924,7 +1931,10 @@ class CodexTentacle(AgentTentacle[str, None]):
 
         run_cwd = str(invocation.cwd)
 
-        async with contextlib.AsyncExitStack() as resources:
+        async with (
+            contextlib.AsyncExitStack() as resources,
+            contextlib.AsyncExitStack() as controls,
+        ):
             resources.enter_context(
                 codex_logfire.span(
                     "CodexTentacle {agent_id} {run_name} [{conversation_address}]",
@@ -2031,7 +2041,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 review=review,
                 environment=environment,
             )
-            resources.enter_context(self.track_turn(conversation.id, turn))
             naming_task = None
             if (
                 conversation.parent_conversation_id is None
@@ -2061,9 +2070,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                         raise
                     # Completion can win the RPC race; consume its terminal event.
 
-            interruptions = await resources.enter_async_context(
-                contextlib.AsyncExitStack()
-            )
             completed_items: list[ThreadItem] = []
             resources.push_async_callback(
                 self.capture_compactions,
@@ -2091,8 +2097,9 @@ class CodexTentacle(AgentTentacle[str, None]):
                     and notification.payload.thread_id == codex_thread_id
                     and notification.payload.turn.id == turn.id
                 ):
-                    # turn/start acknowledges submission before interrupts are ready.
-                    await interruptions.enter_async_context(
+                    # turn/start acknowledges submission before the turn accepts controls.
+                    controls.enter_context(self.track_turn(invocation.id, turn))
+                    await controls.enter_async_context(
                         invocation.interruption.handling(interrupt)
                     )
                     yield RunReadyEvent()
@@ -2101,7 +2108,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     and notification.payload.thread_id == codex_thread_id
                     and notification.payload.turn.id == turn.id
                 ):
-                    await interruptions.aclose()
+                    await controls.aclose()
                 if isinstance(notification.payload, ItemCompletedNotification):
                     completed_items.append(notification.payload.item)
                     await self.capture_compactions(

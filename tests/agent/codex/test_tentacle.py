@@ -52,6 +52,7 @@ from openai_codex.generated.v2_all import (
     TurnCompletedNotification,
     TurnError,
     TurnItemsView,
+    TurnStartedNotification,
     TurnStatus,
 )
 from openai_codex.models import Notification, NotificationPayload
@@ -170,6 +171,21 @@ def notification(method: str, payload: NotificationPayload) -> Notification:
     return Notification(method=method, payload=payload)
 
 
+def turn_started(turn: FakeTurn) -> Notification:
+    return Notification(
+        method="turn/started",
+        payload=TurnStartedNotification(
+            thread_id="thread-new",
+            turn=Turn(
+                id=turn.id,
+                items=[],
+                items_view=TurnItemsView.full,
+                status=TurnStatus.in_progress,
+            ),
+        ),
+    )
+
+
 def text_script(text: str, *, thread_id: str = "thread-1") -> list[Notification]:
     return [
         notification(
@@ -234,6 +250,7 @@ class FakeTurn:
     def __init__(self) -> None:
         self.id = "turn-1"
         self.interrupted = False
+        self.steer = AsyncMock()
 
     async def interrupt(self) -> None:
         self.interrupted = True
@@ -1791,6 +1808,7 @@ async def test_detached_run_drains_before_releasing_resources(
 
     async def gated_stream(turn: FakeTurn) -> AsyncIterator[Notification]:
         script = text_script("finished", thread_id="thread-new")
+        yield turn_started(turn)
         yield script[0]
         started.set()
         await finish.wait()
