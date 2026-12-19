@@ -13,9 +13,9 @@ from anyio import to_thread
 from anyio.abc import ByteStream
 from anyio.streams.buffered import BufferedByteReceiveStream
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, Transport
+from claude_agent_sdk._internal.permissions import configure_can_use_tool
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 from claude_agent_sdk._version import __version__ as SDK_VERSION
-from claude_agent_sdk.types import _configure_can_use_tool
 from opentelemetry import propagate
 from pydantic import TypeAdapter, ValidationError
 
@@ -147,7 +147,7 @@ class HabitatTransport(Transport):
         if options.cwd is None:
             raise ValueError("Habitat Claude runs require a guest workspace")
         command_options = replace(
-            _configure_can_use_tool(options),
+            configure_can_use_tool(options),
             cli_path=options.cli_path or "claude",
         )
         # Reuse the pinned SDK's flag mapping for its native control protocol.
