@@ -10,7 +10,13 @@ const thread: ApiThread = {
 }
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNwmHAAAAKkAZGL4t77AAAAAElFTkSuQmCC', 'base64')
 
-async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<void>; sandboxOrigin?: string | null; viewerPath?: string } = {}) {
+async function scenario(page: Page, options: {
+  fail?: boolean
+  hold?: Promise<void>
+  sandboxOrigin?: string | null
+  viewerPath?: string
+  limits?: { max_files_per_message: number; max_file_size: number }
+} = {}) {
   const sent: DirectiveBody[] = []
   const uploaded: string[] = []
   const files = new Map<string, ApiFile>()
@@ -25,6 +31,7 @@ async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<vo
   await page.context().route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
+    if (path === '/api/files/limits') return route.fulfill({ json: options.limits ?? { max_files_per_message: 16, max_file_size: 100_000_000 } })
     if (path === '/api/files' && request.method() === 'POST') {
       expect(request.headers()['x-octomate-request']).toBe('1')
       const body = request.postDataBuffer()!.toString()
@@ -78,6 +85,22 @@ async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<vo
   await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toBeEnabled()
   return { sent, uploaded, files, thumbnails, downloads, errors, messages }
 }
+
+test('the composer checks the whole selection before starting uploads', async ({ page }) => {
+  const state = await scenario(page, { limits: { max_files_per_message: 2, max_file_size: 4 } })
+  const draft = page.getByRole('textbox', { name: 'Directive' })
+  await draft.fill('Keep this draft')
+  const input = page.getByLabel('Upload attachments')
+  const file = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('1234') }
+  await input.setInputFiles([file, file, file])
+  await expect(page.getByRole('alert')).toContainText('up to 2 files')
+  await input.setInputFiles([file, { ...file, name: 'large.txt', buffer: Buffer.from('12345') }])
+  await expect(page.getByRole('alert')).toContainText('large.txt exceeds the limit of 4 bytes')
+  await expect(draft).toHaveValue('Keep this draft')
+  await expect(page.getByLabel('Attachments', { exact: true })).toHaveCount(0)
+  expect(state.uploaded).toHaveLength(0)
+  expect(state.errors).toEqual([])
+})
 
 test('selection sends multiple references and reload preserves attachment cards', async ({ page }) => {
   const state = await scenario(page)
@@ -146,9 +169,12 @@ test('failed upload stays visible and blocks sending until removed', async ({ pa
 test('removing an in-flight upload cannot reattach its late result', async ({ page }) => {
   let release!: () => void
   const hold = new Promise<void>(resolve => { release = resolve })
-  const state = await scenario(page, { hold })
+  const state = await scenario(page, { hold, limits: { max_files_per_message: 1, max_file_size: 100 } })
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'slow.txt', mimeType: 'text/plain', buffer: Buffer.from('slow') })
   await expect(page.getByRole('status', { name: 'Uploading slow.txt' }).locator('.lt-dots i')).toHaveCount(3)
+  await page.getByLabel('Upload attachments').setInputFiles({ name: 'extra.txt', mimeType: 'text/plain', buffer: Buffer.from('extra') })
+  await expect(page.getByRole('alert')).toContainText('up to 1 file')
+  await expect(page.getByRole('button', { name: 'Remove extra.txt' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Send ↵', exact: true })).toBeDisabled()
   await page.getByRole('button', { name: 'Remove slow.txt' }).click()
   release()

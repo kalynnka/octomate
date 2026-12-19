@@ -2,7 +2,7 @@
 
 import mimetypes
 from collections.abc import AsyncIterator
-from typing import Annotated
+from typing import Annotated, TypedDict
 from urllib.parse import quote
 
 from fastapi import (
@@ -138,6 +138,11 @@ async def read_live_attachment(
     )
 
 
+class UploadLimits(TypedDict):
+    max_files_per_message: int
+    max_file_size: int
+
+
 class AttachmentUpload(BaseModel):
     file: UploadFile
     thumbnail: UploadFile | None = None
@@ -222,6 +227,17 @@ async def upload_file(
         owner_id=user.id,
         read_preview=upload.thumbnail.read if upload.thumbnail else None,
     )
+
+
+@file_router.get("/limits", dependencies=[Security(current_user, scopes=["api:read"])])
+async def upload_limits(
+    manager: Annotated[FileManager, Depends(file_manager)],
+) -> UploadLimits:
+    """Return the limits a composer can check before uploading files."""
+    return {
+        "max_files_per_message": manager.attachments.max_files_per_message,
+        "max_file_size": manager.attachments.max_file_size,
+    }
 
 
 @file_router.get("/{file_id}", response_model=File)

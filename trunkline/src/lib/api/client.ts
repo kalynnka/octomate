@@ -75,6 +75,13 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   return (await res.json()) as T
 }
 
+export const uploadLimitsQuery = queryOptions({
+  queryKey: ['upload-limits'],
+  queryFn: () => getJson<{ max_files_per_message: number; max_file_size: number }>('/api/files/limits'),
+  staleTime: 60_000,
+  retry: false,
+})
+
 export const fileQuery = (id: string) => queryOptions({
   queryKey: ['file', id],
   queryFn: () => getJson<ApiFile>(`/api/files/${encodeURIComponent(id)}`),

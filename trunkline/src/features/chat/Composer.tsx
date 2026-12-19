@@ -429,7 +429,7 @@ function PermissionChip() {
   )
 }
 
-export function Composer() {
+export function Composer({ addFiles }: { addFiles: (files: File[]) => void }) {
   const aui = useAui()
   const canSend = useAuiState((s) => s.composer.canSend)
   const composerText = useAuiState((s) => s.composer.text)
@@ -1059,7 +1059,7 @@ export function Composer() {
                 onPaste={async event => {
                   if (event.clipboardData.files.length) {
                     event.preventDefault()
-                    if (canAttach) await Promise.all(Array.from(event.clipboardData.files, file => aui.composer.addAttachment(file)))
+                    if (canAttach) addFiles(Array.from(event.clipboardData.files))
                     return
                   }
                   const version = ++pasteVersion.current
@@ -1188,7 +1188,7 @@ export function Composer() {
           <input ref={fileInput} type="file" multiple hidden aria-label="Upload attachments" onChange={event => {
             const selected = Array.from(event.currentTarget.files ?? [])
             event.currentTarget.value = ''
-            if (canAttach) void Promise.all(selected.map(file => aui.composer.addAttachment(file)))
+            if (canAttach) addFiles(selected)
           }} />
           <button type="button" className="trk-copy-button" aria-label="Attach files" title="Attach files" disabled={!canAttach} onClick={() => fileInput.current?.click()} style={{ padding: 6, display: 'inline-flex', color: 'var(--fg-3)' }}>
             <Icon name="paperclip" size={15} />

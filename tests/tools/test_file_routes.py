@@ -61,6 +61,20 @@ async def browser(
 
 
 @pytest.mark.parametrize(
+    "browser", [{"max_files_per_message": 3, "max_file_size": "2MiB"}], indirect=True
+)
+async def test_composer_limits_follow_the_operator_settings(
+    browser: tuple[Octomate, User, httpx2.AsyncClient],
+) -> None:
+    _, _, client = browser
+    response = await client.get("/api/files/limits")
+    assert response.status_code == 200
+    assert response.json() == {"max_files_per_message": 3, "max_file_size": 2 * 1024**2}
+    client.cookies.clear()
+    assert (await client.get("/api/files/limits")).status_code == 401
+
+
+@pytest.mark.parametrize(
     ("name", "media_type", "data"),
     [
         ("image.png", "image/png", bytes(range(256))),
