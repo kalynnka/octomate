@@ -187,6 +187,11 @@ class NativeRun:
         )
         accepted: list[InlineAttachment[bytes]] = []
         skipped: list[str] = []
+        skip_note = "Attachment size limit exceeded."
+        if attachments and len(attachments) > limits.max_files_per_message:
+            skipped.append(f"{len(attachments)} attachments")
+            skip_note = "Attachment count limit exceeded."
+            attachments = None
         for item in attachments or []:
             data = item.data
             if isinstance(data, str):
@@ -205,15 +210,11 @@ class NativeRun:
             )
         if skipped:
             body = text.content if isinstance(text, TextContent) else text
-            annotations = annotations or MessageAnnotations.model_validate(
-                {"source": self.address.channel_tentacle_id, "raw": body}
+            annotations = annotations or MessageAnnotations.from_channel(
+                self.address.channel_tentacle_id, body
             )
             for name in skipped:
-                annotations.reference(
-                    name,
-                    "Unimported attachment",
-                    note="Attachment size limit exceeded.",
-                )
+                annotations.reference(name, "Unimported attachment", note=skip_note)
             text = TextContent(
                 body, metadata={"annotations": annotations.model_dump(mode="json")}
             )

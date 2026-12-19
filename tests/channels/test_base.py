@@ -1066,6 +1066,7 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
 ) -> None:
     user = await a_user("alice", profiles={channel.id: "alice"})
     files = channel.files
+    files.attachments.max_files_per_message = 2
     files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     uploads = {
         name: UploadFile(BytesIO(name.encode()), filename=name)
@@ -1112,6 +1113,34 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
         assert isinstance(segment.data, StoredFileData)
         assert await files.read(segment.data.file_id, owner_id=user.id) == name.encode()
     assert all(upload.file.closed for upload in uploads.values())
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_channel_checks_attachment_count_before_downloading(
+    channel: FakeChannelTentacle,
+    monkeypatch: pytest.MonkeyPatch,
+    in_memory_engine: AsyncEngine,
+    mixed: bool,
+) -> None:
+    await a_user("alice", profiles={channel.id: "alice"})
+    channel.files.attachments.max_files_per_message = 1
+    second = StoredFileData(file_id=uuid7()) if mixed else FileData(file="second.txt")
+    event = MessageEvent(
+        sender=UserProfile(channel_user_id="alice"),
+        segments=[
+            FileSegment(data=FileData(file="first.txt")),
+            FileSegment(data=second),
+        ],
+    )
+    download = AsyncMock(side_effect=AssertionError("unexpected download"))
+    monkeypatch.setattr(channel.ink, "download_file", download)
+    await channel.submerge(event)
+    download.assert_not_awaited()
+    [notice] = event.segments
+    assert isinstance(notice, TextSegment)
+    assert notice.data["text"] == ""
+    assert "annotations" in notice.data
+    assert notice.data["annotations"].references[0].path == "2 attachments"
 
 
 @pytest.mark.parametrize("oversized", ["declared", "file", "preview"])

@@ -642,6 +642,11 @@ class CodexTranscriptTailer:
             return
         if line.type == "response_item" and turn.native is not None:
             turn.has_response_items = True
+            if (
+                visualizations
+                and len(visualizations) > self.files.attachments.max_files_per_message
+            ):
+                visualizations = None
             if visualizations:
                 if state.sender.user_id is None:
                     raise ValueError(
@@ -1143,11 +1148,9 @@ class CodexTranscriptTailer:
         assert conversation is not None
         events: list[ArtifactAvailableEvent] = []
         for position, snapshots in turn.visualizations.items():
-            for snapshot in snapshots:
-                stored = await self.files.store_native_html(snapshot, owner_id=owner_id)
-                if stored is None:
-                    continue
-                reference = snapshot.reference
+            async for reference, stored in self.files.store_native_html(
+                snapshots, owner_id=owner_id
+            ):
                 message = await self.thread_manager.record_artifact(
                     conversation.thread_id,
                     HtmlArtifact(

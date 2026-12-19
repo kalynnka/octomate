@@ -44,6 +44,7 @@ from octomate.schemas.segments import (
     FileSegment,
     MessageSegment,
     StoredFileData,
+    replace_attachments_with_limit_notice,
 )
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
@@ -654,6 +655,9 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         return profile
 
     async def submerge(self, event: MessageEvent) -> None:
+        if self.files.too_many_attachments(event.segments):
+            replace_attachments_with_limit_notice(event.segments)
+            return
         pending = [
             (segment, segment.data)
             for segment in event.segments

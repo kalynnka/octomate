@@ -466,6 +466,30 @@ async def test_execution_requires_declared_attachment_support(
     assert not agent.intents
 
 
+async def test_command_attachment_limit_applies_without_a_ledger(
+    app: Octomate, agent: ExecutingAgent, context: CommandContext
+) -> None:
+    app.files.attachments.max_files_per_message = 1
+    agent.descriptors = {
+        CommandDescriptor(
+            id="skill",
+            name="review",
+            description="Review",
+            requires_conversation=False,
+            accepts_attachments=True,
+        )
+    }
+    intent = CommandIntent(
+        command_id="skill",
+        attachments=[FileSegment(data=FileData(file=name)) for name in ("a", "b")],
+    )
+    async with app.commands.validate(
+        agent, replace(context, conversation=None), intent, delivery_id="command-1"
+    ) as result:
+        assert result == CommandError(status="failed", message="Too many attachments")
+    assert not agent.intents
+
+
 async def test_composer_execution_does_not_create_a_session(
     app: Octomate, agent: ExecutingAgent, context: CommandContext
 ) -> None:

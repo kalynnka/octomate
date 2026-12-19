@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -22,6 +21,7 @@ from octomate.schemas.user import UserProfile
 from octomate.tentacles.deepseek.hooks import DeepseekHookInput
 from octomate.tentacles.deepseek.ingest import DeepseekHookIngest
 from octomate.tentacles.deepseek.tailer import DeepseekEventTailer, TailState
+from octomate.tentacles.deepseek.wire import HistoryEntry
 from octomate.types.json import JsonObject, JsonValue
 from tests.support.managers import a_loaded_thread, a_thread
 from tests.support.nerve import held, publish_transcript
@@ -119,9 +119,8 @@ async def feed_events(
     """Feed events as the stream client frames them — one history entry per
     line, seqs standing in for byte offsets."""
     for event in events:
-        await publish_transcript(
-            state, tailer.feed_remote(state, json.dumps({"event": event}))
-        )
+        entry = HistoryEntry.model_validate({"event": event})
+        await publish_transcript(state, tailer.feed_remote(state, entry))
 
 
 async def stream_events(

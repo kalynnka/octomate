@@ -19,7 +19,12 @@ from uuid_utils.compat import uuid7
 
 from octomate.config import AttachmentConfig
 from octomate.database import async_session
-from octomate.managers.files import CHUNK_SIZE, FileManager, FileOffsetConflict
+from octomate.managers.files import (
+    CHUNK_SIZE,
+    FileLimitExceeded,
+    FileManager,
+    FileOffsetConflict,
+)
 from octomate.schemas.files import (
     Binary,
     File,
@@ -43,6 +48,30 @@ def storage(tmp_path: Path) -> opendal.AsyncOperator:
     return opendal.AsyncOperator("fs", root=str(tmp_path / "contents"))
 
 
+async def test_native_attachment_limit_precedes_storage_without_a_tailer(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
+) -> None:
+    files = FileManager(
+        storage=storage, attachments=AttachmentConfig(max_files_per_message=1)
+    )
+    owner = await a_user()
+    items = [
+        InlineAttachment(name=name, media_type="text/plain", data=b"notes")
+        for name in ("one.txt", "two.txt")
+    ]
+    with pytest.raises(FileLimitExceeded, match="Too many attachments"):
+        await files.store_native_attachments(items, owner_id=owner.id)
+    files.attachments.html_snapshots = True
+    snapshots = [
+        HtmlSnapshot(reference=HtmlReference(path=Path(path)), html="<p>Test</p>")
+        for path in ("/workspace/a.html", "/workspace/b.html")
+    ]
+    with pytest.raises(FileLimitExceeded, match="Too many attachments"):
+        await anext(files.store_native_html(snapshots, owner_id=owner.id))
+    async with async_session() as session:
+        assert await session.count(File) == 0
+
+
 async def test_disabled_native_collection_still_allows_explicit_uploads(
     in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
 ) -> None:
@@ -57,7 +86,10 @@ async def test_disabled_native_collection_still_allows_explicit_uploads(
     snapshot = HtmlSnapshot(
         reference=HtmlReference(path=Path("/workspace/demo.html")), html="<p>Test</p>"
     )
-    assert await files.store_native_html(snapshot, owner_id=owner.id) is None
+    assert (
+        await anext(files.store_native_html([snapshot], owner_id=owner.id), None)
+        is None
+    )
     stored = await files.store_attachment(
         UploadFile(BytesIO(item.data), filename=item.name), owner_id=owner.id
     )

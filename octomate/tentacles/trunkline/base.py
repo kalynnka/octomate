@@ -481,7 +481,7 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
         if event is None:
             raise ValueError("directive carried no text, reviews or attachments")
         await self.files.validate_attachments(
-            directive.attachment_ids, owner_id=directive.user.id
+            event.segments, owner_id=directive.user.id
         )
         event.tentacle_id = self.id
         event.self_id = self.self_profile.channel_user_id

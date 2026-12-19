@@ -13,6 +13,7 @@ from pydantic_ai.messages import TextPart, UserPromptPart
 from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
+from uuid_utils.compat import uuid7
 
 from octomate.database import async_session
 from octomate.managers import ConversationManager, UserManager
@@ -21,7 +22,8 @@ from octomate.managers.thread import history_match_query
 from octomate.nerve import Nerve
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.segments import TextSegment
+from octomate.schemas.files import File, InlineAttachment
+from octomate.schemas.segments import FileData, FileSegment, StoredFileData, TextSegment
 from octomate.schemas.thread import (
     ATTRIBUTABLE_KINDS,
     MessageBinding,
@@ -299,6 +301,83 @@ async def test_inbound_profiles_progress_independently_and_keep_sender_order(
     assert alice.name == "Updated Alice"
     async with async_session() as session:
         assert await session.count(UserProfile) == 2
+
+
+async def test_inbound_attachment_limit_is_per_message_even_without_a_channel() -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    manager.files.attachments.max_files_per_message = 1
+    first = event("one", "alice", "first")
+    second = event("two", "alice", "second")
+    stored = StoredFileData(file_id=uuid7())
+    first.segments.extend([FileSegment(data=stored), FileSegment(data=stored)])
+    second.segments.append(FileSegment(data=StoredFileData(file_id=uuid7())))
+    assert len(await manager.record_inbounds([first, second])) == 2
+
+
+@pytest.mark.parametrize("remote", [False, True])
+async def test_inbound_batch_keeps_messages_and_skips_only_the_excess_batch(
+    remote: bool,
+) -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    manager.files.attachments.max_files_per_message = 1
+    first = event("one", "alice", "first")
+    allowed = FileSegment(data=StoredFileData(file_id=uuid7()))
+    first.segments.append(allowed)
+    second = event("two", "alice", "second")
+    second.segments.append(FileSegment(data=StoredFileData(file_id=uuid7())))
+    extra = FileData(file="remote") if remote else StoredFileData(file_id=uuid7())
+    second.segments.append(FileSegment(data=extra))
+    one, two = await manager.record_inbounds([first, second])
+    assert one.segments[-1] == allowed
+    assert two.message_text == "second"
+    assert two.segments == second.segments
+    [text] = two.segments
+    assert isinstance(text, TextSegment)
+    assert "annotations" in text.data
+    [notice] = text.data["annotations"].references
+    assert notice.path == "2 attachments"
+    assert notice.roles == ["Unimported attachment"]
+    assert notice.note == "Attachment count limit exceeded."
+    saved = await manager.find_message(two.thread_id, "two", "inbound")
+    assert saved is not None
+    assert saved.segments == two.segments
+
+
+@pytest.mark.parametrize(
+    ("provider", "source"), [("custom", "channel"), ("codex", "codex")]
+)
+async def test_native_prompt_skips_excess_attachments_without_a_tailer(
+    provider: str, source: str
+) -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    manager.files.attachments.max_files_per_message = 1
+    owner = await a_user("alice")
+    sender = await manager.users.native_profile(provider, owner.username)
+    assert sender is not None
+    key = ThreadKey(
+        channel_tentacle_id=provider, chat_type="thread", chat_id=str(uuid7())
+    )
+    message = await manager.record_native_prompt(
+        key.address(sender.channel_user_id),
+        message_id="one",
+        text="keep this",
+        sender=sender,
+        timestamp=datetime.now(UTC),
+        attachments=[
+            InlineAttachment(name=name, media_type="text/plain", data=b"notes")
+            for name in ("one.txt", "two.txt")
+        ],
+    )
+    assert message.message_text == "keep this"
+    [text] = message.segments
+    assert isinstance(text, TextSegment)
+    assert "annotations" in text.data
+    assert text.data["annotations"].source == source
+    [notice] = text.data["annotations"].references
+    assert notice.path == "2 attachments"
+    assert notice.note == "Attachment count limit exceeded."
+    async with async_session() as session:
+        assert await session.count(File) == 0
 
 
 async def test_inbound_batch_rejects_different_ledgers_before_writing() -> None:

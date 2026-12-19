@@ -22,7 +22,11 @@ from pydantic_ai import BinaryContent
 from pydantic_ai.messages import UserContent
 from typing_extensions import TypedDict
 
-from octomate.schemas.annotations import InternalMessageAnnotations, MessageQuote
+from octomate.schemas.annotations import (
+    InternalMessageAnnotations,
+    MessageAnnotations,
+    MessageQuote,
+)
 from octomate.schemas.comments import CommentData
 from octomate.types.json import JsonObject, JsonValue
 
@@ -296,3 +300,27 @@ MessageSegment = Annotated[
     | SkipJsonSchema[QuoteSegment],
     Discriminator("type"),
 ]
+
+
+def replace_attachments_with_limit_notice(segments: list[MessageSegment]) -> None:
+    """Keep non-file content and one reference for the entire skipped batch."""
+    kept = [segment for segment in segments if not isinstance(segment, FileSegment)]
+    count = len(segments) - len(kept)
+    for index, segment in enumerate(kept):
+        if isinstance(segment, (TextSegment, MarkdownSegment)):
+            text = segment.model_copy(deep=True)
+            kept[index] = text
+            break
+    else:
+        text = TextSegment(data={"text": ""})
+        kept.append(text)
+    annotations = text.data.get("annotations") or MessageAnnotations(
+        source="channel", raw=text.data["text"]
+    )
+    annotations.reference(
+        f"{count} attachments",
+        "Unimported attachment",
+        note="Attachment count limit exceeded.",
+    )
+    text.data["annotations"] = annotations
+    segments[:] = kept

@@ -31,6 +31,7 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from octomate_protocol.deepseek import (
     ErrResult,
+    InlineMedia,
     OkResult,
     RpcError,
     RpcResult,
@@ -123,6 +124,7 @@ from octomate.tentacles.deepseek.wire import (
     SessionProjectionsValue,
     SessionPromptValue,
     StreamErrorFrame,
+    history_entry_adapter,
     text_of,
     user_message_of,
 )
@@ -451,15 +453,32 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                             code=1008, reason="expected a transcript line"
                         )
                         return
-                if message.attachment_sizes and not accepts_files:
+                sizes = message.attachment_sizes
+                if sizes and not accepts_files:
                     raise WebSocketException(
                         code=1008, reason="provider attachments disabled"
                     )
+                try:
+                    entry = history_entry_adapter.validate_json(message.line)
+                except ValidationError:
+                    if sizes:
+                        raise
+                    logger.debug("skipping unparseable dsh history entry")
+                    continue
+                if sizes:
+                    count = len(sizes) + sum(
+                        isinstance(item, InlineMedia)
+                        for item in entry.event.prompt_attachments
+                    )
+                    if count > self.files.attachments.max_files_per_message:
+                        raise WebSocketException(
+                            code=1008, reason="Too many attachments"
+                        )
                 files: dict[str, bytes] = {}
-                for key, size in message.attachment_sizes.items():
+                for key, size in sizes.items():
                     files[key] = await self.receive_attachment(websocket, key, size)
                 async with contextlib.aclosing(
-                    self.session_tailer.feed_remote(state, message.line, files=files)
+                    self.session_tailer.feed_remote(state, entry, files=files)
                 ) as decoded:
                     async for event in decoded:
                         yield event

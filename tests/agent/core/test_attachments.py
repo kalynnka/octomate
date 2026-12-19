@@ -17,7 +17,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.habitat.sbx import SbxHabitat
-from octomate.managers.files import FileLimitExceeded, FileManager
+from octomate.managers.files import FileManager
 from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
@@ -75,15 +75,15 @@ async def test_core_materializes_images_and_delivers_them_inline(
     assert list(attachments.glob("*/*/*")) == copied
 
 
-async def test_prompt_rejects_excess_attachments_before_materializing(
+async def test_prompt_keeps_text_without_materializing_excess_attachments(
     files: FileManager, threads: ThreadManager, destination: tuple[Invocation, Path]
 ) -> None:
     invocation, attachments = destination
     assert files.attachments.max_files_per_message == 16
-    with pytest.raises(FileLimitExceeded, match="Too many attachments"):
-        await threads.prepare_prompt(
-            "read", [uuid7() for _ in range(17)], invocation=invocation
-        )
+    prompt = await threads.prepare_prompt(
+        "read", [uuid7() for _ in range(17)], invocation=invocation
+    )
+    assert prompt == "read"
     assert not list(attachments.iterdir())
 
 

@@ -54,6 +54,7 @@ from tests.agent.deepseek.test_native_ingest import (
     LOG_LABEL,
     SESSION_ADDRESS,
     SESSION_ID,
+    ev,
     turn_events,
 )
 from tests.support.managers import a_loaded_thread, a_thread
@@ -138,9 +139,7 @@ def test_stream_failure_closes_socket_and_releases_session(
         if failure != "attach_remote":
             welcome = StreamWelcome.model_validate_json(websocket.receive_text())
             websocket.send_text(
-                StreamLine(
-                    conversation_id=welcome.conversation_id, start=0, end=1, line="{}"
-                ).model_dump_json()
+                line_json(welcome.conversation_id, ev(0, "turn/start", {"turn": 1}))
             )
         with pytest.raises(WebSocketDisconnect) as disconnect:
             websocket.receive_text()
@@ -230,6 +229,7 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order(provider: bool) -> N
     client, tentacle = stream_client()
     app = tentacle.octomate
     app.config.attachments.max_message_size = ByteSize(8)
+    app.config.attachments.max_files_per_message = 4 if provider else 2
     if provider:
         app.config.attachments.native_collection = "provider"
     image, document = b"raw picture", b"notes"
@@ -328,6 +328,45 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order(provider: bool) -> N
         client.portal.call(verify, welcome.conversation_id)
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_excess_attachments_are_refused_before_the_first_binary_frame(
+    mixed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, tentacle = stream_client()
+    tentacle.files.attachments.native_collection = "provider"
+    tentacle.files.attachments.max_files_per_message = 1
+    receive = AsyncMock(side_effect=AssertionError("unexpected binary read"))
+    monkeypatch.setattr(tentacle, "receive_attachment", receive)
+    first = "sha256:" + hashlib.sha256(b"one").hexdigest()
+    second = "sha256:" + hashlib.sha256(b"two").hexdigest()
+    event = ev(
+        0,
+        "user/message",
+        {
+            "content": [
+                {"type": "file", "attachment": {"attachmentId": first, "bytes": 3}},
+                {"type": "image", "mediaType": "image/png", "data": "YWJj"}
+                if mixed
+                else {
+                    "type": "file",
+                    "attachment": {"attachmentId": second, "bytes": 3},
+                },
+            ]
+        },
+    )
+    with client, client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as ws:
+        ws.send_text(hello_json())
+        welcome = StreamWelcome.model_validate_json(ws.receive_text())
+        line = StreamLine.model_validate_json(line_json(welcome.conversation_id, event))
+        line.attachment_sizes = {first: 3} if mixed else {first: 3, second: 3}
+        ws.send_text(line.model_dump_json())
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+        assert closed.value.code == 1008
+        assert closed.value.reason == "Too many attachments"
+        receive.assert_not_awaited()
+
+
 @pytest.mark.parametrize("chunk", [b"bad", b"too large", b"", None])
 def test_invalid_attachment_keeps_the_resume_position(chunk: bytes | None) -> None:
     client, tentacle = stream_client()
@@ -342,7 +381,7 @@ def test_invalid_attachment_keeps_the_resume_position(chunk: bytes | None) -> No
                 conversation_id=welcome.conversation_id,
                 start=0,
                 end=1,
-                line="{}",
+                line=json.dumps({"event": ev(0, "user/message", {})}),
                 attachment_sizes={key: 3},
             )
             websocket.send_text(line.model_dump_json())
@@ -543,12 +582,9 @@ async def test_an_accepted_stream_continues_when_the_session_becomes_driven(
             async with tentacle.driving(SESSION_ID):
                 if not eof:
                     websocket.send_text(
-                        StreamLine(
-                            conversation_id=welcome.conversation_id,
-                            start=0,
-                            end=1,
-                            line="{}",
-                        ).model_dump_json()
+                        line_json(
+                            welcome.conversation_id, ev(0, "turn/start", {"turn": 1})
+                        )
                     )
                 websocket.send_text(StreamEof().model_dump_json())
                 with pytest.raises(WebSocketDisconnect) as disconnect:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import mimetypes
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -16,7 +16,7 @@ import opendal
 from anyio import CancelScope, to_thread
 from arcanus.materia.sqlalchemy import joinedload
 from fastapi import UploadFile
-from octomate_protocol.visualizations import HtmlSnapshot
+from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
@@ -34,7 +34,13 @@ from octomate.schemas.files import (
     OutboundAttachment,
     Webp,
 )
-from octomate.schemas.segments import HabitatFileData, StoredFileData
+from octomate.schemas.segments import (
+    FileSegment,
+    HabitatFileData,
+    MessageSegment,
+    StoredFileData,
+    replace_attachments_with_limit_notice,
+)
 from octomate.schemas.workspaces import Workspace
 from octomate.thumbnails import thumbnail
 from octomate.types.files import AsyncFileStream, FileProviderName
@@ -141,15 +147,43 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if not self.storage.capability().write_with_if_not_exists:
             raise ValueError("File storage must support writes without overwriting")
 
+    def too_many_attachments(self, segments: Sequence[MessageSegment]) -> bool:
+        """Count each pending upload and each distinct stored or workspace file."""
+        limit = self.attachments.max_files_per_message
+        if len(segments) <= limit:
+            return False
+        stored: set[uuid.UUID] = set()
+        workspace: set[tuple[uuid.UUID, uuid.UUID, PurePosixPath]] = set()
+        uploads = 0
+        for segment in segments:
+            match segment:
+                case FileSegment(data=StoredFileData(file_id=file_id)):
+                    stored.add(file_id)
+                case FileSegment(data=HabitatFileData() as file):
+                    workspace.add((file.thread_id, file.volume_id, file.relative_path))
+                case FileSegment():
+                    uploads += 1
+                case _:
+                    continue
+            if uploads + len(stored) + len(workspace) > limit:
+                return True
+        return False
+
     async def validate_attachments(
-        self, file_ids: list[uuid.UUID], *, owner_id: uuid.UUID
+        self, segments: list[MessageSegment], *, owner_id: uuid.UUID
     ) -> None:
-        """Check the count and ownership of distinct pre-uploaded file references."""
-        if not file_ids:
+        """Apply the message limit in place and verify ownership of retained uploads."""
+        if self.too_many_attachments(segments):
+            replace_attachments_with_limit_notice(segments)
             return
-        ids = set(file_ids)
-        if len(ids) > self.attachments.max_files_per_message:
-            raise FileLimitExceeded("Too many attachments")
+        ids = {
+            segment.data.file_id
+            for segment in segments
+            if isinstance(segment, FileSegment)
+            and isinstance(segment.data, StoredFileData)
+        }
+        if not ids:
+            return
         async with async_session() as session:
             count = await session.count(
                 File,
@@ -174,18 +208,22 @@ class FileManager(Manager, Locks[uuid.UUID]):
         return self.attachments.native_collection == "provider"
 
     async def store_native_html(
-        self, snapshot: HtmlSnapshot, *, owner_id: uuid.UUID
-    ) -> FileVariant | None:
-        """Store a native snapshot only while the deployment allows HTML capture."""
+        self, snapshots: list[HtmlSnapshot], *, owner_id: uuid.UUID
+    ) -> AsyncIterator[tuple[HtmlReference, FileVariant]]:
+        """Check one response's snapshots before storing each in display order."""
         if not self.accepts_html_snapshots:
-            return None
-        with BytesIO(snapshot.html.encode("utf-8")) as source:
-            upload = UploadFile(
-                source,
-                filename=snapshot.reference.path.name,
-                headers=Headers({"content-type": "text/html; charset=utf-8"}),
-            )
-            return await self.write(upload, owner_id=owner_id)
+            return
+        if len(snapshots) > self.attachments.max_files_per_message:
+            raise FileLimitExceeded("Too many attachments")
+        for snapshot in snapshots.copy():
+            with BytesIO(snapshot.html.encode("utf-8")) as source:
+                upload = UploadFile(
+                    source,
+                    filename=snapshot.reference.path.name,
+                    headers=Headers({"content-type": "text/html; charset=utf-8"}),
+                )
+                stored = await self.write(upload, owner_id=owner_id)
+            yield snapshot.reference, stored
 
     async def store_native_attachments(
         self, attachments: list[InlineAttachment[bytes]], *, owner_id: uuid.UUID | None

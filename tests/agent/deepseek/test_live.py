@@ -47,6 +47,7 @@ from octomate.tentacles.deepseek.process import DeepseekProcess
 from octomate.tentacles.deepseek.tailer import DeepseekEventTailer
 from octomate.tentacles.deepseek.wire import (
     ApprovalRequestedFrame,
+    HistoryEntry,
     QuestionRequestedFrame,
 )
 from tests.support.invocations import invocation_for
@@ -258,7 +259,7 @@ async def test_real_harness_drives_resumes_and_reads_native_history(
         )
         for record in records:
             await publish_transcript(
-                state, tailer.feed_remote(state, json.dumps(record))
+                state, tailer.feed_remote(state, HistoryEntry.model_validate(record))
             )
         assert state.conversation is not None
         assert state.conversation.name == conversation.name

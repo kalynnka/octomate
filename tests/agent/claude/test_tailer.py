@@ -698,14 +698,20 @@ async def test_another_agents_message_opens_a_turn_as_that_agents() -> None:
 
 
 @pytest.mark.parametrize(
-    ("file_limit", "encoded_limit"), [(3, 8), (4, 4)], ids=["decoded", "encoded"]
+    ("file_limit", "encoded_limit", "count_limit"),
+    [(3, 8, 3), (4, 4, 3), (3, 8, 2)],
+    ids=["decoded", "encoded", "count"],
 )
-async def test_native_prompt_checks_each_attachment_independently(
-    file_limit: int, encoded_limit: int, monkeypatch: pytest.MonkeyPatch
+async def test_native_prompt_checks_count_before_individual_sizes(
+    file_limit: int,
+    encoded_limit: int,
+    count_limit: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = Octomate()
     app.config.attachments.max_file_size = ByteSize(file_limit)
     app.config.attachments.max_message_size = ByteSize(encoded_limit)
+    app.config.attachments.max_files_per_message = count_limit
     decode = Mock(wraps=base64.b64decode)
     monkeypatch.setattr(base64, "b64decode", decode)
     sender = an_owned_profile("claude", "lu", user=await a_user())
@@ -746,7 +752,6 @@ async def test_native_prompt_checks_each_attachment_independently(
             [opening, assistant_record("a", 2, [{"type": "text", "text": "done"}])],
         )
         await tailer.finish_remote(state)
-    assert [call.args[0] for call in decode.call_args_list] == ["YWJj", "ZGVm"]
     thread = await a_loaded_thread(app.threads, SESSION_KEY)
     inbound, reply = thread.messages
     assert inbound.message_text == "inspect"
@@ -754,6 +759,14 @@ async def test_native_prompt_checks_each_attachment_independently(
     text = inbound.segments[0]
     assert isinstance(text, TextSegment)
     assert "annotations" in text.data
+    if count_limit == 2:
+        decode.assert_not_called()
+        assert len(inbound.segments) == 1
+        [notice] = text.data["annotations"].references
+        assert notice.path == "3 attachments"
+        assert notice.note == "Attachment count limit exceeded."
+        return
+    assert [call.args[0] for call in decode.call_args_list] == ["YWJj", "ZGVm"]
     assert [ref.path for ref in text.data["annotations"].references] == ["report.pdf"]
     ids = [
         segment.data.file_id

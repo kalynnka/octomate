@@ -433,6 +433,8 @@ async def test_outbound_ledger_keeps_only_the_source_reference_for_a_materialize
             )
         )
     ]
+    files.attachments.max_files_per_message = 1
+    assert not files.too_many_attachments([FileSegment(data=copy), *restored.segments])
 
 
 @pytest.mark.parametrize("additional", [False, True])

@@ -27,6 +27,7 @@ from octomate.schemas.segments import (
     ReplySegment,
     StoredFileData,
     TextSegment,
+    replace_attachments_with_limit_notice,
 )
 from octomate.types.json import JsonObject
 
@@ -67,6 +68,31 @@ def test_harness_annotations_persist_without_becoming_tool_arguments(
     assert restored.data["annotations"] == annotations
     assert str(restored) == "hello"
     assert '"annotations"' not in json.dumps(segment_type.model_json_schema())
+
+
+def test_attachment_limit_notice_preserves_reply_and_existing_references() -> None:
+    annotations = MessageAnnotations(source="codex", raw="original prompt")
+    annotations.reference("main.py", "Active file")
+    body = MarkdownSegment(data={"text": "**review**", "annotations": annotations})
+    reply = ReplySegment(data={"id": "m1"})
+    segments: list[MessageSegment] = [
+        reply,
+        FileSegment(data=FileData(file="report.pdf")),
+        body,
+        FileSegment(data=StoredFileData(file_id=uuid7())),
+    ]
+
+    replace_attachments_with_limit_notice(segments)
+
+    target, text = segments
+    assert target == reply
+    assert isinstance(text, MarkdownSegment)
+    assert text.data["text"] == "**review**"
+    assert "annotations" in text.data
+    original, notice = text.data["annotations"].references
+    assert annotations.references == [original]
+    assert notice.path == "2 attachments"
+    assert notice.note == "Attachment count limit exceeded."
 
 
 def test_every_segment_type_says_more_than_its_name() -> None:

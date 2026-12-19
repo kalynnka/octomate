@@ -95,8 +95,8 @@ from tests.agent.codex.test_native_ingest import (
 )
 from tests.agent.codex.test_native_ingest import impulses as impulses
 from tests.support.managers import a_loaded_thread, a_thread
-from tests.support.nerve import held
-from tests.support.users import a_api_key, a_user, auth_config
+from tests.support.nerve import held, publish_transcript
+from tests.support.users import a_api_key, a_user, an_owned_profile, auth_config
 
 SENDER = UserProfile(channel_user_id="lu", name="lu")
 
@@ -528,6 +528,42 @@ def upload_transcript(
     assert stored.transfer_id == request.transfer_id
 
 
+async def test_excess_html_snapshots_leave_the_assistant_message_intact(
+    impulses: ObjectSendStream[Impulse], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, tailer = remote_tailer()
+    host.config.attachments.html_snapshots = True
+    host.config.attachments.max_files_per_message = 1
+    store = Mock(side_effect=AssertionError("unexpected snapshot write"))
+    monkeypatch.setattr(host.files, "store_native_html", store)
+    sender = an_owned_profile("codex", "lu", user=await a_user())
+    state, _ = await tailer.attach_remote(
+        SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
+    )
+    snapshots = [
+        HtmlSnapshot(reference=HtmlReference(path=Path(path)), html="<p>Test</p>")
+        for path in ("/client/a.html", "/client/b.html")
+    ]
+    answer = "See " + "".join(
+        "visualize" + item.reference.model_dump_json(exclude_none=True) + ""
+        for item in snapshots
+    )
+    records = frames(
+        [parent_metadata(), *TURN_A[:2], answer_item(2, answer), TURN_A[-1]]
+    )
+    await feed(tailer, state, records[:-2])
+    key, start, end, line = records[-2]
+    await publish_transcript(
+        state,
+        tailer.feed_remote(state, key, line, start, end, visualizations=snapshots),
+    )
+    await feed(tailer, state, records[-1:])
+    tailer.detach_remote(state)
+    [run] = await runs_of(host)
+    assert run.messages[-1].message_text == answer
+    store.assert_not_called()
+
+
 @pytest.mark.parametrize("caption", ["Here is the counter. ", ""])
 def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
     tmp_path: Path, caption: str
@@ -560,6 +596,7 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
     client, tentacle = stream_client(storage=tmp_path / "storage")
     host = tentacle.octomate
     host.config.attachments.html_snapshots = True
+    host.config.attachments.max_files_per_message = 1
     host.config.artifacts.sandbox_origin = AnyHttpUrl("https://sandbox.example")
 
     async def inspect_capture() -> tuple[HtmlArtifact, ThreadArtifact]:

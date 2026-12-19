@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from anyio.abc import ObjectSendStream
-from octomate_protocol.deepseek import ImageRef, InlineMedia, prompt_media
+from octomate_protocol.deepseek import ImageRef, InlineMedia
 from pydantic import UUID7, ValidationError
 from pydantic_ai.messages import ModelMessage, TextContent
 
@@ -40,12 +40,12 @@ from octomate.tentacles.deepseek.adapter import (
 )
 from octomate.tentacles.deepseek.compactions import DeepseekCompactions
 from octomate.tentacles.deepseek.wire import (
+    HistoryEntry,
     SessionEvent,
     SessionEventFrame,
     SessionTitle,
     TurnEndData,
     TurnEndReasonData,
-    history_entry_adapter,
     permission_preset_of,
     request_route_of,
     text_of,
@@ -120,7 +120,7 @@ def human_prompt(
     text = text_of(message.content)
     mentions = MessageAnnotations(raw=text, source="deepseek")
     attachments: list[InlineAttachment[str | bytes]] = []
-    for index, ref in enumerate(prompt_media(event.data), 1):
+    for index, ref in enumerate(event.prompt_attachments, 1):
         if isinstance(ref, InlineMedia):
             data, media_type = ref.data, ref.media_type
         else:
@@ -312,14 +312,13 @@ class DeepseekEventTailer:
         )
 
     async def feed_remote(
-        self, state: TailState, raw: str, *, files: dict[str, bytes] | None = None
+        self,
+        state: TailState,
+        entry: HistoryEntry,
+        *,
+        files: dict[str, bytes] | None = None,
     ) -> AsyncGenerator[ReactStreamEvent[str], None]:
         """Fold one history entry; the route validates the sequence framing."""
-        try:
-            entry = history_entry_adapter.validate_json(raw)
-        except ValidationError:
-            logger.debug("skipping unparseable dsh history entry")
-            return
         event = entry.event
         assert state.compactions is not None
         await state.compactions.consume(event)

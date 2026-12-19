@@ -48,7 +48,7 @@ from octomate.events import (
 )
 from octomate.managers.base import Locks, Manager
 from octomate.managers.conversation import own_runs
-from octomate.managers.files import FileLimitExceeded, FileManager
+from octomate.managers.files import FileManager
 from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.managers.project import ProjectManager
 from octomate.managers.user import UserManager
@@ -70,6 +70,7 @@ from octomate.schemas.segments import (
     QuoteSegment,
     StoredFileData,
     TextSegment,
+    replace_attachments_with_limit_notice,
 )
 from octomate.schemas.thread import (
     ChannelActorKind,
@@ -737,6 +738,13 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         """
         if not messages:
             return
+        for message in messages:
+            if (
+                message.direction == "inbound"
+                and message.kind == "message"
+                and self.files.too_many_attachments(message.segments)
+            ):
+                replace_attachments_with_limit_notice(message.segments)
         async with async_session() as session:
             session.add_all(messages)
             session.add_all(
@@ -840,7 +848,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             return prompt
         ids = dict.fromkeys(attachment_ids)
         if len(ids) > self.files.attachments.max_files_per_message:
-            raise FileLimitExceeded("Too many attachments")
+            return prompt
         attachments = invocation.workspace.attachments
         if attachments is None:
             raise ValueError("Attachment delivery requires an attachments volume")
@@ -945,6 +953,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         messages: list[ThreadMessage] = []
         pending: list[ThreadMessage] = []
         for event in events:
+            if self.files.too_many_attachments(event.segments):
+                replace_attachments_with_limit_notice(event.segments)
             existing = recorded.get(event.message_id)
             if existing is not None:
                 messages.append(existing)
@@ -1393,19 +1403,30 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if isinstance(text, TextContent)
             else None
         )
-        stored = await self.files.store_native_attachments(
-            attachments or [], owner_id=sender.user_id
-        )
-        if attachments and not stored:
-            annotations = annotations or MessageAnnotations.model_validate(
-                {"source": address.channel_tentacle_id, "raw": body}
+        attachments = attachments or []
+        over_limit = len(attachments) > self.files.attachments.max_files_per_message
+        stored = []
+        if attachments and not over_limit:
+            stored = await self.files.store_native_attachments(
+                attachments, owner_id=sender.user_id
             )
-            for file in attachments:
+        if attachments and not stored:
+            annotations = annotations or MessageAnnotations.from_channel(
+                address.channel_tentacle_id, body
+            )
+            if over_limit:
                 annotations.reference(
-                    file.name,
+                    f"{len(attachments)} attachments",
                     "Unimported attachment",
-                    note="Server security settings blocked this attachment.",
+                    note="Attachment count limit exceeded.",
                 )
+            else:
+                for file in attachments:
+                    annotations.reference(
+                        file.name,
+                        "Unimported attachment",
+                        note="Server security settings blocked this attachment.",
+                    )
 
         segments: list[MessageSegment] = []
         match annotations:

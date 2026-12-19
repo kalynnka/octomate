@@ -1012,9 +1012,9 @@ async def test_uploaded_attachments_survive_directive_dispatch_and_history(
             )
 
 
-@pytest.mark.parametrize(("max_files", "expected"), [(2, 202), (1, 422)])
+@pytest.mark.parametrize("max_files", [2, 1])
 async def test_directive_counts_distinct_preuploaded_files_without_summing_bytes(
-    octomate: Octomate, max_files: int, expected: int
+    octomate: Octomate, max_files: int
 ) -> None:
     octomate.files.attachments = AttachmentConfig.model_validate(
         {"max_files_per_message": max_files, "max_message_size": 6}
@@ -1039,13 +1039,18 @@ async def test_directive_counts_distinct_preuploaded_files_without_summing_bytes
             "budget",
             {"text": "read", "attachment_ids": [*ids, ids[0]]},
         )
-        assert response.status_code == expected, response.text
-        if expected == 422:
-            assert (
-                await octomate.threads.get(
-                    ThreadKey.model_validate(_console_address("budget"))
-                )
-                is None
+        assert response.status_code == 202, response.text
+        thread = await a_loaded_thread(octomate.threads, _console_address("budget"))
+        inbound = next(m for m in thread.messages if m.direction == "inbound")
+        assert inbound.message_text == "read"
+        assert any(m.direction == "outbound" for m in thread.messages)
+        attached = [s for s in inbound.segments if isinstance(s, FileSegment)]
+        if max_files == 2:
+            assert len(attached) == 2
+        else:
+            assert not attached
+            assert not list(
+                octomate.volumes.host_storage.root.glob("**/attachments/**/notes.txt")
             )
             for file_id in ids:
                 assert (await client.get(f"/api/files/{file_id}")).status_code == 200
