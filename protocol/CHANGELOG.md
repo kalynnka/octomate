@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.0.6](https://github.com/kalynnka/octomate/compare/octomate-protocol-v0.0.5...octomate-protocol-v0.0.6) (2026-12-19)
+
+
+### Features
+
+* **habitat:** add named habitats and macOS SRT workspace isolation ([#185](https://github.com/kalynnka/octomate/issues/185)) ([6b67720](https://github.com/kalynnka/octomate/commit/6b67720d12427304bc7482200f3bd4fcffa7a238))
+* **habitat:** run agent harnesses in user sandboxes ([#181](https://github.com/kalynnka/octomate/issues/181)) ([6e4c720](https://github.com/kalynnka/octomate/commit/6e4c7209bc2bfd2888b2752ebf921881df15e063))
+* **projects:** make projects user-owned ([#195](https://github.com/kalynnka/octomate/issues/195)) ([6440979](https://github.com/kalynnka/octomate/commit/644097958da30e81f01434927b9a7a2d4cbea94f))
+
+
+### Bug Fixes
+
+* **codex:** resume native tailing after a prompt edit ([#245](https://github.com/kalynnka/octomate/issues/245)) ([2b24ae6](https://github.com/kalynnka/octomate/commit/2b24ae6085b7c3a7f8f6a90331fa83099933c26f))
+* guard native attachment collection and preserve prompt context in Trunkline ([#247](https://github.com/kalynnka/octomate/issues/247)) ([ece66cd](https://github.com/kalynnka/octomate/commit/ece66cd72403ebdc504aae577593ff3d1a4be263))
+* sync session titles and import native prompt attachments ([#243](https://github.com/kalynnka/octomate/issues/243)) ([f5ac20d](https://github.com/kalynnka/octomate/commit/f5ac20dab4182e48cb7498ea296eacfa9454e78a))
+
 ## [0.0.5](https://github.com/kalynnka/octomate/compare/octomate-protocol-v0.0.4...octomate-protocol-v0.0.5) (2026-10-29)
 
 

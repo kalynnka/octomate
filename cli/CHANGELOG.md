@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.0.8](https://github.com/kalynnka/octomate/compare/octomate-cli-v0.0.7...octomate-cli-v0.0.8) (2026-12-19)
+
+
+### Features
+
+* add habitat SSH access and timeline message search ([#240](https://github.com/kalynnka/octomate/issues/240)) ([a2736cc](https://github.com/kalynnka/octomate/commit/a2736cc30f287950b7505101b02c7dfbd8fe3a0e))
+* authorize native harnesses and CLI clients with OAuth ([#184](https://github.com/kalynnka/octomate/issues/184)) ([69936fb](https://github.com/kalynnka/octomate/commit/69936fb0fd9d28a9c867417bf6d4529da096b757))
+* compose owned project workspaces across habitats ([#203](https://github.com/kalynnka/octomate/issues/203)) ([052307e](https://github.com/kalynnka/octomate/commit/052307ee385c72d13cd627900e1204b280ea334c))
+* connect saved MCP Apps to authenticated server operations ([#218](https://github.com/kalynnka/octomate/issues/218)) ([7b3a810](https://github.com/kalynnka/octomate/commit/7b3a810e36520c8977c9cb534f6bdaea6d3f54c4))
+* **habitat:** add named habitats and macOS SRT workspace isolation ([#185](https://github.com/kalynnka/octomate/issues/185)) ([6b67720](https://github.com/kalynnka/octomate/commit/6b67720d12427304bc7482200f3bd4fcffa7a238))
+* **habitat:** run agent harnesses in user sandboxes ([#181](https://github.com/kalynnka/octomate/issues/181)) ([6e4c720](https://github.com/kalynnka/octomate/commit/6e4c7209bc2bfd2888b2752ebf921881df15e063))
+* **projects:** make projects user-owned ([#195](https://github.com/kalynnka/octomate/issues/195)) ([6440979](https://github.com/kalynnka/octomate/commit/644097958da30e81f01434927b9a7a2d4cbea94f))
+
+
+### Bug Fixes
+
+* **agents:** update Claude, Codex and DSH runtime compatibility ([#248](https://github.com/kalynnka/octomate/issues/248)) ([60cb949](https://github.com/kalynnka/octomate/commit/60cb94910f210a07248f43e787f5ce68d36ea833))
+* **cli:** handle interleaved Codex MCP tables ([#233](https://github.com/kalynnka/octomate/issues/233)) ([8f7b9cd](https://github.com/kalynnka/octomate/commit/8f7b9cd89bab12f6d48e633f19ba16614c6d5e2c))
+* **codex:** resume native tailing after a prompt edit ([#245](https://github.com/kalynnka/octomate/issues/245)) ([2b24ae6](https://github.com/kalynnka/octomate/commit/2b24ae6085b7c3a7f8f6a90331fa83099933c26f))
+* enable Astra 6.2 in Octomate and stabilize release tests ([#180](https://github.com/kalynnka/octomate/issues/180)) ([6ef646c](https://github.com/kalynnka/octomate/commit/6ef646cf05fea2a07dc78f04182571482175bc3b))
+* guard native attachment collection and preserve prompt context in Trunkline ([#247](https://github.com/kalynnka/octomate/issues/247)) ([ece66cd](https://github.com/kalynnka/octomate/commit/ece66cd72403ebdc504aae577593ff3d1a4be263))
+* **habitats:** isolate agent profiles and protect credentials across harnesses ([#238](https://github.com/kalynnka/octomate/issues/238)) ([da18b0d](https://github.com/kalynnka/octomate/commit/da18b0dabd280f1ffe1f9632decc249c3731a7b9))
+* handle large DeepSeek history snapshots ([#172](https://github.com/kalynnka/octomate/issues/172)) ([5372e97](https://github.com/kalynnka/octomate/commit/5372e97d0ccacd6c1392384f8a3fb15f10149dc3))
+* remove runtime and test resource warnings ([#188](https://github.com/kalynnka/octomate/issues/188)) ([247abad](https://github.com/kalynnka/octomate/commit/247abad19be849b2765419e0584f63c520a8acbb))
+* sync session titles and import native prompt attachments ([#243](https://github.com/kalynnka/octomate/issues/243)) ([f5ac20d](https://github.com/kalynnka/octomate/commit/f5ac20dab4182e48cb7498ea296eacfa9454e78a))
+* use habitat-local paths for managed sbx workspaces ([#206](https://github.com/kalynnka/octomate/issues/206)) ([1d6b55b](https://github.com/kalynnka/octomate/commit/1d6b55bbc808f983e5ae156e1aa079ccbd7f7556))
+
 ## [0.0.7](https://github.com/kalynnka/octomate/compare/octomate-cli-v0.0.6...octomate-cli-v0.0.7) (2026-11-07)
 
 
