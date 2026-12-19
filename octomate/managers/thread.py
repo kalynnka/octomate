@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import uuid
 from asyncio import TaskGroup
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from io import BytesIO
 from itertools import groupby
@@ -1643,6 +1644,37 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 bindings.append(binding)
             await session.commit()
         return bindings
+
+    async def bind_prompt_sources(
+        self,
+        address: ChannelAddress,
+        source_message_ids: Sequence[UUID7] | None,
+        *,
+        run_id: str,
+        messages: list[ModelRequest | ModelResponse] | None,
+    ) -> None:
+        """Bind the opening prompt to its source ledger before advancing that ledger."""
+        if not source_message_ids:
+            return
+        if messages is None:
+            raise RuntimeError("prompt-source bindings require a persisted run")
+        request = next(
+            (
+                message
+                for message in messages
+                if isinstance(message, ModelRequest) and message.role == "user"
+            ),
+            None,
+        )
+        if request is None:
+            raise RuntimeError(
+                "prompt-source bindings require a persisted user ModelRequest"
+            )
+        await self.bind_messages(
+            list(source_message_ids), request.id, kind="request_source", run_id=run_id
+        )
+        thread = await self.ensure(address)
+        await self.advance_prompt_cursor(thread, source_message_ids[-1])
 
     async def bind_assistant_replies(
         self,

@@ -93,7 +93,6 @@ from octomate.schemas.commands import (
 )
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
-from octomate.schemas.messages import ModelRequest
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.segments import TextSegment
 from octomate.schemas.user import UserProfile
@@ -1306,35 +1305,12 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 )
                 await compactions.record_memberships()
                 await self.sync_session_name(conversation, session_id)
-        if source_thread_message_ids:
-            if recorded_run is None:
-                raise RuntimeError("prompt-source bindings require a persisted dsh run")
-            prompt_request = next(
-                (
-                    message
-                    for message in recorded_run.messages
-                    if isinstance(message, ModelRequest) and message.role == "user"
-                ),
-                None,
-            )
-            if prompt_request is None:
-                raise RuntimeError(
-                    "prompt-source bindings require a persisted user ModelRequest"
-                )
-            source_message_ids = list(source_thread_message_ids)
-            await self.threads.bind_messages(
-                source_message_ids,
-                prompt_request.id,
-                kind="request_source",
-                run_id=recorded_run.id,
-            )
-            source_thread = await self.threads.ensure(
-                source_thread_address or conversation_address
-            )
-            await self.threads.advance_prompt_cursor(
-                source_thread,
-                source_message_ids[-1],
-            )
+        await self.threads.bind_prompt_sources(
+            source_thread_address or conversation_address,
+            source_thread_message_ids,
+            run_id=run_id,
+            messages=recorded_run.messages if recorded_run is not None else None,
+        )
         invocation.interruption.check()
         if accumulator.turn_error:
             raise AgentRunError(accumulator.turn_error)

@@ -446,6 +446,57 @@ async def test_pending_prompt_messages_and_cursor_skip_active_agent_output() -> 
     }
 
 
+async def test_prompt_sources_bind_in_order_to_the_first_user_request() -> None:
+    threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    conversations = ConversationManager()
+    first, trigger, later = await threads.record_inbounds(
+        [
+            event("m1", "bob", "first detail"),
+            event("m2", "alice", "wake now"),
+            event("m3", "alice", "later"),
+        ]
+    )
+    target = await threads.ensure(replace(address(), channel_thread_id="other"))
+    conversation = await conversations.ensure(target.id, agent_tentacle_id="codex")
+    run = await conversations.record_agent_run(
+        conversation,
+        "run-prompt",
+        [
+            RawModelResponse(parts=[TextPart("context")]),
+            RawModelRequest(parts=[UserPromptPart("first detail\n\nwake now")]),
+            RawModelRequest(parts=[UserPromptPart("later")]),
+        ],
+    )
+    assert run is not None
+    await threads.bind_prompt_sources(
+        address(), [first.id, trigger.id], run_id=run.id, messages=run.messages
+    )
+
+    async with async_session() as session:
+        bindings = await session.list(
+            MessageBinding, order_bys=[MessageBinding["position"]]
+        )
+    assert [binding.thread_message_id for binding in bindings] == [first.id, trigger.id]
+    assert {binding.model_message_id for binding in bindings} == {run.messages[1].id}
+    assert {binding.run_id for binding in bindings} == {run.id}
+    assert {binding.kind for binding in bindings} == {"request_source"}
+    source = await threads.ensure(address())
+    assert source.source_cursor_message_id == trigger.id
+    assert (await threads.ensure(target.key)).source_cursor_message_id is None
+    pending = await threads.pending_prompt_messages(source, later.id, "codex")
+    assert [row.id for row in pending] == [later.id]
+
+
+async def test_missing_user_request_leaves_prompt_sources_pending() -> None:
+    threads = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
+    [trigger] = await threads.record_inbounds([event("m1", "alice", "wake now")])
+    with pytest.raises(RuntimeError, match="persisted user ModelRequest"):
+        await threads.bind_prompt_sources(
+            address(), [trigger.id], run_id="empty", messages=[]
+        )
+    assert (await threads.ensure(address())).source_cursor_message_id is None
+
+
 async def test_pending_prompt_messages_ensures_thread() -> None:
     manager = a_thread_manager(files=FileManager(), nerve=Nerve(), users=UserManager())
     owner = await a_user("alice", profiles={"slack": "alice"})

@@ -970,17 +970,12 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             parent_tool_call_id=invocation.parent_tool_call_id,
         )
         assert run is not None
-        if source_message_ids:
-            await self.threads.bind_messages(
-                list(source_message_ids),
-                run.messages[0].id,
-                kind="request_source",
-                run_id=run.id,
-            )
-            source_thread = await self.threads.ensure(source_address or address)
-            await self.threads.advance_prompt_cursor(
-                source_thread, source_message_ids[-1]
-            )
+        await self.threads.bind_prompt_sources(
+            source_address or address,
+            source_message_ids,
+            run_id=run.id,
+            messages=run.messages,
+        )
         if failed and history.answer:
             reply = await self.threads.record_outbound(
                 address,
