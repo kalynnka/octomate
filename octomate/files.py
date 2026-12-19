@@ -5,15 +5,27 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Response, Security, UploadFile
-from fastapi.responses import StreamingResponse
-from pydantic import UUID7, NonNegativeInt, ValidationError
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Request,
+    Security,
+    UploadFile,
+)
+from fastapi.responses import Response, StreamingResponse
+from pydantic import UUID7, BaseModel, NonNegativeInt, ValidationError
+from python_multipart.exceptions import MultipartParseError
+from python_multipart.multipart import parse_options_header
+from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.types import Receive, Scope, Send
 
 from octomate.auth import current_user
 from octomate.database import async_session
 from octomate.dependencies import agent_habitat_managers, file_manager, thread_manager
 from octomate.habitat.base import HabitatError
-from octomate.managers.files import FileManager
+from octomate.managers.files import FileLimitExceeded, FileManager
 from octomate.managers.habitat import HabitatManager
 from octomate.managers.thread import ThreadManager
 from octomate.schemas.files import File, FileVariant, OutboundAttachment
@@ -22,6 +34,46 @@ from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import User
 
 file_router = APIRouter(prefix="/api/files", tags=["files"])
+
+
+class StoredFileResponse(Response):
+    """Keep the storage reader open for the duration of the response."""
+
+    manager: FileManager
+    file_id: UUID7
+    owner_id: UUID7
+
+    def __init__(
+        self, manager: FileManager, file_id: UUID7, *, owner_id: UUID7
+    ) -> None:
+        super().__init__()
+        self.manager = manager
+        self.file_id = file_id
+        self.owner_id = owner_id
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        response = None
+        try:
+            async with self.manager.stored(self.file_id, owner_id=self.owner_id) as (
+                stored,
+                chunks,
+            ):
+                response = StreamingResponse(
+                    chunks,
+                    media_type=stored.media_type,
+                    headers={
+                        "Content-Length": str(stored.size),
+                        "Cache-Control": "no-store",
+                        "X-Content-Type-Options": "nosniff",
+                        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(stored.name, safe='')}",
+                    },
+                    background=self.background,
+                )
+                await response(scope, receive, send)
+        except FileNotFoundError as error:
+            if response is not None:
+                raise
+            raise HTTPException(404, "File not found") from error
 
 
 async def live_attachment(
@@ -86,22 +138,90 @@ async def read_live_attachment(
     )
 
 
-@file_router.post("", status_code=201, response_model=File)
-async def upload_file(
-    file: UploadFile,
-    user: Annotated[User, Security(current_user, scopes=["api:write"])],
+class AttachmentUpload(BaseModel):
+    file: UploadFile
+    thumbnail: UploadFile | None = None
+
+
+class AttachmentParser(MultiPartParser):
+    """Count file bytes before Starlette queues them for the temporary file."""
+
+    max_file_size: int
+    size: int = 0
+    finished: bool = False
+
+    def __init__(self, request: Request, max_file_size: int) -> None:
+        self.max_file_size = max_file_size
+        super().__init__(request.headers, request.stream(), max_files=2)
+
+    def on_part_begin(self) -> None:
+        super().on_part_begin()
+        self.size = 0
+
+    def on_part_data(self, data: bytes, start: int, end: int) -> None:
+        if self._current_part.file is not None:
+            self.size += end - start
+            if self.size > self.max_file_size:
+                raise FileLimitExceeded("File exceeds the upload limit")
+        super().on_part_data(data, start, end)
+
+    def on_end(self) -> None:
+        self.finished = True
+
+    def close(self) -> None:
+        """Also close incomplete parts on disconnect or cancellation."""
+        for source in self._files_to_close_on_error:
+            source.close()
+
+
+async def attachment_upload(
+    request: Request,
     manager: Annotated[FileManager, Depends(file_manager)],
-    thumbnail: UploadFile | None = None,
-) -> FileVariant:
-    """Store an owned attachment with a supplied or generated WebP thumbnail."""
+    content_type: Annotated[str, Header(include_in_schema=False)] = "",
+) -> AsyncIterator[AttachmentUpload]:
+    """Parse after authentication so rejected requests never spool files."""
+    if parse_options_header(content_type)[0].lower() != b"multipart/form-data":
+        raise HTTPException(415, "Expected multipart/form-data")
+    parser = AttachmentParser(request, manager.attachments.max_file_size)
     try:
-        return await manager.store_attachment(
-            file,
-            owner_id=user.id,
-            read_preview=thumbnail.read if thumbnail else None,
-        )
+        form = await parser.parse()
+        if not parser.finished:
+            raise HTTPException(400, "Incomplete multipart upload")
+        yield AttachmentUpload.model_validate(form)
+    except FileLimitExceeded as error:
+        raise HTTPException(413, str(error)) from error
     except ValidationError as error:
         raise HTTPException(422, str(error)) from error
+    except (MultiPartException, MultipartParseError) as error:
+        raise HTTPException(400, "Invalid multipart upload") from error
+    finally:
+        parser.close()
+
+
+@file_router.post(
+    "",
+    status_code=201,
+    response_model=File,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {"schema": AttachmentUpload.model_json_schema()}
+            },
+        }
+    },
+)
+async def upload_file(
+    user: Annotated[User, Security(current_user, scopes=["api:write"])],
+    manager: Annotated[FileManager, Depends(file_manager)],
+    upload: Annotated[AttachmentUpload, Depends(attachment_upload, scope="function")],
+) -> FileVariant:
+    """Store an owned attachment with a supplied or generated WebP thumbnail."""
+    return await manager.store_attachment(
+        upload.file,
+        owner_id=user.id,
+        read_preview=upload.thumbnail.read if upload.thumbnail else None,
+    )
 
 
 @file_router.get("/{file_id}", response_model=File)
@@ -122,19 +242,6 @@ async def read_file(
     file_id: UUID7,
     user: Annotated[User, Security(current_user, scopes=["api:read"])],
     manager: Annotated[FileManager, Depends(file_manager)],
-) -> Response:
+) -> StoredFileResponse:
     """Serve the owner's stored bytes through OpenDAL without a local file path."""
-    try:
-        stored = await manager.get(file_id, owner_id=user.id)
-        content = await manager.read(file_id, owner_id=user.id)
-    except FileNotFoundError as error:
-        raise HTTPException(404, "File not found") from error
-    return Response(
-        content=content,
-        media_type=stored.media_type,
-        headers={
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(stored.name, safe='')}",
-        },
-    )
+    return StoredFileResponse(manager, file_id, owner_id=user.id)

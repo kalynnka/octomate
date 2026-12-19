@@ -8,7 +8,7 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
-from io import BytesIO
+from io import SEEK_END, BytesIO
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
@@ -40,6 +40,8 @@ from octomate.thumbnails import thumbnail
 from octomate.types.files import AsyncFileStream, FileProviderName
 from octomate.utils import complete_on_cancel
 
+CHUNK_SIZE = 512 * 1024
+
 
 def upload_media_type(file: UploadFile) -> str:
     """Prefer the supplied MIME type and infer it from the name only when absent."""
@@ -57,15 +59,14 @@ async def prefetch(
     expected_size: int | None = None,
 ) -> AsyncGenerator[bytes]:
     """Read one chunk ahead while the consumer sends the current chunk."""
-    size = 512 * 1024
     received = 0
-    pending = asyncio.ensure_future(stream.read(size))
+    pending = asyncio.ensure_future(stream.read(CHUNK_SIZE))
     try:
         while chunk := await pending:
             received += len(chunk)
             if expected_size is not None and received > expected_size:
                 raise ValueError("Stored content size differs from file metadata")
-            pending = asyncio.ensure_future(stream.read(size))
+            pending = asyncio.ensure_future(stream.read(CHUNK_SIZE))
             yield chunk
         if expected_size is not None and received != expected_size:
             raise ValueError("Stored content size differs from file metadata")
@@ -86,6 +87,10 @@ async def interruptible(
         if chunk is None:
             return
         yield chunk
+
+
+class FileLimitExceeded(ValueError):
+    """An upload exceeds a configured attachment limit."""
 
 
 class FileOffsetConflict(ValueError):
@@ -129,6 +134,27 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if not self.storage.capability().write_with_if_not_exists:
             raise ValueError("File storage must support writes without overwriting")
 
+    async def validate_attachments(
+        self, file_ids: list[uuid.UUID], *, owner_id: uuid.UUID
+    ) -> None:
+        """Check the count and ownership of distinct pre-uploaded file references."""
+        if not file_ids:
+            return
+        ids = set(file_ids)
+        if len(ids) > self.attachments.max_files_per_message:
+            raise FileLimitExceeded("Too many attachments")
+        async with async_session() as session:
+            count = await session.count(
+                File,
+                expressions=[
+                    File["id"].in_(ids),
+                    File["provider"] == self.provider,
+                    File["owner_id"] == owner_id,
+                ],
+            )
+        if count != len(ids):
+            raise ValueError("An attachment is unavailable or belongs to another user")
+
     @property
     def accepts_html_snapshots(self) -> bool:
         return (
@@ -163,6 +189,16 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if owner_id is None:
             raise ValueError("Native attachments require a registered owner")
 
+        if len(attachments) > self.attachments.max_files_per_message:
+            raise FileLimitExceeded("Too many attachments")
+        if any(len(item.data) > self.attachments.max_file_size for item in attachments):
+            raise FileLimitExceeded("File exceeds the upload limit")
+        if (
+            sum(len(item.data) for item in attachments)
+            > self.attachments.max_message_size
+        ):
+            raise FileLimitExceeded("Attachments exceed the message limit")
+
         async def store(attachment: InlineAttachment) -> FileVariant:
             with BytesIO(attachment.data) as source:
                 upload = UploadFile(
@@ -190,22 +226,23 @@ class FileManager(Manager, Locks[uuid.UUID]):
             or media_type == "application/pdf"
         ):
             return await self.write(file, owner_id=owner_id)
+        size = await to_thread.run_sync(file.file.seek, 0, SEEK_END)
+        if size > self.attachments.max_file_size:
+            raise FileLimitExceeded("File exceeds the upload limit")
         await file.seek(0)
-        data = await file.read()
-        image = await thumbnail(
-            data, media_type, preview=await read_preview() if read_preview else None
-        )
-        with BytesIO(data) as source:
-            original = UploadFile(source, filename=file.filename, headers=file.headers)
-            if image is None:
-                return await self.write(original, owner_id=owner_id)
-            with BytesIO(image) as preview:
-                prepared = UploadFile(
-                    preview,
-                    filename=f"{PurePosixPath(file.filename).stem}.webp",
-                    headers=Headers({"content-type": "image/webp"}),
-                )
-                return await self.write(original, owner_id=owner_id, thumbnail=prepared)
+        preview = await read_preview() if read_preview else None
+        if preview is not None and len(preview) > self.attachments.max_file_size:
+            raise FileLimitExceeded("File exceeds the upload limit")
+        image = await thumbnail(file.file, media_type, preview=preview)
+        if image is None:
+            return await self.write(file, owner_id=owner_id)
+        with BytesIO(image) as source:
+            prepared = UploadFile(
+                source,
+                filename=f"{PurePosixPath(file.filename).stem}.webp",
+                headers=Headers({"content-type": "image/webp"}),
+            )
+            return await self.write(file, owner_id=owner_id, thumbnail=prepared)
 
     async def write(
         self,
@@ -248,8 +285,6 @@ class FileManager(Manager, Locks[uuid.UUID]):
         base File metadata; content is not inspected to infer its format. The upload
         is rewound before reading and left open at EOF for its caller to close.
         """
-        await file.seek(0)
-        data = await file.read()
         file_id = uuid7()
         stored = FileVariantAdapter.validate_python(
             {
@@ -257,7 +292,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 "owner_id": owner_id,
                 "name": file.filename,
                 "media_type": upload_media_type(file),
-                "size": len(data),
+                "size": 0,
                 "provider": self.provider,
                 "key": (
                     f"users/{owner_id.hex}/{file_id.hex}"
@@ -266,18 +301,42 @@ class FileManager(Manager, Locks[uuid.UUID]):
                 ),
             }
         )
+        await file.seek(0)
+        writer = None
         try:
-            await self.storage.write(stored.key, data, if_not_exists=True)
+            writer = await self.storage.open(stored.key, "wb", if_not_exists=True)
+            stored.size = await self.write_content(file, writer)
         except (
             opendal.exceptions.AlreadyExists,
             opendal.exceptions.ConditionNotMatch,
         ) as exc:
             raise FileExistsError(stored.key) from exc
+        except BaseException:
+            if writer is not None:
+                await complete_on_cancel(self.storage.delete(stored.key))
+            raise
         try:
             yield stored
         except BaseException:
-            await self.storage.delete(stored.key)
+            await complete_on_cancel(self.storage.delete(stored.key))
             raise
+
+    async def write_content(
+        self, file: UploadFile, writer: opendal.file.AsyncFile
+    ) -> int:
+        """Limit measured bytes and settle the writer before cleanup or publication."""
+        limit = self.attachments.max_file_size
+        size = 0
+        try:
+            while chunk := await file.read(min(CHUNK_SIZE, limit - size + 1)):
+                size += len(chunk)
+                if size > limit:
+                    raise FileLimitExceeded("File exceeds the upload limit")
+                if await writer.write(chunk) != len(chunk):
+                    raise OSError("Incomplete file write")
+            return size
+        finally:
+            await complete_on_cancel(writer.close())
 
     async def get(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None
@@ -296,6 +355,21 @@ class FileManager(Manager, Locks[uuid.UUID]):
             raise FileNotFoundError(str(file_id))
         return FileVariantAdapter.validate_python(stored)
 
+    async def verified(
+        self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None
+    ) -> FileVariant:
+        """Retry the owner lookup once if an append raced the storage size check."""
+        stored = await self.get(file_id, owner_id=owner_id)
+        try:
+            metadata = await self.storage.stat(stored.key)
+        except opendal.exceptions.NotFound as exc:
+            raise FileNotFoundError(stored.key) from exc
+        if metadata.content_length > stored.size:
+            stored = await self.get(file_id, owner_id=owner_id)
+        if metadata.content_length != stored.size:
+            raise ValueError("Stored content size differs from file metadata")
+        return stored
+
     @asynccontextmanager
     async def copy(
         self,
@@ -309,46 +383,35 @@ class FileManager(Manager, Locks[uuid.UUID]):
         Preserve the filename and owner, with a fresh ID and storage key. A caller
         that has validated the content may supply its MIME type. The caller must
         commit the yielded metadata, as with `upload`; a failed block deletes the
-        copy. The source is locked while copying, then remains independently usable.
+        copy. A concurrent append that changes the copied size invalidates the copy.
         """
-        async with self.lock(file_id):
-            source = await self.get(file_id, owner_id=owner_id)
-            copied_id = uuid7()
-            copied = FileVariantAdapter.validate_python(
-                {
-                    "id": copied_id,
-                    "owner_id": source.owner_id,
-                    "name": source.name,
-                    "size": source.size,
-                    "provider": source.provider,
-                    "media_type": source.media_type
-                    if media_type is None
-                    else media_type,
-                    "key": (
-                        f"users/{owner_id.hex}/{copied_id.hex}"
-                        if owner_id is not None
-                        else copied_id.hex
-                    ),
-                }
-            )
-            try:
-                metadata = await self.storage.stat(source.key)
-            except opendal.exceptions.NotFound as exc:
-                raise FileNotFoundError(source.key) from exc
+        source = await self.verified(file_id, owner_id=owner_id)
+        copied_id = uuid7()
+        copied = FileVariantAdapter.validate_python(
+            {
+                "id": copied_id,
+                "owner_id": source.owner_id,
+                "name": source.name,
+                "size": source.size,
+                "provider": source.provider,
+                "media_type": source.media_type if media_type is None else media_type,
+                "key": (
+                    f"users/{owner_id.hex}/{copied_id.hex}"
+                    if owner_id is not None
+                    else copied_id.hex
+                ),
+            }
+        )
+        if await self.storage.exists(copied.key):
+            raise FileExistsError(copied.key)
+        try:
+            await self.storage.copy(source.key, copied.key)
+            metadata = await self.storage.stat(copied.key)
             if metadata.content_length != source.size:
-                raise ValueError("Stored content size differs from file metadata")
-            if await self.storage.exists(copied.key):
-                raise FileExistsError(copied.key)
-            try:
-                await self.storage.copy(source.key, copied.key)
-                metadata = await self.storage.stat(copied.key)
-                if metadata.content_length != source.size:
-                    raise ValueError(
-                        "Copied content size differs from the requested size"
-                    )
-            except BaseException:
-                await self.storage.delete(copied.key)
-                raise
+                raise ValueError("Copied content size differs from the requested size")
+        except BaseException:
+            await self.storage.delete(copied.key)
+            raise
         try:
             yield copied
         except BaseException:
@@ -368,47 +431,40 @@ class FileManager(Manager, Locks[uuid.UUID]):
 
         Preserve the filename and owner with a fresh ID and storage key; callers
         may supply a validated MIME type. As with `copy`, the caller commits the
-        yielded metadata, a failed block deletes the copy, and the source lock is
-        released before yielding.
+        yielded metadata and a failed block deletes the copy.
         """
-        async with self.lock(file_id):
-            source = await self.get(file_id, owner_id=owner_id)
-            if not 0 <= end <= source.size:
-                raise ValueError("Copy end must be within the stored file size")
-            try:
-                metadata = await self.storage.stat(source.key)
-                if metadata.content_length != source.size:
-                    raise ValueError("Stored content size differs from file metadata")
-                data = await self.storage.read(source.key, size=end) if end else b""
-            except opendal.exceptions.NotFound as exc:
-                raise FileNotFoundError(source.key) from exc
-            if len(data) != end:
-                raise ValueError("Copied content size differs from the requested size")
-            copied_id = uuid7()
-            copied = FileVariantAdapter.validate_python(
-                {
-                    "id": copied_id,
-                    "owner_id": source.owner_id,
-                    "name": source.name,
-                    "provider": source.provider,
-                    "size": end,
-                    "media_type": source.media_type
-                    if media_type is None
-                    else media_type,
-                    "key": (
-                        f"users/{owner_id.hex}/{copied_id.hex}"
-                        if owner_id is not None
-                        else copied_id.hex
-                    ),
-                }
-            )
-            try:
-                await self.storage.write(copied.key, data, if_not_exists=True)
-            except (
-                opendal.exceptions.AlreadyExists,
-                opendal.exceptions.ConditionNotMatch,
-            ) as exc:
-                raise FileExistsError(copied.key) from exc
+        source = await self.verified(file_id, owner_id=owner_id)
+        if not 0 <= end <= source.size:
+            raise ValueError("Copy end must be within the stored file size")
+        try:
+            data = await self.storage.read(source.key, size=end) if end else b""
+        except opendal.exceptions.NotFound as exc:
+            raise FileNotFoundError(source.key) from exc
+        if len(data) != end:
+            raise ValueError("Copied content size differs from the requested size")
+        copied_id = uuid7()
+        copied = FileVariantAdapter.validate_python(
+            {
+                "id": copied_id,
+                "owner_id": source.owner_id,
+                "name": source.name,
+                "provider": source.provider,
+                "size": end,
+                "media_type": source.media_type if media_type is None else media_type,
+                "key": (
+                    f"users/{owner_id.hex}/{copied_id.hex}"
+                    if owner_id is not None
+                    else copied_id.hex
+                ),
+            }
+        )
+        try:
+            await self.storage.write(copied.key, data, if_not_exists=True)
+        except (
+            opendal.exceptions.AlreadyExists,
+            opendal.exceptions.ConditionNotMatch,
+        ) as exc:
+            raise FileExistsError(copied.key) from exc
         try:
             yield copied
         except BaseException:
@@ -464,39 +520,34 @@ class FileManager(Manager, Locks[uuid.UUID]):
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID | None = None
     ) -> bytes:
         """Read the content addressed by persisted metadata."""
-        async with self.lock(file_id):
-            stored = await self.get(file_id, owner_id=owner_id)
-            try:
-                data = await self.storage.read(stored.key)
-            except opendal.exceptions.NotFound as exc:
-                raise FileNotFoundError(stored.key) from exc
-            if len(data) != stored.size:
-                raise ValueError("Stored content size differs from file metadata")
-            return data
+        stored = await self.verified(file_id, owner_id=owner_id)
+        try:
+            data = await self.storage.read(stored.key, size=stored.size)
+        except opendal.exceptions.NotFound as exc:
+            raise FileNotFoundError(stored.key) from exc
+        if len(data) != stored.size:
+            raise ValueError("Stored content size differs from file metadata")
+        return data
 
     @asynccontextmanager
     async def stored(
         self, file_id: uuid.UUID, *, owner_id: uuid.UUID
     ) -> AsyncGenerator[tuple[FileVariant, AsyncIterator[bytes]]]:
-        """Hold the file lock from the owner lookup through the last read."""
-        async with self.lock(file_id):
-            stored = await self.get(file_id, owner_id=owner_id)
-            try:
-                metadata = await self.storage.stat(stored.key)
-                if metadata.content_length != stored.size:
-                    raise ValueError("Stored content size differs from file metadata")
-                reader = await self.storage.open(stored.key, "rb")
-            except opendal.exceptions.NotFound as exc:
-                raise FileNotFoundError(stored.key) from exc
-            try:
-                async with aclosing(
-                    prefetch(reader, expected_size=stored.size)
-                ) as chunks:
-                    yield stored, chunks
-            except opendal.exceptions.NotFound as exc:
-                raise FileNotFoundError(stored.key) from exc
-            finally:
-                await complete_on_cancel(reader.close())
+        """Stream the committed prefix even if another caller appends during delivery."""
+        stored = await self.verified(file_id, owner_id=owner_id)
+        # OpenDAL retries temporary reads from the failed offset, without replaying writes.
+        storage = self.storage.layer(opendal.layers.RetryLayer(max_times=1))
+        try:
+            reader = await storage.open(stored.key, "rb", size=stored.size)
+        except opendal.exceptions.NotFound as exc:
+            raise FileNotFoundError(stored.key) from exc
+        try:
+            async with aclosing(prefetch(reader, expected_size=stored.size)) as chunks:
+                yield stored, chunks
+        except opendal.exceptions.NotFound as exc:
+            raise FileNotFoundError(stored.key) from exc
+        finally:
+            await complete_on_cancel(reader.close())
 
     @asynccontextmanager
     async def dematerialize(

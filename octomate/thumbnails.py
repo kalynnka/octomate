@@ -1,8 +1,9 @@
 """Small, static WebP previews for chat attachments."""
 
 from contextlib import closing
-from io import BytesIO
+from io import SEEK_END, BytesIO
 from threading import Lock
+from typing import BinaryIO
 
 import av
 import pypdfium2 as pdfium
@@ -22,10 +23,12 @@ def webp(image: Image.Image) -> bytes:
         return output.getvalue()
 
 
-def image_thumbnail(data: bytes) -> bytes | None:
+def image_thumbnail(data: bytes | BinaryIO) -> bytes | None:
     formats = ("JPEG", "PNG", "WEBP", "GIF", "AVIF", "BMP", "TIFF")
     try:
-        with Image.open(BytesIO(data), formats=formats) as image:
+        with Image.open(
+            BytesIO(data) if isinstance(data, bytes) else data, formats=formats
+        ) as image:
             if (
                 isinstance(image, WebPImageFile)
                 and not image.is_animated
@@ -33,7 +36,12 @@ def image_thumbnail(data: bytes) -> bytes | None:
                 and not image.info.keys() & {"exif", "icc_profile", "xmp"}
             ):
                 image.load()
-                return data
+                if isinstance(data, bytes):
+                    return data
+                size = data.seek(0, SEEK_END)
+                if size <= 1024 * 1024:
+                    data.seek(0)
+                    return data.read(size)
             ImageOps.exif_transpose(image, in_place=True)
             if image.mode == "P" or "transparency" in image.info:
                 return webp(image.convert("RGBA"))
@@ -42,12 +50,14 @@ def image_thumbnail(data: bytes) -> bytes | None:
         return None
 
 
-def video_poster(data: bytes) -> bytes | None:
+def video_poster(data: bytes | BinaryIO) -> bytes | None:
     options = {
         "format_whitelist": "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi",
         "protocol_whitelist": "none",
     }
-    with av.open(BytesIO(data), mode="r", options=options) as video:
+    with av.open(
+        BytesIO(data) if isinstance(data, bytes) else data, mode="r", options=options
+    ) as video:
         if not video.streams.video:
             return None
         frame = next(video.decode(video=0), None)
@@ -59,7 +69,7 @@ def video_poster(data: bytes) -> bytes | None:
         return webp(image)
 
 
-def pdf_first_page(data: bytes) -> bytes | None:
+def pdf_first_page(data: bytes | BinaryIO) -> bytes | None:
     with PDF_LOCK, pdfium.PdfDocument(data) as document:
         if not document:
             return None
@@ -74,7 +84,7 @@ def pdf_first_page(data: bytes) -> bytes | None:
 
 
 def render_thumbnail(
-    data: bytes, media_type: str, preview: bytes | None
+    data: bytes | BinaryIO, media_type: str, preview: bytes | None
 ) -> bytes | None:
     """Prefer a supplied still and keep the original usable if decoding fails."""
     if preview:
@@ -94,7 +104,7 @@ def render_thumbnail(
 
 
 async def thumbnail(
-    data: bytes, media_type: str, *, preview: bytes | None = None
+    data: bytes | BinaryIO, media_type: str, *, preview: bytes | None = None
 ) -> bytes | None:
     """Run preview validation and generation in a single bounded worker slot."""
     return await to_thread.run_sync(

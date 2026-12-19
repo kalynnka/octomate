@@ -48,8 +48,8 @@ from octomate.events import (
 )
 from octomate.managers.base import Locks, Manager
 from octomate.managers.conversation import own_runs
-from octomate.managers.files import FileManager
-from octomate.managers.habitat import Invocation
+from octomate.managers.files import FileLimitExceeded, FileManager
+from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.managers.project import ProjectManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Impulse, Nerve, UserTopic
@@ -838,15 +838,21 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         """Materialize attachments for agent tools and also deliver images inline."""
         if prompt is None or not attachment_ids:
             return prompt
-        parts: list[UserContent] = [prompt]
-        for file_id in dict.fromkeys(attachment_ids):
+        ids = dict.fromkeys(attachment_ids)
+        if len(ids) > self.files.attachments.max_files_per_message:
+            raise FileLimitExceeded("Too many attachments")
+        attachments = invocation.workspace.attachments
+        if attachments is None:
+            raise ValueError("Attachment delivery requires an attachments volume")
+        root = invocation.habitat.path(attachments)
+
+        async def prepare(file_id: uuid.UUID) -> list[UserContent]:
             materialized = await self.files.materialize(file_id, invocation=invocation)
             stored = materialized.file
-            attachments = invocation.workspace.attachments
-            if attachments is None:
-                raise ValueError("Attachment delivery requires an attachments volume")
-            path = invocation.habitat.path(attachments) / materialized.relative_path
-            parts.append(f"Attachment {stored.name} ({stored.media_type}): {path}")
+            path = root / materialized.relative_path
+            parts: list[UserContent] = [
+                f"Attachment {stored.name} ({stored.media_type}): {path}"
+            ]
             if stored.media_type.startswith("image/"):
                 data = await self.files.read(file_id, owner_id=invocation.owner_id)
                 parts.append(
@@ -856,7 +862,21 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                         identifier=str(stored.id),
                     )
                 )
-        return parts
+            return parts
+
+        try:
+            async with TaskGroup() as group:
+                tasks = [group.create_task(prepare(file_id)) for file_id in ids]
+        except ExceptionGroup as group_error:
+            if len(group_error.exceptions) > 1 and not all(
+                isinstance(error, RunInterrupted) for error in group_error.exceptions
+            ):
+                raise
+            raise group_error.exceptions[0] from None
+        content: list[UserContent] = [prompt]
+        for task in tasks:
+            content.extend(task.result())
+        return content
 
     async def record_inbounds(
         self,

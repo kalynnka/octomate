@@ -376,13 +376,13 @@ async def test_dematerialize_requires_the_source_owner_and_live_invocation(
             pytest.fail("A missing live file must not deliver the original")
 
 
-async def test_abandoned_upload_closes_the_stream_and_releases_the_file(
+async def test_abandoned_upload_closes_the_stream_without_locking_the_file(
     files: FileManager, stored: FileVariant
 ) -> None:
     assert stored.owner_id is not None
     source = StoredFileData(file_id=stored.id)
     async with files.dematerialize(source, owner_id=stored.owner_id) as upload:
-        assert files.lock(stored.id).locked()
+        assert not files.lock(stored.id).locked()
         assert await anext(upload.chunks)
     assert not files.lock(stored.id).locked()
     assert await anext(upload.chunks, None) is None
@@ -396,6 +396,7 @@ async def test_attachment_rejects_a_changed_stream_after_the_size_check(
     reader = AsyncMock()
     reader.read.side_effect = [bytes(stored.size + size_delta), b""]
     storage = Mock(wraps=files.storage)
+    storage.layer = Mock(return_value=storage)
     storage.open = AsyncMock(return_value=reader)
     manager = FileManager(storage=storage)
     source = StoredFileData(file_id=stored.id)

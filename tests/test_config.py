@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from fastapi.routing import APIWebSocketRoute
+from fastapi.routing import APIWebSocketRoute, iter_route_contexts
 from mcp.server.streamable_http import StreamableHTTPServerTransport
 from openai_codex import CodexConfig as CodexSdkConfig
 from openai_codex.generated.v2_all import ReasoningEffort
@@ -1184,7 +1184,9 @@ def test_acp_connects_only_when_configured_and_enabled(
         host = application.create_app()
     host.build_middleware_stack()
     routes = [
-        route.path for route in host.routes if isinstance(route, APIWebSocketRoute)
+        context.path
+        for context in iter_route_contexts(host.routes)
+        if isinstance(context.original_route, APIWebSocketRoute)
     ]
     if enabled:
         assert isinstance(host.tentacles["bridge"], AcpChannelTentacle)
@@ -1306,7 +1308,9 @@ def test_acp_harnesses_are_independent_of_the_public_api(
     assert first.gateway
     assert not second.gateway
     routes = [
-        route.path for route in app.routes if isinstance(route, APIWebSocketRoute)
+        context.path
+        for context in iter_route_contexts(app.routes)
+        if isinstance(context.original_route, APIWebSocketRoute)
     ]
     assert routes.count("/api/acp") == int(public_api)
 

@@ -480,13 +480,9 @@ class TrunklineTentacle(ChannelTentacle[TrunklineDirective, WireEvent]):
         event = await self.chromo.sip(directive)
         if event is None:
             raise ValueError("directive carried no text, reviews or attachments")
-        for file_id in dict.fromkeys(directive.attachment_ids):
-            try:
-                await self.files.get(file_id, owner_id=directive.user.id)
-            except FileNotFoundError as error:
-                raise ValueError(
-                    "An attachment is unavailable or belongs to another user"
-                ) from error
+        await self.files.validate_attachments(
+            directive.attachment_ids, owner_id=directive.user.id
+        )
         event.tentacle_id = self.id
         event.self_id = self.self_profile.channel_user_id
         event.sender = UserProfile(

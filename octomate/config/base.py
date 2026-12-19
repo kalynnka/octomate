@@ -29,9 +29,11 @@ from octomate_protocol.config import CONFIG_FILES, config_home
 from octomate_protocol.config import OCTOMATE_HOME_ENV as OCTOMATE_HOME_ENV
 from pydantic import (
     BaseModel,
+    ByteSize,
     ConfigDict,
     Field,
     IPvAnyAddress,
+    PositiveInt,
     ValidationError,
     field_validator,
     model_validator,
@@ -82,7 +84,7 @@ def config_files() -> tuple[Path, ...]:
 
 
 class AttachmentConfig(BaseModel):
-    """Controls which attachments Octomate collects from native sessions."""
+    """Controls native collection and file transfer limits for this deployment."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -94,6 +96,25 @@ class AttachmentConfig(BaseModel):
         default=False,
         strict=True,
         description="Allow the Codex CLI to read bounded assistant HTML visualizations from the session workspace. Requires attachment collection to be enabled.",
+    )
+    max_http_body_size: ByteSize = Field(
+        default=ByteSize(210_000_000),
+        gt=0,
+        description="Maximum upload request size including multipart framing, in bytes.",
+    )
+    max_file_size: ByteSize = Field(
+        default=ByteSize(100_000_000),
+        gt=0,
+        description="Maximum size of one uploaded file in bytes.",
+    )
+    max_message_size: ByteSize = Field(
+        default=ByteSize(200_000_000),
+        gt=0,
+        description="Maximum combined size in bytes of attachments embedded in one message. Pre-uploaded file references are excluded.",
+    )
+    max_files_per_message: PositiveInt = Field(
+        default=16,
+        description="Maximum number of distinct attachments referenced by one message.",
     )
 
 

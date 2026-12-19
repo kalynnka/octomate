@@ -463,7 +463,10 @@ class Octomate(FastAPI):
             self.include_router(authorization_router)
             self.include_router(discovery_router)
         self.include_router(command_router)
-        self.include_router(file_router)
+        self.include_router(
+            file_router,
+            max_body_size=self.files.attachments.max_http_body_size,
+        )
         self.include_router(habitat_router)
         self.include_router(mcp_router)
         self.include_router(project_router)
