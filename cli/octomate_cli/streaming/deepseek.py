@@ -194,6 +194,8 @@ class DshHistoryClient:
         data = result.get("data")
         if not isinstance(data, str):
             raise ValueError("Missing DSH image bytes")
+        if len(data) > 4 * ((image.bytes + 2) // 3):
+            raise ValueError("DSH image exceeds its declared size")
         return base64.b64decode(data, validate=True)
 
     def snapshot(self, session_id: str) -> dict[str, JsonValue]:
@@ -299,9 +301,12 @@ class AttachmentBatch:
     client: DshHistoryClient
     session_id: str
     stack: contextlib.ExitStack
+    max_file_size: int | None
     archive: ZipFile | None = None
 
     def read(self, ref: AttachmentRef) -> bytes:
+        if self.max_file_size is not None and ref.bytes > self.max_file_size:
+            raise ValueError("DSH attachment size limit exceeded")
         if isinstance(ref, ImageRef):
             return self.client.read_image(self.session_id, ref)
         if self.archive is None:
@@ -312,7 +317,8 @@ class AttachmentBatch:
         member = self.archive.getinfo(f"files/{digest[:2]}/{digest}/{ref.name}")
         if member.file_size != ref.bytes:
             raise ValueError("DSH file size mismatch")
-        return self.archive.read(member)
+        with self.archive.open(member) as source:
+            return source.read(ref.bytes + 1)
 
     def resolve(self, data: JsonValue) -> dict[str, bytes]:
         files: dict[str, bytes] = {}
@@ -447,7 +453,9 @@ async def stream_session(
             entries = await asyncio.to_thread(new_entries, history, session_id, cursor)
             sent = False
             with contextlib.ExitStack() as stack:
-                batch = AttachmentBatch(history, session_id, stack)
+                batch = AttachmentBatch(
+                    history, session_id, stack, welcome.max_file_size
+                )
                 for entry in shippable(entries):
                     seq = seq_of(entry)
                     if seq is None or seq < cursor:

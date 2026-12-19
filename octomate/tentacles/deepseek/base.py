@@ -406,6 +406,9 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                 conversation_id=conversation_id,
                 offsets=offsets,
                 accepts_attachment_chunks=accepts_files,
+                max_file_size=self.files.attachments.max_file_size
+                if accepts_files
+                else None,
             ).model_dump_json()
         )
 
@@ -476,7 +479,9 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         )
                 files: dict[str, bytes] = {}
                 for key, size in sizes.items():
-                    files[key] = await self.receive_attachment(websocket, key, size)
+                    data = await self.receive_attachment(websocket, key, size)
+                    if data is not None:
+                        files[key] = data
                 async with contextlib.aclosing(
                     self.session_tailer.feed_remote(state, entry, files=files)
                 ) as decoded:
@@ -502,25 +507,31 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         with contextlib.suppress(Exception):
             await websocket.close()
 
-    @staticmethod
-    async def receive_attachment(websocket: WebSocket, key: str, size: int) -> bytes:
-        """Consume only the announced bytes before advancing to the next event."""
-        data = bytearray()
-        while len(data) < size:
+    async def receive_attachment(
+        self, websocket: WebSocket, key: str, size: int
+    ) -> bytes | None:
+        """Drain oversized files without buffering them so the next frame stays aligned."""
+        data = bytearray() if size <= self.files.attachments.max_file_size else None
+        digest = hashlib.sha256()
+        remaining = size
+        while remaining:
             frame = await websocket.receive()
             if frame["type"] == "websocket.disconnect":
                 raise WebSocketDisconnect(frame["code"])
             chunk = frame.get("bytes")
-            if not chunk or len(data) + len(chunk) > size:
+            if not chunk or len(chunk) > remaining:
                 raise WebSocketException(
                     code=1008, reason="invalid DeepSeek attachment chunk"
                 )
-            data.extend(chunk)
-        if f"sha256:{hashlib.sha256(data).hexdigest()}" != key:
+            remaining -= len(chunk)
+            digest.update(chunk)
+            if data is not None:
+                data.extend(chunk)
+        if f"sha256:{digest.hexdigest()}" != key:
             raise WebSocketException(
                 code=1008, reason="DeepSeek attachment checksum mismatch"
             )
-        return bytes(data)
+        return bytes(data) if data is not None else None
 
     async def probe_commands(self, context: CommandContext) -> CommandCatalog:
         """Read the live session's registry without creating a session or turn."""

@@ -224,15 +224,20 @@ def test_entries_flow_over_the_socket_and_the_next_connect_resumes(
             }
 
 
-@pytest.mark.parametrize("provider", [False, True])
-def test_attachment_only_prompt_keeps_files_in_prompt_order(provider: bool) -> None:
+@pytest.mark.parametrize(("provider", "limit"), [(False, 12), (True, 12), (True, 11)])
+def test_attachment_only_prompt_keeps_files_in_prompt_order(
+    provider: bool, limit: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     client, tentacle = stream_client()
+    feed = Mock(wraps=tentacle.session_tailer.feed_remote)
+    monkeypatch.setattr(tentacle.session_tailer, "feed_remote", feed)
     app = tentacle.octomate
     app.config.attachments.max_message_size = ByteSize(8)
+    app.config.attachments.max_file_size = ByteSize(limit)
     app.config.attachments.max_files_per_message = 4 if provider else 2
     if provider:
         app.config.attachments.native_collection = "provider"
-    image, document = b"raw picture", b"notes"
+    image, document = b"raw picture", b"file content"
     image_id = "sha256:" + hashlib.sha256(image).hexdigest()
     file_id = "sha256:" + hashlib.sha256(document).hexdigest()
     events = turn_events(1, 0, "", "done")
@@ -279,22 +284,23 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order(provider: bool) -> N
             for part in row.segments
             if isinstance(part.data, StoredFileData)
         ]
-        expected = (
-            [image, b"legacy", b"video", document]
-            if provider
-            else [b"legacy", b"video"]
-        )
-        assert [await app.files.read(key, owner_id=owner.id) for key in ids] == expected
+        expected = [b"legacy", b"video"]
         if provider:
+            expected.insert(0, image)
+            if len(document) <= limit:
+                expected.append(document)
+            else:
+                assert feed.call_args_list[1].kwargs["files"] == {image_id: image}
+        assert [await app.files.read(key, owner_id=owner.id) for key in ids] == expected
+        if provider and len(document) <= limit:
             assert (await app.files.get(ids[-1], owner_id=owner.id)).name == "notes.txt"
         else:
             segment = row.segments[0]
             assert isinstance(segment, TextSegment)
             assert "annotations" in segment.data
-            assert [ref.path for ref in segment.data["annotations"].references] == [
-                "Attachment 1",
-                "notes.txt",
-            ]
+            assert [ref.path for ref in segment.data["annotations"].references] == (
+                ["notes.txt"] if provider else ["Attachment 1", "notes.txt"]
+            )
         prompt, _ = await app.conversations.history(conversation_id)
         assert prompt.metadata
         assert prompt.metadata["attachment_ids"] == list(map(str, ids))
@@ -307,6 +313,7 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order(provider: bool) -> N
             websocket.send_text(hello_json())
             welcome = StreamWelcome.model_validate_json(websocket.receive_text())
             assert welcome.accepts_attachment_chunks is provider
+            assert welcome.max_file_size == (limit if provider else None)
             for event in events:
                 line = StreamLine.model_validate_json(
                     line_json(welcome.conversation_id, event)
@@ -318,9 +325,9 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order(provider: bool) -> N
                     }
                 websocket.send_text(line.model_dump_json())
                 if line.attachment_sizes:
-                    websocket.send_bytes(document)
-                    websocket.send_bytes(image[:2])
-                    websocket.send_bytes(image[2:])
+                    websocket.send_bytes(document[:2])
+                    websocket.send_bytes(document[2:])
+                    websocket.send_bytes(image)
             websocket.send_text(StreamEof().model_dump_json())
             with pytest.raises(WebSocketDisconnect) as closed:
                 websocket.receive_text()
