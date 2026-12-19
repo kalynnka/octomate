@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-claude = ["claude-agent-sdk>=0.2.187"]
+claude = ["claude-agent-sdk>=0.2.200"]
 
 [project.urls]
 Repository = "https://github.com/kalynnka/octomate"

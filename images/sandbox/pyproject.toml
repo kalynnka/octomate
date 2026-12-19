@@ -6,9 +6,9 @@ dependencies = [
     "agent-client-protocol>=0.11,<0.12",
     "anyio>=4.11",
     "asyncssh>=2.24.2,<3",
-    "claude-agent-sdk>=0.2.187",
+    "claude-agent-sdk>=0.2.200",
     "octomate-cli>=0.0.1,<0.1",
-    "openai-codex>=0.171.0",
+    "openai-codex>=0.179.0",
     "pydantic-ai-slim[anthropic,bedrock,google,mcp,openai]>=2.77.0,<3",
     "pydantic-ai-harness[code-mode]>=0.77.0",
 ]

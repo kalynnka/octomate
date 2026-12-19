@@ -60,7 +60,7 @@ UNKNOWN_OPTION = re.compile(r"unknown option '([^']+)'")
 NO_OPEN = "--no-open"
 
 STOP_ESCALATE_SECONDS = 5.0
-TESTED_DSH_VERSION = "0.3.0-rc.1"
+TESTED_DSH_VERSION = "0.3.0-rc.4"
 DIAGNOSTIC_LINES = 24
 DIAGNOSTIC_WIDTH = 500
 TOKEN_QUERY = re.compile(r"([?&]token=)[^\s&#]+")
