@@ -54,6 +54,7 @@ from octomate.managers.habitat import Invocation
 from octomate.managers.project import ProjectManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Impulse, Nerve, UserTopic
+from octomate.prompts import tagged
 from octomate.schemas.annotations import MessageAnnotations
 from octomate.schemas.artifacts import Artifact, McpAppArtifact
 from octomate.schemas.commands import CommandOutcome
@@ -91,6 +92,11 @@ from octomate.schemas.thread import (
 from octomate.schemas.user import UserProfile
 from octomate.thumbnails import store_attachment
 from octomate.utils import is_zh_char, separate_zh_chars
+
+RECAP_HEADER = (
+    "Recent messages in this chat. They are context and have been answered "
+    "already — do not reply to them."
+)
 
 
 def history_match_query(query: str) -> str:
@@ -796,6 +802,21 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 updated_at=thread.updated_at,
             ),
         )
+
+    @staticmethod
+    def render_prompt(
+        messages: list[ThreadMessage], *, recap: str = "", ceiling: int = 0
+    ) -> str:
+        """Render the ledger in input order. A recap alone never makes a request."""
+        text = "\n\n".join(
+            part
+            for message in messages
+            if (part := message.render_prompt(ceiling=ceiling))
+        )
+        if not text or not recap:
+            return text
+        context = tagged("chat_recap", f"{RECAP_HEADER}\n\n{recap}")
+        return f"{context}\n\n{text}"
 
     async def prepare_prompt(
         self,

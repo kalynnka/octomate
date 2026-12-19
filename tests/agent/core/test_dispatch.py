@@ -46,9 +46,10 @@ from octomate.events import (
     RunStartedEvent,
 )
 from octomate.fibers import Fiber
+from octomate.managers.thread import RECAP_HEADER
 from octomate.nerve import ChannelTopic, Impulse, ThreadTopic
 from octomate.prompts import untagged
-from octomate.reflex.state import RECAP_HEADER, ReflexDeps, ReflexResult
+from octomate.reflex.state import ReflexDeps, ReflexResult
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.model import ModelMeta

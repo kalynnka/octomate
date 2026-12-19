@@ -1659,16 +1659,15 @@ async def test_steer_targets_only_the_running_invocation(
     ):
         try:
             assert isinstance(await anext(events), RunReadyEvent)
-            with pytest.raises(RuntimeError, match="no active Codex turn"):
-                await agent.steer(replace(invocation, id=uuid7()), "wrong run")
-            await agent.steer(invocation, "adjust")
-            await agent.steer(invocation, ["look", image])
+            other = replace(invocation, id=uuid7())
+            assert await agent.steer(other, "wrong run") is False
+            assert await agent.steer(invocation, "adjust") is True
+            assert await agent.steer(invocation, ["look", image]) is True
         finally:
             finish.set()
         async for _ in events:
             pass
-        with pytest.raises(RuntimeError, match="no active Codex turn"):
-            await agent.steer(invocation, "too late")
+        assert await agent.steer(invocation, "too late") is False
 
     [turn] = FakeCodex.turns
     assert [call.args[0] for call in turn.steer.await_args_list] == [

@@ -36,17 +36,10 @@ from octomate.managers.habitat import Interruption, RunInterrupted
 from octomate.managers.thread import ThreadManager
 from octomate.managers.workspaces import WorkspaceManager
 from octomate.nerve import AgentTopic, Impulse
-from octomate.prompts import tagged
 from octomate.reflex.suspender import ReflexSuspender
 from octomate.schemas.commands import CommandError, CommandOutcome
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import (
-    FileSegment,
-    MarkdownSegment,
-    MessageSegment,
-    StoredFileData,
-    TextSegment,
-)
+from octomate.schemas.segments import MarkdownSegment, MessageSegment, TextSegment
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
 from octomate.schemas.triage import (
     AgentRoute,
@@ -77,14 +70,6 @@ if TYPE_CHECKING:
     from octomate.reflex.nodes.teleport import Teleport
 
 logger = logging.getLogger(__name__)
-
-# Inside the marking, where an editor puts its own: the tag says this is not the
-# ask, and the sentence says why — an agent that answers the recap replies to what
-# was settled hours ago.
-RECAP_HEADER = (
-    "Recent messages in this chat. They are context and have been answered "
-    "already — do not reply to them."
-)
 
 
 @dataclass
@@ -251,23 +236,7 @@ class ReflexState:
     def user_prompt(self) -> str | None:
         if not self.user_messages:
             return self.continuation_prompt
-        asked = "\n\n".join(
-            text for message in self.user_messages if (text := message.render_prompt())
-        )
-        return f"{self.chat_recap}\n\n{asked}" if self.chat_recap and asked else asked
-
-    @property
-    def attachment_ids(self) -> list[UUID7]:
-        return list(
-            dict.fromkeys(
-                segment.data.file_id
-                for message in self.user_messages
-                if message.kind == "message"
-                for segment in message.segments
-                if isinstance(segment, FileSegment)
-                and isinstance(segment.data, StoredFileData)
-            )
-        )
+        return ThreadManager.render_prompt(self.user_messages, recap=self.chat_recap)
 
     @property
     def execution_thread(self) -> Thread:
@@ -650,12 +619,7 @@ class ReflexDeps:
             limit=recap.messages,
             actor_kind="human",
         )
-        rendered = "\n\n".join(
-            text
-            for message in messages
-            if (text := message.render_prompt(ceiling=recap.characters))
-        )
-        return tagged("chat_recap", f"{RECAP_HEADER}\n\n{rendered}" if rendered else "")
+        return self.thread_manager.render_prompt(messages, ceiling=recap.characters)
 
     @asynccontextmanager
     async def finalizing(self, state: ReflexState) -> AsyncGenerator[None]:

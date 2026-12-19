@@ -7,10 +7,13 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal
+from unittest.mock import AsyncMock
 
 import pytest
+from arcanus import Relation
 from pydantic import UUID7
 from pydantic_ai._utils import now_utc
+from pydantic_ai.messages import UserContent
 from pydantic_ai.tools import DeferredToolResults
 from uuid_utils.compat import uuid7
 
@@ -20,13 +23,14 @@ from octomate.database import async_session
 from octomate.events import (
     ReflexAsleepEvent,
     ReflexAwakeEvent,
+    RunErrorEvent,
     RunReadyEvent,
     RunStartedEvent,
 )
 from octomate.fibers import FiberError, MemoryFiber
 from octomate.managers.gateway import OctomateSession
-from octomate.managers.habitat import Interruption
-from octomate.nerve import AgentTopic, ThreadTopic, Topic
+from octomate.managers.habitat import Interruption, Invocation
+from octomate.nerve import AgentTopic, InvocationTopic, ThreadTopic, Topic
 from octomate.reflex.state import (
     ActiveReflex,
     ReflexDeps,
@@ -35,14 +39,16 @@ from octomate.reflex.state import (
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.segments import TextSegment
-from octomate.schemas.thread import Kick, ThreadKey
+from octomate.schemas.segments import FileSegment, StoredFileData, TextSegment
+from octomate.schemas.thread import Kick, ThreadKey, ThreadMessage
 from octomate.schemas.triage import SummonDecision
+from octomate.schemas.user import UserProfile
 from octomate.signals import (
     AsleepSignal,
     AwakeSignal,
     ContinueSignal,
     DrivenAwakeSignal,
+    NudgeSignal,
     Signal,
     signal_adapter,
 )
@@ -66,6 +72,15 @@ class WaitingAgent(FakeAgent):
     fail_on_resume: bool = False
     wait_on_resume: bool = False
     resumed: asyncio.Event = field(default_factory=asyncio.Event)
+    received: asyncio.Queue[tuple[Invocation, str | list[UserContent]]] = field(
+        default_factory=asyncio.Queue
+    )
+
+    async def steer(
+        self, invocation: Invocation, prompt: str | list[UserContent]
+    ) -> bool:
+        await self.received.put((invocation, prompt))
+        return True
 
     async def reception(
         self,
@@ -159,6 +174,159 @@ async def signal(host: Octomate) -> DrivenAwakeSignal:
     )
 
 
+@asynccontextmanager
+async def running_turn(
+    host: Octomate, signal: DrivenAwakeSignal
+) -> AsyncGenerator[WaitingAgent]:
+    agent = host.agents["second"]
+    assert isinstance(agent, WaitingAgent)
+    thread = ThreadKey.model_validate(ADDRESS)
+    async with (
+        listening(host),
+        host.nerves.events.subscribe(ThreadTopic(thread)) as events,
+        asyncio.timeout(5),
+    ):
+        await publish_signal(host, signal)
+        async for impulse in events:
+            if isinstance(impulse.event, RunReadyEvent):
+                break
+        yield agent
+        agent.release.set()
+        async for impulse in events:
+            if isinstance(impulse.event, ReflexAsleepEvent):
+                assert impulse.event.outcome == "completed"
+                break
+        [run] = agent.turns
+        assert InvocationTopic(run.invocation.id) not in host.nerves.signals.subscribers
+
+
+def message(thread_id: UUID7, name: str, text: str) -> ThreadMessage:
+    sender = UserProfile(name=name, channel_user_id=name.lower())
+    return ThreadMessage(
+        thread_id=thread_id,
+        direction="inbound",
+        actor_kind="human",
+        user_id=sender.channel_user_id,
+        sender_id=sender.id,
+        sender=Relation(sender),
+        segments=[TextSegment(data={"text": text})],
+    )
+
+
+async def test_ready_agent_without_steering_declines_nudges(
+    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(WaitingAgent, "steer")
+    async with running_turn(host, signal) as agent:
+        [run] = agent.turns
+        assert InvocationTopic(run.invocation.id) in host.nerves.signals.subscribers
+        assert await agent.steer(run.invocation, "Later") is False
+
+
+async def test_nudges_reach_the_running_invocation_in_order(
+    host: Octomate, signal: DrivenAwakeSignal
+) -> None:
+    async with running_turn(host, signal) as agent:
+        [run] = agent.turns
+        thread_id = run.invocation.thread_id
+        topic = InvocationTopic(run.invocation.id)
+        for first, second in (("B111", "A222"), ("B222", "A333")):
+            host.nerves.signals.dispatch(
+                topic,
+                NudgeSignal(
+                    [
+                        message(thread_id, "Bob", first),
+                        message(thread_id, "Alice", second),
+                    ]
+                ),
+            )
+
+        assert await agent.received.get() == (
+            run.invocation,
+            "Bob (bob):\nB111\n\nAlice (alice):\nA222",
+        )
+        assert await agent.received.get() == (
+            run.invocation,
+            "Bob (bob):\nB222\n\nAlice (alice):\nA333",
+        )
+        assert run.prompt == "Finish the work"
+
+
+async def test_nudge_prepares_attachments_in_the_running_invocation(
+    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with running_turn(host, signal) as agent:
+        [run] = agent.turns
+        followup = message(run.invocation.thread_id, "Alice", "Look")
+        file_id = uuid7()
+        followup.segments.append(FileSegment(data=StoredFileData(file_id=file_id)))
+        prepare = AsyncMock(return_value=["prepared attachment"])
+        monkeypatch.setattr(host.threads, "prepare_prompt", prepare)
+        host.nerves.signals.dispatch(
+            InvocationTopic(run.invocation.id), NudgeSignal([followup])
+        )
+        assert await agent.received.get() == (run.invocation, ["prepared attachment"])
+        prepare.assert_awaited_once_with(
+            followup.render_prompt(), [file_id], invocation=run.invocation
+        )
+
+
+async def test_rejected_nudge_leaves_the_turn_listening(
+    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with (
+        running_turn(host, signal) as agent,
+        host.nerves.events.subscribe(
+            ThreadTopic(ThreadKey.model_validate(ADDRESS))
+        ) as events,
+    ):
+        [run] = agent.turns
+        topic = InvocationTopic(run.invocation.id)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                agent, "steer", AsyncMock(side_effect=RuntimeError("rejected"))
+            )
+            host.nerves.signals.dispatch(
+                topic,
+                NudgeSignal([message(run.invocation.thread_id, "Alice", "First")]),
+            )
+            async for impulse in events:
+                if isinstance(impulse.event, RunErrorEvent):
+                    assert impulse.event.message == "rejected"
+                    break
+
+        host.nerves.signals.dispatch(
+            topic, NudgeSignal([message(run.invocation.thread_id, "Alice", "Next")])
+        )
+        assert await agent.received.get() == (run.invocation, "Alice (alice):\nNext")
+
+
+async def test_turn_stops_accepting_nudges_before_cancelling_delivery(
+    host: Octomate, signal: DrivenAwakeSignal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = asyncio.Event()
+    subscribed_at_cancel = asyncio.Future[bool]()
+
+    async def blocked(invocation: Invocation, prompt: str | list[UserContent]) -> None:
+        started.set()
+        try:
+            await asyncio.Future[None]()
+        finally:
+            subscribed_at_cancel.set_result(
+                InvocationTopic(invocation.id) in host.nerves.signals.subscribers
+            )
+
+    async with running_turn(host, signal) as agent:
+        monkeypatch.setattr(agent, "steer", blocked)
+        [run] = agent.turns
+        host.nerves.signals.dispatch(
+            InvocationTopic(run.invocation.id),
+            NudgeSignal([message(run.invocation.thread_id, "Alice", "Wait")]),
+        )
+        await started.wait()
+    assert subscribed_at_cancel.result() is False
+
+
 @pytest.mark.parametrize("ending", ["completed", "failed", "cancelled"])
 @pytest.mark.parametrize("target", ["thread", "invocation"])
 async def test_receiver_owns_execution_and_handoff(
@@ -249,6 +417,9 @@ async def test_readiness_waits_for_the_executing_harness(
     ):
         await publish_signal(host, signal)
         await starting.wait()
+        assert not any(
+            isinstance(key, InvocationTopic) for key in host.nerves.signals.subscribers
+        )
         sent = [impulse.event for impulse in host.nerves.events.retained[topic]]
         assert any(isinstance(event, RunStartedEvent) for event in sent)
         assert not any(isinstance(event, RunReadyEvent) for event in sent)

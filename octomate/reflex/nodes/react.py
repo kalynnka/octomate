@@ -3,23 +3,27 @@ channel's timeline, and acts on whatever decision or deferral the run left."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager, suppress
 from dataclasses import dataclass
+from typing import Any
 
 from pydantic import UUID7
-from pydantic_ai import AgentRunResult
+from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_graph import BaseNode, End, GraphRunContext
 
-from octomate.events import HabitatPreparationEvent
-from octomate.reflex.state import (
-    ReflexDeps,
-    ReflexGraphResult,
-    ReflexState,
-)
+from octomate.events import HabitatPreparationEvent, RunEndedEvent, RunReadyEvent
+from octomate.fibers import MemoryFiber
+from octomate.managers.habitat import Invocation
+from octomate.nerve import InvocationTopic
+from octomate.reflex.state import ReflexDeps, ReflexGraphResult, ReflexState
+from octomate.schemas.segments import FileSegment, StoredFileData
 from octomate.schemas.triage import SummonDecision
+from octomate.signals import NudgeSignal, Signal
 from octomate.telemetry import reflex_logfire
+from octomate.tentacles.agent import AgentTentacle
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.stream import ReactStreamEvent
 
@@ -142,7 +146,14 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 agent.run_stream_events(
                     await deps.thread_manager.prepare_prompt(
                         user_prompt,
-                        state.attachment_ids,
+                        [
+                            segment.data.file_id
+                            for message in state.user_messages
+                            if message.kind == "message"
+                            for segment in message.segments
+                            if isinstance(segment, FileSegment)
+                            and isinstance(segment.data, StoredFileData)
+                        ],
                         invocation=invocation,
                     ),
                     conversation_address=target_address,
@@ -156,9 +167,17 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                     deferred_suspender=suspender,
                     capabilities=capabilities,
                 ) as stream,
+                AsyncExitStack() as controls,
             ):
                 yield HabitatPreparationEvent(phase="ready")
                 async for event in stream:
+                    match event:
+                        case RunReadyEvent():
+                            await controls.enter_async_context(
+                                self.steering(ctx, agent, invocation)
+                            )
+                        case AgentRunResultEvent() | RunEndedEvent():
+                            await controls.aclose()
                     yield event
 
         channel = deps.channels.get(target.channel_id)
@@ -185,6 +204,54 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                         self.resume_batch_id, "completed", completed=True
                     )
                 return await deps.finish(state, session, suspender, result)
+
+    @asynccontextmanager
+    async def steering(
+        self,
+        ctx: GraphRunContext[ReflexState, ReflexDeps],
+        agent: AgentTentacle[Any, Any],
+        invocation: Invocation,
+    ) -> AsyncGenerator[None]:
+        topic = InvocationTopic(invocation.id)
+        async with MemoryFiber[Signal]() as signals:
+            reader = asyncio.create_task(self.steer(ctx, agent, invocation, signals))
+            try:
+                with agent.nerves.signals.accept(topic, signals):
+                    yield
+            finally:
+                reader.cancel()
+                with suppress(asyncio.CancelledError):
+                    await reader
+
+    async def steer(
+        self,
+        ctx: GraphRunContext[ReflexState, ReflexDeps],
+        agent: AgentTentacle[Any, Any],
+        invocation: Invocation,
+        signals: MemoryFiber[Signal],
+    ) -> None:
+        threads = ctx.deps.thread_manager
+        async for signal in signals:
+            try:
+                if not isinstance(signal, NudgeSignal):
+                    raise ValueError("An invocation expects a nudge")
+                prompt = await threads.prepare_prompt(
+                    threads.render_prompt(signal.messages),
+                    [
+                        segment.data.file_id
+                        for message in signal.messages
+                        if message.kind == "message"
+                        for segment in message.segments
+                        if isinstance(segment, FileSegment)
+                        and isinstance(segment.data, StoredFileData)
+                    ],
+                    invocation=invocation,
+                )
+                if not prompt:
+                    raise ValueError("A nudge requires message content")
+                await agent.steer(invocation, prompt)
+            except Exception as error:
+                await ctx.deps.report(ctx.state, error)
 
 
 # React and the three nodes it hands off to name each other in their `run` return

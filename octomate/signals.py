@@ -205,6 +205,14 @@ class DeferredActionBatchResponse(BaseModel, AwakeSignal):
     event_kind: Literal["action_batch_response"] = "action_batch_response"
 
 
+@dataclass(config=ConfigDict(extra="forbid"), frozen=True)
+class NudgeSignal(BaseSignal):
+    """Additional messages for the running invocation addressed by the topic."""
+
+    messages: Annotated[list[ThreadMessage], Field(min_length=1)]
+    event_kind: Literal["nudge_signal"] = "nudge_signal"
+
+
 class AsleepSignal(BaseModel, BaseSignal):
     """Request interruption of an active invocation, not resumable suspension."""
 
@@ -237,6 +245,7 @@ type Signal = Annotated[
     | SummonSignal
     | ContinueSignal
     | DeferredActionBatchResponse
+    | NudgeSignal
     | AsleepSignal,
     Field(discriminator="event_kind"),
 ]

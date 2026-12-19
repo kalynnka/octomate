@@ -1785,13 +1785,14 @@ class CodexTentacle(AgentTentacle[str, None]):
 
     async def steer(
         self, invocation: Invocation, prompt: str | list[UserContent]
-    ) -> None:
+    ) -> bool:
         turn = self.live_turns.get(invocation.id)
         if turn is None:
-            raise RuntimeError(f"Invocation {invocation.id} has no active Codex turn")
+            return False
         await turn.steer(
             prompt if isinstance(prompt, str) else self.ink.prepare_prompt(prompt)
         )
+        return True
 
     async def sync_session_name(
         self,

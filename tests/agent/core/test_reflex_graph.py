@@ -3036,12 +3036,10 @@ async def test_pending_user_attachments_reach_the_selected_agent(
     await Awake(signal).run(ctx)
     assert state.user_messages == []
     assert state.user_prompt is None
-    assert state.attachment_ids == []
     await deps.load_pending_prompt(state, agent.id, include_recap=False)
     assert len(state.user_messages) == 2
     assert state.trigger_message is not None
     assert state.user_messages[-1].id == state.trigger_message.id
-    assert state.attachment_ids == ids
     prepared = AsyncMock(return_value="prepared attachments")
     monkeypatch.setattr(deps.thread_manager, "prepare_prompt", prepared)
     await _run(Route(), state=state, deps=deps, ensure_thread=False)
@@ -3052,6 +3050,5 @@ async def test_pending_user_attachments_reach_the_selected_agent(
     assert invocation.owner_id == owner.id
     assert agent.turns[0].prompt == "prepared attachments"
     state.user_messages = state.user_messages[:1]
-    assert state.attachment_ids == ids[:1]
     assert str(ids[0]) in str(state.user_prompt)
     assert str(ids[-1]) not in str(state.user_prompt)

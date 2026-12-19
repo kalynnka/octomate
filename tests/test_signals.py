@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from arcanus import Relation
 from pydantic import ValidationError
 from uuid_utils.compat import uuid7
 
@@ -13,6 +14,7 @@ from octomate.nerve import InvocationTopic, Nerves
 from octomate.schemas.commands import CommandContext, CommandIntent
 from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
+from octomate.schemas.segments import TextSegment
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.triage import SchemeDecision, SummonDecision, TeleportDecision
 from octomate.schemas.user import UserProfile
@@ -27,6 +29,7 @@ from octomate.signals import (
     DrivenGatewaySignal,
     NativeAwakeSignal,
     NativeGatewaySignal,
+    NudgeSignal,
     Signal,
     SummonSignal,
     signal_adapter,
@@ -229,6 +232,29 @@ async def test_awakes_use_the_same_signal_nerve(awake: Signal) -> None:
         assert await incoming.receive() is awake
         assert held(events) == []
     assert not nerves.signals.subscribers
+
+
+def test_nudge_carries_messages_without_waking_a_reflex() -> None:
+    sender = UserProfile(channel_user_id="alice", name="Alice")
+    message = ThreadMessage(
+        thread_id=uuid7(),
+        direction="inbound",
+        actor_kind="human",
+        user_id="alice",
+        sender_id=sender.id,
+        sender=Relation(sender),
+        segments=[TextSegment(data={"text": "Change course"})],
+    )
+    signal = signal_adapter.validate_json(
+        signal_adapter.dump_json(NudgeSignal([message]))
+    )
+    assert isinstance(signal, NudgeSignal)
+    assert not isinstance(signal, AwakeSignal)
+    [received] = signal.messages
+    assert received.id == message.id
+    assert received.render_prompt() == "Alice (alice):\nChange course"
+    with pytest.raises(ValidationError, match="at least 1"):
+        NudgeSignal([])
 
 
 def test_interrupt_remains_a_control_not_a_second_run_request() -> None:
