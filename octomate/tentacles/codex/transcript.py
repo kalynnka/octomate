@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import mimetypes
 import os
 import re
@@ -266,24 +265,20 @@ def inline_attachment(
     index: int,
     *,
     path: str = "",
-) -> InlineAttachment | None:
+) -> InlineAttachment[str] | None:
     """Only the rollout supplies bytes. A local path is a filename hint."""
     header, _, encoded = url.partition(";base64,")
     if not re.fullmatch(r"data:[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+", header):
         return None
     if media != "file" and not header.startswith(f"data:{media}/"):
         return None
-    try:
-        data = base64.b64decode(encoded, validate=True)
-    except ValueError:
-        return None
-    if not data:
+    if not encoded:
         return None
     media_type = header.removeprefix("data:").lower()
     name = PureWindowsPath(path).name
     if name in {"", ".", ".."} or "\x00" in name:
         name = f"{media}-{index}{mimetypes.guess_extension(media_type) or ''}"
-    return InlineAttachment(name=name, media_type=media_type, data=data)
+    return InlineAttachment(name=name, media_type=media_type, data=encoded)
 
 
 class UserMessageMetadata(BaseModel):
@@ -296,7 +291,7 @@ class UserMessageMetadata(BaseModel):
 @dataclass
 class UserPrompt:
     text: str
-    attachments: list[InlineAttachment] = field(default_factory=list)
+    attachments: list[InlineAttachment[str]] = field(default_factory=list)
     inline_paths: set[str] = field(default_factory=set)
 
 
@@ -323,7 +318,7 @@ class UserMessageItem(BaseModel):
             for i, part in enumerate(self.content)
             if kinds[i] == "user.text" and part.type == "input_text" and part.text
         }
-        attachments: list[InlineAttachment] = []
+        attachments: list[InlineAttachment[str]] = []
         inline_paths: set[str] = set()
         for i, part in enumerate(self.content):
             match kinds[i], part.type:

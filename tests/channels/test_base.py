@@ -12,7 +12,7 @@ import opendal
 import pytest
 from fastapi import UploadFile
 from PIL import Image
-from pydantic import UUID7
+from pydantic import UUID7, ByteSize
 from pydantic_ai import AgentRunResult, AgentRunResultEvent
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -33,6 +33,7 @@ from octomate.events import (
     ActionBatchEvent,
     StreamEvents,
 )
+from octomate.managers.files import FileLimitExceeded
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.deferred import (
     ApprovalRequest,
@@ -1111,6 +1112,44 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
         assert isinstance(segment.data, StoredFileData)
         assert await files.read(segment.data.file_id, owner_id=user.id) == name.encode()
     assert all(upload.file.closed for upload in uploads.values())
+
+
+@pytest.mark.parametrize("oversized", ["declared", "file", "preview"])
+async def test_channel_rejects_oversized_attachments_before_storage(
+    channel: FakeChannelTentacle,
+    monkeypatch: pytest.MonkeyPatch,
+    in_memory_engine: AsyncEngine,
+    oversized: str,
+) -> None:
+    await a_user("alice", profiles={channel.id: "alice"})
+    channel.files.attachments.max_file_size = ByteSize(3)
+    resource = FileData(file="remote", size=4 if oversized == "declared" else 0)
+    event = MessageEvent(
+        message_id="oversized",
+        user_id="alice",
+        sender=UserProfile(channel_user_id="alice"),
+        segments=[FileSegment(data=resource)],
+    )
+    download = AsyncMock()
+    store = AsyncMock()
+    monkeypatch.setattr(channel.ink, "download_file", download)
+    monkeypatch.setattr(channel.files, "store_attachment", store)
+    if oversized == "declared":
+        with pytest.raises(FileLimitExceeded):
+            await channel.submerge(event)
+        download.assert_not_awaited()
+        return
+    upload = UploadFile(
+        BytesIO(b"1234" if oversized == "file" else b"123"), size=1, filename="clip.mp4"
+    )
+    download.return_value = upload
+    preview = AsyncMock(return_value=b"1234")
+    monkeypatch.setattr(channel.ink, "download_thumbnail", preview)
+    with pytest.RaisesGroup(FileLimitExceeded):
+        await channel.submerge(event)
+    assert preview.await_count == (1 if oversized == "preview" else 0)
+    store.assert_not_awaited()
+    assert upload.file.closed
 
 
 async def test_attachment_failure_cancels_other_writes_and_closes_uploads(

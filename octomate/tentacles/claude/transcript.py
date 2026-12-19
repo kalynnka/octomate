@@ -131,11 +131,11 @@ class TranscriptUserMessage(TranscriptSchema):
     # `ValidatorIterator`, corrupting it. Plain dicts round-trip faithfully.
     content: str | list[JsonObject]
 
-    def attachments(self) -> list[InlineAttachment]:
+    def attachments(self) -> list[InlineAttachment[str]]:
         """Read only top-level media, leaving tool results and links alone."""
         if isinstance(self.content, str):
             return []
-        files: list[InlineAttachment] = []
+        files: list[InlineAttachment[str]] = []
         for block in self.content:
             if block.get("type") not in ("image", "document", "audio", "video", "file"):
                 continue
@@ -207,7 +207,7 @@ class TranscriptUserLine(TranscriptSessionLine):
         description="MCP result metadata retained outside the model-facing tool result.",
     )
 
-    def attachments(self) -> list[InlineAttachment]:
+    def attachments(self) -> list[InlineAttachment[str]]:
         if (
             self.is_meta
             or self.prompt_source == "system"

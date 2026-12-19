@@ -19,12 +19,7 @@ from uuid_utils.compat import uuid7
 
 from octomate.config import AttachmentConfig
 from octomate.database import async_session
-from octomate.managers.files import (
-    CHUNK_SIZE,
-    FileLimitExceeded,
-    FileManager,
-    FileOffsetConflict,
-)
+from octomate.managers.files import CHUNK_SIZE, FileManager, FileOffsetConflict
 from octomate.schemas.files import (
     Binary,
     File,
@@ -69,24 +64,6 @@ async def test_disabled_native_collection_still_allows_explicit_uploads(
     assert await files.read(stored.id, owner_id=owner.id) == item.data
     async with async_session() as session:
         assert await session.count(File) == 1
-
-
-async def test_native_message_limits_embedded_bytes_before_storing_files(
-    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
-) -> None:
-    files = FileManager(
-        storage=storage,
-        attachments=AttachmentConfig.model_validate({"max_message_size": 6}),
-    )
-    owner = await a_user()
-    attachments = [
-        InlineAttachment(name="a.txt", media_type="text/plain", data=b"1234"),
-        InlineAttachment(name="b.txt", media_type="text/plain", data=b"567"),
-    ]
-    with pytest.raises(FileLimitExceeded, match="message limit"):
-        await files.store_native_attachments(attachments, owner_id=owner.id)
-    async with async_session() as session:
-        assert await session.count(File) == 0
 
 
 @pytest.mark.parametrize("data", [b"", bytes(range(256)), "你好".encode()])
@@ -346,32 +323,20 @@ async def test_upload_metadata_and_complete_content(
         await upload.close()
 
 
-@pytest.mark.parametrize("extra", [0, 1])
-async def test_upload_counts_actual_bytes_and_discards_overflow(
-    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator, extra: int
+async def test_storage_counts_actual_bytes_independently_of_attachment_limits(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
 ) -> None:
     files = FileManager(
         storage=storage,
-        attachments=AttachmentConfig.model_validate({"max_file_size": "1MiB"}),
+        attachments=AttachmentConfig.model_validate({"max_file_size": 1}),
     )
-    data = b"x" * (1024 * 1024 + extra)
-    upload = UploadFile(BytesIO(data), size=1, filename="movie.mp4")
+    data = b"x" * (CHUNK_SIZE + 1)
+    upload = UploadFile(BytesIO(data), size=1, filename="transcript.jsonl")
     upload.read = AsyncMock(wraps=upload.read)
-    if extra:
-        with pytest.raises(FileLimitExceeded):
-            await files.write(upload)
-        assert [entry.path async for entry in await storage.list("/")] == ["/"]
-        async with async_session() as session:
-            assert not await session.list(File)
-    else:
-        stored = await files.write(upload)
-        assert stored.size == len(data)
-        assert await storage.read(stored.key) == data
-    assert [call.args[0] for call in upload.read.await_args_list] == [
-        CHUNK_SIZE,
-        CHUNK_SIZE,
-        1,
-    ]
+    stored = await files.write(upload)
+    assert stored.size == len(data)
+    assert await storage.read(stored.key) == data
+    assert [call.args[0] for call in upload.read.await_args_list] == [CHUNK_SIZE] * 3
 
 
 async def test_cancelled_upload_removes_partial_content(

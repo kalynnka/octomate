@@ -25,7 +25,7 @@ from octomate_protocol.stream import (
     StreamWelcome,
     server_message_adapter,
 )
-from pydantic import UUID7, SecretStr
+from pydantic import UUID7, ByteSize, SecretStr
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.testclient import WebSocketDenialResponse
@@ -229,9 +229,10 @@ def test_entries_flow_over_the_socket_and_the_next_connect_resumes(
 def test_attachment_only_prompt_keeps_files_in_prompt_order(provider: bool) -> None:
     client, tentacle = stream_client()
     app = tentacle.octomate
+    app.config.attachments.max_message_size = ByteSize(8)
     if provider:
         app.config.attachments.native_collection = "provider"
-    image, document = b"picture", b"notes"
+    image, document = b"raw picture", b"notes"
     image_id = "sha256:" + hashlib.sha256(image).hexdigest()
     file_id = "sha256:" + hashlib.sha256(document).hexdigest()
     events = turn_events(1, 0, "", "done")

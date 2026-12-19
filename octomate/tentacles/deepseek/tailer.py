@@ -104,7 +104,7 @@ class PendingPrompt:
     seq: int
     via_gateway: bool
     metadata: JsonObject
-    attachments: list[InlineAttachment]
+    attachments: list[InlineAttachment[str | bytes]]
 
 
 def human_prompt(
@@ -119,7 +119,7 @@ def human_prompt(
         return None
     text = text_of(message.content)
     mentions = MessageAnnotations(raw=text, source="deepseek")
-    attachments: list[InlineAttachment] = []
+    attachments: list[InlineAttachment[str | bytes]] = []
     for index, ref in enumerate(prompt_media(event.data), 1):
         if isinstance(ref, InlineMedia):
             data, media_type = ref.data, ref.media_type

@@ -180,7 +180,7 @@ class OpenTurn:
 
     def consume_prompt(
         self, line: RolloutLine
-    ) -> tuple[str | TextContent, list[InlineAttachment]] | None:
+    ) -> tuple[str | TextContent, list[InlineAttachment[str]]] | None:
         """Read human input once per source occurrence, pairing mirrored formats.
 
         Pair across representations rather than deduplicating by text: the user
@@ -198,7 +198,7 @@ class OpenTurn:
                         path for path in paths if isinstance(path, str) and path
                     ]
                 inline_paths: set[str] = set()
-                attachments: list[InlineAttachment] = []
+                attachments: list[InlineAttachment[str]] = []
                 for media, key in (
                     ("image", "images"),
                     ("audio", "audio"),

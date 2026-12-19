@@ -1372,7 +1372,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         sender: UserProfile,
         timestamp: datetime,
         actor_kind: ChannelActorKind = "human",
-        attachments: list[InlineAttachment] | None = None,
+        attachments: list[InlineAttachment[bytes]] | None = None,
     ) -> ThreadMessage:
         """Record a transcript input once, before the run commits.
 

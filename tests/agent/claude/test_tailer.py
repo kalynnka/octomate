@@ -6,17 +6,18 @@ The stream is the only assembler — the server never opens a transcript file.""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 from time import monotonic
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import pytest
 from anyio.abc import ObjectSendStream
-from pydantic import JsonValue
+from pydantic import ByteSize, JsonValue
 from pydantic_ai.messages import (
     EnqueuedMessagesEvent,
     ModelRequest,
@@ -694,6 +695,75 @@ async def test_another_agents_message_opens_a_turn_as_that_agents() -> None:
         for message in rows
     ] == [("human", None, "list the files"), ("agent", "claude", "two findings")]
     assert said.message_id == rows[1].id
+
+
+@pytest.mark.parametrize(
+    ("file_limit", "encoded_limit"), [(3, 8), (4, 4)], ids=["decoded", "encoded"]
+)
+async def test_native_prompt_checks_each_attachment_independently(
+    file_limit: int, encoded_limit: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = Octomate()
+    app.config.attachments.max_file_size = ByteSize(file_limit)
+    app.config.attachments.max_message_size = ByteSize(encoded_limit)
+    decode = Mock(wraps=base64.b64decode)
+    monkeypatch.setattr(base64, "b64decode", decode)
+    sender = an_owned_profile("claude", "lu", user=await a_user())
+    tailer = ClaudeTranscriptTailer(
+        app.conversations, app.threads, agent_tentacle_id="claude"
+    )
+    opening = prompt_record("first", "", 1)
+    opening["message"] = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "inspect"},
+            {
+                "type": "document",
+                "title": "report.pdf",
+                "source": {
+                    "type": "base64",
+                    "media_type": "application/pdf",
+                    "data": "YWJjZA==",
+                },
+            },
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": "YWJj"},
+            },
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": "ZGVm"},
+            },
+        ],
+    }
+    async with app.nerves.events.publish(SESSION_ADDRESS) as impulses:
+        state, _ = await tailer.attach_remote(
+            SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
+        )
+        await feed_records(
+            tailer,
+            state,
+            [opening, assistant_record("a", 2, [{"type": "text", "text": "done"}])],
+        )
+        await tailer.finish_remote(state)
+    assert [call.args[0] for call in decode.call_args_list] == ["YWJj", "ZGVm"]
+    thread = await a_loaded_thread(app.threads, SESSION_KEY)
+    inbound, reply = thread.messages
+    assert inbound.message_text == "inspect"
+    assert reply.message_text == "done"
+    text = inbound.segments[0]
+    assert isinstance(text, TextSegment)
+    assert "annotations" in text.data
+    assert [ref.path for ref in text.data["annotations"].references] == ["report.pdf"]
+    ids = [
+        segment.data.file_id
+        for segment in inbound.segments
+        if isinstance(segment.data, StoredFileData)
+    ]
+    assert [await app.files.read(id_, owner_id=sender.user_id) for id_ in ids] == [
+        b"abc",
+        b"def",
+    ]
 
 
 @pytest.mark.parametrize("disabled", [False, True])

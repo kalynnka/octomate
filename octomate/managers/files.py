@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import mimetypes
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
-from io import SEEK_END, BytesIO
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
@@ -51,6 +51,13 @@ def upload_media_type(file: UploadFile) -> str:
         or "application/octet-stream"
     )
     return media_type.partition(";")[0].strip().lower()
+
+
+def thumbnail_media_type(file: UploadFile) -> str | None:
+    media_type = upload_media_type(file)
+    if media_type.startswith(("image/", "video/")) or media_type == "application/pdf":
+        return media_type
+    return None
 
 
 async def prefetch(
@@ -181,7 +188,7 @@ class FileManager(Manager, Locks[uuid.UUID]):
             return await self.write(upload, owner_id=owner_id)
 
     async def store_native_attachments(
-        self, attachments: list[InlineAttachment], *, owner_id: uuid.UUID | None
+        self, attachments: list[InlineAttachment[bytes]], *, owner_id: uuid.UUID | None
     ) -> list[FileVariant]:
         """Return stored files in prompt order, or an empty list when collection is disabled."""
         if not attachments or self.attachments.native_collection == "disabled":
@@ -191,15 +198,8 @@ class FileManager(Manager, Locks[uuid.UUID]):
 
         if len(attachments) > self.attachments.max_files_per_message:
             raise FileLimitExceeded("Too many attachments")
-        if any(len(item.data) > self.attachments.max_file_size for item in attachments):
-            raise FileLimitExceeded("File exceeds the upload limit")
-        if (
-            sum(len(item.data) for item in attachments)
-            > self.attachments.max_message_size
-        ):
-            raise FileLimitExceeded("Attachments exceed the message limit")
 
-        async def store(attachment: InlineAttachment) -> FileVariant:
+        async def store(attachment: InlineAttachment[bytes]) -> FileVariant:
             with BytesIO(attachment.data) as source:
                 upload = UploadFile(
                     source,
@@ -217,22 +217,13 @@ class FileManager(Manager, Locks[uuid.UUID]):
         file: UploadFile,
         *,
         owner_id: uuid.UUID | None,
-        read_preview: Callable[[], Awaitable[bytes | None]] | None = None,
+        preview: bytes | None = None,
     ) -> FileVariant:
-        """Read a supplied preview only for media that supports thumbnails."""
-        media_type = upload_media_type(file)
-        if not file.filename or not (
-            media_type.startswith(("image/", "video/"))
-            or media_type == "application/pdf"
-        ):
+        """Store an attachment with a thumbnail derived from the preview or original."""
+        media_type = thumbnail_media_type(file)
+        if not file.filename or media_type is None:
             return await self.write(file, owner_id=owner_id)
-        size = await to_thread.run_sync(file.file.seek, 0, SEEK_END)
-        if size > self.attachments.max_file_size:
-            raise FileLimitExceeded("File exceeds the upload limit")
         await file.seek(0)
-        preview = await read_preview() if read_preview else None
-        if preview is not None and len(preview) > self.attachments.max_file_size:
-            raise FileLimitExceeded("File exceeds the upload limit")
         image = await thumbnail(file.file, media_type, preview=preview)
         if image is None:
             return await self.write(file, owner_id=owner_id)
@@ -324,16 +315,13 @@ class FileManager(Manager, Locks[uuid.UUID]):
     async def write_content(
         self, file: UploadFile, writer: opendal.file.AsyncFile
     ) -> int:
-        """Limit measured bytes and settle the writer before cleanup or publication."""
-        limit = self.attachments.max_file_size
+        """Count the bytes written and close the writer before cleanup or publication."""
         size = 0
         try:
-            while chunk := await file.read(min(CHUNK_SIZE, limit - size + 1)):
-                size += len(chunk)
-                if size > limit:
-                    raise FileLimitExceeded("File exceeds the upload limit")
+            while chunk := await file.read(CHUNK_SIZE):
                 if await writer.write(chunk) != len(chunk):
                     raise OSError("Incomplete file write")
+                size += len(chunk)
             return size
         finally:
             await complete_on_cancel(writer.close())

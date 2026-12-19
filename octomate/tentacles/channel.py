@@ -12,7 +12,7 @@ from abc import ABC, abstractmethod
 from asyncio import TaskGroup
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from functools import partial
+from io import SEEK_END
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -21,6 +21,7 @@ from typing import (
     Self,
 )
 
+from anyio import to_thread
 from fastapi import UploadFile
 from opentelemetry import trace
 from pydantic_ai.tools import DeferredToolRequests
@@ -34,6 +35,7 @@ from octomate.config.channels import (
     SlackChannelConfig,
     TrunklineChannelConfig,
 )
+from octomate.managers.files import FileLimitExceeded, thumbnail_media_type
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
@@ -659,16 +661,25 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         ]
         if not pending:
             return
+        limit = self.files.attachments.max_file_size
+        if any(resource.size > limit for _, resource in pending):
+            raise FileLimitExceeded("File exceeds the upload limit")
         sender = await self.users.ensure_profile(self.id, event.sender)
         event.sender = sender
 
         async def store_segment(segment: FileSegment, resource: FileData) -> None:
             upload = await self.ink.download_file(resource, str(event.message_id))
             try:
+                size = await to_thread.run_sync(upload.file.seek, 0, SEEK_END)
+                if size > limit:
+                    raise FileLimitExceeded("File exceeds the upload limit")
+                preview = None
+                if thumbnail_media_type(upload):
+                    preview = await self.ink.download_thumbnail(resource)
+                if preview is not None and len(preview) > limit:
+                    raise FileLimitExceeded("File exceeds the upload limit")
                 stored = await self.files.store_attachment(
-                    upload,
-                    owner_id=sender.user_id,
-                    read_preview=partial(self.ink.download_thumbnail, resource),
+                    upload, owner_id=sender.user_id, preview=preview
                 )
             finally:
                 await upload.close()
