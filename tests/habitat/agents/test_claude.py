@@ -425,7 +425,7 @@ async def test_native_events_approval_and_controls_share_the_connection(
     assert not manager.residence(scope).invocations
     log = await anyio.Path(options.env["CLAUDE_TEST_LOG"]).read_text()
     info = ProcessInfo.model_validate_json(log.splitlines()[0])
-    assert "--permission-prompt-tool" in info.argv
+    assert "--permission-prompt-tool=stdio" in info.argv
     assert options.permission_prompt_tool_name is None
     assert '"type": "control_response"' in log
     with pytest.raises(ProcessLookupError):
@@ -846,9 +846,7 @@ async def test_a_driven_turn_runs_inside_the_owners_sandbox(
     }
     environments = invocation.workspace.environments
     assert environments is not None
-    assert info.argv[info.argv.index("--add-dir") + 1] == str(
-        invocation.habitat.path(environments)
-    )
+    assert f"--add-dir={invocation.habitat.path(environments)}" in info.argv
     assert "--strict-mcp-config" not in info.argv
     assert "--setting-sources=user,project,local" in info.argv
     with pytest.raises(ProcessLookupError):
