@@ -53,7 +53,9 @@ from pydantic import (
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
 
+from octomate.config import AttachmentConfig
 from octomate.managers.artifacts import ArtifactManager, ArtifactUnavailable
+from octomate.managers.files import CHUNK_SIZE, FileLimitExceeded
 from octomate.managers.gateway import OctomateSession
 from octomate.schemas.artifacts import (
     ArtifactVariant,
@@ -100,15 +102,32 @@ class ArtifactResult(BaseModel):
 
 
 @contextmanager
-def artifact_upload(payload: ArtifactUpload) -> Generator[UploadFile]:
-    """Decode explicit contents and close the in-memory upload after persistence."""
+def artifact_upload(
+    payload: ArtifactUpload, limits: AttachmentConfig
+) -> Generator[UploadFile]:
+    """Bound explicit MCP uploads before handing their contents to storage."""
     content = payload["content"]
-    data = (
-        base64.b64decode(content, validate=True)
-        if payload.get("encoding", "utf-8") == "base64"
-        else content.encode("utf-8")
-    )
-    with BytesIO(data) as stream:
+    match payload.get("encoding", "utf-8"):
+        case "base64":
+            if len(content) > limits.max_message_size:
+                raise FileLimitExceeded("Base64 payload exceeds the message limit")
+            # Four Base64 characters represent three bytes, minus any padding.
+            padding = content[-2:].count("=")
+            if (len(content) - padding) * 3 // 4 > limits.max_file_size:
+                raise FileLimitExceeded("File exceeds the upload limit")
+            stream = BytesIO(base64.b64decode(content, validate=True))
+        case "utf-8":
+            if len(content) > limits.max_file_size:
+                raise FileLimitExceeded("File exceeds the upload limit")
+            stream = BytesIO()
+            for offset in range(0, len(content), CHUNK_SIZE):
+                chunk = content[offset : offset + CHUNK_SIZE].encode("utf-8")
+                if stream.tell() + len(chunk) > limits.max_file_size:
+                    raise FileLimitExceeded("File exceeds the upload limit")
+                stream.write(chunk)
+            stream.seek(0)
+
+    with stream:
         yield UploadFile(
             stream,
             filename=payload["filename"],
@@ -194,7 +213,7 @@ def artifacts_mcp(
         HTML uploads become HTML artifacts. Share the returned URL in a normal message;
         this tool does not send a message or grant other users access.
         """
-        with artifact_upload(file) as uploaded:
+        with artifact_upload(file, manager.files.attachments) as uploaded:
             artifact = await manager.create(
                 await scope.owner(), title=title, file=uploaded
             )
@@ -288,7 +307,11 @@ def artifacts_mcp(
         HTML replacements must stay HTML; MCP App content cannot be replaced.
         Artifact identity stays stable; a replaced file receives a new download URL.
         """
-        with artifact_upload(file) if file is not None else nullcontext() as uploaded:
+        with (
+            artifact_upload(file, manager.files.attachments)
+            if file is not None
+            else nullcontext() as uploaded
+        ):
             artifact = await manager.update(
                 artifact_id, await scope.owner(), title=title, file=uploaded
             )
