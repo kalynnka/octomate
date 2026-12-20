@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import field, fields
 from functools import cached_property
-from typing import Annotated, NamedTuple
+from typing import TYPE_CHECKING, Annotated, NamedTuple
 
 from arcanus import (
     BaseTransmuter,
@@ -39,6 +39,9 @@ from octomate.schemas.messages import ModelRequest, ModelResponse
 from octomate.schemas.runs import AgentRun, ExternalAgentRun
 from octomate.types.conversations import ChatType
 from octomate.types.permissions import AgentPermissionMode
+
+if TYPE_CHECKING:
+    from octomate.schemas.thread import ThreadKey
 
 
 @with_config(ConfigDict(extra="allow"))
@@ -112,6 +115,13 @@ class ChannelAddress:
         return hash(
             tuple(getattr(self, field.name) for field in fields(self) if field.compare)
         )
+
+    @cached_property
+    def key(self) -> ThreadKey:
+        # The thread schema imports ChannelAddress.
+        from octomate.schemas.thread import ThreadKey
+
+        return ThreadKey.model_validate(self)
 
     @cached_property
     def group_id(self) -> str:

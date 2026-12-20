@@ -650,11 +650,8 @@ async def test_native_handoff_waits_for_attached_reflex_to_settle() -> None:
     try:
         await asyncio.sleep(0)
         assert not task.done()
-        app.active_reflexes.pop(key)
-        async with app.nerves.events.publish(address) as impulses:
-            await impulses.send(
-                Impulse(ReflexAsleepEvent(outcome="completed"), address)
-            )
+        assert ThreadTopic(key) not in app.nerves.events.subscribers
+        app.active_reflexes.pop(key).asleep.set_result("completed")
         result = await asyncio.wait_for(task, timeout=2)
         assert isinstance(result, CommandError)
         assert result.message == "Run interrupted."

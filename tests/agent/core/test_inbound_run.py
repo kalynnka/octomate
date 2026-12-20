@@ -55,8 +55,9 @@ from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.deferred import DeferredSuspender
 from octomate.tentacles.stream import ReactStreamEvent
 from octomate.types.threads import KickOutcome
+from tests.channels.slack.fakes import FakeSlackInk, slack_channel
 from tests.support.agents import FakeAgent
-from tests.support.channels import FakeChannelTentacle
+from tests.support.channels import FakeChannelTentacle, MainOnlyChannelTentacle
 from tests.support.nerve import held, kick_and_wait, listening, publish_signal
 from tests.support.users import a_user
 
@@ -245,11 +246,10 @@ async def accepted_nudge(
 ) -> tuple[Invocation, str | list[UserContent]]:
     invocation, prompt = await agent.received.get()
     # The agent observes the prompt just before React commits its position.
-    async with (
-        host.threads.lock(ThreadKey.model_validate(ADDRESS)),
-        async_session() as session,
-    ):
-        cursor = await session.get(ThreadCursor, invocation.thread_id)
+    thread = await host.threads.get(invocation.thread_id, with_messages=False)
+    assert thread is not None
+    async with host.threads.lock(thread.key), async_session() as session:
+        cursor = await session.get(ThreadCursor, thread.parent_thread_id or thread.id)
         assert cursor is not None
         assert cursor.target is not None
         assert cursor.position == cursor.target
@@ -342,6 +342,127 @@ async def test_two_messages_before_admission_wake_only_once(host: Octomate) -> N
                 break
     assert wakes == 1
     assert len(receiver.turns) == 1
+
+
+@pytest.mark.parametrize(
+    ("channel_type", "handoff"), [("channel", False), ("im", False), ("channel", True)]
+)
+async def test_reply_steers_the_opening_turn_in_a_platform_thread(
+    host: Octomate, channel_type: str, handoff: bool
+) -> None:
+    await a_user("slack-owner", profiles={"slack": "U1"})
+    agent = host.agents["second"]
+    assert isinstance(agent, WaitingAgent)
+    channel = host.connect(slack_channel(FakeSlackInk(), host.deferred_actions))
+    channel.config.agents = ["first", "second"] if handoff else ["second"]
+    channel.self_profile = UserProfile(channel_user_id="UBOT")
+    channel.user_profiles = {}
+    group = channel_type == "channel"
+    chat = "C1" if group else "D1"
+    root = "1710000000.000100"
+    second = "1710000000.000150"
+    origin = ThreadKey(
+        channel_tentacle_id="slack", chat_type="group" if group else "dm", chat_id=chat
+    )
+    async with (
+        listening(host),
+        host.nerves.events.subscribe(ThreadTopic(origin)) as events,
+        asyncio.timeout(5),
+    ):
+        for timestamp, text in [(root, "Start"), (second, "Separate task")]:
+            await channel.ingest(
+                {
+                    "channel": chat,
+                    "channel_type": channel_type,
+                    "user": "U1",
+                    "ts": timestamp,
+                    "text": f"<@UBOT> {text}" if group else text,
+                }
+            )
+        awake: set[ThreadKey] = set()
+        ready = 0
+        async for impulse in events:
+            if isinstance(impulse.event, ReflexAwakeEvent):
+                assert impulse.address is not None
+                awake.add(impulse.address.key)
+            if isinstance(impulse.event, RunReadyEvent):
+                ready += 1
+            if ready == 2:
+                break
+        runs = {turn.address.channel_thread_id: turn for turn in agent.turns}
+        run = runs[root]
+        thread = run.address.key
+        other = runs[second].address.key
+        assert awake == set(host.active_reflexes) == {thread, other}
+        await channel.ingest(
+            {
+                "channel": chat,
+                "channel_type": channel_type,
+                "user": "U1",
+                "ts": "1710000000.000200",
+                "thread_ts": root,
+                "text": "Focus on the API",
+            }
+        )
+        invocation, prompt = await accepted_nudge(host, agent)
+        assert invocation is run.invocation
+        assert isinstance(prompt, str)
+        assert prompt.endswith("\nFocus on the API")
+        assert host.interrupt_thread(thread)
+        async for impulse in events:
+            if isinstance(impulse.event, ReflexAsleepEvent):
+                assert impulse.event.outcome == "cancelled"
+                break
+        assert list(host.active_reflexes) == [other]
+        agent.release.set()
+        async for impulse in events:
+            if isinstance(impulse.event, ReflexAsleepEvent):
+                assert impulse.event.outcome == "completed"
+                break
+    assert len(agent.turns) == 2
+    assert not host.active_reflexes
+
+
+async def test_flat_group_steers_only_on_an_owner_message(in_memory_engine) -> None:
+    host = Octomate()
+    for name in ("alice", "bob"):
+        await a_user(name, profiles={"im": name})
+    agent = host.connect(WaitingAgent())
+    channel = host.connect(
+        MainOnlyChannelTentacle(
+            config=ChannelConfig(type="fake", agents=[agent.id], mention_only=False)
+        )
+    )
+    group = ThreadKey(channel_tentacle_id="im", chat_type="group", chat_id="room")
+    async with (
+        listening(host),
+        host.nerves.events.subscribe(ThreadTopic(group)) as events,
+        asyncio.timeout(5),
+    ):
+        for sender, text in [("alice", "Start"), ("bob", "B111"), ("alice", "A222")]:
+            await channel.ingest(
+                {
+                    "chat_type": "group",
+                    "chat_id": "room",
+                    "message_id": text,
+                    "user_id": sender,
+                    "segments": [TextSegment(data={"text": text})],
+                }
+            )
+            if text == "Start":
+                await agent.entered.wait()
+        invocation, prompt = await accepted_nudge(host, agent)
+        assert invocation is agent.turns[0].invocation
+        assert isinstance(prompt, str)
+        assert "Start" not in prompt
+        assert prompt.index("B111") < prompt.index("A222")
+        agent.release.set()
+        async for impulse in events:
+            if isinstance(impulse.event, ReflexAsleepEvent):
+                assert impulse.event.outcome == "completed"
+                break
+    assert len(agent.turns) == 1
+    assert agent.received.empty()
 
 
 @pytest.mark.parametrize(
@@ -698,7 +819,8 @@ async def test_readiness_waits_for_the_executing_harness(
         await publish_signal(host, signal)
         await starting.wait()
         active = host.active_reflexes[thread]
-        assert not active.ready_or_asleep.is_set()
+        assert not active.ready.done()
+        assert not active.asleep.done()
         async with async_session() as session:
             assert await session.get(ThreadCursor, opening.thread_id) is None
         assert not any(
@@ -712,12 +834,13 @@ async def test_readiness_waits_for_the_executing_harness(
         async for impulse in events:
             observed.append(impulse.event)
             if isinstance(impulse.event, RunReadyEvent):
+                assert active.ready.result() in host.nerves.signals.subscribers
+                assert not active.asleep.done()
                 assert host.interrupt_thread(thread)
             if isinstance(impulse.event, ReflexAsleepEvent):
                 break
-        await active.ready_or_asleep.wait()
-        assert active.invocation_topic is None
-        assert active.outcome == ("failed" if fails else "cancelled")
+        assert not active.ready.done()
+        assert active.asleep.result() == ("failed" if fails else "cancelled")
     assert sum(isinstance(event, RunReadyEvent) for event in observed) == (
         0 if fails else 1
     )

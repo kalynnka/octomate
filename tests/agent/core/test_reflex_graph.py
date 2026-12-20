@@ -2130,7 +2130,7 @@ async def test_a_group_kick_runs_in_a_sub_thread() -> None:
     [trigger] = await threads.record_inbounds([event])
 
     await _run(
-        Awake(signal=DrivenAwakeSignal([event], trigger_message=trigger)),
+        Awake(signal=await deps.channel("im").awake_signal(event, trigger)),
         state=ReflexState(
             user_profile=an_owned_profile(
                 channel_tentacle_id="im", channel_user_id="alice"

@@ -786,7 +786,7 @@ async def test_task_main_uses_a_window_without_discarding_ledger_messages(
 
     await kicked(
         app,
-        DrivenAwakeSignal([events[-1]], trigger_message=stored[-1]),
+        await channel.awake_signal(events[-1], stored[-1]),
     )
 
     [turn] = entry.turns
@@ -835,7 +835,7 @@ async def test_group_context_excludes_nonhuman_messages_and_model_bindings() -> 
         yield "task answer"
 
     with agent.agent.override(model=FunctionModel(stream_function=stream)):
-        await kicked(app, DrivenAwakeSignal([request], trigger_message=trigger))
+        await kicked(app, await channel.awake_signal(request, trigger))
 
     prompt = "\n".join(
         str(part.content)
@@ -900,7 +900,7 @@ async def test_group_tasks_keep_their_owner_and_accumulate_subthread_input(
         )
         event.sender.user_id = user.id
         [stored] = await app.threads.record_inbounds([event])
-        await kicked(app, DrivenAwakeSignal([event], trigger_message=stored))
+        await kicked(app, await channel.awake_signal(event, stored))
     alice_turn, bob_turn = agent.turns
     assert alice_turn.thread_id != bob_turn.thread_id
     assert alice_turn.invocation.owner_id == alice.id
@@ -1004,7 +1004,7 @@ async def test_flat_group_tasks_use_an_internal_conversation() -> None:
     channel = app.connect(MainOnlyChannelTentacle(config=_entry_config(stream=False)))
     event = _event(chat_type="group")
     [trigger] = await app.threads.record_inbounds([event])
-    await kicked(app, DrivenAwakeSignal([event], trigger_message=trigger))
+    await kicked(app, await channel.awake_signal(event, trigger))
     main = await app.threads.get(trigger.thread_id)
     assert main is not None
     assert not main.conversations
@@ -1051,7 +1051,7 @@ async def test_group_quotes_continue_or_fork_only_the_callers_history(
         entry = _event(message_id="entry", text="public request", chat_type="group")
         entry.sender.user_id = alice.id
         [stored] = await app.threads.record_inbounds([entry])
-        await kicked(app, DrivenAwakeSignal([entry], trigger_message=stored))
+        await kicked(app, await channel.awake_signal(entry, stored))
         main = await app.threads.get(stored.thread_id)
         assert main is not None
         original = await app.threads.quoted_task(main, "entry", alice.id)
@@ -1091,7 +1091,7 @@ async def test_group_quotes_continue_or_fork_only_the_callers_history(
                 reference["content"] = "public request"
             quote.segments.insert(0, ReplySegment(data=reference))
             [stored] = await app.threads.record_inbounds([quote])
-            await kicked(app, DrivenAwakeSignal([quote], trigger_message=stored))
+            await kicked(app, await channel.awake_signal(quote, stored))
 
     assert len(inputs) == 4
     assert "private-result-1" in inputs[2]
@@ -1141,7 +1141,7 @@ async def _kicked_twice(
         chat_type=chat_type,
     )
     [first] = await octomate.threads.record_inbounds([settled])
-    await kicked(octomate, DrivenAwakeSignal([settled], trigger_message=first))
+    await kicked(octomate, await channel.awake_signal(settled, first))
 
     asking = _event(
         message_id="m2",
@@ -1150,7 +1150,7 @@ async def _kicked_twice(
         chat_type=chat_type,
     )
     [second] = await octomate.threads.record_inbounds([asking])
-    await kicked(octomate, DrivenAwakeSignal([asking], trigger_message=second))
+    await kicked(octomate, await channel.awake_signal(asking, second))
     return entry
 
 
@@ -1268,7 +1268,7 @@ async def test_group_task_memory_is_shared_only_with_the_same_owner() -> None:
     bob = await a_user("bob", profiles={"im": "bob"})
     app = Octomate()
     agent = app.connect(_inkling(app, "done"))
-    app.connect(FakeChannelTentacle(config=_entry_config(stream=False)))
+    channel = app.connect(FakeChannelTentacle(config=_entry_config(stream=False)))
     captures: list[str] = []
 
     async def respond(
@@ -1299,7 +1299,7 @@ async def test_group_task_memory_is_shared_only_with_the_same_owner() -> None:
             )
             event.sender.user_id = owner.id
             [trigger] = await app.threads.record_inbounds([event])
-            await kicked(app, DrivenAwakeSignal([event], trigger_message=trigger))
+            await kicked(app, await channel.awake_signal(event, trigger))
             assert len(captures) > calls_before
             async with async_session() as session:
                 task = await session.one(
@@ -1439,9 +1439,7 @@ async def test_slack_dm_main_starts_tasks_and_thread_replies_continue_them() -> 
             [stored] = await app.threads.record_inbounds([event])
             if not thread_id:
                 entries.append(stored)
-            result = await kicked(
-                app, DrivenAwakeSignal([event], trigger_message=stored)
-            )
+            result = await kicked(app, await channel.awake_signal(event, stored))
             assert isinstance(result, ReflexResult)
             assert result.target.address is not None
             assert not result.target.address.shared
