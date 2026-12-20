@@ -55,16 +55,16 @@ For full walkthroughs (including an agent-ready TL;DR prompt, macOS `LaunchAgent
 
 ## Extend & contribute
 
-Want to integrate a new agent runtime, chat platform, custom UI client, MCP connector, or Habitat provider?
+Contributions, integrations, and ideas are always welcome — whether you'd like to wire in another agent runtime, bring your favorite chat app, build a custom UI client, or add a new MCP connector or Habitat provider.
 
-- Read the **[Tentacle Principles](https://kalynnka.github.io/octomate/en/concepts/protocols/principles/)** and protocol specs under **[Concepts](https://kalynnka.github.io/octomate/en/concepts/)**.
-- Follow a hands-on guide under **[Extend](https://kalynnka.github.io/octomate/en/extend/)**:
+- Start with the **[Tentacle Principles](https://kalynnka.github.io/octomate/en/concepts/protocols/principles/)** and architecture overview in **[Concepts](https://kalynnka.github.io/octomate/en/concepts/)** to get a feel for how the pieces fit together.
+- Pick a walkthrough under **[Extend](https://kalynnka.github.io/octomate/en/extend/)**:
   [Agent Tentacle](https://kalynnka.github.io/octomate/en/extend/guides/agent-tentacle/) ·
   [Channel Tentacle](https://kalynnka.github.io/octomate/en/extend/guides/channel-tentacle/) ·
   [UI / Client](https://kalynnka.github.io/octomate/en/extend/guides/ui-client/) ·
   [MCP Connector](https://kalynnka.github.io/octomate/en/extend/guides/mcp-tentacle/) ·
   [Habitat Provider](https://kalynnka.github.io/octomate/en/extend/guides/habitat/).
-- Set up a dev checkout with **[Development Setup](https://kalynnka.github.io/octomate/en/extend/contributing/setup/)** and browse the **[API Reference](https://kalynnka.github.io/octomate/en/api/)**.
+- Ready to hack on the codebase? Follow **[Development Setup](https://kalynnka.github.io/octomate/en/extend/contributing/setup/)** and keep the **[API Reference](https://kalynnka.github.io/octomate/en/api/)** handy.
 
 ## License
 

@@ -56,16 +56,16 @@ docker compose up -d
 
 ## 扩展与贡献
 
-需要接入新的 Agent 运行时、聊天平台、自定义 UI 客户端、MCP Connector 或 Habitat Provider？
+非常欢迎你一起参与 Octomate 的建设 —— 无论是接入一款新的 Agent、适配你常用的聊天工具、打造自定义前端，还是扩展新的 MCP Connector 或 Habitat Provider。
 
-- 先阅读 **[核心概念](https://kalynnka.github.io/octomate/zh/concepts/)** 中的 **[Tentacle Principles](https://kalynnka.github.io/octomate/zh/concepts/protocols/principles/)** 与各层协议契约。
-- 按 **[扩展开发](https://kalynnka.github.io/octomate/zh/extend/)** 中的快速指南一步步接入：
+- 可以先从 **[核心概念](https://kalynnka.github.io/octomate/zh/concepts/)** 中的 **[Tentacle Principles](https://kalynnka.github.io/octomate/zh/concepts/protocols/principles/)** 入手，快速了解各模块的设计思路与边界。
+- 在 **[扩展开发](https://kalynnka.github.io/octomate/zh/extend/)** 里挑一篇对应方向的实践指南：
   [开发 Agent Tentacle](https://kalynnka.github.io/octomate/zh/extend/guides/agent-tentacle/) ·
   [开发 Channel Tentacle](https://kalynnka.github.io/octomate/zh/extend/guides/channel-tentacle/) ·
   [开发 UI / Client](https://kalynnka.github.io/octomate/zh/extend/guides/ui-client/) ·
   [开发 MCP Connector](https://kalynnka.github.io/octomate/zh/extend/guides/mcp-tentacle/) ·
   [开发 Habitat Provider](https://kalynnka.github.io/octomate/zh/extend/guides/habitat/)。
-- 查阅 **[开发环境搭建](https://kalynnka.github.io/octomate/zh/extend/contributing/setup/)** 与静态生成的 **[API 参考](https://kalynnka.github.io/octomate/zh/api/)**。
+- 准备拉代码本地调试的话，参考 **[开发环境搭建](https://kalynnka.github.io/octomate/zh/extend/contributing/setup/)**，需要查接口细节时随时翻阅 **[API 参考](https://kalynnka.github.io/octomate/zh/api/)**。
 
 ## 许可证
 
