@@ -78,9 +78,11 @@ class ActiveReflex:
     started_at: AwareDatetime  # Admission time on the original thread surface.
     agent_id: str  # Executor receiving signals, including a queued continuation.
     interrupt_requested: bool = False  # Accepted stop intent prevents later handoff.
-    invocation_topic: InvocationTopic | None = None  # Set while React accepts nudges.
-    outcome: KickOutcome | None = None  # Set when this reflex goes to sleep.
-    ready_or_asleep: asyncio.Event = field(default_factory=asyncio.Event)
+    # Each invocation accepts nudges on its own topic until React closes it.
+    ready: asyncio.Future[InvocationTopic] = field(default_factory=asyncio.Future)
+    asleep: asyncio.Future[KickOutcome] = field(default_factory=asyncio.Future)
+    # A flat group shares its address across owners' tasks.
+    owner_id: UUID7 | None = None
 
 
 @dataclass(frozen=True)
@@ -281,7 +283,7 @@ class ReflexDeps:
         None  # Owning tentacle; None when exercising graph nodes directly.
     )
     origin: ChannelAddress | None = (
-        None  # Surface whose kick owns this reflex's lifetime.
+        None  # Surface that owns the reflex and receives follow-ups.
     )
     source: AsyncGenerator[ReactStreamEvent[ChannelOutput], None] | None = (
         None  # Attached event source for a native wake.
@@ -404,7 +406,7 @@ class ReflexDeps:
             active = None
         else:
             origin = self.origin
-            active = agent.octomate.active_reflexes[ThreadKey.model_validate(origin)]
+            active = agent.octomate.active_reflexes[origin.key]
             if active.interrupt_requested:
                 raise RunInterrupted
 

@@ -17,7 +17,7 @@ from octomate.reflex.state import (
     ReflexResult,
     ReflexState,
 )
-from octomate.schemas.thread import ThreadKey
+from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.triage import SummonDecision
 from octomate.telemetry import reflex_logfire
 
@@ -31,6 +31,7 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
     agent_id: str | None = (
         None  # Explicit caller choice takes precedence over ownership.
     )
+    destination: ChannelAddress | None = None
 
     @reflex_logfire.instrument("reflex.route", extract_args=False)
     async def run(
@@ -104,8 +105,8 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         )
         if not starts_task:
             return React()
-        channel = ctx.deps.channel(source_target)
-        if not channel.accepts_sub_thread(source_address):
+        opened = self.destination
+        if opened is None:
             state.thread = previous or await ctx.deps.thread_manager.open_sub_thread(
                 state.execution_thread,
                 owner_id=owner_id,
@@ -115,11 +116,6 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             return React()
         if message is None:
             raise ValueError("A new task needs its triggering message")
-        opened = await channel.start_thread(
-            source_address,
-            message.message_text or "",
-            root_message=message,
-        )
         state.thread = await ctx.deps.thread_manager.ensure(
             opened,
             owner_id=owner_id,
@@ -133,7 +129,7 @@ class Route(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             async with ctx.deps.gateway.driving(None, conversation_id=source.id):
                 state.thread = await agent.fork(
                     source,
-                    ThreadKey.model_validate(opened),
+                    opened.key,
                     sender=state.user_profile,
                     model=resolved.model,
                 )

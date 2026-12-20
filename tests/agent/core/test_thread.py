@@ -215,14 +215,12 @@ def test_thread_and_model_messages_sort_by_uuid7_id() -> None:
 
 
 def test_thread_key_ignores_sender_user() -> None:
-    assert ThreadKey.model_validate(_address(user_id="alice")) == (
-        ThreadKey.model_validate(_address(user_id="bob"))
-    )
+    assert _address(user_id="alice").key == _address(user_id="bob").key
 
 
 def test_thread_key_address_validation_normalizes_and_preserves_hashing() -> None:
     address = ChannelAddress("slack", "dm", "alice", "alice", channel_thread_id="")
-    key = ThreadKey.model_validate(address)
+    key = address.key
     expected = ThreadKey(channel_tentacle_id="slack", chat_type="dm", chat_id="alice")
 
     assert key == expected

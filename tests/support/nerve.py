@@ -171,7 +171,7 @@ async def awake_on(octomate: Octomate, address: ChannelAddress) -> AsyncGenerato
     try:
         yield
     finally:
-        octomate.active_reflexes.pop(thread)
+        octomate.active_reflexes.pop(thread).asleep.set_result("completed")
         async with octomate.nerves.events.publish(address) as events:
             await events.send(Impulse(ReflexAsleepEvent(outcome="completed"), address))
 
