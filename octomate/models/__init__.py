@@ -83,6 +83,7 @@ from octomate.models.thread import (
     ThreadAdditionalProject,
     ThreadArtifact,
     ThreadCommand,
+    ThreadCursor,
     ThreadLedger,
     ThreadMessage,
 )
@@ -150,6 +151,7 @@ __all__ = [
     "ThreadAdditionalProject",
     "ThreadArtifact",
     "ThreadCommand",
+    "ThreadCursor",
     "ThreadLedger",
     "ThreadMessage",
     "Todo",

@@ -165,7 +165,6 @@ class RecordedRun:
     run_name: str | None
     invocation: Invocation
     thread_id: UUID7 | None = None
-    source_thread_address: ChannelAddress | None = None
     source_thread_message_ids: list[UUID7] = field(default_factory=list)
     deferred_results: DeferredToolResults | None = None
     model: Model | str | None = None
@@ -180,7 +179,6 @@ class RecordedRun:
 class FakeRunOptions(TypedDict):
     conversation_address: ChannelAddress
     invocation: Invocation
-    source_thread_address: NotRequired[ChannelAddress | None]
     source_thread_message_ids: NotRequired[Sequence[UUID7] | None]
     run_name: NotRequired[str | None]
     model: NotRequired[Model | str | None]
@@ -332,7 +330,6 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 address=conversation_address,
                 thread_id=conversation.thread_id,
                 conversation_id=conversation.id,
-                source_thread_address=options.get("source_thread_address"),
                 source_thread_message_ids=list(
                     options.get("source_thread_message_ids") or []
                 ),
@@ -400,7 +397,6 @@ class FakeAgent(AgentTentacle[FakeRunOutput, None]):
                 address=conversation_address,
                 thread_id=conversation.thread_id,
                 conversation_id=conversation.id,
-                source_thread_address=options.get("source_thread_address"),
                 source_thread_message_ids=list(
                     options.get("source_thread_message_ids") or []
                 ),

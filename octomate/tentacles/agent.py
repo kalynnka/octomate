@@ -883,7 +883,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
     ) -> ReflexGraphResult | None:
         """Execute the driven or native entry under this agent's thread ownership."""
         # Graph nodes depend on AgentTentacle; load them after this class exists.
-        from octomate.reflex.graph import run_reflex
+        from octomate.reflex.graph import Awake, run_reflex
         from octomate.reflex.state import ActiveReflex, ReflexDeps, ReflexState
 
         host = self.octomate
@@ -908,10 +908,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                         )
                     )
                 return refusal
-            logging.getLogger(type(self).__module__).info(
-                "Thread %s is already awake; leaving input in its ledger", thread
-            )
-            return None
         if isinstance(signal, DrivenAwakeSignal):
             profile = signal.messages[-1].sender
         elif isinstance(signal, CommandSignal):
@@ -941,26 +937,27 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 )
         else:
             raise ValueError("Unsupported awake signal")
-        if not continuation:
-            host.active_reflexes[thread] = ActiveReflex(now_utc(), self.id)
         async with self.nerves.events.publish(origin, retain=True) as impulses:
-            return await run_reflex(
-                signal,
+            state = ReflexState(user_profile=profile, interruption=interruption)
+            deps = ReflexDeps(
+                workspaces=host.workspaces,
+                tentacles=host.tentacles,
+                conversation_manager=host.conversations,
+                thread_manager=host.threads,
+                action_manager=host.deferred_actions,
+                gateway=host.gateway,
+                impulses=impulses,
+                executor=self.id,
                 origin=origin,
-                state=ReflexState(user_profile=profile, interruption=interruption),
-                deps=ReflexDeps(
-                    workspaces=host.workspaces,
-                    tentacles=host.tentacles,
-                    conversation_manager=host.conversations,
-                    thread_manager=host.threads,
-                    action_manager=host.deferred_actions,
-                    gateway=host.gateway,
-                    impulses=impulses,
-                    executor=self.id,
-                    origin=origin,
-                    source=source,
-                ),
+                source=source,
             )
+            if not continuation and (active := host.active_reflexes.get(thread)):
+                state.thread = await Awake(signal).admit(deps, state, active=active)
+                if state.thread is None or thread in host.active_reflexes:
+                    return None
+            if not continuation:
+                host.active_reflexes[thread] = ActiveReflex(now_utc(), self.id)
+            return await run_reflex(signal, origin=origin, state=state, deps=deps)
 
     def relax(self, task: asyncio.Task[ReflexGraphResult | None]) -> None:
         for thread, running in list(self.reflexes.items()):
@@ -1238,7 +1235,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: None = None,
@@ -1268,7 +1264,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT],
@@ -1298,7 +1293,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
@@ -1378,6 +1372,12 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 ) from error
             raise
 
+    async def steer(
+        self, invocation: Invocation, prompt: str | list[UserContent]
+    ) -> bool:
+        """Return whether this invocation's running turn accepted the prompt."""
+        return False
+
     @overload
     def run_stream_events(
         self,
@@ -1385,7 +1385,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: None = None,
@@ -1414,7 +1413,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT],
@@ -1443,7 +1441,6 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,

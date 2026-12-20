@@ -145,7 +145,7 @@ from octomate.schemas.conversation import (
 from octomate.schemas.deferred import MAX_QUESTION_CHOICES, QuestionRequest
 from octomate.schemas.files import FileVariant, Jsonl
 from octomate.schemas.mcp import McpAppInvocation, McpAppResultMeta, NativeAppCall
-from octomate.schemas.messages import ModelRequest, ModelResponse
+from octomate.schemas.messages import ModelResponse
 from octomate.schemas.model import ModelMeta
 from octomate.schemas.runs import ExternalAgentRun
 from octomate.schemas.segments import TextSegment
@@ -273,9 +273,7 @@ class CodexTentacle(AgentTentacle[str, None]):
     bearers: KnownBearers = field(init=False, repr=False)
     auth: AuthManager | None = field(init=False, repr=False)
     gateway_manager: GatewayManager = field(init=False, repr=False)
-    live_turns: dict[uuid.UUID, AsyncTurnHandle] = field(
-        default_factory=dict, init=False
-    )
+    live_turns: dict[UUID7, AsyncTurnHandle] = field(default_factory=dict, init=False)
     conversation_locks: SessionLocks = field(default_factory=SessionLocks, init=False)
     bridge_contexts: dict[str, CodexBridgeContext] = field(
         default_factory=dict, init=False
@@ -1780,14 +1778,24 @@ class CodexTentacle(AgentTentacle[str, None]):
 
     @contextlib.contextmanager
     def track_turn(
-        self, conversation_id: UUID7, turn: AsyncTurnHandle
+        self, invocation_id: UUID7, turn: AsyncTurnHandle
     ) -> Generator[None]:
-        self.live_turns[conversation_id] = turn
+        self.live_turns[invocation_id] = turn
         try:
             yield
         finally:
-            if self.live_turns.get(conversation_id) is turn:
-                self.live_turns.pop(conversation_id, None)
+            del self.live_turns[invocation_id]
+
+    async def steer(
+        self, invocation: Invocation, prompt: str | list[UserContent]
+    ) -> bool:
+        turn = self.live_turns.get(invocation.id)
+        if turn is None:
+            return False
+        await turn.steer(
+            prompt if isinstance(prompt, str) else self.ink.prepare_prompt(prompt)
+        )
+        return True
 
     async def sync_session_name(
         self,
@@ -1821,7 +1829,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
@@ -1927,7 +1934,10 @@ class CodexTentacle(AgentTentacle[str, None]):
 
         run_cwd = str(invocation.cwd)
 
-        async with contextlib.AsyncExitStack() as resources:
+        async with (
+            contextlib.AsyncExitStack() as resources,
+            contextlib.AsyncExitStack() as controls,
+        ):
             resources.enter_context(
                 codex_logfire.span(
                     "CodexTentacle {agent_id} {run_name} [{conversation_address}]",
@@ -2034,7 +2044,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 review=review,
                 environment=environment,
             )
-            resources.enter_context(self.track_turn(conversation.id, turn))
             naming_task = None
             if (
                 conversation.parent_conversation_id is None
@@ -2064,9 +2073,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                         raise
                     # Completion can win the RPC race; consume its terminal event.
 
-            interruptions = await resources.enter_async_context(
-                contextlib.AsyncExitStack()
-            )
             completed_items: list[ThreadItem] = []
             resources.push_async_callback(
                 self.capture_compactions,
@@ -2094,8 +2100,9 @@ class CodexTentacle(AgentTentacle[str, None]):
                     and notification.payload.thread_id == codex_thread_id
                     and notification.payload.turn.id == turn.id
                 ):
-                    # turn/start acknowledges submission before interrupts are ready.
-                    await interruptions.enter_async_context(
+                    # turn/start acknowledges submission before the turn accepts controls.
+                    controls.enter_context(self.track_turn(invocation.id, turn))
+                    await controls.enter_async_context(
                         invocation.interruption.handling(interrupt)
                     )
                     yield RunReadyEvent()
@@ -2104,7 +2111,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                     and notification.payload.thread_id == codex_thread_id
                     and notification.payload.turn.id == turn.id
                 ):
-                    await interruptions.aclose()
+                    await controls.aclose()
                 if isinstance(notification.payload, ItemCompletedNotification):
                     completed_items.append(notification.payload.item)
                     await self.capture_compactions(
@@ -2229,37 +2236,11 @@ class CodexTentacle(AgentTentacle[str, None]):
                     kind="assistant_reply",
                     run_id=recorded_run.id,
                 )
-        if source_thread_message_ids:
-            if recorded_run is None:
-                raise RuntimeError(
-                    "prompt-source bindings require a persisted Codex run"
-                )
-            prompt_request = next(
-                (
-                    message
-                    for message in recorded_run.messages
-                    if isinstance(message, ModelRequest) and message.role == "user"
-                ),
-                None,
-            )
-            if prompt_request is None:
-                raise RuntimeError(
-                    "prompt-source bindings require a persisted user ModelRequest"
-                )
-            source_message_ids = list(source_thread_message_ids)
-            await self.threads.bind_messages(
-                source_message_ids,
-                prompt_request.id,
-                kind="request_source",
-                run_id=recorded_run.id,
-            )
-            source_thread = await self.threads.ensure(
-                source_thread_address or conversation_address
-            )
-            await self.threads.advance_prompt_cursor(
-                source_thread,
-                source_message_ids[-1],
-            )
+        await self.threads.bind_prompt_sources(
+            source_thread_message_ids,
+            run_id=run_id,
+            messages=recorded_run.messages if recorded_run is not None else None,
+        )
         invocation.interruption.check()
         if accumulator.turn_status == TurnStatus.failed:
             raise AgentRunError(accumulator.turn_error or "Codex turn failed")
@@ -2455,7 +2436,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: None = None,
@@ -2485,7 +2465,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT],
@@ -2514,7 +2493,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
@@ -2542,7 +2520,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                 user_prompt,
                 conversation_address=conversation_address,
                 invocation=invocation,
-                source_thread_address=source_thread_address,
                 source_thread_message_ids=source_thread_message_ids,
                 run_name=run_name,
                 output_type=output_type,
@@ -2571,7 +2548,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: None = None,
@@ -2600,7 +2576,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT],
@@ -2628,7 +2603,6 @@ class CodexTentacle(AgentTentacle[str, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
@@ -2655,7 +2629,6 @@ class CodexTentacle(AgentTentacle[str, None]):
                     user_prompt,
                     conversation_address=conversation_address,
                     invocation=invocation,
-                    source_thread_address=source_thread_address,
                     source_thread_message_ids=source_thread_message_ids,
                     run_name=run_name,
                     output_type=output_type,

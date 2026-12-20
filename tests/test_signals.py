@@ -27,6 +27,7 @@ from octomate.signals import (
     DrivenGatewaySignal,
     NativeAwakeSignal,
     NativeGatewaySignal,
+    NudgeSignal,
     Signal,
     SummonSignal,
     signal_adapter,
@@ -229,6 +230,16 @@ async def test_awakes_use_the_same_signal_nerve(awake: Signal) -> None:
         assert await incoming.receive() is awake
         assert held(events) == []
     assert not nerves.signals.subscribers
+
+
+def test_nudge_only_notifies_the_running_invocation() -> None:
+    payload = signal_adapter.dump_python(NudgeSignal(), mode="json")
+    assert payload == {"event_kind": "nudge_signal"}
+    signal = signal_adapter.validate_python(payload)
+    assert isinstance(signal, NudgeSignal)
+    assert not isinstance(signal, AwakeSignal)
+    with pytest.raises(ValidationError, match="messages"):
+        signal_adapter.validate_python({**payload, "messages": []})
 
 
 def test_interrupt_remains_a_control_not_a_second_run_request() -> None:

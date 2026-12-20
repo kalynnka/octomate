@@ -35,18 +35,11 @@ from octomate.managers.gateway import GatewayManager, OctomateSession
 from octomate.managers.habitat import Interruption, RunInterrupted
 from octomate.managers.thread import ThreadManager
 from octomate.managers.workspaces import WorkspaceManager
-from octomate.nerve import AgentTopic, Impulse
-from octomate.prompts import tagged
+from octomate.nerve import AgentTopic, Impulse, InvocationTopic
 from octomate.reflex.suspender import ReflexSuspender
 from octomate.schemas.commands import CommandError, CommandOutcome
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import (
-    FileSegment,
-    MarkdownSegment,
-    MessageSegment,
-    StoredFileData,
-    TextSegment,
-)
+from octomate.schemas.segments import MarkdownSegment, MessageSegment, TextSegment
 from octomate.schemas.thread import Thread, ThreadKey, ThreadMessage
 from octomate.schemas.triage import (
     AgentRoute,
@@ -70,6 +63,7 @@ from octomate.tentacles.channel import (
 )
 from octomate.tentacles.feelers.output import split_reply
 from octomate.tentacles.stream import ReactStreamEvent
+from octomate.types.threads import KickOutcome
 
 if TYPE_CHECKING:
     from octomate.reflex.nodes.scheme import Scheme
@@ -78,20 +72,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Inside the marking, where an editor puts its own: the tag says this is not the
-# ask, and the sentence says why — an agent that answers the recap replies to what
-# was settled hours ago.
-RECAP_HEADER = (
-    "Recent messages in this chat. They are context and have been answered "
-    "already — do not reply to them."
-)
-
 
 @dataclass
 class ActiveReflex:
     started_at: AwareDatetime  # Admission time on the original thread surface.
     agent_id: str  # Executor receiving signals, including a queued continuation.
     interrupt_requested: bool = False  # Accepted stop intent prevents later handoff.
+    invocation_topic: InvocationTopic | None = None  # Set while React accepts nudges.
+    outcome: KickOutcome | None = None  # Set when this reflex goes to sleep.
+    ready_or_asleep: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @dataclass(frozen=True)
@@ -251,23 +240,7 @@ class ReflexState:
     def user_prompt(self) -> str | None:
         if not self.user_messages:
             return self.continuation_prompt
-        asked = "\n\n".join(
-            text for message in self.user_messages if (text := message.render_prompt())
-        )
-        return f"{self.chat_recap}\n\n{asked}" if self.chat_recap and asked else asked
-
-    @property
-    def attachment_ids(self) -> list[UUID7]:
-        return list(
-            dict.fromkeys(
-                segment.data.file_id
-                for message in self.user_messages
-                if message.kind == "message"
-                for segment in message.segments
-                if isinstance(segment, FileSegment)
-                and isinstance(segment.data, StoredFileData)
-            )
-        )
+        return ThreadManager.render_prompt(self.user_messages, recap=self.chat_recap)
 
     @property
     def execution_thread(self) -> Thread:
@@ -398,10 +371,8 @@ class ReflexDeps:
         from octomate.reflex.graph import Awake, driven_reflex_graph
 
         entry = Awake(signal)
-        state = ReflexState(
-            user_profile=signal.user_profile,
-            thread=await entry.admit(self, owner_id=signal.owner_id),
-        )
+        state = ReflexState(user_profile=signal.user_profile)
+        state.thread = await entry.admit(self, state)
         await driven_reflex_graph.run(inputs=entry, state=state, deps=self)
 
     def needs_handoff(self, decision: SummonDecision | None) -> bool:
@@ -613,8 +584,8 @@ class ReflexDeps:
         # its triggering request and receives earlier chat through the recap.
         messages = await self.thread_manager.pending_prompt_messages(
             state.thread,
-            state.trigger_message.id,
             active_agent_id,
+            trigger_message_id=state.trigger_message.id,
             trigger_only=source_target.starts_task,
         )
         state.user_messages = messages
@@ -650,12 +621,7 @@ class ReflexDeps:
             limit=recap.messages,
             actor_kind="human",
         )
-        rendered = "\n\n".join(
-            text
-            for message in messages
-            if (text := message.render_prompt(ceiling=recap.characters))
-        )
-        return tagged("chat_recap", f"{RECAP_HEADER}\n\n{rendered}" if rendered else "")
+        return self.thread_manager.render_prompt(messages, ceiling=recap.characters)
 
     @asynccontextmanager
     async def finalizing(self, state: ReflexState) -> AsyncGenerator[None]:

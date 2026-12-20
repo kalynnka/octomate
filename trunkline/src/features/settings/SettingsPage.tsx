@@ -62,6 +62,7 @@ const pages: Record<Exclude<SettingsSection, ''>, { title: string; desc: string 
   dashboard: { title: 'Dashboard', desc: 'Agents, routes and your connected services at a glance.' },
   habitats: { title: 'Habitats', desc: 'Your named execution environments and their current states.' },
   appearance: { title: 'Appearance', desc: 'Choose how Trunkline looks on this browser.' },
+  composer: { title: 'Composer', desc: 'How Trunkline sends follow-up messages.' },
 }
 
 function Effort({ efforts }: { efforts: EffortStep[] }) {
@@ -588,7 +589,7 @@ export function SettingsPage() {
         : mgmtSec === 'mcp' ? `${enabledCount ?? '—'} Enabled`
           : mgmtSec === 'skills' ? `${skillsQuery.data?.reduce((total, pack) => total + pack.skills.length, 0) ?? '—'} Installed`
             : mgmtSec === 'profile' && profile ? `@${profile.user.username}`
-              : mgmtSec === 'appearance' ? 'This browser' : ''
+              : mgmtSec === 'appearance' || mgmtSec === 'composer' ? 'This browser' : ''
 
   return (
     <div className="trk-settings-page">
@@ -720,6 +721,23 @@ export function SettingsPage() {
           {mgmtSec === 'projects' && <ProjectsPanel />}
           {mgmtSec === 'habitats' && <div className="trk-settings-scroll"><HabitatsPanel /></div>}
           {mgmtSec === 'appearance' && <AppearancePanel />}
+          {mgmtSec === 'composer' && (
+            <div className="trk-settings-scroll">
+              <fieldset className="trk-setting">
+                <legend style={label(11)}>Default follow-up action</legend>
+                <p className="trk-settings-note">During an active turn, press Enter to send a message. In the expanded composer, press Command+Enter or Ctrl+Enter.</p>
+                <div className="trk-setting-options">
+                  <label className="trk-setting-option" data-selected="true">
+                    <input type="radio" name="follow-up" value="steer" defaultChecked onClick={() => {
+                      try { localStorage.setItem('trk-follow-up', 'steer') } catch { /* Browser storage can be disabled. */ }
+                    }} />
+                    <span style={mono(12, 700)}>Steer</span>
+                    <span style={{ ...mono(10), color: 'var(--fg-2)' }}>Send immediately to the agent</span>
+                  </label>
+                </div>
+              </fieldset>
+            </div>
+          )}
           {mgmtSec === 'skills' && <SkillsPanel packs={skillsQuery.data} loading={skillsQuery.isFetching} error={skillsQuery.error} packId={skillPackId} onPackChange={setSkillPackId} />}
         </div>
 

@@ -8,7 +8,7 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Literal, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import UUID7
@@ -957,6 +957,25 @@ async def test_inkling_tentacle_stream_events_forwards_graph_events() -> None:
     assert isinstance(captured_events[0], RunReadyEvent)
     assert sum(isinstance(event, RunReadyEvent) for event in captured_events) == 1
     assert script.cursor == 1
+
+
+async def test_inkling_startup_failure_precedes_readiness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, _ = build_scripted_agent(["unused"])
+    tentacle = _tentacle(agent, FakeConversationManager())
+    monkeypatch.setattr(agent, "iter", Mock(side_effect=RuntimeError("startup failed")))
+    address = _test_conversation_address()
+    async with (
+        invocation_for(
+            tentacle, conversation_address=address, thread_id=_THREAD
+        ) as invocation,
+        tentacle.run_stream_events(
+            "hi octomate", conversation_address=address, invocation=invocation
+        ) as stream,
+    ):
+        with pytest.raises(RuntimeError, match="startup failed"):
+            await anext(stream)
 
 
 async def test_run_resumes_via_resume_turn_when_deferred_results_passed() -> None:

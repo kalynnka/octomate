@@ -75,6 +75,7 @@ from octomate.schemas.runs import AgentRun, AgentRunBrief, ExternalAgentRun
 from octomate.schemas.thread import (
     MessageBinding,
     Thread,
+    ThreadCursor,
     ThreadLedger,
     ThreadMessage,
 )
@@ -1956,10 +1957,15 @@ class ConversationManager(Manager, Locks[ConversationKey | CompactionSessionKey]
                 (cut for cut in cuts.values() if cut is not None),
                 default=None,
             )
-            cursor = source_thread.source_cursor_message_id
-            target_thread.source_cursor_message_id = (
-                shown if cursor is None or shown is None else min(cursor, shown)
-            )
+            if shown is not None:
+                cursor = await session.get(ThreadCursor, source_thread.id)
+                position = cursor.position if cursor is not None else None
+                session.add(
+                    ThreadCursor(
+                        thread_id=target_thread.id,
+                        position=shown if position is None else min(position, shown),
+                    )
+                )
             stored_target.name = origin.name
             stored_target.permission_mode = permission_mode or origin.permission_mode
             stored_target.effort = origin.effort

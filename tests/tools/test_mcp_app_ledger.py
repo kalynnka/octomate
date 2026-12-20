@@ -272,7 +272,9 @@ async def test_distinct_artifact_entries_follow_ledger_paging_and_fork_cuts(
     assert newest.items[0].artifact_id == second_artifact.id
     thread = await threads.get(app_entry.thread_id)
     assert thread is not None
-    pending = await threads.pending_prompt_messages(thread, second.id, "inkling")
+    pending = await threads.pending_prompt_messages(
+        thread, "inkling", trigger_message_id=second.id
+    )
     assert [row.platform_message_id for row in pending] == ["opening"]
 
 

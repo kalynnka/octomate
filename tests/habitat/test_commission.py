@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from unittest.mock import Mock
 
 import pytest
 from openai_codex.models import Notification
@@ -10,6 +11,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from octomate.habitat import HabitatError
+from octomate.managers import gateway
 from octomate.managers.gateway import GatewayRefusal
 from octomate.tentacles.codex import pool as codex_pool
 from octomate.tentacles.inkling import InklingTentacle
@@ -114,11 +116,14 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
 
     monkeypatch.setattr(FakeTurn, "stream", notifications)
     monkeypatch.setattr(FakeTurn, "interrupt", interrupt)
+    deadline = asyncio.timeout(None)
+    gateway_asyncio = Mock(wraps=asyncio)
+    gateway_asyncio.timeout.return_value = deadline
+    monkeypatch.setattr(gateway, "asyncio", gateway_asyncio)
     async with child:
         task = asyncio.create_task(
             gate.run_accomplice(
                 conversations=conversations,
-                commission_timeout=10 if ending == "cancel" else 1,
                 parent_run_id=context["parent_run_id"],
                 parent_tool_call_id=context["parent_tool_call_id"],
                 child=conversation,
@@ -138,6 +143,8 @@ async def test_commission_stops_a_child_that_survives_observer_cancellation(
             assert starting in done
             if ending == "cancel":
                 task.cancel()
+            else:
+                deadline.reschedule(asyncio.get_running_loop().time())
             done, _ = await asyncio.wait({task}, timeout=3)
             assert task in done, "The child kept running after its commission ended"
             with pytest.raises(

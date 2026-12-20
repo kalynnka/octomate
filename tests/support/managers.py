@@ -60,6 +60,7 @@ from octomate.schemas.thread import (
     Handoff,
     MessageBinding,
     Thread,
+    ThreadCursor,
     ThreadKey,
     ThreadMessage,
 )
@@ -508,6 +509,7 @@ class FakeThreadManager(ThreadManager):
         default_factory=lambda: a_workspace_manager().projects
     )
     threads_by_key: dict[ThreadKey, Thread] = field(default_factory=dict)
+    cursors: dict[UUID7, ThreadCursor] = field(default_factory=dict)
     # Kept apart from `threads_by_key`: a sub-thread shares its chat room's key,
     # and nothing ever looks one up by address.
     sub_threads: list[Thread] = field(default_factory=list)
@@ -703,28 +705,50 @@ class FakeThreadManager(ThreadManager):
     async def pending_prompt_messages(
         self,
         thread: Thread,
-        trigger_message_id: UUID7,
         active_agent_id: str,
         *,
+        trigger_message_id: UUID7 | None = None,
         trigger_only: bool = False,
     ) -> list[ThreadMessage]:
         fresh = await self.ensure(thread.key)
+        cursor = self.cursors.get(fresh.id)
+        if trigger_only and trigger_message_id is None:
+            raise ValueError("A trigger-only read requires a trigger message")
+        if trigger_message_id is None:
+            if cursor is None or cursor.target is None:
+                return []
+            trigger_message_id = cursor.target
+        position = cursor.position if cursor is not None else None
         return [
             message
             for message in fresh.messages
             if message.kind == "message"
             and message.id <= trigger_message_id
             and (not trigger_only or message.id == trigger_message_id)
-            and (
-                trigger_only
-                or fresh.source_cursor_message_id is None
-                or message.id > fresh.source_cursor_message_id
-            )
+            and (trigger_only or position is None or message.id > position)
             and (
                 message.actor_kind != "agent"
                 or message.agent_tentacle_id != active_agent_id
             )
         ]
+
+    async def advance_cursor(
+        self,
+        thread: Thread,
+        *,
+        position: UUID7 | None = None,
+        target: UUID7 | None = None,
+    ) -> None:
+        if position is None and target is None:
+            raise ValueError("A cursor advance requires a position or target")
+        thread_id = thread.parent_thread_id or thread.id
+        cursor = self.cursors.setdefault(thread_id, ThreadCursor(thread_id=thread_id))
+        if position is not None and (
+            cursor.position is None or position > cursor.position
+        ):
+            cursor.position = position
+        if target is not None and (cursor.target is None or target > cursor.target):
+            cursor.target = target
 
     async def chat_messages_before(
         self,

@@ -25,6 +25,7 @@ from openai_codex.generated.v2_all import (
     FileChangeOutputDeltaNotification,
     FileChangePatchUpdatedNotification,
     FileChangeThreadItem,
+    ImageUserInput,
     ItemCompletedNotification,
     ItemStartedNotification,
     McpToolCallProgressNotification,
@@ -37,6 +38,7 @@ from openai_codex.generated.v2_all import (
     ReasoningSummaryTextDeltaNotification,
     ReasoningTextDeltaNotification,
     ReasoningThreadItem,
+    TextUserInput,
     ThreadTokenUsage,
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
@@ -55,6 +57,7 @@ from pydantic_ai import AgentRunResult
 # needs (message history + run/conversation id); pinned with the SDK version.
 from pydantic_ai._agent_graph import GraphAgentState
 from pydantic_ai.messages import (
+    BinaryContent,
     FinishReason,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -640,51 +643,67 @@ class CodexRunAccumulator:
         self.thread_id = payload.thread_id
         self.turn_id = payload.turn_id
         item = payload.item.root
-        if isinstance(item, ContextCompactionThreadItem):
-            self.pending_events.append(event)
-            yield RunActivityChangedEvent(activity="working")
-        elif isinstance(item, AgentMessageThreadItem | ExitedReviewModeThreadItem):
-            yield from self.complete_agent_message(item, event)
-        elif isinstance(item, ReasoningThreadItem):
-            yield from self.complete_reasoning(item, event)
-        elif isinstance(item, CommandExecutionThreadItem):
-            yield from self.complete_command(item, event)
-        elif isinstance(item, PlanThreadItem):
-            yield from self.complete_plan(item, event)
-        elif isinstance(item, FileChangeThreadItem):
-            yield from self.complete_native_tool(
-                item, event, outcome=patch_outcome(item.status)
+        match item:
+            case ContextCompactionThreadItem():
+                self.pending_events.append(event)
+                yield RunActivityChangedEvent(activity="working")
+            case AgentMessageThreadItem() | ExitedReviewModeThreadItem():
+                yield from self.complete_agent_message(item, event)
+            case ReasoningThreadItem():
+                yield from self.complete_reasoning(item, event)
+            case CommandExecutionThreadItem():
+                yield from self.complete_command(item, event)
+            case PlanThreadItem():
+                yield from self.complete_plan(item, event)
+            case FileChangeThreadItem():
+                yield from self.complete_native_tool(
+                    item, event, outcome=patch_outcome(item.status)
+                )
+            case McpToolCallThreadItem():
+                yield from self.complete_native_tool(
+                    item, event, outcome=mcp_outcome(item.status)
+                )
+            case DynamicToolCallThreadItem():
+                yield from self.complete_native_tool(
+                    item, event, outcome=dynamic_tool_outcome(item.status)
+                )
+            case WebSearchThreadItem():
+                yield from self.complete_native_tool(item, event, outcome="success")
+            case UserMessageThreadItem():
+                self.complete_user_message(item)
+                self.pending_events.append(event)
+            case _:
+                self.pending_events.append(event)
+
+    def complete_user_message(self, item: UserMessageThreadItem) -> None:
+        # The first item echoes the prompt already recorded by begin().
+        for message in self.messages:
+            if not isinstance(message, PydanticModelRequest):
+                continue
+            metadata = message.metadata or {}
+            if not (ids := metadata.get("native_item_ids")):
+                message.metadata = {**metadata, "native_item_ids": [item.id]}
+                return
+            if item.id in ids:
+                return
+
+        content: list[UserContent] = []
+        for part in item.content:
+            match part.root:
+                case TextUserInput(text=text):
+                    content.append(prompt_content(text))
+                case ImageUserInput(url=url):
+                    content.append(BinaryContent.from_data_uri(url))
+                case _:
+                    raise ValueError(
+                        f"Unsupported Codex steering input: {part.root.type}"
+                    )
+        self.messages.append(
+            PydanticModelRequest(
+                parts=[UserPromptPart(content=content)],
+                metadata={**codex_metadata(), "native_item_ids": [item.id]},
             )
-        elif isinstance(item, McpToolCallThreadItem):
-            yield from self.complete_native_tool(
-                item, event, outcome=mcp_outcome(item.status)
-            )
-        elif isinstance(item, DynamicToolCallThreadItem):
-            yield from self.complete_native_tool(
-                item,
-                event,
-                outcome=dynamic_tool_outcome(item.status),
-            )
-        elif isinstance(item, WebSearchThreadItem):
-            yield from self.complete_native_tool(item, event, outcome="success")
-        elif isinstance(item, UserMessageThreadItem):
-            prompts = [
-                message
-                for message in self.messages
-                if isinstance(message, PydanticModelRequest)
-            ]
-            if len(prompts) == 1 and not (prompts[0].metadata or {}).get(
-                "native_item_ids"
-            ):
-                prompts[0].metadata = {
-                    **(prompts[0].metadata or {}),
-                    "native_item_ids": [item.id],
-                }
-            self.pending_events.append(event)
-        else:
-            # User-message echoes and any other non-tool item: preserve the raw event
-            # in metadata, but don't fabricate a tool call/return — they are messages.
-            self.pending_events.append(event)
+        )
 
     def complete_agent_message(
         self,
