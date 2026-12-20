@@ -7,7 +7,7 @@ from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import opendal
@@ -254,10 +254,10 @@ async def test_download_file_retains_platform_metadata(
     )
     if result == "failed":
         with pytest.raises(httpx2.HTTPStatusError):
-            async with reader.open(file):
+            async with reader.ink, reader.open(file):
                 pytest.fail("unexpected upload")
     else:
-        async with reader.open(file) as upload:
+        async with reader.ink, reader.open(file) as upload:
             if result == "oversized":
                 assert upload is None
             else:
@@ -313,9 +313,8 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
         return thumbnail
 
     transport = httpx2.MockTransport(respond)
-    monkeypatch.setattr(
-        httpx2, "AsyncClient", partial(httpx2.AsyncClient, transport=transport)
-    )
+    client = Mock(wraps=partial(httpx2.AsyncClient, transport=transport))
+    monkeypatch.setattr(httpx2, "AsyncClient", client)
     event = await channel.chromo.sip(
         {
             "ts": "1710000000.000100",
@@ -334,7 +333,11 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
     )
     assert event is not None
     event.sender = UserProfile(channel_user_id="U1")
-    await channel.submerge(event)
+    async with channel.ink:
+        await channel.submerge(event)
+        assert not channel.ink.http.is_closed
+    client.assert_called_once()
+    assert channel.ink.http.is_closed
 
     segment = event.segments[0]
     assert isinstance(segment, FileSegment)

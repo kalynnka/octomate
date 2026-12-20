@@ -51,8 +51,9 @@ THREAD_PARENT_TYPES = "public_channel,private_channel"
 
 
 class SlackInk(ChannelInk[SlackOutboundMessage]):
-    """Slack Web API transport over one pooled aiohttp session, with chat streams
-    for the timeline and a file upload for a reply too long for a message."""
+    """Pool Slack SDK calls and streamed file transfers for the channel lifetime."""
+
+    http: httpx2.AsyncClient
 
     def __init__(self, bot_token: SecretStr) -> None:
         self.bot_token = bot_token
@@ -64,12 +65,14 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
         a running session slack_sdk opens a fresh connection — TCP + TLS
         handshake — per call, which priced every streaming flush at a full
         connection setup."""
+        self.http = httpx2.AsyncClient()
         self.client.session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=self.client.timeout)
         )
         return self
 
     async def __aexit__(self, *exc: object) -> None:
+        await self.http.aclose()
         if self.client.session is not None:
             await self.client.session.close()
             self.client.session = None
@@ -234,25 +237,15 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
             logger.warning("SlackInk: upload_media failed", exc_info=True)
             return None
 
-    @asynccontextmanager
-    async def download_media(self, url: str) -> AsyncGenerator[httpx2.Response]:
-        async with (
-            httpx2.AsyncClient() as http,
-            http.stream(
-                "GET",
-                url,
-                headers={
-                    "Authorization": f"Bearer {self.bot_token.get_secret_value()}"
-                },
-                follow_redirects=True,
-            ) as response,
-        ):
-            yield response
-
     async def download_file(
         self, file: FileData, message_id: str
     ) -> AbstractAsyncContextManager[httpx2.Response]:
-        return self.download_media(file.file)
+        return self.http.stream(
+            "GET",
+            file.file,
+            headers={"Authorization": f"Bearer {self.bot_token.get_secret_value()}"},
+            follow_redirects=True,
+        )
 
     def thumbnail_resource(self, file: FileData) -> FileData | None:
         if not isinstance(file, SlackFileResource) or not file.thumbnail_url:
@@ -271,19 +264,44 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
         reply_to: str | None = None,
     ) -> IMMessageID | None:
         thread = address.channel_thread_id if address.chat_type == "thread" else None
-        data = await attachment.read()
         try:
-            response = await self.client.files_upload_v2(
-                channel=address.chat_id or address.user_id,
-                file=data,
-                filename=attachment.name,
+            upload = await self.client.files_getUploadURLExternal(
+                filename=attachment.name, length=attachment.size
+            )
+            url = upload.get("upload_url")
+            file_id = upload.get("file_id")
+            if not isinstance(url, str) or not isinstance(file_id, str):
+                return None
+
+            # files_upload_v2 buffers the entire file before requesting this URL.
+            response = await self.http.post(
+                url,
+                content=attachment.chunks,
+                headers={
+                    "Content-Length": str(attachment.size),
+                    "Content-Type": "application/octet-stream",
+                },
+                timeout=self.client.timeout,
+            )
+            if response.status_code != 200:
+                logger.warning(
+                    "SlackInk: file upload returned %d", response.status_code
+                )
+                return None
+
+            completed = await self.client.files_completeUploadExternal(
+                files=[{"id": file_id, "title": attachment.name}],
+                channel_id=address.chat_id or address.user_id,
                 thread_ts=reply_to or thread,
             )
-        except SlackClientError:
+        except (SlackClientError, httpx2.HTTPError):
             logger.warning("SlackInk: send_file failed", exc_info=True)
             return None
-        file_id = response.get("file", {}).get("id")
-        return file_id if isinstance(file_id, str) else None
+        match completed.get("files"):
+            case [{"id": confirmed}] if confirmed == file_id:
+                return file_id
+            case _:
+                return None
 
     async def send_message(
         self,

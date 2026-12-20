@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncGenerator
 from dataclasses import replace
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, cast
 from unittest.mock import AsyncMock, Mock, call
 
+import httpx2
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
@@ -119,7 +122,25 @@ async def test_send_reports_publication_and_announces_event() -> None:
 
 
 @pytest.fixture
-def slack(monkeypatch: pytest.MonkeyPatch) -> SlackTentacle:
+def slack_uploads(monkeypatch: pytest.MonkeyPatch) -> list[httpx2.Request]:
+    requests: list[httpx2.Request] = []
+
+    def accept(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200)
+
+    monkeypatch.setattr(
+        httpx2,
+        "AsyncClient",
+        partial(httpx2.AsyncClient, transport=httpx2.MockTransport(accept)),
+    )
+    return requests
+
+
+@pytest.fixture
+async def slack(
+    monkeypatch: pytest.MonkeyPatch, slack_uploads: list[httpx2.Request]
+) -> AsyncGenerator[SlackTentacle]:
     channel = SlackTentacle(
         "im",
         FakeOctomate(),
@@ -131,12 +152,19 @@ def slack(monkeypatch: pytest.MonkeyPatch) -> SlackTentacle:
         ),
     )
     channel.self_profile = UserProfile(channel_user_id="bot", name="Bot")
+
+    async def reserve(*, filename: str, length: int) -> JsonObject:
+        file_id = f"F{len(slack_uploads) + 1}"
+        return {"file_id": file_id, "upload_url": f"https://files.slack.test/{file_id}"}
+
+    monkeypatch.setattr(channel.ink.client, "files_getUploadURLExternal", reserve)
     monkeypatch.setattr(
         channel.ink.client,
         "conversations_open",
         AsyncMock(return_value={"channel": {"id": "D1"}}),
     )
-    return channel
+    async with channel.ink:
+        yield channel
 
 
 def test_delivery_groups_preserve_original_indices_across_replies_and_files() -> None:
@@ -162,6 +190,7 @@ async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
     stored: FileVariant,
     kind: str,
     slack: SlackTentacle,
+    slack_uploads: list[httpx2.Request],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     invocation, attachments = destination
@@ -177,9 +206,11 @@ async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
     path = invocation.attachments.parent / copy.relative_path
     (attachments / copy.relative_path).write_bytes(b"edited")
     api = Mock()
-    api.upload = AsyncMock(side_effect=[{"file": {"id": f"F{i}"}} for i in range(1, 4)])
+    api.upload = AsyncMock(
+        side_effect=[{"files": [{"id": f"F{i}"}]} for i in range(1, 4)]
+    )
     api.post = AsyncMock(return_value={"ts": "123"})
-    monkeypatch.setattr(slack.ink.client, "files_upload_v2", api.upload)
+    monkeypatch.setattr(slack.ink.client, "files_completeUploadExternal", api.upload)
     monkeypatch.setattr(slack.ink.client, "chat_postMessage", api.post)
     threads = FakeThreadManager(files=files)
     session = replace(
@@ -224,20 +255,28 @@ async def test_send_binds_paths_to_the_source_and_preserves_owned_ids(
     assert sent.destination is not None
     assert sent.destination.chat_type == ("dm" if kind == "dm" else "thread")
     chat, thread = ("D1", None) if kind == "dm" else ("C1", "101")
+    assert [request.content for request in slack_uploads] == [
+        b"result",
+        b"edited",
+        await files.read(stored.id, owner_id=stored.owner_id),
+    ]
     assert api.mock_calls == [
         call.upload(
-            channel=chat, file=b"result", filename="result.txt", thread_ts=thread
+            channel_id=chat,
+            files=[{"id": "F1", "title": "result.txt"}],
+            thread_ts=thread,
         ),
         call.post(
             channel=chat, text="report", **({"thread_ts": thread} if thread else {})
         ),
         call.upload(
-            channel=chat, file=b"edited", filename="diagram.png", thread_ts=thread
+            channel_id=chat,
+            files=[{"id": "F2", "title": "diagram.png"}],
+            thread_ts=thread,
         ),
         call.upload(
-            channel=chat,
-            file=await files.read(stored.id, owner_id=stored.owner_id),
-            filename="diagram.png",
+            channel_id=chat,
+            files=[{"id": "F3", "title": "diagram.png"}],
             thread_ts=thread,
         ),
     ]
@@ -315,15 +354,15 @@ async def test_turn_waits_for_an_external_file_send_before_releasing_its_invocat
     ending = asyncio.Event()
 
     async def upload(
-        *, channel: str, file: bytes, filename: str, thread_ts: str | None
+        *, channel_id: str, files: list[dict[str, str]], thread_ts: str | None
     ) -> JsonObject:
         uploading.set()
         await ending.wait()
         assert session.invocation is invocation
         assert not threads.outbounds
-        return {"file": {"id": "F1"}}
+        return {"files": [{"id": "F1"}]}
 
-    monkeypatch.setattr(slack.ink.client, "files_upload_v2", upload)
+    monkeypatch.setattr(slack.ink.client, "files_completeUploadExternal", upload)
     async with (
         gateway.driving(session),
         session.nerves.events.subscribe(ChannelTopic("im")) as events,
@@ -405,10 +444,10 @@ async def test_unconfirmed_upload_leaves_no_success_event_or_ledger_row(
     rejected: bool,
 ) -> None:
     upload = AsyncMock(
-        return_value={"file": {}},
+        return_value={"files": []},
         side_effect=SlackRequestError("upload failed") if rejected else None,
     )
-    monkeypatch.setattr(slack.ink.client, "files_upload_v2", upload)
+    monkeypatch.setattr(slack.ink.client, "files_completeUploadExternal", upload)
     threads = FakeThreadManager(files=files)
     session = replace(_gate(), channels={"im": slack}, threads=threads)
     assert stored.owner_id is not None
@@ -444,12 +483,12 @@ async def test_partial_send_reports_and_records_only_confirmed_segments(
 ) -> None:
     upload = AsyncMock(
         side_effect=[
-            {"file": {"id": "F1"}},
-            RuntimeError("/private/path") if failure == "exception" else {"file": {}},
+            {"files": [{"id": "F1"}]},
+            RuntimeError("/private/path") if failure == "exception" else {"files": []},
         ]
     )
     post = AsyncMock(return_value={} if failure == "message" else {"ts": "123"})
-    monkeypatch.setattr(slack.ink.client, "files_upload_v2", upload)
+    monkeypatch.setattr(slack.ink.client, "files_completeUploadExternal", upload)
     monkeypatch.setattr(slack.ink.client, "chat_postMessage", post)
     threads = FakeThreadManager(files=files)
     session = replace(_gate(), channels={"im": slack}, threads=threads)

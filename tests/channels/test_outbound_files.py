@@ -1,8 +1,9 @@
 """Verify what each channel sends after core opens an attachment."""
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import discord
 import httpx2
@@ -15,6 +16,7 @@ from octomate.schemas.files import OutboundAttachment
 from octomate.tentacles.discord import DiscordInk
 from octomate.tentacles.lark.ink import LarkInk, pools
 from octomate.tentacles.napcat import NapcatInk
+from octomate.tentacles.slack.ink import SlackInk
 from tests.channels.discord.fakes import a_message, a_thread
 from tests.channels.napcat.fakes import FakeNapcatHTTP
 
@@ -30,6 +32,59 @@ def attachment(image: bool = False) -> OutboundAttachment:
         size=5,
         chunks=chunks(),
     )
+
+
+@pytest.mark.parametrize("outcome", ["success", "rejected", "cancelled", "wrong_id"])
+async def test_slack_streams_to_the_reserved_url_before_sharing(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    ink = SlackInk(SecretStr("test"))
+    url = "https://files.slack.test/upload"
+    reserve = AsyncMock(return_value={"upload_url": url, "file_id": "F1"})
+    confirmed = "F2" if outcome == "wrong_id" else "F1"
+    complete = AsyncMock(return_value={"files": [{"id": confirmed}]})
+    monkeypatch.setattr(ink.client, "files_getUploadURLExternal", reserve)
+    monkeypatch.setattr(ink.client, "files_completeUploadExternal", complete)
+
+    async def receive(
+        self: httpx2.AsyncHTTPTransport, request: httpx2.Request
+    ) -> httpx2.Response:
+        assert request.method == "POST"
+        assert str(request.url) == url
+        assert request.headers["content-length"] == "5"
+        assert "transfer-encoding" not in request.headers
+        assert "authorization" not in request.headers
+        assert isinstance(request.stream, httpx2.AsyncByteStream)
+        chunks = aiter(request.stream)
+        assert await anext(chunks) == b"\x00"
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        assert await anext(chunks) == b"\xffabc"
+        assert await anext(chunks, None) is None
+        complete.assert_not_awaited()
+        return httpx2.Response(403 if outcome == "rejected" else 200)
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", receive)
+    address = ChannelAddress("slack", "thread", "C1", "U1", "101")
+    async with ink:
+        if outcome == "cancelled":
+            with pytest.raises(asyncio.CancelledError):
+                await ink.send_file(address, attachment())
+            complete.assert_not_awaited()
+            return
+
+        result = await ink.send_file(address, attachment())
+    assert ink.http.is_closed
+    reserve.assert_awaited_once_with(filename="report.pdf", length=5)
+    assert result == ("F1" if outcome == "success" else None)
+    if outcome == "rejected":
+        complete.assert_not_awaited()
+    else:
+        complete.assert_awaited_once_with(
+            files=[{"id": "F1", "title": "report.pdf"}],
+            channel_id="C1",
+            thread_ts="101",
+        )
 
 
 @pytest.mark.parametrize("image", [True, False])
