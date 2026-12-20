@@ -514,6 +514,102 @@ test('a run streaming on the open thread comes over its own socket alone, and th
   assert.notEqual(await socketOn('thread_id=solo'), watching)
 })
 
+test('steering uses the current socket and queued directives wait for successive sleeps', async () => {
+  const id = 'followups'
+  const live = { ...detail, key: id, live: true, sendKey: 'followups-key' }
+  mock.method(api, 'getThreadDetail', async () => live)
+  const posts: { text: string; attachment_ids?: string[]; reply?: { id: string; content: string } }[] = []
+  mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== 'POST') return Response.json([])
+    posts.push(JSON.parse(String(init.body)))
+    return new Response(null, { status: 202 })
+  })
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', id)
+  actions.sendDirective('first')
+  const run = await socketOn('thread_key=followups-key')
+  await tick()
+  run.deliver({ event_kind: 'reflex_awake' }, { event_kind: 'run_ready' })
+  useConsole.setState({ quote: { id: 'original', text: 'quoted' } })
+  actions.sendDirective('second', ['file'], { delivery: 'queue' })
+  actions.sendDirective('delete me', [], { delivery: 'queue' })
+  actions.sendDirective('third', [], { delivery: 'queue' })
+  actions.removeDirective(id, useConsole.getState().queuedDirectives[id][1].messageId)
+  actions.sendDirective('adjust', [], { delivery: 'steer' })
+  await tick()
+  assert.deepEqual(posts.map(p => p.text), ['first', 'adjust'])
+  assert.equal(LiveSocket.last(), run)
+  assert.equal(run.closed, false)
+  assert.deepEqual(useConsole.getState().live.filter(i => i.kind === 'user').map(i => i.text), ['first', 'adjust'])
+  run.deliver(result, { event_kind: 'run_ended', outcome: 'completed' })
+  await tick()
+  assert.equal(posts.length, 2)
+  run.deliver({ event_kind: 'reflex_asleep', outcome: 'completed' })
+  for (let at = 0; at < 100 && posts.length < 3; at++) await tick()
+  assert.equal(posts[2].text, 'second')
+  assert.deepEqual(posts[2].attachment_ids, ['file'])
+  assert.deepEqual(posts[2].reply, { id: 'original', content: 'quoted' })
+  LiveSocket.last().deliver({ event_kind: 'reflex_awake' }, result, { event_kind: 'reflex_asleep', outcome: 'completed' })
+  for (let at = 0; at < 100 && posts.length < 4; at++) await tick()
+  assert.deepEqual(posts.map(p => p.text), ['first', 'adjust', 'second', 'third'])
+  LiveSocket.last().deliver({ event_kind: 'reflex_awake' }, result, { event_kind: 'reflex_asleep', outcome: 'completed' })
+  await tick()
+  assert.equal(useConsole.getState().running, false)
+  assert.deepEqual(useConsole.getState().queuedDirectives[id], [])
+})
+
+test('a queued follow-up runs on its own thread while another tab is open', async () => {
+  const live = (id: string) => ({ ...detail, key: id, live: true, sendKey: id + '-key' })
+  mock.method(api, 'getThreadDetail', async (id: string) => live(id))
+  const posts: string[] = []
+  mock.method(globalThis, 'fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== 'POST') return Response.json([])
+    posts.push(String(url))
+    return new Response(null, { status: 202 })
+  })
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', 'background')
+  actions.sendDirective('first')
+  const run = await socketOn('thread_key=background-key')
+  await tick()
+  run.deliver({ event_kind: 'reflex_awake' }, { event_kind: 'run_ready' })
+  actions.sendDirective('later', [], { delivery: 'queue' })
+  await actions.selectThread('trunkline', 'foreground')
+  run.deliver(result, { event_kind: 'reflex_asleep', outcome: 'completed' })
+  for (let at = 0; at < 100 && posts.length < 2; at++) await tick()
+  assert.deepEqual(posts, Array(2).fill('/api/trunkline/threads/background-key/messages'))
+  const second = await socketOn('thread_key=background-key')
+  assert.notEqual(second, run)
+  assert.equal(useConsole.getState().selThreadId, 'foreground')
+  assert.deepEqual(useConsole.getState().live, [])
+  assert.equal(useConsole.getState().running, false)
+  await actions.selectThread('trunkline', 'background')
+  assert.deepEqual(useConsole.getState().live.filter(i => i.kind === 'user').map(i => i.text), ['first', 'later'])
+  second.deliver({ event_kind: 'reflex_awake' }, result, { event_kind: 'reflex_asleep', outcome: 'completed' })
+  await tick()
+})
+
+test('a cancelled watch keeps its queue until the user resumes it', async () => {
+  const id = 'cancelled-queue'
+  mock.method(api, 'getThreadDetail', async () => ({ ...detail, key: id, live: true, sendKey: 'cancelled-key' }))
+  const post = mock.method(globalThis, 'fetch', async () => new Response(null, { status: 202 }))
+  const actions = useConsole.getState().actions
+  await actions.selectThread('trunkline', id)
+  const watch = await socketOn('thread_id=' + id)
+  watch.deliver({ event_kind: 'reflex_awake' }, { event_kind: 'run_ready' })
+  actions.sendDirective('wait', [], { delivery: 'queue' })
+  watch.deliver({ event_kind: 'reflex_asleep', outcome: 'cancelled' })
+  await tick()
+  assert.equal(post.mock.callCount(), 0)
+  assert.equal(useConsole.getState().queuedDirectives[id][0].text, 'wait')
+  actions.sendNext(id)
+  const run = await socketOn('thread_key=cancelled-key')
+  await tick()
+  assert.equal(post.mock.callCount(), 1)
+  run.deliver({ event_kind: 'reflex_awake' }, result, { event_kind: 'reflex_asleep', outcome: 'completed' })
+  await tick()
+})
+
 test('a driven run reads its persisted usage when it settles and after reopening', async () => {
   const live: ThreadDetail = { ...detail, key: 'solo', live: true, sendKey: 'solo-key' }
   const recorded: ThreadDetail = {
@@ -529,6 +625,7 @@ test('a driven run reads its persisted usage when it settles and after reopening
   queryClient.setQueryData(['thread-detail', 'solo'], live)
   const actions = useConsole.getState().actions
   await actions.selectThread('trunkline', 'solo')
+  const openingReads = getDetail.mock.callCount()
 
   actions.sendDirective('carry on')
   const run = await socketOn('thread_key=solo-key')
@@ -537,7 +634,7 @@ test('a driven run reads its persisted usage when it settles and after reopening
     { ...result, output: 'done' },
   )
   assert.deepEqual(useConsole.getState().detail?.usage, live.usage)
-  assert.equal(getDetail.mock.callCount(), 1)
+  assert.equal(getDetail.mock.callCount(), openingReads)
   getDetail.mock.mockImplementation(async () => recorded)
   run.deliver({ event_kind: 'reflex_asleep' })
   for (let at = 0; at < 200 && useConsole.getState().running; at++) await tick()
@@ -545,7 +642,7 @@ test('a driven run reads its persisted usage when it settles and after reopening
   assert.deepEqual(useConsole.getState().detail?.usage, recorded.usage)
   assert.equal(useConsole.getState().detail?.ctxK, recorded.ctxK)
   assert.equal(useConsole.getState().detail?.contextWindow, recorded.contextWindow)
-  assert.equal(getDetail.mock.callCount(), 1)
+  assert.equal(getDetail.mock.callCount(), openingReads)
   assert.equal(metrics.mock.callCount(), 1)
   assert.ok(useConsole.getState().live.some((item) => item.kind === 'stream' && item.text === 'done'))
 

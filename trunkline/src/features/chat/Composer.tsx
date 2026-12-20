@@ -452,6 +452,7 @@ export function Composer() {
   const quote = useConsole(s => s.quote)
   const pasteVersion = useRef(0)
   const queue = useConsole((s) => s.queue)
+  const queued = useConsole(s => s.queuedDirectives[selThreadId])
   const ntOn = useConsole((s) => s.ntOn)
   const ntAgent = useConsole((s) => s.ntAgent)
   const ntModel = useConsole((s) => s.ntModel)
@@ -462,7 +463,7 @@ export function Composer() {
   const gatewayMode = useConsole((s) => s.gatewayMode)
   const ntRouteId = useConsole((s) => s.ntRouteId)
   const ntPermissionMode = useConsole((s) => s.ntPermissionMode)
-  const { removeQueued, setGatewayMode, gateway, setEffort, startNewThread, interruptRun, runCommand: runNative } = useConsole((s) => s.actions)
+  const { removeQueued, removeDirective, sendNext, setGatewayMode, gateway, setEffort, startNewThread, interruptRun, runCommand: runNative } = useConsole((s) => s.actions)
   const username = useAuth((s) => s.user?.username ?? 'operator')
   const userId = useAuth((s) => s.user?.id)
 
@@ -489,7 +490,8 @@ export function Composer() {
   const mode = !ntOn && gatewayMode?.threadId === selThreadId ? gatewayMode.action : null
   const reviews = useWorkbench(s => s.reviews[selThreadId])
   const reviewing = !mode && !nativeReadOnly && !ntOn && !selConversationId && Boolean(detail?.sendKey && reviews?.length)
-  const canAttach = !mode && !nativeReadOnly && !selConversationId && !running && Boolean(ntOn || detail?.sendKey)
+  const followUp = canInterrupt && harnessReady && !interrupting && !mode && Boolean(detail?.sendKey)
+  const canAttach = !mode && !nativeReadOnly && !selConversationId && (!running || followUp) && Boolean(ntOn || detail?.sendKey)
   const copy = mode ? GATEWAY_MODES[mode] : null
   // The header keeps this fresh; here it is read, and asked again by a command.
   const eligibility = useThreadOperations(selThreadId, false)
@@ -628,14 +630,14 @@ export function Composer() {
   const pickedCommand = line?.phase === 'name' ? line.matches[0]?.command : line?.command
   const commandReason = pickedCommand?.unavailable ?? (pickedCommand && !pickedCommand.native ? closed[pickedCommand.name] : undefined)
   const canSubmit = (canSend || reviewing) && !uploadsBlocked && !commandReason && (!nativeReadOnly || Boolean(pickedCommand && !pickedCommand.native))
-  const submitReview = () => {
-    if (!reviewing || !canSubmit || running) return
+  const submitDirective = (delivery?: 'steer' | 'queue') => {
+    if (!canSubmit || (running && !followUp)) return
     const pasted = pastes.flatMap(a => a.content ?? []).filter(p => p.type === 'text').map(p => p.text)
     const fileIds = files.flatMap(a => a.content ?? []).flatMap(p => p.type === 'file' && typeof p.data === 'string' ? [p.data] : [])
     const text = [composerText, ...pasted].filter(Boolean).join('\n\n')
-    useConsole.getState().actions.sendDirective(text, fileIds, reviews, () => {
+    const accepted = () => {
       const workbench = useWorkbench.getState()
-      workbench.updateReview(selThreadId, reviews)
+      if (reviewing) workbench.updateReview(selThreadId, reviews)
       if (workbench.drafts[selThreadId] === composerText) workbench.saveDraft(selThreadId, '')
       const state = useConsole.getState()
       if (state.selThreadId !== selThreadId || state.selConversationId || state.ntOn) return
@@ -644,7 +646,8 @@ export function Composer() {
       setExpanded(false)
       setComposerHeight(null)
       setInputRows(null)
-    })
+    }
+    useConsole.getState().actions.sendDirective(text, fileIds, { delivery, reviews: reviewing ? reviews : undefined, accepted })
   }
   const surfaces = channelRows(
     channels ?? [], operations?.teleport.destinations ?? [], selChannel,
@@ -778,6 +781,7 @@ export function Composer() {
     ? 'first directive — registers the thread on send'
     : nativeReadOnly ? 'synced session · read-only · / for gateway operations'
     : reviewing ? 'Add instructions or send the review as is…'
+    : followUp ? 'Steer this turn or queue a follow-up…'
     : isReview
       ? queue.length
         ? `add a directive — ${queue.length} note${queue.length > 1 ? 's' : ''} ride along`
@@ -949,6 +953,18 @@ export function Composer() {
             }}><Icon name={expanded ? 'collapse' : 'expand'} size={14} /></button>
         </div>
         <div className="trk-composer-body" style={{ padding: 'var(--trk-comp-pad, 9px 24px 11px)' }}>
+          {!selConversationId && !!queued?.length && (
+            <div aria-label="Queued messages" role="list" style={{ maxHeight: 100, overflowY: 'auto', marginBottom: 8 }}>
+              {queued.map((item, index) => (
+                <div key={item.messageId} role="listitem" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '3px 6px', borderBottom: '1px solid var(--trk-vline)' }}>
+                  <span style={{ ...fieldLabel, color: 'var(--fg-3)' }}>Queued {index + 1}</span>
+                  <span title={item.text} style={{ ...mono(11), ...ellipsis, flex: 1 }}>{item.text || (item.reviews?.length ? 'Review' : 'Attachments')}</span>
+                  {!running && index === 0 && <button type="button" className="trk-copy-button" onClick={() => sendNext(selThreadId)} style={{ ...fieldLabel, color: 'var(--color-accent)' }}>Send next</button>}
+                  <button type="button" className="trk-copy-button" aria-label={`Remove queued message ${index + 1}`} onClick={() => removeDirective(selThreadId, item.messageId)}><Icon name="close" size={14} /></button>
+                </div>
+              ))}
+            </div>
+          )}
           {reviewing && <CommentNotes key={selThreadId} notes={reviews} draft />}
           {queue.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '0 0 8px' }}>
@@ -1049,7 +1065,7 @@ export function Composer() {
                 maxRows={inputRows ?? 8}
                 maxLength={copy?.max}
                 placeholder={copy?.placeholder ?? placeholder}
-                submitMode={reviewing || mode || line || nativeReadOnly || uploadsBlocked ? 'none' : sized ? 'ctrlEnter' : 'enter'}
+                submitMode={running || reviewing || mode || line || nativeReadOnly || uploadsBlocked ? 'none' : sized ? 'ctrlEnter' : 'enter'}
                 cancelOnEscape={false}
                 unstable_focusOnScrollToBottom={false}
                 onPaste={async event => {
@@ -1095,9 +1111,9 @@ export function Composer() {
                 onChange={(event) => changeDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing) return
-                  if (reviewing && event.key === 'Enter' && !event.shiftKey && (!sized || event.ctrlKey || event.metaKey)) {
+                  if ((reviewing || followUp) && event.key === 'Enter' && !event.shiftKey && (!sized || event.ctrlKey || event.metaKey)) {
                     event.preventDefault()
-                    submitReview()
+                    submitDirective(followUp ? event.altKey ? 'queue' : 'steer' : undefined)
                     return
                   }
                   if (!mode && event.key === 'Backspace' && event.currentTarget.value === '' && (attachments.length || quote || queue.length)) {
@@ -1171,6 +1187,7 @@ export function Composer() {
               style={{ ...mono(8), color: copy && !blocked && exposed ? 'var(--color-gold)' : 'var(--fg-3)', letterSpacing: '.08em', textTransform: 'uppercase', ...ellipsis, minWidth: 0 }}
             >
               <TextSwap style={{ ...ellipsis }}>{copy ? (blocked ?? (exposed ? `▲ ${exposed}` : copy.hint))
+                : followUp ? `${sized ? '⌘/Ctrl+' : ''}↵ steer · ${sized ? '⌘/Ctrl+' : ''}Alt+↵ queue · ⇧↵ newline`
                 : sized ? '⌘/Ctrl+↵ send · ↵ newline'
                 : '↵ send · ⇧↵ newline · / commands · ⇧⇥ posture · **b** _i_ `code` ``` fence'}</TextSwap>
             </span>
@@ -1275,6 +1292,7 @@ export function Composer() {
           ) : (
             <span
               title="agent · model — routing of this session"
+              className={followUp ? 'trk-comp-tools' : undefined}
               style={{
                 ...composerControl,
                 ...label(8, '.06em'),
@@ -1298,10 +1316,20 @@ export function Composer() {
               {lastSes?.effort && <span style={{ color: 'var(--fg-3)' }}><TextSwap>{`[${lastSes.effort}]`}</TextSwap></span>}
             </span>
           )}
-          <span style={{ marginLeft: 8, flexShrink: 0, display: 'inline-flex' }}>
+          <span style={{ marginLeft: 8, flexShrink: 0, display: 'inline-flex', gap: 5 }}>
+            {followUp && (
+              <>
+                <button type="button" className="hov-panel" disabled={!canSubmit} title="Send after this turn completes"
+                  onClick={() => submitDirective('queue')}
+                  style={{ ...composerControl, ...label(8.5, '.1em'), padding: '0 8px', color: 'var(--fg-2)', border: '1px solid var(--line-divider)', opacity: canSubmit ? 1 : 0.55 }}>Queue</button>
+                <button type="button" className="hov-panel" disabled={!canSubmit} title="Send to the current turn"
+                  onClick={() => submitDirective('steer')}
+                  style={{ ...composerControl, ...label(8.5, '.1em'), padding: '0 8px', color: 'var(--color-accent)', border: '1px solid var(--color-accent)', opacity: canSubmit ? 1 : 0.55 }}>Steer</button>
+              </>
+            )}
             <button
               type="button"
-              onClick={() => canInterrupt ? void interruptRun() : line ? runCommand() : reviewing ? submitReview() : aui.composer.send()}
+              onClick={() => canInterrupt ? void interruptRun() : line ? runCommand() : reviewing ? submitDirective() : aui.composer.send()}
               disabled={canInterrupt ? !harnessReady || interrupting : running || !canSubmit}
               aria-label={canInterrupt ? interrupting ? 'Interrupt requested' : harnessReady ? 'Interrupt run' : 'Waiting for agent' : undefined}
               title={canInterrupt ? harnessReady ? 'Stop the current run' : 'Waiting for the agent to start' : commandReason ?? (nativeReadOnly && !canSubmit ? 'Synced native sessions are read-only. Use gateway operations to continue elsewhere.' : undefined)}
