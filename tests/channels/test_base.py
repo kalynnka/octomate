@@ -33,7 +33,6 @@ from octomate.events import (
     ActionBatchEvent,
     StreamEvents,
 )
-from octomate.managers.files import FileLimitExceeded
 from octomate.schemas.conversation import ChannelAddress, ChatType
 from octomate.schemas.deferred import (
     ApprovalRequest,
@@ -1143,41 +1142,96 @@ async def test_channel_checks_attachment_count_before_downloading(
     assert notice.data["annotations"].references[0].path == "2 attachments"
 
 
-@pytest.mark.parametrize("oversized", ["declared", "file", "preview"])
-async def test_channel_rejects_oversized_attachments_before_storage(
+@pytest.mark.parametrize("with_text", [False, True])
+async def test_channel_skips_only_oversized_files_and_dispatches_the_message(
     channel: FakeChannelTentacle,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     in_memory_engine: AsyncEngine,
-    oversized: str,
+    with_text: bool,
 ) -> None:
-    await a_user("alice", profiles={channel.id: "alice"})
+    user = await a_user("alice", profiles={channel.id: "alice"})
     channel.files.attachments.max_file_size = ByteSize(3)
-    resource = FileData(file="remote", size=4 if oversized == "declared" else 0)
-    event = MessageEvent(
-        message_id="oversized",
-        user_id="alice",
-        sender=UserProfile(channel_user_id="alice"),
-        segments=[FileSegment(data=resource)],
-    )
-    download = AsyncMock()
-    store = AsyncMock()
-    monkeypatch.setattr(channel.ink, "download_file", download)
-    monkeypatch.setattr(channel.files, "store_attachment", store)
-    if oversized == "declared":
-        with pytest.raises(FileLimitExceeded):
-            await channel.submerge(event)
-        download.assert_not_awaited()
-        return
-    upload = UploadFile(
-        BytesIO(b"1234" if oversized == "file" else b"123"), size=1, filename="clip.mp4"
-    )
-    download.return_value = upload
-    preview = AsyncMock(return_value=b"1234")
+    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    oversized = UploadFile(BytesIO(b"1234"), size=1, filename="clip.mp4")
+    channel.recording_ink.downloads["remote"] = oversized
+    preview = AsyncMock()
     monkeypatch.setattr(channel.ink, "download_thumbnail", preview)
-    with pytest.RaisesGroup(FileLimitExceeded):
-        await channel.submerge(event)
-    assert preview.await_count == (1 if oversized == "preview" else 0)
-    store.assert_not_awaited()
+    raw: RawMessage = {
+        "message_id": "oversized",
+        "user_id": "alice",
+        "chat_id": "alice",
+        "segments": [
+            FileSegment(data=FileData(file="private-url", name="big.txt", size=4)),
+            FileSegment(data=FileData(file="remote", size=1)),
+            FileSegment(data=FileData(file="another-url", name="big.txt", size=5)),
+        ],
+    }
+    if with_text:
+        channel.recording_ink.downloads["small"] = UploadFile(
+            BytesIO(b"abc"), filename="small.txt"
+        )
+        raw["segments"].extend(
+            [
+                TextSegment(data={"text": "read this"}),
+                FileSegment(data=FileData(file="small", size=3)),
+            ]
+        )
+
+    await channel.ingest(raw)
+
+    host = channel.octomate
+    assert isinstance(host, FakeOctomate)
+    [signal] = host.kicks
+    assert isinstance(signal, DrivenAwakeSignal)
+    [message] = signal.messages
+    [saved] = (await a_loaded_thread(host.threads, signal.address)).messages
+    assert saved.segments == message.segments
+    assert saved.message_text == ("read this" if with_text else "")
+    text, *kept = saved.segments
+    assert isinstance(text, TextSegment)
+    assert "annotations" in text.data
+    notices = text.data["annotations"].references
+    assert [ref.path for ref in notices] == ["big.txt", "Attachment 2", "big.txt (3)"]
+    assert all(ref.note == "Attachment size limit exceeded." for ref in notices)
+    assert len(kept) == int(with_text)
+    if with_text:
+        [file] = kept
+        assert isinstance(file, FileSegment)
+        assert isinstance(file.data, StoredFileData)
+        assert await channel.files.read(file.data.file_id, owner_id=user.id) == b"abc"
+    preview.assert_not_awaited()
+    assert oversized.file.closed
+
+
+async def test_oversized_channel_preview_keeps_the_original(
+    channel: FakeChannelTentacle,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_memory_engine: AsyncEngine,
+) -> None:
+    user = await a_user("alice", profiles={channel.id: "alice"})
+    channel.files.attachments.max_file_size = ByteSize(3)
+    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+    upload = UploadFile(BytesIO(b"123"), filename="clip.mp4")
+    channel.recording_ink.downloads["remote"] = upload
+    preview = AsyncMock(return_value=b"1234")
+    store = AsyncMock(wraps=channel.files.store_attachment)
+    monkeypatch.setattr(channel.ink, "download_thumbnail", preview)
+    monkeypatch.setattr(channel.files, "store_attachment", store)
+    event = MessageEvent(
+        sender=UserProfile(channel_user_id="alice"),
+        segments=[FileSegment(data=FileData(file="remote"))],
+    )
+
+    await channel.submerge(event)
+
+    preview.assert_awaited_once()
+    store.assert_awaited_once_with(upload, owner_id=user.id, preview=None)
+    [file] = event.segments
+    assert isinstance(file, FileSegment)
+    assert isinstance(file.data, StoredFileData)
+    assert await channel.files.read(file.data.file_id, owner_id=user.id) == b"123"
     assert upload.file.closed
 
 

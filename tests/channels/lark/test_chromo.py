@@ -222,7 +222,7 @@ async def test_lark_chromo_decodes_private_images() -> None:
         _lark_raw(
             message_type="image",
             chat_type="p2p",
-            content={"image_key": "img_key"},
+            content={"image_key": "img_key", "file_size": 120},
             sender_id="ou_private",
         )
     )
@@ -235,6 +235,7 @@ async def test_lark_chromo_decodes_private_images() -> None:
     assert isinstance(image_seg, FileSegment)
     assert isinstance(image_seg.data, FileData)
     assert image_seg.data.file == "img_key"
+    assert image_seg.data.size == 120
 
 
 async def test_lark_chromo_decodes_post_content() -> None:
@@ -255,7 +256,7 @@ async def test_lark_chromo_decodes_post_content() -> None:
                             "user_id": "ou_reviewer",
                             "user_name": "Reviewer",
                         },
-                        {"tag": "img", "image_key": "img_post"},
+                        {"tag": "img", "image_key": "img_post", "file_size": "240"},
                     ]
                 ],
             },
@@ -278,6 +279,7 @@ async def test_lark_chromo_decodes_post_content() -> None:
     assert isinstance(image_seg.data, FileData)
     assert at_seg.data.user_id == "ou_reviewer"
     assert image_seg.data.file == "img_post"
+    assert image_seg.data.size == 240
 
 
 def test_lark_chromo_treats_invalid_or_non_object_content_as_text() -> None:
@@ -374,17 +376,25 @@ def test_lark_chromo_streaming_card_renders_markdown_tables_verbatim() -> None:
 
 
 @pytest.mark.parametrize("chat_type", ["p2p", "group"])
-async def test_lark_chromo_decodes_generic_files(chat_type: str) -> None:
+@pytest.mark.parametrize(
+    ("size", "expected"), [(None, 0), (123, 123), ("234", 234), ("unknown", 0)]
+)
+async def test_lark_chromo_decodes_generic_files(
+    chat_type: str, size: int | str | None, expected: int
+) -> None:
+    content: JsonObject = {"file_key": "file-key", "file_name": "report.pdf"}
+    if size is not None:
+        content["file_size"] = size
     event = await LarkChromo().sip(
         _lark_raw(
             message_type="file",
             chat_type=chat_type,
-            content={"file_key": "file-key", "file_name": "report.pdf"},
+            content=content,
         )
     )
     assert event is not None
     assert event.segments == [
-        FileSegment(data=FileData(file="file-key", name="report.pdf"))
+        FileSegment(data=FileData(file="file-key", name="report.pdf", size=expected))
     ]
 
 

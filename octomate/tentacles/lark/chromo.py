@@ -30,6 +30,7 @@ from octomate.tentacles.lark.schema import (
     LarkPostLink,
     LarkPostMention,
     LarkPostText,
+    parse_file_size,
 )
 from octomate.types.conversations import ChatType
 from octomate.types.json import JsonObject
@@ -224,7 +225,13 @@ class LarkChromo(Chromo[P2ImMessageReceiveV1, LarkOutboundMessage]):
                 raw_image_key = content.get("image_key", "")
                 image_key = raw_image_key if isinstance(raw_image_key, str) else ""
                 segments.append(
-                    FileSegment(data=LarkImageResource(file=image_key, name=image_key))
+                    FileSegment(
+                        data=LarkImageResource(
+                            file=image_key,
+                            name=image_key,
+                            size=parse_file_size(content.get("file_size")),
+                        )
+                    )
                 )
             case "file":
                 segments.append(
@@ -234,6 +241,7 @@ class LarkChromo(Chromo[P2ImMessageReceiveV1, LarkOutboundMessage]):
                             "data": {
                                 "file": content["file_key"],
                                 "name": content.get("file_name"),
+                                "size": parse_file_size(content.get("file_size")),
                             },
                         }
                     )
@@ -263,6 +271,7 @@ class LarkChromo(Chromo[P2ImMessageReceiveV1, LarkOutboundMessage]):
                                     data=LarkImageResource(
                                         file=element.image_key,
                                         name=element.image_key,
+                                        size=element.file_size,
                                     )
                                 )
                             )

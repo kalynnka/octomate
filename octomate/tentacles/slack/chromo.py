@@ -82,6 +82,7 @@ class SlackChromo(Chromo[SlackMessageEvent, SlackOutboundMessage]):
                         data=SlackFileResource(
                             file=file_info.get("url_private", ""),
                             name=file_info.get("name", ""),
+                            size=file_info.get("size", 0),
                             media_type=file_info.get("mimetype") or None,
                             thumbnail_url=thumbnail_url,
                         )

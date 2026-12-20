@@ -35,7 +35,7 @@ from octomate.config.channels import (
     SlackChannelConfig,
     TrunklineChannelConfig,
 )
-from octomate.managers.files import FileLimitExceeded, thumbnail_media_type
+from octomate.managers.files import thumbnail_media_type
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
@@ -666,22 +666,22 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         if not pending:
             return
         limit = self.files.attachments.max_file_size
-        if any(resource.size > limit for _, resource in pending):
-            raise FileLimitExceeded("File exceeds the upload limit")
         sender = await self.users.ensure_profile(self.id, event.sender)
         event.sender = sender
 
         async def store_segment(segment: FileSegment, resource: FileData) -> None:
+            if resource.size > limit:
+                return
             upload = await self.ink.download_file(resource, str(event.message_id))
             try:
                 size = await to_thread.run_sync(upload.file.seek, 0, SEEK_END)
                 if size > limit:
-                    raise FileLimitExceeded("File exceeds the upload limit")
+                    return
                 preview = None
                 if thumbnail_media_type(upload):
                     preview = await self.ink.download_thumbnail(resource)
                 if preview is not None and len(preview) > limit:
-                    raise FileLimitExceeded("File exceeds the upload limit")
+                    preview = None
                 stored = await self.files.store_attachment(
                     upload, owner_id=sender.user_id, preview=preview
                 )
@@ -692,6 +692,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         async with TaskGroup() as tasks:
             for segment, resource in pending:
                 tasks.create_task(store_segment(segment, resource))
+        replace_attachments_with_limit_notice(event.segments, limit="size")
 
 
 def build_channel(

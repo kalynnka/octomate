@@ -32,6 +32,7 @@ async def test_slack_chromo_decodes_mentions_and_images() -> None:
                     "url_private": "https://files/clip",
                     "thumb_video": "https://files.slack.com/clip.jpg",
                     "name": "clip.mp4",
+                    "size": 123456,
                 },
                 {
                     "mimetype": "application/pdf",
@@ -56,11 +57,13 @@ async def test_slack_chromo_decodes_mentions_and_images() -> None:
     assert isinstance(video, FileSegment)
     assert isinstance(video.data, SlackFileResource)
     assert video.data.thumbnail_url == "https://files.slack.com/clip.jpg"
+    assert video.data.size == 123456
     document = event.segments[-1]
     assert isinstance(document, FileSegment)
     assert isinstance(document.data, SlackFileResource)
     assert document.data.thumbnail_url == "https://files.slack.com/report.png"
     assert document.data.name == "report.pdf"
+    assert document.data.size == 0
     assert document.data.media_type == "application/pdf"
 
 
