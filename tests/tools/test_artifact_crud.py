@@ -3,7 +3,7 @@
 import base64
 import json
 from typing import Literal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx2
 import pytest
@@ -15,8 +15,10 @@ from pydantic import AnyHttpUrl, JsonValue
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
+from octomate.config import AttachmentConfig
 from octomate.database import async_session
-from octomate.mcp.artifacts import ArtifactResult
+from octomate.managers.files import CHUNK_SIZE, FileLimitExceeded
+from octomate.mcp.artifacts import ArtifactResult, ArtifactUpload, artifact_upload
 from octomate.mcp.gateway import CONVERSATION_HEADER
 from octomate.mcp.server import octomate_mcp
 from octomate.schemas.artifacts import (
@@ -333,6 +335,76 @@ async def test_invalid_uploads_do_not_persist(
     assert (await host.artifacts.list(owner)).total == 0
     async with async_session() as session:
         assert await session.count(File) == 0
+
+
+@pytest.mark.parametrize("content", ["MTIzNDU=", "MTIzNDU2Nw=="])
+def test_oversized_base64_is_refused_before_decoding(content: str) -> None:
+    limits = AttachmentConfig.model_validate(
+        {"max_file_size": 4, "max_message_size": 8}
+    )
+    file = ArtifactUpload(filename="data.bin", encoding="base64", content=content)
+    with (
+        patch("octomate.mcp.artifacts.base64.b64decode") as decode,
+        pytest.raises(FileLimitExceeded),
+        artifact_upload(file, limits),
+    ):
+        pytest.fail("unexpected upload")
+    decode.assert_not_called()
+
+
+def test_utf8_upload_counts_bytes_across_chunks() -> None:
+    limits = AttachmentConfig.model_validate({"max_file_size": CHUNK_SIZE + 3})
+    file = ArtifactUpload(filename="data.txt", content="a" * CHUNK_SIZE + "✓")
+    with artifact_upload(file, limits) as upload:
+        assert upload.file.read() == file["content"].encode()
+    file["content"] += "!"
+    with pytest.raises(FileLimitExceeded), artifact_upload(file, limits):
+        pytest.fail("unexpected upload")
+
+
+@pytest.mark.parametrize(
+    ("browser", "encoding", "accepted", "oversized"),
+    [
+        ({"max_file_size": 4, "max_message_size": 1}, "utf-8", "✓a", "✓ab"),
+        ({"max_file_size": 4, "max_message_size": 8}, "base64", "MTIzNA==", "MTIzNDU="),
+        ({"max_file_size": 5, "max_message_size": 4}, "base64", "MTIz", "MTIzNA=="),
+    ],
+    indirect=["browser"],
+)
+async def test_mcp_upload_limits_preserve_existing_artifacts(
+    host: Octomate,
+    browser: tuple[Octomate, User, httpx2.AsyncClient],
+    encoding: str,
+    accepted: str,
+    oversized: str,
+) -> None:
+    _, owner, _ = browser
+    file = {"filename": "data.bin", "encoding": encoding}
+    rejected = {"title": "Rejected", "file": {**file, "content": oversized}}
+    async with (
+        served(host) as (_, app),
+        over(host, app, {**NATIVE, "Authorization": "Bearer artifact-owner"}) as client,
+    ):
+        created = await client.call_tool(
+            "artifact_create",
+            {"title": "Original", "file": {**file, "content": accepted}},
+        )
+        original = ArtifactResult.model_validate(created.structured_content).artifact
+        assert isinstance(original, UploadedArtifactMetadata)
+        for tool, args in [
+            ("artifact_create", rejected),
+            ("artifact_update", {**rejected, "artifact_id": str(original.id)}),
+        ]:
+            result = await client.call_tool(tool, args, raise_on_error=False)
+            assert result.is_error
+            assert result.structured_content is None
+
+    assert (await host.artifacts.list(owner)).total == 1
+    assert (await host.artifacts.get(original.id, owner)).title == "Original"
+    expected = base64.b64decode(accepted) if encoding == "base64" else accepted.encode()
+    assert await host.files.read(original.file_id, owner_id=owner.id) == expected
+    async with async_session() as session:
+        assert await session.count(File) == 1
 
 
 async def test_content_type_precedence_and_html_replacement_validation(

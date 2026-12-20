@@ -290,6 +290,7 @@ async def test_download_resolves_the_recorded_live_file_only_for_its_owner(
         response = await client.get(f"{url}/1/content")
         assert response.status_code == 200, response.text[:200]
         assert response.content == data
+        assert response.headers["content-length"] == str(len(data))
         assert response.headers["content-type"] == "application/pdf"
         assert response.headers["content-disposition"].endswith("''report.pdf")
         assert (await client.get(f"{url}/0/content")).status_code == 404

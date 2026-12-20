@@ -19,7 +19,7 @@ from fastapi import UploadFile
 from octomate_cli.config import CLISettings, cli_settings
 from octomate_cli.main import app
 from octomate_protocol.stream import TranscriptKept
-from pydantic import UUID7, SecretStr
+from pydantic import UUID7, ByteSize, SecretStr
 from pydantic_ai.models.test import TestModel
 from sqlalchemy.ext.asyncio import AsyncEngine
 from typer.testing import CliRunner
@@ -189,6 +189,7 @@ async def test_uploads_append_where_the_kept_bytes_end(
         conversation,
         user,
     ):
+        octomate.config.attachments.max_file_size = ByteSize(1)
         url = f"/hooks/{agent_id}/transcripts/{conversation.id}"
 
         asked = await client.post(f"{url}/offsets", json=[], headers=AUTH)

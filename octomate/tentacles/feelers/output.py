@@ -69,6 +69,7 @@ from octomate.events import (
 )
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
+    FileSegment,
     MarkdownSegment,
     MessageSegment,
     ReplySegment,
@@ -88,6 +89,7 @@ if TYPE_CHECKING:
         QuestionFeeler,
     )
     from octomate.tentacles.feelers.oauth import OAuthFeeler
+    from octomate.tentacles.siphon import ReplyFiles
 
 logger = logging.getLogger(__name__)
 
@@ -616,6 +618,7 @@ class TimelineState:
     deferred_actions: DeferredActionManager
     # Bound by the siphon before driving a run, alongside its channel's timeline.
     artifacts: ArtifactFeeler
+    files: ReplyFiles
     subagent_timelines: dict[str, OpenSubagentTimeline] | None = None
 
     @asynccontextmanager
@@ -853,6 +856,17 @@ class TimelineState:
         self.noticed = True
 
     async def answer_end(self) -> None: ...
+
+    async def answer_file[MessageT](
+        self, ink: ChannelInk[MessageT], segment: FileSegment
+    ) -> None:
+        """Flush buffered text before a file so later deltas start below it."""
+        await self.rotate()
+        self.message_id = await self.files.send(
+            ink, self.address, segment, self.reply_to
+        )
+        if self.message_id is None:
+            await self.answer_delta("[file unavailable]")
 
     async def answer_segment(self, segment: MessageSegment) -> None:
         """One completed message segment from a segment-list output. Platforms
@@ -1110,6 +1124,9 @@ class DefaultTimelineState[RawT, MessageT](TimelineState):
             self.text_part.data["text"] += text
 
     async def answer_segment(self, segment: MessageSegment) -> None:
+        if isinstance(segment, FileSegment):
+            await self.answer_file(self.segments.ink, segment)
+            return
         self.noticed = True
         self.text_part = None
         self.parts.append(segment)

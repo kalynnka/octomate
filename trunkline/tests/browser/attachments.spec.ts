@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { pdfFixture } from './pdfFixture'
 import { test, expect, type Page, type Route, type WebSocketRoute } from '@playwright/test'
 import type { ApiFile, ApiThread, ApiThreadMessage, DirectiveBody } from '../../src/lib/api/events'
@@ -10,7 +11,13 @@ const thread: ApiThread = {
 }
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNwmHAAAAKkAZGL4t77AAAAAElFTkSuQmCC', 'base64')
 
-async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<void>; sandboxOrigin?: string | null; viewerPath?: string } = {}) {
+async function scenario(page: Page, options: {
+  fail?: boolean
+  hold?: Promise<void>
+  sandboxOrigin?: string | null
+  viewerPath?: string
+  limits?: { max_files_per_message: number; max_file_size: number }
+} = {}) {
   const sent: DirectiveBody[] = []
   const uploaded: string[] = []
   const files = new Map<string, ApiFile>()
@@ -25,6 +32,7 @@ async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<vo
   await page.context().route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
+    if (path === '/api/files/limits') return route.fulfill({ json: options.limits ?? { max_files_per_message: 16, max_file_size: 100_000_000 } })
     if (path === '/api/files' && request.method() === 'POST') {
       expect(request.headers()['x-octomate-request']).toBe('1')
       const body = request.postDataBuffer()!.toString()
@@ -54,13 +62,14 @@ async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<vo
     }
     if (request.method() === 'POST' && path.endsWith('/messages')) {
       const body = request.postDataJSON() as DirectiveBody
-      sent.push(body)
       messages.push({ kind: 'message', id: 'saved-attachment', thread_id: thread.id,
         platform_message_id: body.message_id ?? null, reply_id: '', happened_at: timestamp,
         direction: 'inbound', actor_kind: 'human', agent_tentacle_id: null, sender: null,
         segments: [{ type: 'text', data: { text: body.text } }, ...(body.attachment_ids ?? []).map(id => ({ type: 'file', data: { file_id: id } }))],
         created_at: timestamp, message_text: body.text })
-      return route.fulfill({ response: await route.fetch() })
+      await route.fulfill({ response: await route.fetch() })
+      sent.push(body)
+      return
     }
     if (path === '/api/auth/me') return route.fulfill({ json: { id: 'owner', username: 'owner', name: 'Owner', nickname: null } })
     if (path === '/api/artifacts/config') return route.fulfill({ json: { path: options.viewerPath ?? '/artifacts', sandbox_origin: options.sandboxOrigin === undefined ? 'http://127.0.0.1:8765' : options.sandboxOrigin } })
@@ -78,6 +87,22 @@ async function scenario(page: Page, options: { fail?: boolean; hold?: Promise<vo
   await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toBeEnabled()
   return { sent, uploaded, files, thumbnails, downloads, errors, messages }
 }
+
+test('the composer checks the whole selection before starting uploads', async ({ page }) => {
+  const state = await scenario(page, { limits: { max_files_per_message: 2, max_file_size: 4 } })
+  const draft = page.getByRole('textbox', { name: 'Directive' })
+  await draft.fill('Keep this draft')
+  const input = page.getByLabel('Upload attachments')
+  const file = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('1234') }
+  await input.setInputFiles([file, file, file])
+  await expect(page.getByRole('alert')).toContainText('up to 2 files')
+  await input.setInputFiles([file, { ...file, name: 'large.txt', buffer: Buffer.from('12345') }])
+  await expect(page.getByRole('alert')).toContainText('large.txt exceeds the limit of 4 bytes')
+  await expect(draft).toHaveValue('Keep this draft')
+  await expect(page.getByLabel('Attachments', { exact: true })).toHaveCount(0)
+  expect(state.uploaded).toHaveLength(0)
+  expect(state.errors).toEqual([])
+})
 
 test('steering is the only follow-up action and sends attachments immediately', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('trk-follow-up', 'queue'))
@@ -184,9 +209,12 @@ test('failed upload stays visible and blocks sending until removed', async ({ pa
 test('removing an in-flight upload cannot reattach its late result', async ({ page }) => {
   let release!: () => void
   const hold = new Promise<void>(resolve => { release = resolve })
-  const state = await scenario(page, { hold })
+  const state = await scenario(page, { hold, limits: { max_files_per_message: 1, max_file_size: 100 } })
   await page.getByLabel('Upload attachments').setInputFiles({ name: 'slow.txt', mimeType: 'text/plain', buffer: Buffer.from('slow') })
   await expect(page.getByRole('status', { name: 'Uploading slow.txt' }).locator('.lt-dots i')).toHaveCount(3)
+  await page.getByLabel('Upload attachments').setInputFiles({ name: 'extra.txt', mimeType: 'text/plain', buffer: Buffer.from('extra') })
+  await expect(page.getByRole('alert')).toContainText('up to 1 file')
+  await expect(page.getByRole('button', { name: 'Remove extra.txt' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Send ↵', exact: true })).toBeDisabled()
   await page.getByRole('button', { name: 'Remove slow.txt' }).click()
   release()
@@ -386,6 +414,7 @@ test('an image without a thumbnail downloads only when opened', async ({ page })
 })
 
 test('offscreen attachments wait for scrolling and never substitute an original for a broken thumbnail', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 540 })
   const state = await scenario(page)
   const segments = Array.from({ length: 40 }, (_, index) => {
     const id = `image-${index}`
@@ -418,25 +447,9 @@ test('offscreen attachments wait for scrolling and never substitute an original 
 
 test('stored cards load only the uploaded WebP until the original is opened', async ({ page }) => {
   const state = await scenario(page)
-  const clip = await page.evaluate(async () => {
-    const canvas = document.createElement('canvas')
-    canvas.width = 160
-    canvas.height = 90
-    const stream = canvas.captureStream()
-    const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' })
-    const recorded = new Promise<Blob>(resolve => { recorder.ondataavailable = event => resolve(event.data) })
-    recorder.start()
-    const context = canvas.getContext('2d')!
-    context.fillStyle = '#477784'
-    context.fillRect(0, 0, 160, 90)
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    recorder.stop()
-    stream.getTracks().forEach(track => track.stop())
-    return Array.from(new Uint8Array(await (await recorded).arrayBuffer()))
-  })
   await page.getByLabel('Upload attachments').setInputFiles([
     { name: 'landscape.svg', mimeType: 'image/svg+xml', buffer: picture },
-    { name: 'clip.webm', mimeType: 'video/webm', buffer: Buffer.from(clip) },
+    { name: 'clip.webm', mimeType: 'video/webm', buffer: readFileSync(new URL('./clip.webm', import.meta.url)) },
     { name: 'brief.pdf', mimeType: 'application/pdf', buffer: pdfFixture() },
   ])
   await page.getByRole('button', { name: 'Send ↵', exact: true }).click()
@@ -682,6 +695,7 @@ test('HTML attachments reuse the sandbox in a workbench tab and a standalone tab
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await inner.getByRole('button', { name: 'Add one' }).click()
   await expect(inner.locator('#count')).toHaveText('1')
+  expect(state.errors).toEqual([])
   const sandbox = await inner.locator('body').evaluate(async () => {
     let parentBlocked = false, storageBlocked = false, networkBlocked = false
     try { void window.parent.document } catch { parentBlocked = true }
@@ -749,7 +763,12 @@ test('HTML attachments reuse the sandbox in a workbench tab and a standalone tab
   await page.getByRole('button', { name: 'Preview report.html' }).click()
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await expect(panel.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/files\/.*\/content$/)
-  expect(state.errors.filter(error => !error.includes('connect-src') || !error.includes('outside.invalid'))).toEqual([])
+  const blockedFetchErrors = [
+    `Connecting to 'https://outside.invalid/private' violates the following Content Security Policy directive: "connect-src 'none'". The action has been blocked.`,
+    `Fetch API cannot load https://outside.invalid/private. Refused to connect because it violates the document's Content Security Policy.`,
+    'Refused to connect to https://outside.invalid/private because it does not appear in the connect-src directive of the Content Security Policy.',
+  ]
+  for (const error of state.errors) expect(blockedFetchErrors).toContain(error)
 })
 
 for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {

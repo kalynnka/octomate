@@ -14,7 +14,7 @@ from unittest.mock import Mock
 import httpx2
 import pytest
 from fastapi import UploadFile
-from fastapi.routing import APIRoute, APIWebSocketRoute
+from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 from octomate_protocol.stream import StreamHello, StreamLine, StreamWelcome
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
@@ -42,7 +42,7 @@ from uuid_utils.compat import uuid7
 
 from octomate import Octomate
 from octomate.auth import current_user
-from octomate.config import OctomateConfig
+from octomate.config import AttachmentConfig, OctomateConfig
 from octomate.config.agents import DeepseekConfig, InklingConfig
 from octomate.config.channels import TrunklineChannelConfig
 from octomate.database import async_session
@@ -253,7 +253,11 @@ def test_trunkline_router_requires_registered_channel() -> None:
     octomate.connect(channel)
 
     app = octomate
-    paths = {route.path for route in app.routes if isinstance(route, APIRoute)}
+    paths = {
+        context.path
+        for context in iter_route_contexts(app.routes)
+        if isinstance(context.original_route, APIRoute)
+    }
     assert "/api/trunkline/routes" in paths
     assert "/api/trunkline/permissions" in paths
     assert "/api/trunkline/conversations/{conversation_id}/permission-mode" in paths
@@ -266,7 +270,9 @@ def test_trunkline_router_requires_registered_channel() -> None:
     assert "/api/trunkline/threads/{thread_key}/messages" in paths
     assert "/api/trunkline/batches/{batch_id}/resolve" in paths
     sockets = {
-        route.path for route in app.routes if isinstance(route, APIWebSocketRoute)
+        context.path
+        for context in iter_route_contexts(app.routes)
+        if isinstance(context.original_route, APIWebSocketRoute)
     }
     assert "/api/trunkline/live" in sockets
     assert "/api/trunkline/live/user" in sockets
@@ -1057,6 +1063,50 @@ async def test_uploaded_attachments_survive_directive_dispatch_and_history(
                     "**/attachments/**/notes.txt"
                 )
             )
+
+
+@pytest.mark.parametrize("max_files", [2, 1])
+async def test_directive_counts_distinct_preuploaded_files_without_summing_bytes(
+    octomate: Octomate, max_files: int
+) -> None:
+    octomate.files.attachments = AttachmentConfig.model_validate(
+        {"max_files_per_message": max_files, "max_message_size": 6}
+    )
+    agent, _ = build_scripted_agent(["done"])
+    await _register(octomate, agent)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=octomate),
+        base_url="http://test",
+        headers={"X-Octomate-Request": "1"},
+    ) as client:
+        ids = []
+        for content in (b"1234", b"567"):
+            uploaded = await client.post(
+                "/api/files", files={"file": ("notes.txt", content)}
+            )
+            assert uploaded.status_code == 201
+            ids.append(uploaded.json()["id"])
+        response = await _send(
+            client,
+            octomate,
+            "budget",
+            {"text": "read", "attachment_ids": [*ids, ids[0]]},
+        )
+        assert response.status_code == 202, response.text
+        thread = await a_loaded_thread(octomate.threads, _console_address("budget"))
+        inbound = next(m for m in thread.messages if m.direction == "inbound")
+        assert inbound.message_text == "read"
+        assert any(m.direction == "outbound" for m in thread.messages)
+        attached = [s for s in inbound.segments if isinstance(s, FileSegment)]
+        if max_files == 2:
+            assert len(attached) == 2
+        else:
+            assert not attached
+            assert not list(
+                octomate.volumes.host_storage.root.glob("**/attachments/**/notes.txt")
+            )
+            for file_id in ids:
+                assert (await client.get(f"/api/files/{file_id}")).status_code == 200
 
 
 @pytest.mark.parametrize("foreign", [False, True])

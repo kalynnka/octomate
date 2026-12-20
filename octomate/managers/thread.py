@@ -51,7 +51,7 @@ from octomate.events import (
 from octomate.managers.base import Locks, Manager
 from octomate.managers.conversation import own_runs
 from octomate.managers.files import FileManager
-from octomate.managers.habitat import Invocation
+from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.managers.project import ProjectManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Impulse, Nerve, UserTopic
@@ -73,6 +73,7 @@ from octomate.schemas.segments import (
     QuoteSegment,
     StoredFileData,
     TextSegment,
+    replace_attachments_with_limit_notice,
 )
 from octomate.schemas.thread import (
     ChannelActorKind,
@@ -746,6 +747,13 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         """
         if not messages:
             return
+        for message in messages:
+            if (
+                message.direction == "inbound"
+                and message.kind == "message"
+                and self.files.too_many_attachments(message.segments)
+            ):
+                replace_attachments_with_limit_notice(message.segments)
         async with async_session() as session:
             session.add_all(messages)
             session.add_all(
@@ -862,15 +870,21 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         """Materialize attachments for agent tools and also deliver images inline."""
         if prompt is None or not attachment_ids:
             return prompt
-        parts: list[UserContent] = [prompt]
-        for file_id in dict.fromkeys(attachment_ids):
+        ids = dict.fromkeys(attachment_ids)
+        if len(ids) > self.files.attachments.max_files_per_message:
+            return prompt
+        attachments = invocation.workspace.attachments
+        if attachments is None:
+            raise ValueError("Attachment delivery requires an attachments volume")
+        root = invocation.habitat.path(attachments)
+
+        async def prepare(file_id: uuid.UUID) -> list[UserContent]:
             materialized = await self.files.materialize(file_id, invocation=invocation)
             stored = materialized.file
-            attachments = invocation.workspace.attachments
-            if attachments is None:
-                raise ValueError("Attachment delivery requires an attachments volume")
-            path = invocation.habitat.path(attachments) / materialized.relative_path
-            parts.append(f"Attachment {stored.name} ({stored.media_type}): {path}")
+            path = root / materialized.relative_path
+            parts: list[UserContent] = [
+                f"Attachment {stored.name} ({stored.media_type}): {path}"
+            ]
             if stored.media_type.startswith("image/"):
                 data = await self.files.read(file_id, owner_id=invocation.owner_id)
                 parts.append(
@@ -880,7 +894,21 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                         identifier=str(stored.id),
                     )
                 )
-        return parts
+            return parts
+
+        try:
+            async with TaskGroup() as group:
+                tasks = [group.create_task(prepare(file_id)) for file_id in ids]
+        except ExceptionGroup as group_error:
+            if len(group_error.exceptions) > 1 and not all(
+                isinstance(error, RunInterrupted) for error in group_error.exceptions
+            ):
+                raise
+            raise group_error.exceptions[0] from None
+        content: list[UserContent] = [prompt]
+        for task in tasks:
+            content.extend(task.result())
+        return content
 
     async def record_inbounds(
         self,
@@ -951,6 +979,8 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             messages: list[ThreadMessage] = []
             pending: list[ThreadMessage] = []
             for event in events:
+                if self.files.too_many_attachments(event.segments):
+                    replace_attachments_with_limit_notice(event.segments)
                 existing = recorded.get(event.message_id)
                 if existing is not None:
                     messages.append(existing)
@@ -1401,7 +1431,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         sender: UserProfile,
         timestamp: datetime,
         actor_kind: ChannelActorKind = "human",
-        attachments: list[InlineAttachment] | None = None,
+        attachments: list[InlineAttachment[bytes]] | None = None,
     ) -> ThreadMessage:
         """Record a transcript input once, before the run commits.
 
@@ -1422,19 +1452,20 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             if isinstance(text, TextContent)
             else None
         )
-        stored = await self.files.store_native_attachments(
-            attachments or [], owner_id=sender.user_id
-        )
-        if attachments and not stored:
-            annotations = annotations or MessageAnnotations.model_validate(
-                {"source": address.channel_tentacle_id, "raw": body}
+        attachments = attachments or []
+        if len(attachments) > self.files.attachments.max_files_per_message:
+            annotations = annotations or MessageAnnotations.from_channel(
+                address.channel_tentacle_id, body
             )
-            for file in attachments:
-                annotations.reference(
-                    file.name,
-                    "Unimported attachment",
-                    note="Server security settings blocked this attachment.",
-                )
+            annotations.reference(
+                f"{len(attachments)} attachments",
+                "Unimported attachment",
+                note="Attachment count limit exceeded.",
+            )
+            attachments = []
+        stored = await self.files.store_native_attachments(
+            attachments, owner_id=sender.user_id
+        )
 
         segments: list[MessageSegment] = []
         match annotations:

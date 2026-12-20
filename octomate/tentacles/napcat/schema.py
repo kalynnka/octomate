@@ -19,6 +19,7 @@ from pydantic.alias_generators import to_camel
 from typing_extensions import TypedDict
 
 from octomate.schemas.events import MessageEvent
+from octomate.schemas.files import OutboundAttachment
 from octomate.schemas.segments import (
     AtData,
     AtSegment,
@@ -39,6 +40,7 @@ class NapcatOutboundMessage:
     """One OneBot message: its segment array."""
 
     segments: list[JsonObject]
+    attachment: OutboundAttachment | None = None  # Appended as the last OneBot segment.
 
 
 class ActionResponse[DataT](BaseModel):

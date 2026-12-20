@@ -44,6 +44,7 @@ from octomate.tentacles.codex.hooks import CodexHookInput
 from octomate.tentacles.codex.ingest import CodexHookIngest
 from octomate.tentacles.codex.tailer import CodexTranscriptTailer
 from octomate.tentacles.deepseek.tailer import DeepseekEventTailer
+from octomate.tentacles.deepseek.wire import HistoryEntry
 from tests.agent.claude import test_stream as claude
 from tests.agent.claude.test_tailer import (
     assistant_record,
@@ -443,7 +444,7 @@ async def test_replayed_driven_turn_is_skipped_and_new_native_turn_is_kept(
                 await publish_transcript(
                     deepseek_state,
                     deepseek_tailer.feed_remote(
-                        deepseek_state, json.dumps({"event": event})
+                        deepseek_state, HistoryEntry.model_validate({"event": event})
                     ),
                 )
             deepseek_tailer.detach_remote(deepseek_state)

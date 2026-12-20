@@ -33,7 +33,6 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
     AtSegment,
     CardSegment,
-    FileData,
     FileSegment,
     MessageSegment,
 )
@@ -152,6 +151,7 @@ class SlackTimelineState(TimelineState):
     recipient_user_id: str | None = None
     recipient_team_id: str | None = None
     message_id: IMMessageID | None = None
+    reply_to: str | None = None
     thinking_seq: int = 0
     active_thinking: SlackStep | None = None
     thinking_flusher: StreamFlusher = field(init=False)
@@ -494,16 +494,8 @@ class SlackTimelineState(TimelineState):
         match segment:
             case AtSegment():
                 await self.answer_delta(f"<@{segment.data.user_id}>")
-            case FileSegment(data=FileData() as file) if file.is_image:
-                await self.complete_active_thinking()
-                await self.finish_text()
-                self.finish_plan()
-                await self.ink.upload_image(
-                    channel=self.channel,
-                    data=file.path.read_bytes(),
-                    filename=file.name or file.path.name,
-                    thread_ts=self.thread_ts,
-                )
+            case FileSegment():
+                await self.answer_file(self.ink, segment)
             case CardSegment():
                 await self.complete_active_thinking()
                 await self.finish_text()
@@ -644,7 +636,7 @@ class SlackTimelineFeeler(TimelineFeeler):
             state.release_drained()
             await state.join_stops()
             # The last text message is the final reply.
-            state.message_id = state.last_message_id
+            state.message_id = state.last_message_id or state.message_id
 
 
 @dataclass

@@ -11,8 +11,8 @@ import logging
 from abc import ABC, abstractmethod
 from asyncio import TaskGroup
 from collections.abc import Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
-from functools import partial
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -21,7 +21,7 @@ from typing import (
     Self,
 )
 
-from fastapi import UploadFile
+import httpx2
 from opentelemetry import trace
 from pydantic_ai.tools import DeferredToolRequests
 
@@ -42,11 +42,13 @@ from octomate.schemas.segments import (
     FileSegment,
     MessageSegment,
     StoredFileData,
+    replace_attachments_with_limit_notice,
 )
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.signals import DrivenAwakeSignal
 from octomate.telemetry import channel_logfire
+from octomate.tentacles.attachments import AttachmentReader
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.feelers.artifacts import PlainTextArtifactFeeler
 from octomate.tentacles.feelers.base import Feelers
@@ -153,12 +155,14 @@ class ChannelInk[MessageT](ABC):
     async def upload_media(self, data: bytes) -> str | None:
         """Upload media bytes and return a platform address or URL."""
 
-    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
-        """Download a platform resource with its filename and MIME type."""
+    async def download_file(
+        self, file: FileData, message_id: str
+    ) -> AbstractAsyncContextManager[httpx2.Response]:
+        """Open a streaming response so the reader can enforce the per-file limit."""
         raise NotImplementedError("This channel does not support file downloads")
 
-    async def download_thumbnail(self, file: FileData) -> bytes | None:
-        """Return the platform's preview when available."""
+    def thumbnail_resource(self, file: FileData) -> FileData | None:
+        """Return the platform preview to fetch through the normal attachment path."""
         return None
 
     async def send_file(
@@ -652,6 +656,9 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         return profile
 
     async def submerge(self, event: MessageEvent) -> None:
+        if self.files.too_many_attachments(event.segments):
+            replace_attachments_with_limit_notice(event.segments)
+            return
         pending = [
             (segment, segment.data)
             for segment in event.segments
@@ -662,21 +669,27 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         sender = await self.users.ensure_profile(self.id, event.sender)
         event.sender = sender
 
+        attachments = AttachmentReader(
+            ink=self.ink,
+            message_id=str(event.message_id),
+            max_file_size=self.files.attachments.max_file_size,
+        )
+
         async def store_segment(segment: FileSegment, resource: FileData) -> None:
-            upload = await self.ink.download_file(resource, str(event.message_id))
-            try:
+            async with attachments.open(resource) as upload:
+                if upload is None:
+                    return
                 stored = await self.files.store_attachment(
                     upload,
                     owner_id=sender.user_id,
-                    read_preview=partial(self.ink.download_thumbnail, resource),
+                    preview=await attachments.preview(resource, upload),
                 )
-            finally:
-                await upload.close()
             segment.data = StoredFileData(file_id=stored.id)
 
         async with TaskGroup() as tasks:
             for segment, resource in pending:
                 tasks.create_task(store_segment(segment, resource))
+        replace_attachments_with_limit_notice(event.segments, limit="size")
 
 
 def build_channel(

@@ -23,15 +23,17 @@ from __future__ import annotations
 
 from ipaddress import IPv4Address
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 
 from octomate_protocol.config import CONFIG_FILES, config_home
 from octomate_protocol.config import OCTOMATE_HOME_ENV as OCTOMATE_HOME_ENV
 from pydantic import (
     BaseModel,
+    ByteSize,
     ConfigDict,
     Field,
     IPvAnyAddress,
+    PositiveInt,
     ValidationError,
     field_validator,
     model_validator,
@@ -82,18 +84,28 @@ def config_files() -> tuple[Path, ...]:
 
 
 class AttachmentConfig(BaseModel):
-    """Controls which attachments Octomate collects from native sessions."""
+    """File transfer limits for this deployment."""
 
     model_config = ConfigDict(extra="forbid")
 
-    native_collection: Literal["disabled", "embedded", "provider"] = Field(
-        default="embedded",
-        description="Store no separate native attachments, only embedded bytes, or also authenticated provider attachments. Raw transcript retention is independent.",
+    max_http_body_size: ByteSize = Field(
+        default=ByteSize(210_000_000),
+        gt=0,
+        description="Maximum upload request size including multipart framing, in bytes.",
     )
-    html_snapshots: bool = Field(
-        default=False,
-        strict=True,
-        description="Allow the Codex CLI to read bounded assistant HTML visualizations from the session workspace. Requires attachment collection to be enabled.",
+    max_file_size: ByteSize = Field(
+        default=ByteSize(100_000_000),
+        gt=0,
+        description="Maximum size in bytes of an incoming attachment or supplied thumbnail. Transcripts and generated files are excluded.",
+    )
+    max_message_size: ByteSize = Field(
+        default=ByteSize(200_000_000),
+        gt=0,
+        description="Maximum size in bytes of one Base64 payload embedded in a message. Raw files and pre-uploaded references are excluded.",
+    )
+    max_files_per_message: PositiveInt = Field(
+        default=16,
+        description="Maximum number of distinct attachments referenced by one message.",
     )
 
 

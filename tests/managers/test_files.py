@@ -17,8 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.datastructures import Headers
 from uuid_utils.compat import uuid7
 
+from octomate.config import AttachmentConfig
 from octomate.database import async_session
-from octomate.managers.files import FileManager, FileOffsetConflict
+from octomate.managers.files import (
+    CHUNK_SIZE,
+    FileLimitExceeded,
+    FileManager,
+    FileOffsetConflict,
+)
 from octomate.schemas.files import (
     Binary,
     File,
@@ -42,27 +48,27 @@ def storage(tmp_path: Path) -> opendal.AsyncOperator:
     return opendal.AsyncOperator("fs", root=str(tmp_path / "contents"))
 
 
-async def test_disabled_native_collection_still_allows_explicit_uploads(
+async def test_native_attachment_limit_precedes_storage_without_a_tailer(
     in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
 ) -> None:
-    files = FileManager(storage=storage)
-    files.attachments.native_collection = "disabled"
-    files.attachments.html_snapshots = True
-    assert not files.accepts_html_snapshots
-    assert not files.accepts_provider_files
+    files = FileManager(
+        storage=storage, attachments=AttachmentConfig(max_files_per_message=1)
+    )
     owner = await a_user()
-    item = InlineAttachment(name="notes.txt", media_type="text/plain", data=b"notes")
-    assert await files.store_native_attachments([item], owner_id=owner.id) == []
-    snapshot = HtmlSnapshot(
-        reference=HtmlReference(path=Path("/workspace/demo.html")), html="<p>Test</p>"
-    )
-    assert await files.store_native_html(snapshot, owner_id=owner.id) is None
-    stored = await files.store_attachment(
-        UploadFile(BytesIO(item.data), filename=item.name), owner_id=owner.id
-    )
-    assert await files.read(stored.id, owner_id=owner.id) == item.data
+    items = [
+        InlineAttachment(name=name, media_type="text/plain", data=b"notes")
+        for name in ("one.txt", "two.txt")
+    ]
+    with pytest.raises(FileLimitExceeded, match="Too many attachments"):
+        await files.store_native_attachments(items, owner_id=owner.id)
+    snapshots = [
+        HtmlSnapshot(reference=HtmlReference(path=Path(path)), html="<p>Test</p>")
+        for path in ("/workspace/a.html", "/workspace/b.html")
+    ]
+    with pytest.raises(FileLimitExceeded, match="Too many attachments"):
+        await anext(files.store_native_html(snapshots, owner_id=owner.id))
     async with async_session() as session:
-        assert await session.count(File) == 1
+        assert await session.count(File) == 0
 
 
 @pytest.mark.parametrize("data", [b"", bytes(range(256)), "你好".encode()])
@@ -86,6 +92,41 @@ async def test_round_trip_and_metadata(
     assert reloaded.provider == "filesystem"
     assert reloaded.created_at.utcoffset() is not None
     assert await FileManager(storage=storage).read(stored.id) == data
+
+
+async def test_stream_keeps_its_original_size_during_append(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
+) -> None:
+    files = FileManager(storage=storage)
+    owner = await a_user()
+    original = b"a" * (CHUNK_SIZE + 1)
+    stored = await files.write(
+        UploadFile(BytesIO(original), filename="note"), owner_id=owner.id
+    )
+    async with files.stored(stored.id, owner_id=owner.id) as (snapshot, chunks):
+        async with asyncio.timeout(3):
+            await files.append(
+                stored.id, BytesIO(b"new"), offset=stored.size, owner_id=owner.id
+            )
+        assert snapshot.size == len(original)
+        assert b"".join([chunk async for chunk in chunks]) == original
+    assert await files.read(stored.id, owner_id=owner.id) == original + b"new"
+
+
+async def test_read_refreshes_metadata_after_a_concurrent_append(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
+) -> None:
+    files = FileManager(storage=storage)
+    stored = await files.write(UploadFile(BytesIO(b"first"), filename="note"))
+
+    async def append_before_stat(key: str) -> opendal.types.Metadata:
+        await files.append(stored.id, BytesIO(b"second"), offset=stored.size)
+        return await storage.stat(key)
+
+    backend = Mock(wraps=storage)
+    backend.stat = AsyncMock(side_effect=append_before_stat)
+    reader = FileManager(storage=backend)
+    assert await reader.read(stored.id) == b"firstsecond"
 
 
 @pytest.mark.parametrize("delta", [b"", b"second\n"])
@@ -287,18 +328,57 @@ async def test_upload_metadata_and_complete_content(
         await upload.close()
 
 
+async def test_storage_counts_actual_bytes_independently_of_attachment_limits(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
+) -> None:
+    files = FileManager(
+        storage=storage,
+        attachments=AttachmentConfig.model_validate({"max_file_size": 1}),
+    )
+    data = b"x" * (CHUNK_SIZE + 1)
+    upload = UploadFile(BytesIO(data), size=1, filename="transcript.jsonl")
+    upload.read = AsyncMock(wraps=upload.read)
+    stored = await files.write(upload)
+    assert stored.size == len(data)
+    assert await storage.read(stored.key) == data
+    assert [call.args[0] for call in upload.read.await_args_list] == [CHUNK_SIZE] * 3
+
+
+async def test_cancelled_upload_removes_partial_content(
+    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
+) -> None:
+    files = FileManager(storage=storage)
+    paused = asyncio.Event()
+    upload = UploadFile(BytesIO(b"x" * CHUNK_SIZE), filename="movie.mp4")
+
+    async def read(size: int) -> bytes:
+        if upload.file.tell():
+            paused.set()
+            await asyncio.Event().wait()
+        return upload.file.read(size)
+
+    upload.read = AsyncMock(side_effect=read)
+    task = asyncio.create_task(files.write(upload))
+    await asyncio.wait_for(paused.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [entry.path async for entry in await storage.list("/")] == ["/"]
+    async with async_session() as session:
+        assert not await session.list(File)
+
+
 async def test_missing_upload_filename_is_rejected_before_storage(
     in_memory_engine: AsyncEngine,
     storage: opendal.AsyncOperator,
 ) -> None:
-    write = AsyncMock()
     mocked_storage = Mock(wraps=storage)
-    mocked_storage.write = write
+    mocked_storage.open = AsyncMock()
     with pytest.raises(ValidationError, match="name"):
         await FileManager(storage=mocked_storage).write(
             UploadFile(BytesIO(b"contents"))
         )
-    write.assert_not_awaited()
+    mocked_storage.open.assert_not_awaited()
 
 
 async def test_delete_removes_content_and_metadata(
@@ -350,12 +430,12 @@ async def test_unknown_provider_is_rejected_before_storage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mocked_storage = Mock(wraps=storage)
-    mocked_storage.write = AsyncMock()
+    mocked_storage.open = AsyncMock()
     files = FileManager(storage=mocked_storage)
     monkeypatch.setattr(files, "provider", "unknown")
     with pytest.raises(ValidationError, match="literal_error"):
         await files.write(UploadFile(BytesIO(b"contents"), filename="note"))
-    mocked_storage.write.assert_not_awaited()
+    mocked_storage.open.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -379,14 +459,13 @@ async def test_filename_validation_precedes_storage(
     storage: opendal.AsyncOperator,
     name: str,
 ) -> None:
-    write = AsyncMock()
     mocked_storage = Mock(wraps=storage)
-    mocked_storage.write = write
+    mocked_storage.open = AsyncMock()
     with pytest.raises(ValidationError, match="filename"):
         await FileManager(storage=mocked_storage).write(
             UploadFile(BytesIO(b"contents"), filename=name)
         )
-    write.assert_not_awaited()
+    mocked_storage.open.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -662,7 +741,7 @@ async def test_failed_content_write_publishes_no_metadata(
     storage: opendal.AsyncOperator,
 ) -> None:
     mocked_storage = Mock(wraps=storage)
-    mocked_storage.write = AsyncMock(side_effect=OSError("storage full"))
+    mocked_storage.open = AsyncMock(side_effect=OSError("storage full"))
     with pytest.raises(OSError, match="storage full"):
         await FileManager(storage=mocked_storage).write(
             UploadFile(BytesIO(b"contents"), filename="note")

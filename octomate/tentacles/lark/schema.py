@@ -6,6 +6,7 @@ from typing import Annotated, Literal, NotRequired, Protocol, runtime_checkable
 from pydantic import (
     UUID7,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Discriminator,
     Field,
@@ -92,9 +93,20 @@ class LarkPostMention(BaseModel):
     user_name: str = ""
 
 
+def parse_file_size(value: JsonValue) -> int:
+    """Unknown sizes leave the actual download as the only size check."""
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError:
+            return 0
+    return value if type(value) is int and value > 0 else 0
+
+
 class LarkPostImage(BaseModel):
     tag: Literal["img"] = "img"
     image_key: str = ""
+    file_size: Annotated[int, BeforeValidator(parse_file_size)] = 0
 
 
 class LarkUnsupportedPostElement(BaseModel):

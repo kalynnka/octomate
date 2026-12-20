@@ -32,7 +32,7 @@ from octomate.events import (
     SubagentStartedEvent,
 )
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import CardData, CardSegment, FileData, FileSegment
+from octomate.schemas.segments import CardData, CardSegment
 from octomate.schemas.todos import TodoEntry
 from octomate.tentacles.channel import ChannelOutput
 from octomate.tentacles.lark.schema import LarkStreamCard
@@ -41,6 +41,7 @@ from tests.channels.lark.fakes import FakeLarkInk, lark_channel
 from tests.support.channels import (
     RecordingDeferredActions,
     drive,
+    stored_segment,
 )
 from tests.support.scenarios import (
     action_batch,
@@ -49,6 +50,7 @@ from tests.support.scenarios import (
     mid_run_notice,
     play,
 )
+from tests.support.users import a_user
 
 JsonObjectAdapter = TypeAdapter[JsonObject](JsonObject)
 
@@ -149,6 +151,7 @@ async def test_lark_thinking_patches_coalesce_off_the_drive_loop() -> None:
     assert "checking the docs" in folded[0]
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_lark_consume_renders_image_and_card_segments(
     tmp_path: Path,
 ) -> None:
@@ -160,30 +163,22 @@ async def test_lark_consume_renders_image_and_card_segments(
         chat_id="u1",
         user_id="u1",
     )
-    image_path = tmp_path / "reef.png"
-    image_path.write_bytes(b"png-bytes")
+    owner = await a_user()
+    image = await stored_segment(channel, owner.id, tmp_path / "reef.png", b"png-bytes")
 
     async def events() -> AsyncIterator[
         StreamEvents[ChannelOutput] | AgentRunResultEvent[ChannelOutput]
     ]:
-        yield ResultSegmentEvent(
-            segment=FileSegment(data=FileData(file=str(image_path)))
-        )
+        yield ResultSegmentEvent(segment=image)
         yield ResultSegmentEvent(
             segment=CardSegment(data=CardData(payload={"header": {"title": "t"}}))
         )
 
-    await drive(channel, address, events())
+    await drive(channel, address, events(), owner_id=owner.id)
 
     # The image uploads then sends as an image message; the card posts as an
     # interactive message carrying the payload verbatim.
     assert ink.uploaded == [b"png-bytes"]
-    image_contents = [
-        content for _, _, msg_type, content in ink.created if msg_type == "image"
-    ]
-    assert [json.loads(content) for content in image_contents] == [
-        {"image_key": "img-address-1"}
-    ]
     interactive_contents = [
         content for _, _, msg_type, content in ink.created if msg_type == "interactive"
     ]

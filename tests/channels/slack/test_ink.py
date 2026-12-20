@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import opendal
 import pytest
 from PIL import Image
-from pydantic import SecretStr
+from pydantic import ByteSize, SecretStr
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_chat_stream import AsyncChatStream
 from slack_sdk.web.async_client import AsyncWebClient
@@ -21,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import FileData, FileSegment, StoredFileData
 from octomate.schemas.user import UserProfile
+from octomate.tentacles.attachments import AttachmentReader
 from octomate.tentacles.slack.ink import SLACK_MARKDOWN_TEXT_LIMIT, SlackInk
 from octomate.tentacles.slack.schema import SlackOutboundMessage
 from tests.channels.slack.fakes import FakeSlackClient, FakeSlackInk, slack_channel
@@ -199,36 +201,77 @@ async def test_slack_suggests_the_dm_a_dm_thread_sits_in() -> None:
     assert await ink.suggest_addresses(dm, in_channel) == []
 
 
-@pytest.mark.parametrize("failed", [False, True])
-async def test_download_file_retains_platform_metadata(
-    monkeypatch: pytest.MonkeyPatch, failed: bool
-) -> None:
-    ink = SlackInk(SecretStr("test"))
-    download = AsyncMock(return_value=None if failed else (b"pdf", "opaque"))
-    monkeypatch.setattr(ink, "download_media", download)
-    segment = FileSegment(
-        data=FileData(
-            file="https://files/private",
-            name="report.pdf",
-            media_type="application/pdf",
-        )
+async def test_slack_unnamed_attachment_uses_url_path_without_query() -> None:
+    channel = slack_channel(FakeSlackInk())
+    event = await channel.chromo.sip(
+        {
+            "ts": "1710000000.000100",
+            "user": "U1",
+            "channel": "D1",
+            "files": [
+                {
+                    "url_private": "https://files.slack.com/files-pri/report?token=private"
+                }
+            ],
+        }
     )
+    assert event is not None
+    [segment] = event.segments
+    assert isinstance(segment, FileSegment)
     assert isinstance(segment.data, FileData)
-    if failed:
-        with pytest.raises(ValueError, match="could not download"):
-            await ink.download_file(segment.data, "message")
-        return
-    upload = await ink.download_file(segment.data, "message")
-    try:
-        assert await upload.read() == b"pdf"
-        assert upload.filename == "report.pdf"
-        assert upload.content_type == "application/pdf"
-        download.assert_awaited_once_with("https://files/private")
-    finally:
-        await upload.close()
+    assert segment.data.name == "report"
+    assert segment.data.media_type == "application/octet-stream"
 
 
-@pytest.mark.parametrize("preview", ["valid", "expired", "unreadable", "external"])
+@pytest.mark.parametrize("result", ["valid", "oversized", "failed"])
+async def test_download_file_retains_platform_metadata(
+    monkeypatch: pytest.MonkeyPatch, result: str
+) -> None:
+    reader = AttachmentReader(
+        ink=SlackInk(SecretStr("test")), message_id="message", max_file_size=3
+    )
+    file = FileData(
+        file="https://files.slack.com/files-pri/opaque",
+        name="report.pdf",
+        media_type="application/pdf",
+        size=1,
+    )
+
+    async def chunks() -> AsyncGenerator[bytes]:
+        yield b"pdf"
+        if result == "oversized":
+            yield b"!"
+            pytest.fail("read past the attachment limit")
+
+    response = httpx2.Response(
+        403 if result == "failed" else 200,
+        content=chunks(),
+        headers={"content-type": "application/octet-stream", "content-length": "1"},
+    )
+    transport = httpx2.MockTransport(lambda request: response)
+    monkeypatch.setattr(
+        httpx2, "AsyncClient", partial(httpx2.AsyncClient, transport=transport)
+    )
+    if result == "failed":
+        with pytest.raises(httpx2.HTTPStatusError):
+            async with reader.ink, reader.open(file):
+                pytest.fail("unexpected upload")
+    else:
+        async with reader.ink, reader.open(file) as upload:
+            if result == "oversized":
+                assert upload is None
+            else:
+                assert upload is not None
+                assert await upload.read() == b"pdf"
+                assert upload.filename == "report.pdf"
+                assert upload.content_type == "application/pdf"
+    assert response.is_closed
+
+
+@pytest.mark.parametrize(
+    "preview",
+    ["valid", "oversized", "expired", "unreadable", "external", "interrupted"],
+)
 async def test_slack_attachment_prefers_private_preview_and_falls_back_to_original(
     preview: str,
     tmp_path: Path,
@@ -248,19 +291,30 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
     thumb = "https://files.slack.com/files-tmb/photo.jpg"
     if preview == "external":
         thumb = "https://files.slack.com.example.org/photo.jpg"
-    get = AsyncMock(
-        side_effect=[
-            httpx2.Response(
-                200, content=original.getvalue(), request=httpx2.Request("GET", url)
-            ),
-            httpx2.Response(
-                403 if preview == "expired" else 200,
-                content=b"invalid" if preview == "unreadable" else supplied.getvalue(),
-                request=httpx2.Request("GET", thumb),
-            ),
-        ]
-    )
-    monkeypatch.setattr(httpx2.AsyncClient, "get", get)
+    files.attachments.max_file_size = ByteSize(max(original.tell(), supplied.tell()))
+
+    async def chunks() -> AsyncGenerator[bytes]:
+        if preview == "interrupted":
+            yield b"partial"
+            raise httpx2.ReadError("transfer interrupted")
+        yield b"invalid" if preview == "unreadable" else supplied.getvalue()
+        if preview == "oversized":
+            yield b"x" * files.attachments.max_file_size
+            pytest.fail("read past the preview limit")
+
+    requests: list[str] = []
+    thumbnail = httpx2.Response(403 if preview == "expired" else 200, content=chunks())
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.headers["Authorization"] == "Bearer test"
+        requests.append(str(request.url))
+        if str(request.url) == url:
+            return httpx2.Response(200, content=original.getvalue())
+        return thumbnail
+
+    transport = httpx2.MockTransport(respond)
+    client = Mock(wraps=partial(httpx2.AsyncClient, transport=transport))
+    monkeypatch.setattr(httpx2, "AsyncClient", client)
     event = await channel.chromo.sip(
         {
             "ts": "1710000000.000100",
@@ -279,7 +333,11 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
     )
     assert event is not None
     event.sender = UserProfile(channel_user_id="U1")
-    await channel.submerge(event)
+    async with channel.ink:
+        await channel.submerge(event)
+        assert not channel.ink.http.is_closed
+    client.assert_called_once()
+    assert channel.ink.http.is_closed
 
     segment = event.segments[0]
     assert isinstance(segment, FileSegment)
@@ -291,8 +349,6 @@ async def test_slack_attachment_prefers_private_preview_and_falls_back_to_origin
     with Image.open(BytesIO(data)) as image:
         assert image.format == "WEBP"
         assert image.size == ((80, 40) if preview == "valid" else (160, 80))
-    urls = [url] if preview == "external" else [url, thumb]
-    assert get.await_args_list == [
-        call(address, headers={"Authorization": "Bearer test"}, follow_redirects=True)
-        for address in urls
-    ]
+    assert requests == ([url] if preview == "external" else [url, thumb])
+    if preview != "external":
+        assert thumbnail.is_closed

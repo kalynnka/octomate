@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from octomate_cli.streaming import deepseek
@@ -180,8 +180,11 @@ async def test_transient_connection_close_retries(
     sleep.assert_awaited_once_with(2.0)
 
 
+@pytest.mark.parametrize("limit", [None, deepseek.SNAPSHOT_CHUNK_SIZE + 1])
 def test_prompt_media_uses_image_rpc_and_one_export_per_batch(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    limit: int | None,
 ) -> None:
     client = DshHistoryClient(DSH_URL)
     image_id = "sha256:" + hashlib.sha256(b"png").hexdigest()
@@ -192,7 +195,7 @@ def test_prompt_media_uses_image_rpc_and_one_export_per_batch(
         "height": 1,
         "bytes": 3,
     }
-    rpc = Mock(side_effect=[{"data": "cG5n"}, {"data": "YmFk"}])
+    rpc = Mock(side_effect=[{"data": "cG5n"}, {"data": "YmFk"}, {"data": "YWJjZA=="}])
     monkeypatch.setattr(client, "rpc", rpc)
     data = b"x" * (deepseek.SNAPSHOT_CHUNK_SIZE + 1)
     digest = hashlib.sha256(data).hexdigest()
@@ -202,7 +205,7 @@ def test_prompt_media_uses_image_rpc_and_one_export_per_batch(
         "name": "file.txt",
     }
     archive = BytesIO()
-    with ZipFile(archive, "w") as writer:
+    with ZipFile(archive, "w", compression=ZIP_DEFLATED) as writer:
         writer.writestr(f"files/{digest[:2]}/{digest}/file.txt", data)
     archive.seek(0)
     export = Mock(return_value=archive)
@@ -212,11 +215,32 @@ def test_prompt_media_uses_image_rpc_and_one_export_per_batch(
         {"type": "file", "attachment": file},
     ]
     with ExitStack() as stack:
-        batch = AttachmentBatch(client, SESSION_ID, stack)
+        batch = AttachmentBatch(
+            client, SESSION_ID, stack, max_file_size=None, max_files_per_message=1
+        )
+        assert batch.resolve({"content": content}) == {}
+        inline: JsonValue = {"type": "image", "mediaType": "image/png", "data": "YWJj"}
+        assert batch.resolve({"content": [content[0], inline]}) == {}
+        rpc.assert_not_called()
+        export.assert_not_called()
+        batch = AttachmentBatch(
+            client, SESSION_ID, stack, max_file_size=2, max_files_per_message=None
+        )
+        assert batch.resolve({"content": content}) == {}
+        rpc.assert_not_called()
+        export.assert_not_called()
+        assert capsys.readouterr().err.count("size limit") == 2
+        batch = AttachmentBatch(
+            client,
+            SESSION_ID,
+            stack,
+            max_file_size=limit,
+            max_files_per_message=2 if limit is not None else None,
+        )
         assert batch.resolve({"source": {"kind": "plugin"}, "content": content}) == {}
         rpc.assert_not_called()
         export.assert_not_called()
-        files = batch.resolve({"content": content})
+        files = batch.resolve({"content": [*content, content[0]]})
         rpc.assert_called_once_with(
             "session/attachment",
             {"request": {"sessionId": SESSION_ID, "attachment": image}},
@@ -225,6 +249,11 @@ def test_prompt_media_uses_image_rpc_and_one_export_per_batch(
         assert list(batch.chunks(files)) == [b"png", data[:-1], data[-1:]]
         assert batch.resolve({"content": content}) == {"sha256:" + digest: data}
         assert image_id in capsys.readouterr().err
+        file["bytes"] = 1
+        assert batch.resolve({"content": content}) == {}
+        errors = capsys.readouterr().err
+        assert "image exceeds its declared size" in errors
+        assert "file size mismatch" in errors
         export.assert_called_once_with(
             f"{DSH_URL}/api/session.export?sessionId={SESSION_ID}&includeDescendants=false",
             timeout=deepseek.RPC_TIMEOUT,

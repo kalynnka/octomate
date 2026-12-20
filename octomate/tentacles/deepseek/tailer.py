@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from anyio.abc import ObjectSendStream
-from octomate_protocol.deepseek import ImageRef, InlineMedia, prompt_media
+from octomate_protocol.deepseek import ImageRef, InlineMedia
 from pydantic import UUID7, ValidationError
 from pydantic_ai.messages import ModelMessage, TextContent
 
@@ -40,12 +40,12 @@ from octomate.tentacles.deepseek.adapter import (
 )
 from octomate.tentacles.deepseek.compactions import DeepseekCompactions
 from octomate.tentacles.deepseek.wire import (
+    HistoryEntry,
     SessionEvent,
     SessionEventFrame,
     SessionTitle,
     TurnEndData,
     TurnEndReasonData,
-    history_entry_adapter,
     permission_preset_of,
     request_route_of,
     text_of,
@@ -104,11 +104,11 @@ class PendingPrompt:
     seq: int
     via_gateway: bool
     metadata: JsonObject
-    attachments: list[InlineAttachment]
+    attachments: list[InlineAttachment[str | bytes]]
 
 
 def human_prompt(
-    event: SessionEvent, files: dict[str, bytes] | None = None
+    event: SessionEvent, files: dict[str, bytes] | None, *, over_limit: bool
 ) -> PendingPrompt | None:
     """The human's own words in a `user/message`, or None. dsh logs injected
     user-role messages in the same turn — `agent-instructions`, `plugin`
@@ -119,8 +119,15 @@ def human_prompt(
         return None
     text = text_of(message.content)
     mentions = MessageAnnotations(raw=text, source="deepseek")
-    attachments: list[InlineAttachment] = []
-    for index, ref in enumerate(prompt_media(event.data), 1):
+    attachments: list[InlineAttachment[str | bytes]] = []
+    for index, ref in enumerate(event.prompt_attachments, 1):
+        if over_limit:
+            mentions.reference(
+                ref.name or f"Attachment {index}",
+                "Unimported attachment",
+                note="Attachment count limit exceeded.",
+            )
+            continue
         if isinstance(ref, InlineMedia):
             data, media_type = ref.data, ref.media_type
         else:
@@ -312,14 +319,14 @@ class DeepseekEventTailer:
         )
 
     async def feed_remote(
-        self, state: TailState, raw: str, *, files: dict[str, bytes] | None = None
+        self,
+        state: TailState,
+        entry: HistoryEntry,
+        *,
+        files: dict[str, bytes] | None = None,
+        over_limit: bool = False,
     ) -> AsyncGenerator[ReactStreamEvent[str], None]:
         """Fold one history entry; the route validates the sequence framing."""
-        try:
-            entry = history_entry_adapter.validate_json(raw)
-        except ValidationError:
-            logger.debug("skipping unparseable dsh history entry")
-            return
         event = entry.event
         assert state.compactions is not None
         await state.compactions.consume(event)
@@ -354,10 +361,14 @@ class DeepseekEventTailer:
                 return
         turn = state.open_turn
         prompts: list[PendingPrompt] = []
+        prompt = (
+            human_prompt(event, files, over_limit=over_limit)
+            if event.type == "user/message"
+            else None
+        )
         match turn:
-            case None if event.type == "user/message":
-                if (prompt := human_prompt(event, files)) is not None:
-                    state.prompts.append(prompt)
+            case None if prompt is not None:
+                state.prompts.append(prompt)
                 return
             case None if event.type == "turn/start":
                 prompts, state.prompts = state.prompts, []
@@ -365,10 +376,9 @@ class DeepseekEventTailer:
                 state.open_turn = turn
             case None:
                 return
-            case _ if event.type == "user/message":
-                if (prompt := human_prompt(event, files)) is not None:
-                    prompts.append(prompt)
-                    turn.prompt_via_gateway |= prompt.via_gateway
+            case _ if prompt is not None:
+                prompts.append(prompt)
+                turn.prompt_via_gateway |= prompt.via_gateway
 
         if turn.native is None:
             if event.type == "turn/end":

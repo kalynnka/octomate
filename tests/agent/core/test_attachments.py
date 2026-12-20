@@ -1,8 +1,10 @@
 """Stored attachments are prepared in the receiving harness's invocation."""
 
+import asyncio
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from fastapi import UploadFile
@@ -16,11 +18,11 @@ from uuid_utils.compat import uuid7
 from octomate import Octomate
 from octomate.habitat.sbx import SbxHabitat
 from octomate.managers.files import FileManager
-from octomate.managers.habitat import Invocation
+from octomate.managers.habitat import Invocation, RunInterrupted
 from octomate.managers.thread import ThreadManager
 from octomate.managers.user import UserManager
 from octomate.nerve import Nerve
-from octomate.schemas.files import FileVariant
+from octomate.schemas.files import FileVariant, MaterializedFile
 from octomate.tentacles.inkling import InklingTentacle
 from octomate.tentacles.inkling.workspace import HabitatWorkspaceBackend
 from tests.agent.inkling.test_project_context import Scripted
@@ -43,6 +45,7 @@ async def test_core_materializes_images_and_delivers_them_inline(
     stored: FileVariant,
 ) -> None:
     invocation, attachments = destination
+    files.attachments.max_files_per_message = 1
     prompt = await threads.prepare_prompt(
         "describe", [stored.id, stored.id], invocation=invocation
     )
@@ -70,6 +73,70 @@ async def test_core_materializes_images_and_delivers_them_inline(
         await threads.prepare_prompt(None, [stored.id], invocation=invocation) is None
     )
     assert list(attachments.glob("*/*/*")) == copied
+
+
+async def test_prompt_keeps_text_without_materializing_excess_attachments(
+    files: FileManager, threads: ThreadManager, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, attachments = destination
+    assert files.attachments.max_files_per_message == 16
+    prompt = await threads.prepare_prompt(
+        "read", [uuid7() for _ in range(17)], invocation=invocation
+    )
+    assert prompt == "read"
+    assert not list(attachments.iterdir())
+
+
+async def test_prompt_prepares_files_concurrently_in_first_mention_order(
+    files: FileManager,
+    threads: ThreadManager,
+    destination: tuple[Invocation, Path],
+    stored: FileVariant,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invocation, attachments = destination
+    files.attachments.max_files_per_message = 2
+    document = await files.write(
+        UploadFile(BytesIO(b"document"), filename="notes.txt"),
+        owner_id=invocation.owner_id,
+    )
+    materialize = files.materialize
+    document_ready = asyncio.Event()
+
+    async def document_first(
+        file_id: UUID, *, invocation: Invocation
+    ) -> MaterializedFile:
+        if file_id == stored.id:
+            await document_ready.wait()
+        result = await materialize(file_id, invocation=invocation)
+        if file_id == document.id:
+            document_ready.set()
+        return result
+
+    monkeypatch.setattr(files, "materialize", document_first)
+    async with asyncio.timeout(5):
+        prompt = await threads.prepare_prompt(
+            "read", [stored.id, document.id, stored.id], invocation=invocation
+        )
+    assert isinstance(prompt, list)
+    assert len(prompt) == 4
+    assert prompt[0] == "read"
+    assert isinstance(prompt[1], str)
+    assert prompt[1].startswith("Attachment diagram.png ")
+    assert isinstance(prompt[2], BinaryContent)
+    assert prompt[2].identifier == str(stored.id)
+    assert isinstance(prompt[3], str)
+    assert prompt[3].startswith("Attachment notes.txt ")
+    assert len(list(attachments.glob("*/*/*"))) == 2
+
+
+async def test_prompt_propagates_interruption_across_attachment_tasks(
+    threads: ThreadManager, destination: tuple[Invocation, Path]
+) -> None:
+    invocation, _ = destination
+    await invocation.interruption.request()
+    with pytest.raises(RunInterrupted):
+        await threads.prepare_prompt("read", [uuid7(), uuid7()], invocation=invocation)
 
 
 async def test_filesystem_delivery_resolves_the_path_inside_the_habitat(

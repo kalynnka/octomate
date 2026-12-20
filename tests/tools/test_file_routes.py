@@ -1,5 +1,6 @@
 """File uploads and metadata access use the authenticated owner's storage scope."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from io import BytesIO
 from pathlib import Path
@@ -16,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
 from octomate import Octomate
-from octomate.config import OctomateConfig
+from octomate.config import AttachmentConfig, OctomateConfig
 from octomate.database import async_session
 from octomate.schemas.files import File
 from octomate.schemas.user import User
@@ -27,9 +28,14 @@ from tests.support.users import a_user, auth_config
 
 @pytest.fixture
 async def browser(
-    in_memory_engine: AsyncEngine, tmp_path: Path
+    in_memory_engine: AsyncEngine, tmp_path: Path, request: pytest.FixtureRequest
 ) -> AsyncIterator[tuple[Octomate, User, httpx2.AsyncClient]]:
-    app = Octomate(config=OctomateConfig(auth=auth_config()))
+    app = Octomate(
+        config=OctomateConfig(
+            auth=auth_config(),
+            attachments=AttachmentConfig.model_validate(getattr(request, "param", {})),
+        )
+    )
     app.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path / "files"))
     assert app.auth is not None
     user = User(
@@ -52,6 +58,20 @@ async def browser(
         )
         assert login.status_code == 204
         yield app, user, client
+
+
+@pytest.mark.parametrize(
+    "browser", [{"max_files_per_message": 3, "max_file_size": "2MiB"}], indirect=True
+)
+async def test_composer_limits_follow_the_operator_settings(
+    browser: tuple[Octomate, User, httpx2.AsyncClient],
+) -> None:
+    _, _, client = browser
+    response = await client.get("/api/files/limits")
+    assert response.status_code == 200
+    assert response.json() == {"max_files_per_message": 3, "max_file_size": 2 * 1024**2}
+    client.cookies.clear()
+    assert (await client.get("/api/files/limits")).status_code == 401
 
 
 @pytest.mark.parametrize(
@@ -113,6 +133,9 @@ async def test_upload_and_metadata_preserve_bytes_without_exposing_storage(
     assert unquote(disposition.split("''", 1)[1]) == name
 
 
+@pytest.mark.parametrize(
+    "browser", [{"max_files_per_message": 1, "max_message_size": 1}], indirect=True
+)
 @pytest.mark.parametrize("format", ["WEBP", "PNG"])
 async def test_upload_uses_supplied_preview_and_reuses_stored_webp(
     browser: tuple[Octomate, User, httpx2.AsyncClient], format: str
@@ -149,15 +172,25 @@ async def test_upload_uses_supplied_preview_and_reuses_stored_webp(
         assert image.size == (120, 80)
 
 
+@pytest.mark.parametrize("format", ["PNG", "WEBP"])
 async def test_generated_image_thumbnail_is_readable_without_the_original_object(
     browser: tuple[Octomate, User, httpx2.AsyncClient],
+    format: str,
 ) -> None:
     app, user, client = browser
     source = BytesIO()
-    Image.new("RGB", (720, 480), "green").save(source, "PNG")
+    Image.new("RGB", (720, 480) if format == "PNG" else (360, 240), "green").save(
+        source, format
+    )
     response = await client.post(
         "/api/files",
-        files={"file": ("picture.png", source.getvalue(), "Image/PNG; charset=binary")},
+        files={
+            "file": (
+                f"picture.{format.lower()}",
+                source.getvalue(),
+                f"Image/{format}; charset=binary",
+            )
+        },
     )
     assert response.status_code == 201, response.text
     original = await app.files.get(UUID(response.json()["id"]), owner_id=user.id)
@@ -169,6 +202,8 @@ async def test_generated_image_thumbnail_is_readable_without_the_original_object
     assert metadata.json()["thumbnail_id"] == str(original.thumbnail_id)
     content = await client.get(f"/api/files/{original.thumbnail_id}/content")
     assert content.status_code == 200
+    if format == "WEBP":
+        assert content.content == source.getvalue()
     with Image.open(BytesIO(content.content)) as image:
         assert image.format == "WEBP"
         assert image.size == (360, 240)
@@ -235,6 +270,38 @@ async def test_missing_stored_content_returns_not_found(
     assert response.json() == {"detail": "File not found"}
 
 
+async def test_download_streams_multiple_chunks_without_buffering_the_object(
+    browser: tuple[Octomate, User, httpx2.AsyncClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, user, client = browser
+    data = bytes(range(256)) * 8193
+    stored = await app.files.write(
+        UploadFile(BytesIO(data), filename="clip.mp4"), owner_id=user.id
+    )
+    monkeypatch.setattr(
+        app.files, "read", lambda *args, **kwargs: pytest.fail("whole file read")
+    )
+    response = await client.get(f"/api/files/{stored.id}/content")
+    assert response.content == data
+    assert int(response.headers["content-length"]) == len(data)
+    assert not app.files.lock(stored.id).locked()
+
+
+async def test_download_can_finish_while_another_reader_is_paused(
+    browser: tuple[Octomate, User, httpx2.AsyncClient],
+) -> None:
+    app, user, client = browser
+    data = b"shared content"
+    stored = await app.files.write(
+        UploadFile(BytesIO(data), filename="shared.txt"), owner_id=user.id
+    )
+    async with app.files.stored(stored.id, owner_id=user.id) as (_, chunks):
+        async with asyncio.timeout(3):
+            response = await client.get(f"/api/files/{stored.id}/content")
+        assert response.content == data
+        assert await anext(chunks) == data
+
+
 async def test_download_filename_is_encoded_for_the_response_header(
     browser: tuple[Octomate, User, httpx2.AsyncClient],
 ) -> None:
@@ -278,6 +345,115 @@ async def test_upload_requires_authentication_and_browser_write_protection(
     assert response.status_code == 401
     async with async_session() as session:
         assert await session.list(File) == []
+
+
+@pytest.mark.parametrize(
+    ("content_type", "status"),
+    [("application/json", 415), ("multipart/form-data; boundary=incomplete", 400)],
+)
+async def test_upload_requires_complete_multipart_form(
+    browser: tuple[Octomate, User, httpx2.AsyncClient], content_type: str, status: int
+) -> None:
+    _, _, client = browser
+    response = await client.post(
+        "/api/files",
+        content=b'--incomplete\r\nContent-Disposition: form-data; name="file"; filename="a"\r\n\r\npartial',
+        headers={"content-type": content_type},
+    )
+    assert response.status_code == status
+
+
+@pytest.mark.parametrize("browser", [{"max_file_size": 3}], indirect=True)
+@pytest.mark.parametrize("oversized", ["file", "thumbnail"])
+async def test_upload_rejects_over_limit_parts_before_storage(
+    browser: tuple[Octomate, User, httpx2.AsyncClient],
+    oversized: str,
+) -> None:
+    _, _, client = browser
+    response = await client.post(
+        "/api/files",
+        files={
+            "file": ("clip.mp4", b"1234" if oversized == "file" else b"123"),
+            "thumbnail": ("preview", b"1234" if oversized == "thumbnail" else b"123"),
+        },
+    )
+    assert response.status_code == 413
+    async with async_session() as session:
+        assert not await session.list(File)
+
+
+@pytest.mark.parametrize(
+    "browser",
+    [{"max_http_body_size": 256, "max_file_size": 4, "max_message_size": 4}],
+    indirect=True,
+)
+@pytest.mark.parametrize("extra", [0, 1])
+async def test_chunked_upload_counts_body_including_framing(
+    browser: tuple[Octomate, User, httpx2.AsyncClient], extra: int
+) -> None:
+    app, _, client = browser
+    request = client.build_request(
+        "POST", "/api/files", files={"file": ("sample", b"1234")}
+    )
+    body = (await request.aread()).ljust(
+        app.files.attachments.max_http_body_size + extra, b" "
+    )
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for index in range(0, len(body), 9):
+            yield body[index : index + 9]
+
+    response = await client.post(
+        "/api/files",
+        content=chunks(),
+        headers={"Content-Type": request.headers["content-type"]},
+    )
+    assert response.status_code == (413 if extra else 201), response.text
+    async with async_session() as session:
+        assert await session.count(File) == 1 - extra
+
+
+async def test_upload_rejection_precedes_body_and_cancellation_discards_partial_file(
+    browser: tuple[Octomate, User, httpx2.AsyncClient],
+) -> None:
+    app, _, client = browser
+    headers = {"content-type": "multipart/form-data; boundary=boundary"}
+    reading = asyncio.Event()
+
+    async def paused() -> AsyncIterator[bytes]:
+        yield b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="a"\r\n\r\npartial'
+        reading.set()
+        await asyncio.Event().wait()
+
+    async def unexpected() -> AsyncIterator[bytes]:
+        pytest.fail("refused upload read the body")
+        yield b""
+
+    oversized = await client.post(
+        "/api/files",
+        content=unexpected(),
+        headers={
+            **headers,
+            "content-length": str(app.files.attachments.max_http_body_size + 1),
+        },
+    )
+    assert oversized.status_code == 413
+    pending = asyncio.create_task(
+        client.post("/api/files", content=paused(), headers=headers)
+    )
+    try:
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        accepted = await client.post("/api/files", files={"file": ("ok", b"complete")})
+        assert accepted.status_code == 201
+    finally:
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    client.cookies.clear()
+    anonymous = await client.post("/api/files", content=unexpected(), headers=headers)
+    assert anonymous.status_code == 401
+    async with async_session() as session:
+        assert await session.count(File) == 1
 
 
 @pytest.mark.parametrize(

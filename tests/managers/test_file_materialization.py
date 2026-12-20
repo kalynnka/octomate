@@ -201,8 +201,8 @@ async def collect(
 ) -> bytes:
     async with files.live(
         source, workspace=invocation.workspace, habitat=invocation.habitat
-    ) as chunks:
-        return b"".join([chunk async for chunk in chunks])
+    ) as attachment:
+        return b"".join([chunk async for chunk in attachment.chunks])
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -227,7 +227,7 @@ async def test_prefetch_overlaps_one_read_and_stops_when_consumer_leaves(
 
     stream = Mock(spec=AsyncFileStream, read=read)
     with anyio.CancelScope() as scope:
-        async with aclosing(prefetch(stream)) as chunks:
+        async with aclosing(prefetch(stream, expected_size=5)) as chunks:
             assert await anext(chunks) == b"first"
             with anyio.fail_after(2):
                 await started.wait()
@@ -253,8 +253,9 @@ async def test_stream_round_trip(
         copy,
         workspace=invocation.workspace,
         habitat=invocation.habitat,
-    ) as chunks:
-        parts = [chunk async for chunk in chunks]
+    ) as attachment:
+        assert attachment.size == size
+        parts = [chunk async for chunk in attachment.chunks]
     assert all(0 < len(part) <= 512 * 1024 for part in parts)
     assert b"".join(parts) == data
 
@@ -338,6 +339,7 @@ async def test_dematerialize_streams_the_selected_version(
     async with files.dematerialize(original, owner_id=owner_id) as upload:
         assert upload.name == "result.png"
         assert upload.media_type == "application/octet-stream"
+        assert upload.size == len(data)
         parts = [part async for part in upload.chunks]
         assert len(parts) > 1
         assert b"".join(parts) == data
@@ -347,9 +349,28 @@ async def test_dematerialize_streams_the_selected_version(
     ) as upload:
         assert upload.name == "result.png"
         assert upload.media_type == "image/png"
+        assert upload.size == len(b"edited")
         assert b"".join([part async for part in upload.chunks]) == b"edited"
     storage = tmp_path / "stored"
     assert [p for p in storage.rglob("*") if p.is_file()] == [storage / stored.key]
+
+
+@pytest.mark.parametrize("size_delta", [-1, 1])
+async def test_live_attachment_rejects_length_changes_after_open(
+    files: FileManager,
+    stored: FileVariant,
+    destination: tuple[Invocation, Path],
+    size_delta: int,
+) -> None:
+    invocation, attachments = destination
+    assert invocation.owner_id is not None
+    live = await files.materialize(stored.id, invocation=invocation)
+    async with files.dematerialize(
+        live, owner_id=invocation.owner_id, invocation=invocation
+    ) as upload:
+        (attachments / live.relative_path).write_bytes(bytes(upload.size + size_delta))
+        with pytest.raises(ValueError, match="differs from file metadata"):
+            _ = [chunk async for chunk in upload.chunks]
 
 
 async def test_dematerialize_requires_the_source_owner_and_live_invocation(
@@ -376,13 +397,13 @@ async def test_dematerialize_requires_the_source_owner_and_live_invocation(
             pytest.fail("A missing live file must not deliver the original")
 
 
-async def test_abandoned_upload_closes_the_stream_and_releases_the_file(
+async def test_abandoned_upload_closes_the_stream_without_locking_the_file(
     files: FileManager, stored: FileVariant
 ) -> None:
     assert stored.owner_id is not None
     source = StoredFileData(file_id=stored.id)
     async with files.dematerialize(source, owner_id=stored.owner_id) as upload:
-        assert files.lock(stored.id).locked()
+        assert not files.lock(stored.id).locked()
         assert await anext(upload.chunks)
     assert not files.lock(stored.id).locked()
     assert await anext(upload.chunks, None) is None
@@ -396,6 +417,7 @@ async def test_attachment_rejects_a_changed_stream_after_the_size_check(
     reader = AsyncMock()
     reader.read.side_effect = [bytes(stored.size + size_delta), b""]
     storage = Mock(wraps=files.storage)
+    storage.layer = Mock(return_value=storage)
     storage.open = AsyncMock(return_value=reader)
     manager = FileManager(storage=storage)
     source = StoredFileData(file_id=stored.id)
@@ -432,6 +454,8 @@ async def test_outbound_ledger_keeps_only_the_source_reference_for_a_materialize
             )
         )
     ]
+    files.attachments.max_files_per_message = 1
+    assert not files.too_many_attachments([FileSegment(data=copy), *restored.segments])
 
 
 @pytest.mark.parametrize("additional", [False, True])

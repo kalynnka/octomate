@@ -1,6 +1,9 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { AssistantRuntimeProvider } from '@assistant-ui/react'
+import { useQuery } from '@tanstack/react-query'
+import { Icon } from '@/components/Icon'
 import { Skeleton } from '@/components/Skeleton'
+import { uploadLimitsQuery } from '@/lib/api/client'
 import { useConsole } from '@/state/console'
 import { threadTabId, useWorkbench } from '@/state/workbench'
 import { useTrunklineRuntime } from './runtime'
@@ -43,8 +46,35 @@ export function ChatMain() {
     return !s.running || (s.detail.live === true && s.readyThreads.includes(s.selThreadId) && !s.interruptingThreads.includes(s.selThreadId))
   })
   const [dragging, setDragging] = useState(false)
+  const [uploadError, setUploadError] = useState('')
+  const limits = useQuery({ ...uploadLimitsQuery, enabled: canMessage && !mgmtSec })
   const { selThreadId, dialRuns, opening, loading } = useThreadTimeline()
   const showDial = !mgmtSec && dialRuns.length > 0
+
+  useEffect(() => setUploadError(''), [selThreadId, ntOn, canMessage])
+
+  const addFiles = (files: File[]) => {
+    if (!files.length) return
+    if (!limits.data) {
+      if (limits.isError) void limits.refetch()
+      setUploadError('Upload limits are unavailable. Try adding the files again in a moment.')
+      return
+    }
+    const { max_files_per_message: maxFiles, max_file_size: maxSize } = limits.data
+    const composer = runtime.thread.composer
+    const attached = composer.getState().attachments.filter(item => item.type === 'stored-file').length
+    if (attached + files.length > maxFiles) {
+      setUploadError(`No files added. You can attach up to ${maxFiles} ${maxFiles === 1 ? 'file' : 'files'} per message.`)
+      return
+    }
+    const oversized = files.find(file => file.size > maxSize)
+    if (oversized) {
+      setUploadError(`No files added. ${oversized.name} exceeds the limit of ${maxSize.toLocaleString()} bytes per file.`)
+      return
+    }
+    setUploadError('')
+    for (const file of files) void composer.addAttachment(file)
+  }
 
   const pinThread = () => {
     const { selThreadId, selConversationId, mgmtSec, ntOn } = useConsole.getState()
@@ -76,7 +106,7 @@ export function ChatMain() {
           setDragging(false)
           if (canMessage && !mgmtSec) {
             pinThread()
-            void Promise.all(Array.from(event.dataTransfer.files, file => runtime.thread.composer.addAttachment(file)))
+            addFiles(Array.from(event.dataTransfer.files))
           }
         }}
         style={{
@@ -103,7 +133,11 @@ export function ChatMain() {
                   <ActivityLine />
                   {showDial && <TurnDial threadId={selThreadId} runs={dialRuns} />}
                 </div>
-                {opening ? composerSkeleton : <Composer canMessage={canMessage} />}
+                {uploadError && <div className="trk-attachment-error" role="alert">
+                  {uploadError}
+                  <button type="button" className="trk-copy-button" aria-label="Dismiss attachment error" onClick={() => setUploadError('')}><Icon name="close" size={14} /></button>
+                </div>}
+                {opening ? composerSkeleton : <Composer canMessage={canMessage} addFiles={addFiles} />}
               </div>
               {opening ? <div className="trk-workbench-sidebar-footer"><Skeleton label="Loading session" style={{ width: '25%' }} /></div> : <SessionBar />}
             </Workbench>

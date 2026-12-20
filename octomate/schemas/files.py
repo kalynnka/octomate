@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import base64
 import mimetypes
 import re
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from io import BytesIO
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal
 
@@ -169,34 +167,26 @@ FileVariantAdapter: TypeAdapter[FileVariant] = TypeAdapter(FileVariant)
 
 
 @dataclass(frozen=True, kw_only=True)
-class InlineAttachment:
-    """User-supplied bytes embedded in a native transcript."""
+class InlineAttachment[Data: str | bytes]:
+    """Base64 text or raw file bytes supplied with a native prompt."""
 
     name: str
     media_type: str
-    data: bytes
+    data: Data
 
     @classmethod
     def from_content(
-        cls, content: str | bytes, media_type: str, *, name: str = "", index: int
-    ) -> InlineAttachment | None:
+        cls, content: Data, media_type: str, *, name: str = "", index: int
+    ) -> InlineAttachment[Data] | None:
         """Accept raw bytes or a base64 block without resolving a supplied filename."""
         if not re.fullmatch(r"[\w.+-]+/[\w.+-]+", media_type, re.ASCII):
-            return None
-        try:
-            data = (
-                base64.b64decode(content, validate=True)
-                if isinstance(content, str)
-                else content
-            )
-        except ValueError:
             return None
         media_type = media_type.lower()
         name = PureWindowsPath(name).name
         if name in {"", ".", ".."} or "\x00" in name:
             kind = "image" if media_type.startswith("image/") else "document"
             name = f"{kind}-{index}{mimetypes.guess_extension(media_type) or ''}"
-        return cls(name=name, media_type=media_type, data=data)
+        return cls(name=name, media_type=media_type, data=content)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -212,11 +202,5 @@ class OutboundAttachment:
 
     name: str
     media_type: str
+    size: int  # Expected byte count for this delivery, including live workspace edits.
     chunks: AsyncIterator[bytes]
-
-    async def read(self) -> bytes:
-        """Collect the remaining content for transports that require a complete file."""
-        with BytesIO() as data:
-            async for chunk in self.chunks:
-                data.write(chunk)
-            return data.getvalue()

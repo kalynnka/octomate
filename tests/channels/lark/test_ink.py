@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from io import BytesIO
+from collections.abc import AsyncIterator
+from contextlib import nullcontext
+from functools import partial
+from threading import get_ident
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -17,7 +20,6 @@ from lark_oapi.api.im.v1 import (
     DeleteMessageResponse,
     GetChatMembersRequest,
     GetChatResponse,
-    GetMessageResourceResponse,
     ListChat,
     ListChatRequest,
     ListMember,
@@ -25,11 +27,13 @@ from lark_oapi.api.im.v1 import (
 from lark_oapi.api.im.v1.model.p2_im_message_receive_v1 import P2ImMessageReceiveV1
 from lark_oapi.core.http import Transport
 from lark_oapi.core.json import JSON
-from lark_oapi.core.model import BaseRequest, Config, RawResponse
+from lark_oapi.core.model import BaseRequest, Config
+from lark_oapi.core.token import TokenManager
 from pydantic import SecretStr
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import FileData
+from octomate.tentacles.attachments import AttachmentReader
 from octomate.tentacles.lark import LarkTentacle
 from octomate.tentacles.lark.ink import SDK_AEXECUTE, LarkInk, pooled_aexecute, pools
 from octomate.tentacles.lark.schema import LarkImageResource, LarkOutboundMessage
@@ -39,36 +43,73 @@ from tests.channels.lark.fakes import FakeLarkInk, lark_channel
 @pytest.mark.parametrize(
     ("resource", "resource_type"),
     [
-        (LarkImageResource(file="image-key"), "image"),
-        (FileData(file="file-key", name="scan.png"), "file"),
-        (FileData(file="document-key", name="report.pdf"), "file"),
+        (LarkImageResource(file="image-key", size=1), "image"),
+        (LarkImageResource(file="inline-key", name="inline-key", size=1), "image"),
+        (FileData(file="file-key", name="scan.png", size=1), "file"),
+        (FileData(file="document-key", name="report.pdf", size=1), "file"),
     ],
 )
-async def test_download_uses_native_resource_type_not_filename(
-    monkeypatch: pytest.MonkeyPatch, resource: FileData, resource_type: str
+@pytest.mark.parametrize("result", ["valid", "oversized", "expired"])
+async def test_download_streams_native_message_resource(
+    monkeypatch: pytest.MonkeyPatch, resource: FileData, resource_type: str, result: str
 ) -> None:
-    ink = LarkInk("app", SecretStr("secret"))
-    assert ink.client.im is not None
-    response = GetMessageResourceResponse({"code": 0})
-    response.file = BytesIO(b"image")
-    response.file_name = "opaque-key"
-    response.raw = RawResponse()
-    response.raw.headers = {"content-type": "image/png"}
-    download = AsyncMock(return_value=response)
-    monkeypatch.setattr(ink.client.im.v1.message_resource, "aget", download)
+    event_loop_thread = get_ident()
 
-    upload = await ink.download_file(resource, "message-id")
-    try:
-        assert await upload.read() == b"image"
-        assert upload.content_type == "image/png"
-        download.assert_awaited_once()
-        assert download.await_args is not None
-        request = download.await_args.args[0]
-        assert request.message_id == "message-id"
-        assert request.file_key == resource.file
-        assert request.type == resource_type
-    finally:
-        await upload.close()
+    def tenant_token(config: Config) -> str:
+        assert get_ident() != event_loop_thread
+        assert config.app_id == "app"
+        return "test-token"
+
+    async def chunks() -> AsyncIterator[bytes]:
+        assert result != "expired"
+        yield b"im"
+        yield b"age"
+        if result == "oversized":
+            yield b"!"
+            pytest.fail("read past the attachment limit")
+
+    headers = {"content-length": "1"}
+    if resource_type == "image":
+        headers["content-disposition"] = "attachment; filename*=UTF-8''my%20image.png"
+    else:
+        headers["content-type"] = "image/png"
+    response = httpx2.Response(
+        403 if result == "expired" else 200, headers=headers, content=chunks()
+    )
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "GET"
+        assert request.headers["Authorization"] == "Bearer test-token"
+        path = f"/open-apis/im/v1/messages/message%2Fid/resources/{resource.file}"
+        assert request.url.raw_path == f"{path}?type={resource_type}".encode()
+        return response
+
+    monkeypatch.setattr(TokenManager, "get_self_tenant_token", tenant_token)
+    monkeypatch.setattr(
+        httpx2,
+        "AsyncClient",
+        partial(httpx2.AsyncClient, transport=httpx2.MockTransport(respond)),
+    )
+    ink = LarkInk("app", SecretStr("secret"))
+    reader = AttachmentReader(ink=ink, message_id="message/id", max_file_size=5)
+    with (
+        pytest.raises(httpx2.HTTPStatusError) if result == "expired" else nullcontext()
+    ):
+        async with ink, reader.open(resource) as upload:
+            if result == "oversized":
+                assert upload is None
+            else:
+                assert upload is not None
+                assert await upload.read() == b"image"
+                assert upload.content_type == "image/png"
+                assert upload.filename == (resource.name or "my image.png")
+    assert response.is_closed
+
+
+async def test_download_requires_an_open_lark_pool() -> None:
+    ink = LarkInk("app", SecretStr("secret"))
+    with pytest.raises(RuntimeError, match="Lark HTTP client is not open"):
+        await ink.download_file(FileData(file="file-key"), "message-id")
 
 
 async def test_group_name_reads_the_chat_name(monkeypatch: pytest.MonkeyPatch) -> None:

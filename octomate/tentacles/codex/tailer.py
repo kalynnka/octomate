@@ -180,7 +180,7 @@ class OpenTurn:
 
     def consume_prompt(
         self, line: RolloutLine
-    ) -> tuple[str | TextContent, list[InlineAttachment]] | None:
+    ) -> tuple[str | TextContent, list[InlineAttachment[str]]] | None:
         """Read human input once per source occurrence, pairing mirrored formats.
 
         Pair across representations rather than deduplicating by text: the user
@@ -198,7 +198,7 @@ class OpenTurn:
                         path for path in paths if isinstance(path, str) and path
                     ]
                 inline_paths: set[str] = set()
-                attachments: list[InlineAttachment] = []
+                attachments: list[InlineAttachment[str]] = []
                 for media, key in (
                     ("image", "images"),
                     ("audio", "audio"),
@@ -642,6 +642,16 @@ class CodexTranscriptTailer:
             return
         if line.type == "response_item" and turn.native is not None:
             turn.has_response_items = True
+            if visualizations:
+                limits = self.files.attachments
+                if len(visualizations) > limits.max_files_per_message:
+                    visualizations = None
+                else:
+                    visualizations = [
+                        snapshot
+                        for snapshot in visualizations
+                        if len(snapshot.html.encode("utf-8")) <= limits.max_file_size
+                    ]
             if visualizations:
                 if state.sender.user_id is None:
                     raise ValueError(
@@ -1143,11 +1153,9 @@ class CodexTranscriptTailer:
         assert conversation is not None
         events: list[ArtifactAvailableEvent] = []
         for position, snapshots in turn.visualizations.items():
-            for snapshot in snapshots:
-                stored = await self.files.store_native_html(snapshot, owner_id=owner_id)
-                if stored is None:
-                    continue
-                reference = snapshot.reference
+            async for reference, stored in self.files.store_native_html(
+                snapshots, owner_id=owner_id
+            ):
                 message = await self.thread_manager.record_artifact(
                     conversation.thread_id,
                     HtmlArtifact(

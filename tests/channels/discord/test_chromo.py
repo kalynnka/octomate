@@ -171,16 +171,13 @@ def test_discord_chromo_chunks_markdown_at_the_platform_limit() -> None:
     assert DiscordChromo().outbound_markdown("") == []
 
 
-async def test_discord_chromo_preserves_native_files_and_intentional_mentions(
+async def test_discord_chromo_preserves_mentions_and_rejects_raw_uploads(
     tmp_path: Path,
 ) -> None:
     image = tmp_path / "image.png"
-    document = tmp_path / "report.pdf"
     segments: list[MessageSegment] = [
         MarkdownSegment(data={"text": f"{'x' * 2000}<@900>"}),
         AtSegment(data=AtData(user_id="42", name="Octomate")),
-        FileSegment(data=FileData(file=str(image))),
-        FileSegment(data=FileData(file=str(document), name="report.pdf")),
     ]
 
     messages = await DiscordChromo().outbound_segments(segments)
@@ -188,10 +185,14 @@ async def test_discord_chromo_preserves_native_files_and_intentional_mentions(
     assert messages == [
         DiscordOutboundMessage(
             content="x" * 2000,
-            attachment_paths=(image, document),
         ),
         DiscordOutboundMessage(
             content="<@900>\n\n<@42>",
             mentioned_user_ids=("42",),
         ),
     ]
+
+    with pytest.raises(ValueError, match="authorized upload"):
+        await DiscordChromo().outbound_segments(
+            [FileSegment(data=FileData(file=str(image)))]
+        )

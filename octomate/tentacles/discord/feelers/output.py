@@ -166,18 +166,15 @@ class DiscordTimelineState(TimelineState):
                 await self.finish_text()
                 if self.render_error is not None:
                     raise self.render_error
-                messages = await self.chromo.outbound_segments([segment])
-                if not messages:
-                    return
-                message_id = await self.ink.send_message(
-                    self.chat_id,
-                    self.chat_type,
-                    messages,
-                    channel_thread_id=self.channel_thread_id,
-                    reply_to=self.reply_to if not self.sent_any_message else None,
+                message_id = await self.files.send(
+                    self.ink,
+                    self.address,
+                    segment,
+                    self.reply_to if not self.sent_any_message else None,
                 )
                 if message_id is None:
-                    raise RuntimeError("failed to send Discord output segment")
+                    await self.answer_delta("[file unavailable]")
+                    return
                 self.last_message_id = message_id
                 self.sent_any_message = True
             case _:

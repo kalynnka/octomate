@@ -205,7 +205,7 @@ class SessionTail:
     ] = field(default_factory=asyncio.Queue)
     spooled: dict[str, Path] = field(default_factory=dict)
     cwd: str = ""  # Working directory reported by the native session.
-    accepts_html_snapshots: bool = False
+    upload_html_snapshots: bool = False
 
     def __post_init__(self) -> None:
         self.files[self.conversation_id] = FileCursor(
@@ -408,7 +408,7 @@ async def stream_session(
             subagents={name: id_ for id_, name in welcome.subagents.items()},
             spool=spool,
             cwd=cwd,
-            accepts_html_snapshots=welcome.accepts_html_snapshots,
+            upload_html_snapshots=cli_settings().attachments.upload_html_snapshots,
         )
         checkpoint = welcome.transcript
         if checkpoint is not None:

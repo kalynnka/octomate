@@ -3,7 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired
 
-from pydantic import UUID7, ConfigDict, Field, Json, TypeAdapter, with_config
+from pydantic import (
+    UUID7,
+    ConfigDict,
+    Field,
+    Json,
+    NonNegativeInt,
+    TypeAdapter,
+    with_config,
+)
+from pydantic.types import OnErrorOmit
 from typing_extensions import TypedDict
 
 from octomate.schemas.deferred import DeferredApproval, DeferredQuestion
@@ -20,6 +29,7 @@ class SlackFileInfo(TypedDict, total=False):
     mimetype: str
     url_private: str
     name: str
+    size: OnErrorOmit[NonNegativeInt]
     thumb_360: str | None
     thumb_video: str | None
     thumb_pdf: str | None

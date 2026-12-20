@@ -5,16 +5,20 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, closing, suppress
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    closing,
+    suppress,
+)
 from dataclasses import replace
 from io import BytesIO
 from typing import TypedDict
 
 import discord
 import httpx2
-from fastapi import UploadFile
-from starlette.datastructures import Headers
 
+from octomate.managers.gateway import GatewayRefusal
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.files import OutboundAttachment
 from octomate.schemas.segments import FileData
@@ -36,6 +40,8 @@ type DiscordMessageable = discord.DMChannel | discord.TextChannel | discord.Thre
 type DiscordParent = discord.TextChannel | discord.ForumChannel
 
 logger = logging.getLogger(__name__)
+
+MAX_MESSAGE_REQUEST_BYTES = 25 * 1024 * 1024  # Includes multipart overhead.
 
 
 class DiscordSendKwargs(TypedDict, total=False):
@@ -83,19 +89,10 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
     async def upload_media(self, data: bytes) -> str | None:
         return None
 
-    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
-        response = await self.http.get(file.file)
-        response.raise_for_status()
-        return UploadFile(
-            BytesIO(response.content),
-            filename=file.name,
-            headers=Headers(
-                {
-                    "content-type": file.media_type
-                    or response.headers.get("content-type", "application/octet-stream")
-                }
-            ),
-        )
+    async def download_file(
+        self, file: FileData, message_id: str
+    ) -> AbstractAsyncContextManager[httpx2.Response]:
+        return self.http.stream("GET", file.file)
 
     async def resolve_channel(
         self, channel_id: str
@@ -143,18 +140,24 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
         )
         if not channel_id:
             raise ValueError("Discord requires a destination channel ID")
+        if attachment.size >= MAX_MESSAGE_REQUEST_BYTES:
+            raise GatewayRefusal(
+                "The file cannot fit in Discord's 25 MiB message request."
+            )
         destination = await self.resolve_messageable(channel_id)
         payload = DiscordSendKwargs(
             allowed_mentions=discord.AllowedMentions.none(), mention_author=False
         )
         if reply_to:
             payload["reference"] = destination.get_partial_message(int(reply_to))
-        with (
-            BytesIO(await attachment.read()) as data,
-            closing(discord.File(data, filename=attachment.name)) as file,
-        ):
-            payload["files"] = [file]
-            sent = await destination.send(**payload)
+        # discord.py rewinds the file before retrying a multipart request.
+        with BytesIO() as data:
+            async for chunk in attachment.chunks:
+                data.write(chunk)
+            data.seek(0)
+            with closing(discord.File(data, filename=attachment.name)) as file:
+                payload["files"] = [file]
+                sent = await destination.send(**payload)
         return str(sent.id)
 
     async def send_message(
@@ -175,39 +178,30 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
         first_message_id: IMMessageID | None = None
 
         for index, message in enumerate(messages):
-            files: list[discord.File] = []
-            try:
-                for path in message.attachment_paths:
-                    files.append(discord.File(path))
-                payload = DiscordSendKwargs(
-                    allowed_mentions=discord.AllowedMentions(
-                        everyone=False,
-                        users=[
-                            discord.Object(id=int(user_id))
-                            for user_id in message.mentioned_user_ids
-                        ],
-                        roles=False,
-                        replied_user=False,
-                    ),
-                    mention_author=False,
+            payload = DiscordSendKwargs(
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False,
+                    users=[
+                        discord.Object(id=int(user_id))
+                        for user_id in message.mentioned_user_ids
+                    ],
+                    roles=False,
+                    replied_user=False,
+                ),
+                mention_author=False,
+            )
+            if index == 0 and reference is not None:
+                payload["reference"] = reference
+            if isinstance(message.view, discord.ui.LayoutView):
+                sent = await destination.send(view=message.view, **payload)
+            elif message.view is not None:
+                sent = await destination.send(
+                    message.content or None,
+                    view=message.view,
+                    **payload,
                 )
-                if files:
-                    payload["files"] = files
-                if index == 0 and reference is not None:
-                    payload["reference"] = reference
-                if isinstance(message.view, discord.ui.LayoutView):
-                    sent = await destination.send(view=message.view, **payload)
-                elif message.view is not None:
-                    sent = await destination.send(
-                        message.content or None,
-                        view=message.view,
-                        **payload,
-                    )
-                else:
-                    sent = await destination.send(message.content or None, **payload)
-            finally:
-                for file in files:
-                    file.close()
+            else:
+                sent = await destination.send(message.content or None, **payload)
             first_message_id = first_message_id or str(sent.id)
         return first_message_id
 

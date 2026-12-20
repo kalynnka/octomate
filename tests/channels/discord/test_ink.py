@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,13 +9,21 @@ from unittest.mock import AsyncMock, Mock
 
 import discord
 import httpx2
+import opendal
 import pytest
+from pydantic import ByteSize, SecretStr
+from sqlalchemy.ext.asyncio import AsyncEngine
 from uuid_utils.compat import uuid7
 
+from octomate import Octomate
+from octomate.config import DiscordChannelConfig
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import FileData, FileSegment
+from octomate.schemas.events import MessageEvent
+from octomate.schemas.segments import FileData, FileSegment, StoredFileData, TextSegment
 from octomate.schemas.thread import ThreadMessage
-from octomate.tentacles.discord import DiscordInk
+from octomate.schemas.user import UserProfile
+from octomate.tentacles.attachments import AttachmentReader
+from octomate.tentacles.discord import DiscordInk, DiscordTentacle
 from octomate.tentacles.discord.schema import DiscordOutboundMessage
 from tests.channels.discord.fakes import (
     a_client_user,
@@ -27,6 +35,7 @@ from tests.channels.discord.fakes import (
     a_thread,
     a_user,
 )
+from tests.support.users import a_user as a_registered_user
 
 
 @pytest.fixture
@@ -58,8 +67,6 @@ async def test_group_name_uses_cached_or_fetched_channel(
 class SendCall:
     destination_id: int
     content: str | None
-    files: tuple[discord.File, ...]
-    files_were_open: tuple[bool, ...]
     allowed_mentions: discord.AllowedMentions
     reference: discord.PartialMessage | None
     mention_author: bool
@@ -122,10 +129,9 @@ async def test_send_uses_chat_id_outside_threads(
     assert destinations == [channel.id]
 
 
-async def test_send_targets_thread_replies_once_and_closes_attachments(
+async def test_send_targets_thread_replies_once(
     client: discord.Client,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
     thread = a_thread(500, parent_id=400)
     thread._state = client._connection
@@ -140,7 +146,6 @@ async def test_send_targets_thread_replies_once_and_closes_attachments(
         destination: discord.Thread,
         content: str | None = None,
         *,
-        files: Sequence[discord.File] = (),
         allowed_mentions: discord.AllowedMentions,
         reference: discord.PartialMessage | None = None,
         mention_author: bool = True,
@@ -150,8 +155,6 @@ async def test_send_targets_thread_replies_once_and_closes_attachments(
             SendCall(
                 destination_id=destination.id,
                 content=content,
-                files=tuple(files),
-                files_were_open=tuple(not file.fp.closed for file in files),
                 allowed_mentions=allowed_mentions,
                 reference=reference,
                 mention_author=mention_author,
@@ -162,16 +165,11 @@ async def test_send_targets_thread_replies_once_and_closes_attachments(
 
     monkeypatch.setattr(client, "get_channel", get_channel)
     monkeypatch.setattr(discord.Thread, "send", send)
-    image = tmp_path / "image.png"
-    image.write_bytes(b"image")
-    document = tmp_path / "report.pdf"
-    document.write_bytes(b"document")
     view = discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label="Continue", url="https://example.com"))
     messages = [
         DiscordOutboundMessage(
             content="first <@42>",
-            attachment_paths=(image, document),
             mentioned_user_ids=("42",),
             view=view,
         ),
@@ -194,10 +192,8 @@ async def test_send_targets_thread_replies_once_and_closes_attachments(
     assert calls[0].reference.id == 700
     assert calls[0].reference.channel is thread
     assert calls[1].reference is None
-    assert calls[0].files_were_open == (True, True)
     assert calls[0].view is view
     assert calls[1].view is None
-    assert all(file.fp.closed for file in calls[0].files)
     assert mentioned_user_ids(calls[0].allowed_mentions) == [42]
     assert mentioned_user_ids(calls[1].allowed_mentions) == []
     for call in calls:
@@ -245,28 +241,24 @@ async def test_send_layout_view_without_message_content(
     assert sent_content == [None]
 
 
-async def test_send_propagates_reply_failure_and_still_closes_attachments(
+async def test_send_propagates_reply_failure(
     client: discord.Client,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
     channel = a_text_channel()
     channel._state = client._connection
-    opened_files: list[discord.File] = []
     calls = 0
 
     async def fail_send(
         destination: discord.TextChannel,
         content: str | None = None,
         *,
-        files: Sequence[discord.File] = (),
         allowed_mentions: discord.AllowedMentions,
         reference: discord.PartialMessage | None = None,
         mention_author: bool = True,
     ) -> discord.Message:
         nonlocal calls
         calls += 1
-        opened_files.extend(files)
         assert destination is channel
         assert content == "reply"
         assert allowed_mentions.replied_user is False
@@ -276,21 +268,17 @@ async def test_send_propagates_reply_failure_and_still_closes_attachments(
 
     monkeypatch.setattr(client, "get_channel", lambda channel_id: channel)
     monkeypatch.setattr(discord.TextChannel, "send", fail_send)
-    attachment = tmp_path / "image.png"
-    attachment.write_bytes(b"image")
 
     with pytest.raises(RuntimeError, match="unknown reply"):
         await DiscordInk(client).send_message(
             str(channel.id),
             "group",
-            [DiscordOutboundMessage(content="reply", attachment_paths=(attachment,))],
+            [DiscordOutboundMessage(content="reply")],
             channel_thread_id=str(channel.id),
             reply_to="700",
         )
 
     assert calls == 1
-    assert len(opened_files) == 1
-    assert opened_files[0].fp.closed
 
 
 async def test_channel_resolution_uses_cache_then_fetch_and_propagates_missing(
@@ -358,37 +346,60 @@ async def test_identity_user_lookup_dm_open_and_standalone_upload(
     assert opened_for == [101]
 
 
-async def test_download_image_file_preserves_mime_and_closes_http(
-    client: discord.Client,
-) -> None:
-    async def respond(request: httpx2.Request) -> httpx2.Response:
-        assert str(request.url) == "https://cdn.discordapp.com/signed/image.png?x=1"
-        return httpx2.Response(
-            200,
-            content=b"image",
-            headers={"content-type": "image/png"},
-        )
+@pytest.fixture
+def cdn() -> dict[str, httpx2.Response]:
+    return {}
 
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(respond))
-    ink = DiscordInk(client, http=http)
-    segment = FileSegment(
-        data=FileData(
-            file="https://cdn.discordapp.com/signed/image.png?x=1",
-            url="https://cdn.discordapp.com/signed/image.png?x=1",
-            name="diagram.png",
-        )
+
+@pytest.fixture
+async def download_channel(cdn: dict[str, httpx2.Response]) -> DiscordTentacle:
+    config = DiscordChannelConfig(
+        bot_token=SecretStr("discord-test"), agents=["inkling"]
     )
+    channel = DiscordTentacle("discord-main", Octomate(), config=config)
+    await channel.ink.http.aclose()
+    channel.ink.http = httpx2.AsyncClient(
+        transport=httpx2.MockTransport(lambda request: cdn[str(request.url)])
+    )
+    return channel
 
-    assert isinstance(segment.data, FileData)
-    image = await ink.download_file(segment.data, "700")
-    await ink.__aexit__(None, None, None)
 
-    assert image is not None
-    assert await image.read() == b"image"
-    assert image.filename == "diagram.png"
-    assert image.content_type == "image/png"
-    await image.close()
-    assert http.is_closed
+async def test_download_image_file_preserves_mime_and_closes_http(
+    download_channel: DiscordTentacle, cdn: dict[str, httpx2.Response]
+) -> None:
+    url = "https://cdn.discordapp.com/signed/image.png?x=1"
+    cdn[url] = httpx2.Response(
+        200, content=b"image", headers={"content-type": "image/png"}
+    )
+    file = FileData(file=url, name="diagram.png")
+    reader = AttachmentReader(
+        ink=download_channel.ink, message_id="700", max_file_size=5
+    )
+    async with download_channel.ink, reader.open(file) as image:
+        assert image is not None
+        assert await image.read() == b"image"
+        assert image.filename == "diagram.png"
+        assert image.content_type == "image/png"
+    assert download_channel.ink.http.is_closed
+
+
+async def test_failed_download_closes_response_without_reading_body(
+    download_channel: DiscordTentacle, cdn: dict[str, httpx2.Response]
+) -> None:
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"forbidden"
+
+    url = "https://cdn.discordapp.com/expired"
+    cdn[url] = httpx2.Response(403, content=chunks())
+    reader = AttachmentReader(
+        ink=download_channel.ink, message_id="700", max_file_size=5
+    )
+    async with download_channel.ink:
+        with pytest.raises(httpx2.HTTPStatusError):
+            async with reader.open(FileData(file=url)):
+                pytest.fail("unexpected upload")
+    assert cdn[url].is_closed
+    assert not cdn[url].is_stream_consumed
 
 
 @dataclass
@@ -857,26 +868,49 @@ async def test_a_server_the_requester_does_not_share_is_refused(
         await DiscordInk(client).list_addresses(REQUESTER, inside)
 
 
-async def test_download_file_retains_bytes_name_and_mime(
-    client: discord.Client,
+async def test_discord_stops_reading_only_the_oversized_attachment(
+    download_channel: DiscordTentacle,
+    cdn: dict[str, httpx2.Response],
+    in_memory_engine: AsyncEngine,
+    tmp_path: Path,
 ) -> None:
-    async def respond(request: httpx2.Request) -> httpx2.Response:
-        assert str(request.url) == "https://cdn.discordapp.com/report?token=1"
-        return httpx2.Response(
-            200, content=b"pdf", headers={"content-type": "application/pdf"}
+    channel = download_channel
+    user = await a_registered_user("alice", profiles={channel.id: "100"})
+    channel.files.attachments.max_file_size = ByteSize(3)
+    channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
+
+    async def chunks(oversized: bool) -> AsyncIterator[bytes]:
+        yield b"ab"
+        yield b"cd" if oversized else b"c"
+        if oversized:
+            pytest.fail("read past the chunk that exceeded the limit")
+
+    event = MessageEvent(
+        sender=UserProfile(channel_user_id="100"),
+        segments=[TextSegment(data={"text": "read this"})],
+    )
+    for name in ("big", "small"):
+        url = f"https://cdn.discordapp.com/{name}"
+        cdn[url] = httpx2.Response(
+            200,
+            content=chunks(name == "big"),
+            headers={"content-length": "1", "content-type": "application/pdf"},
+        )
+        event.segments.append(
+            FileSegment(data=FileData(file=url, name=f"{name}.pdf", size=1))
         )
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
-        ink = DiscordInk(client, http=http)
-        upload = await ink.download_file(
-            FileData(
-                file="https://cdn.discordapp.com/report?token=1", name="report.pdf"
-            ),
-            "700",
-        )
-        try:
-            assert await upload.read() == b"pdf"
-            assert upload.filename == "report.pdf"
-            assert upload.content_type == "application/pdf"
-        finally:
-            await upload.close()
+    async with channel.ink:
+        await channel.submerge(event)
+    assert all(response.is_closed for response in cdn.values())
+    text, kept = event.segments
+    assert isinstance(text, TextSegment)
+    assert text.data["text"] == "read this"
+    assert "annotations" in text.data
+    assert text.data["annotations"].references[0].path == "big.pdf"
+    assert isinstance(kept, FileSegment)
+    assert isinstance(kept.data, StoredFileData)
+    stored = await channel.files.get(kept.data.file_id, owner_id=user.id)
+    assert stored.name == "small.pdf"
+    assert stored.media_type == "application/pdf"
+    assert await channel.files.read(stored.id, owner_id=user.id) == b"abc"

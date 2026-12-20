@@ -350,33 +350,39 @@ class CommandManager(Manager):
             descriptors = {
                 descriptor.id: descriptor for descriptor in catalog.descriptors
             }
-            descriptor = descriptors.get(intent.command_id)
-            if catalog.status != "ready":
-                yield CommandError(
-                    status="stale" if catalog.status == "loading" else catalog.status,
-                    message=catalog.message
-                    or "The command catalog changed; discover it again.",
-                )
-            elif descriptor is None:
-                yield CommandError(
-                    status="unknown", message="This command is no longer available."
-                )
-            elif descriptor.unavailable_reason is not None:
-                yield CommandError(
-                    status="unavailable", message=descriptor.unavailable_reason
-                )
-            elif descriptor.requires_conversation and conversation_id is None:
-                yield CommandError(
-                    status="unavailable",
-                    message="This command requires an existing conversation.",
-                )
-            elif intent.attachments and descriptor.accepts_attachments is not True:
-                yield CommandError(
-                    status="unsupported",
-                    message="This command does not declare attachment support.",
-                )
-            else:
-                yield ValidatedCommand(surface, profile, descriptor)
+            match descriptors.get(intent.command_id):
+                case _ if catalog.status != "ready":
+                    yield CommandError(
+                        status="stale"
+                        if catalog.status == "loading"
+                        else catalog.status,
+                        message=catalog.message
+                        or "The command catalog changed; discover it again.",
+                    )
+                case None:
+                    yield CommandError(
+                        status="unknown", message="This command is no longer available."
+                    )
+                case CommandDescriptor(unavailable_reason=str() as reason):
+                    yield CommandError(status="unavailable", message=reason)
+                case CommandDescriptor(requires_conversation=True) if (
+                    conversation_id is None
+                ):
+                    yield CommandError(
+                        status="unavailable",
+                        message="This command requires an existing conversation.",
+                    )
+                case descriptor if (
+                    intent.attachments and descriptor.accepts_attachments is not True
+                ):
+                    yield CommandError(
+                        status="unsupported",
+                        message="This command does not declare attachment support.",
+                    )
+                case _ if self.threads.files.too_many_attachments(intent.attachments):
+                    yield CommandError(status="failed", message="Too many attachments")
+                case descriptor:
+                    yield ValidatedCommand(surface, profile, descriptor)
 
     @asynccontextmanager
     async def execute[OutputT, DepsT](

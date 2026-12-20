@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-import base64
 import logging
-from pathlib import Path
-
-import anyio
 
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import (
     AtSegment,
-    FileData,
     FileSegment,
     MarkdownSegment,
     MessageSegment,
@@ -29,13 +24,6 @@ from octomate.types.json import JsonObject
 from octomate.utils import strip_markdown
 
 logger = logging.getLogger(__name__)
-
-
-async def inline_base64(path: Path) -> str:
-    """Read a local file and encode it as a NapCat `base64://` reference so the
-    OneBot side uploads it inline. Missing files raise (fail-fast)."""
-    data = await anyio.Path(path).read_bytes()
-    return f"base64://{base64.b64encode(data).decode()}"
 
 
 class NapcatChromo(Chromo[str | bytes, NapcatOutboundMessage]):
@@ -68,10 +56,7 @@ class NapcatChromo(Chromo[str | bytes, NapcatOutboundMessage]):
     async def outbound_segments(
         self, segments: list[MessageSegment]
     ) -> list[NapcatOutboundMessage]:
-        """Convert output segments to a single OneBot message. octomate's segment
-        shape (`{"type", "data"}`) is OneBot's: text/markdown flatten through
-        `strip_markdown`, image/file rewrite `data.file` to an inline `base64://`
-        reference, and anything else (e.g. a card) degrades to its text form."""
+        """Convert non-file segments to a single OneBot message."""
         onebot: list[JsonObject] = []
         for seg in segments:
             match seg:
@@ -81,13 +66,8 @@ class NapcatChromo(Chromo[str | bytes, NapcatOutboundMessage]):
                         onebot.append({"type": "text", "data": {"text": text}})
                 case AtSegment():
                     onebot.append({"type": "at", "data": {"qq": seg.data.user_id}})
-                case FileSegment(data=FileData() as file):
-                    data: JsonObject = {"file": await inline_base64(file.path)}
-                    if not file.is_image and file.name:
-                        data["name"] = file.name
-                    onebot.append(
-                        {"type": "image" if file.is_image else "file", "data": data}
-                    )
+                case FileSegment():
+                    raise ValueError("File segments require an authorized upload")
                 case _:
                     text = str(seg)
                     if text:

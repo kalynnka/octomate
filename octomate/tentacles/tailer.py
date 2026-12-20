@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -156,7 +157,7 @@ class NativeRun:
             run_id, threads, locks, address, state.sender, messages, state.recorded
         )
 
-    async def prompt(
+    async def prompt[Data: str | bytes](
         self,
         *,
         message_id: str,
@@ -164,7 +165,7 @@ class NativeRun:
         timestamp: datetime,
         metadata: JsonObject | None = None,
         actor_kind: ChannelActorKind = "human",
-        attachments: list[InlineAttachment] | None = None,
+        attachments: list[InlineAttachment[Data]] | None = None,
     ) -> AgentMessageEvent | EnqueuedMessagesEvent | SystemMessageEvent | None:
         """Record a source prompt once and return its event at this point.
 
@@ -179,6 +180,44 @@ class NativeRun:
             if isinstance(text, TextContent)
             else None
         )
+        limits = self.threads.files.attachments
+        # Each group of up to three bytes uses four Base64 characters.
+        max_encoded_size = min(
+            limits.max_message_size, 4 * ((limits.max_file_size + 2) // 3)
+        )
+        accepted: list[InlineAttachment[bytes]] = []
+        skipped: list[str] = []
+        skip_note = "Attachment size limit exceeded."
+        if attachments and len(attachments) > limits.max_files_per_message:
+            skipped.append(f"{len(attachments)} attachments")
+            skip_note = "Attachment count limit exceeded."
+            attachments = None
+        for item in attachments or []:
+            data = item.data
+            if isinstance(data, str):
+                if len(data) > max_encoded_size:
+                    skipped.append(item.name)
+                    continue
+                try:
+                    data = base64.b64decode(data, validate=True)
+                except ValueError:
+                    continue
+            if len(data) > limits.max_file_size:
+                skipped.append(item.name)
+                continue
+            accepted.append(
+                InlineAttachment(name=item.name, media_type=item.media_type, data=data)
+            )
+        if skipped:
+            body = text.content if isinstance(text, TextContent) else text
+            annotations = annotations or MessageAnnotations.from_channel(
+                self.address.channel_tentacle_id, body
+            )
+            for name in skipped:
+                annotations.reference(name, "Unimported attachment", note=skip_note)
+            text = TextContent(
+                body, metadata={"annotations": annotations.model_dump(mode="json")}
+            )
         agent = annotations.agent if annotations else None
         async with self.locks.hold(self.address.chat_id):
             inbound = await self.threads.record_native_prompt(
@@ -188,7 +227,7 @@ class NativeRun:
                 sender=self.sender,
                 timestamp=timestamp,
                 actor_kind="agent" if agent is not None else actor_kind,
-                attachments=attachments,
+                attachments=accepted,
             )
         attachment_ids: list[JsonValue] = [
             str(segment.data.file_id)
@@ -198,7 +237,7 @@ class NativeRun:
         ]
         if attachment_ids:
             metadata = {**(metadata or {}), "attachment_ids": attachment_ids}
-        elif attachments:
+        elif accepted:
             for segment in inbound.segments:
                 if (
                     not isinstance(segment, TextSegment)

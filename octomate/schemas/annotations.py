@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Self
 
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
@@ -43,7 +43,7 @@ class MessageAnnotations(BaseModel):
     raw: str = Field(
         description="Original harness text before separating injected context or citations."
     )
-    source: Literal["codex", "claude", "deepseek"]
+    source: Literal["codex", "claude", "deepseek", "channel"]
     quotes: list[MessageQuote] = Field(
         default_factory=list, exclude_if=lambda quotes: not quotes
     )
@@ -52,6 +52,14 @@ class MessageAnnotations(BaseModel):
     )
     contexts: list[MessageContext] = Field(default_factory=list)
     references: list[FileReference] = Field(default_factory=list)
+
+    @classmethod
+    def from_channel(cls, channel_id: str, raw: str) -> Self:
+        match channel_id:
+            case "codex" | "claude" | "deepseek":
+                return cls(source=channel_id, raw=raw)
+            case _:
+                return cls(source="channel", raw=raw)
 
     def reference(
         self,

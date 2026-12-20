@@ -7,9 +7,16 @@ merge-extensible session events preserve unknown fields in replay metadata.
 
 from __future__ import annotations
 
+from functools import cached_property
 from typing import Annotated, Literal
 
-from octomate_protocol.deepseek import PERMISSIVE, RpcError
+from octomate_protocol.deepseek import (
+    PERMISSIVE,
+    AttachmentRef,
+    InlineMedia,
+    RpcError,
+    prompt_media,
+)
 from pydantic import (
     BaseModel,
     Field,
@@ -55,6 +62,10 @@ class SessionEvent(BaseModel):
     time: float
     data: JsonValue = None
     ignorable: bool = False
+
+    @cached_property
+    def prompt_attachments(self) -> list[AttachmentRef | InlineMedia]:
+        return prompt_media(self.data) if self.type == "user/message" else []
 
 
 class TodoItem(TypedDict):

@@ -6,21 +6,21 @@ The stream is the only assembler — the server never opens a transcript file.""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 from time import monotonic
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import pytest
 from anyio.abc import ObjectSendStream
-from pydantic import JsonValue
+from pydantic import ByteSize, JsonValue
 from pydantic_ai.messages import (
     EnqueuedMessagesEvent,
     ModelRequest,
-    TextContent,
     UserPromptPart,
 )
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -696,13 +696,90 @@ async def test_another_agents_message_opens_a_turn_as_that_agents() -> None:
     assert said.message_id == rows[1].id
 
 
-@pytest.mark.parametrize("disabled", [False, True])
-async def test_native_media_in_opening_steering_and_queued_prompts(
-    disabled: bool,
+@pytest.mark.parametrize(
+    ("file_limit", "encoded_limit", "count_limit"),
+    [(3, 8, 3), (4, 4, 3), (3, 8, 2)],
+    ids=["decoded", "encoded", "count"],
+)
+async def test_native_prompt_checks_count_before_individual_sizes(
+    file_limit: int,
+    encoded_limit: int,
+    count_limit: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = Octomate()
-    if disabled:
-        app.config.attachments.native_collection = "disabled"
+    app.config.attachments.max_file_size = ByteSize(file_limit)
+    app.config.attachments.max_message_size = ByteSize(encoded_limit)
+    app.config.attachments.max_files_per_message = count_limit
+    decode = Mock(wraps=base64.b64decode)
+    monkeypatch.setattr(base64, "b64decode", decode)
+    sender = an_owned_profile("claude", "lu", user=await a_user())
+    tailer = ClaudeTranscriptTailer(
+        app.conversations, app.threads, agent_tentacle_id="claude"
+    )
+    opening = prompt_record("first", "", 1)
+    opening["message"] = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "inspect"},
+            {
+                "type": "document",
+                "title": "report.pdf",
+                "source": {
+                    "type": "base64",
+                    "media_type": "application/pdf",
+                    "data": "YWJjZA==",
+                },
+            },
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": "YWJj"},
+            },
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": "ZGVm"},
+            },
+        ],
+    }
+    async with app.nerves.events.publish(SESSION_ADDRESS) as impulses:
+        state, _ = await tailer.attach_remote(
+            SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
+        )
+        await feed_records(
+            tailer,
+            state,
+            [opening, assistant_record("a", 2, [{"type": "text", "text": "done"}])],
+        )
+        await tailer.finish_remote(state)
+    thread = await a_loaded_thread(app.threads, SESSION_KEY)
+    inbound, reply = thread.messages
+    assert inbound.message_text == "inspect"
+    assert reply.message_text == "done"
+    text = inbound.segments[0]
+    assert isinstance(text, TextSegment)
+    assert "annotations" in text.data
+    if count_limit == 2:
+        decode.assert_not_called()
+        assert len(inbound.segments) == 1
+        [notice] = text.data["annotations"].references
+        assert notice.path == "3 attachments"
+        assert notice.note == "Attachment count limit exceeded."
+        return
+    assert [call.args[0] for call in decode.call_args_list] == ["YWJj", "ZGVm"]
+    assert [ref.path for ref in text.data["annotations"].references] == ["report.pdf"]
+    ids = [
+        segment.data.file_id
+        for segment in inbound.segments
+        if isinstance(segment.data, StoredFileData)
+    ]
+    assert [await app.files.read(id_, owner_id=sender.user_id) for id_ in ids] == [
+        b"abc",
+        b"def",
+    ]
+
+
+async def test_native_media_in_opening_steering_and_queued_prompts() -> None:
+    app = Octomate()
     owner = await a_user()
     sender = an_owned_profile("claude", "lu", user=owner)
     tailer = ClaudeTranscriptTailer(
@@ -760,10 +837,7 @@ async def test_native_media_in_opening_steering_and_queued_prompts(
         queued,
         assistant_record("a", 4, [{"type": "text", "text": "done"}]),
     ]
-    async with (
-        app.nerves.events.subscribe(ThreadTopic(SESSION_KEY)) as live,
-        app.nerves.events.publish(SESSION_ADDRESS) as impulses,
-    ):
+    async with app.nerves.events.publish(SESSION_ADDRESS) as impulses:
         for batch in (records[:-1], records):
             state, _ = await tailer.attach_remote(
                 SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
@@ -773,16 +847,11 @@ async def test_native_media_in_opening_steering_and_queued_prompts(
                 await tailer.finish_remote(state)
             else:
                 tailer.detach_remote(state)
-        prompts = [
-            impulse.event.messages[0]
-            for impulse in held(live)
-            if isinstance(impulse.event, EnqueuedMessagesEvent)
-        ]
     thread = await a_loaded_thread(app.threads, SESSION_KEY)
     rows = [row for row in thread.messages if row.direction == "inbound"]
     assert [row.message_text for row in rows] == [
         "inspect",
-        "" if disabled else None,
+        None,
         "compare",
     ]
     ids = [
@@ -793,28 +862,6 @@ async def test_native_media_in_opening_steering_and_queued_prompts(
         ]
         for row in rows
     ]
-    if disabled:
-        assert not any(ids)
-        [segment] = rows[1].segments
-        assert isinstance(segment, TextSegment)
-        assert "annotations" in segment.data
-        assert segment.data["annotations"].references[0].path == "report.pdf"
-        assert segment.data["annotations"].references[0].note == (
-            "Server security settings blocked this attachment."
-        )
-        request = prompts[1]
-        assert isinstance(request, ModelRequest)
-        [part] = request.parts
-        assert isinstance(part, UserPromptPart)
-        assert isinstance(part.content, list)
-        [content] = part.content
-        assert isinstance(content, TextContent)
-        assert content.metadata["annotations"] == segment.data[
-            "annotations"
-        ].model_dump(mode="json")
-        async with async_session() as session:
-            assert await session.count(File) == 0
-        return
     assert list(map(len, ids)) == [1, 1, 3]
     async with async_session() as session:
         assert len(await session.list(File)) == 5
