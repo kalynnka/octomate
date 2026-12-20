@@ -155,7 +155,7 @@ class Octomate(FastAPI):
     # the typed views below are readings of this dict, taken fresh each time: a
     # router builder reads `channels` while `connect` is still mounting.
     tentacles: dict[str, Tentacle] = field(default_factory=dict)
-    # Accepted reflexes by original surface: admission, executor and activity time.
+    # Accepted reflexes by the thread that receives follow-ups and stop requests.
     # TODO: Move admission, executor ownership and accepted stop intent to shared
     # coordination before supporting core replicas or independent agent workers.
     # Only this core has the full active-reflex map; interrupt routing and handoff

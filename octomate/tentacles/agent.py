@@ -844,7 +844,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                     elif not pending.done():
                         pending.set_result(signal)
                     return
-            case DrivenAwakeSignal() | NativeAwakeSignal():
+            case DrivenAwakeSignal():
+                origin = signal.destination or signal.address
+            case NativeAwakeSignal():
                 origin = signal.address
             case CommandSignal():
                 origin = signal.context.address
@@ -858,7 +860,7 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 raise ValueError("Unsupported awake signal")
         if origin is None:
             raise ValueError("A reflex requires its original surface")
-        thread = ThreadKey.model_validate(origin)
+        thread = origin.key
         control = Interruption()
         task = asyncio.create_task(
             self.reflex(signal, origin=origin, interruption=control, source=source)
@@ -887,14 +889,12 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
         from octomate.reflex.state import ActiveReflex, ReflexDeps, ReflexState
 
         host = self.octomate
-        thread = ThreadKey.model_validate(origin)
-        if isinstance(signal, DeferredActionBatchResponse | NativeGatewaySignal):
-            async with self.nerves.events.subscribe(ThreadTopic(thread)) as events:
-                while thread in host.active_reflexes:
-                    await events.receive()
+        thread = origin.key
         continuation = isinstance(signal, ContinueSignal) and signal.woke_at is not None
         if not continuation and thread in host.active_reflexes:
-            if isinstance(signal, NativeAwakeSignal):
+            if isinstance(signal, NativeAwakeSignal) or (
+                isinstance(signal, DrivenAwakeSignal) and signal.destination is not None
+            ):
                 raise StillAwake()
             if isinstance(signal, CommandSignal):
                 refusal = CommandError(status="busy", message=str(StillAwake()))
@@ -908,7 +908,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                         )
                     )
                 return refusal
+        source_address = signal.source_address if continuation else origin
         if isinstance(signal, DrivenAwakeSignal):
+            source_address = signal.address
             profile = signal.messages[-1].sender
         elif isinstance(signal, CommandSignal):
             context = signal.context
@@ -937,7 +939,10 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 )
         else:
             raise ValueError("Unsupported awake signal")
-        async with self.nerves.events.publish(origin, retain=True) as impulses:
+        if isinstance(signal, DeferredActionBatchResponse | NativeGatewaySignal):
+            while active := host.active_reflexes.get(thread):
+                await asyncio.shield(active.asleep)
+        async with self.nerves.events.publish(source_address, retain=True) as impulses:
             state = ReflexState(user_profile=profile, interruption=interruption)
             deps = ReflexDeps(
                 workspaces=host.workspaces,
@@ -956,7 +961,9 @@ class AgentTentacle[AgentOutputT, AgentDepsT](Tentacle, ABC):
                 if state.thread is None or thread in host.active_reflexes:
                     return None
             if not continuation:
-                host.active_reflexes[thread] = ActiveReflex(now_utc(), self.id)
+                host.active_reflexes[thread] = ActiveReflex(
+                    now_utc(), self.id, owner_id=profile.user_id
+                )
             return await run_reflex(signal, origin=origin, state=state, deps=deps)
 
     def relax(self, task: asyncio.Task[ReflexGraphResult | None]) -> None:

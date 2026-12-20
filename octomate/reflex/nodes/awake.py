@@ -3,6 +3,7 @@ transition."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 
@@ -59,9 +60,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         *,
         active: ActiveReflex | None = None,
     ) -> Thread | None:
-        """Resolve the execution thread. On a busy surface only pending input
-        left after sleep can start a fresh reflex.
-        """
+        """Resolve the execution thread or deliver a follow-up to its active run."""
         thread: Thread | UUID7 | ThreadKey
         signal = self.signal
         owner_id = state.user_profile.user_id
@@ -69,7 +68,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             if (
                 not isinstance(signal, DrivenAwakeSignal)
                 or owner_id is None
-                or deps.resolve_target(signal.address).starts_task
+                or (signal.address.chat_type == "group" and active.owner_id != owner_id)
             ):
                 logging.getLogger(__name__).info(
                     "Thread %s is already awake; leaving input in its ledger",
@@ -85,17 +84,21 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             if thread.id != trigger.thread_id:
                 raise ValueError("The nudge must belong to the running thread")
             await threads.advance_cursor(thread, target=trigger.id)
-            await active.ready_or_asleep.wait()
+            # React can close the invocation and replace ready before we resume.
+            while not active.ready.done() and not active.asleep.done():
+                await asyncio.wait(
+                    (active.ready, active.asleep), return_when=asyncio.FIRST_COMPLETED
+                )
             if active.interrupt_requested or state.interruption.requested:
                 return None
-            if active.invocation_topic is not None:
+            if active.ready.done():
                 agent = deps.agent(active.agent_id)
-                agent.nerves.signals.dispatch(active.invocation_topic, NudgeSignal())
+                agent.nerves.signals.dispatch(active.ready.result(), NudgeSignal())
                 return None
 
             # React may have picked up the target in its final read.
             if (
-                active.outcome != "completed"
+                active.asleep.result() != "completed"
                 or not await threads.pending_prompt_messages(
                     thread, active.agent_id, trigger_message_id=trigger.id
                 )
@@ -287,7 +290,7 @@ class Awake(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             )
             ctx.state.trigger_message = messages[-1]
         ctx.state.user_profile = self.signal.messages[-1].sender
-        return Route(agent_id=self.signal.agent_id)
+        return Route(agent_id=self.signal.agent_id, destination=self.signal.destination)
 
     async def thread_operation(
         self,

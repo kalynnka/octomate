@@ -471,6 +471,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                         address,
                     )
                     return
+            signal = await self.awake_signal(event, thread_message)
             self.nerves.signals.dispatch(
                 AgentTopic(
                     (
@@ -480,7 +481,7 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
                     )
                     or self.agent_ids[0]
                 ),
-                DrivenAwakeSignal([event], trigger_message=thread_message),
+                signal,
             )
         except Exception:
             # The active `ingest` span carries the full error: one from before the turn
@@ -491,6 +492,24 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
             logger.exception(
                 "Channel %s: error in ingest [trace_id=%s]", self.id, trace_id
             )
+
+    async def awake_signal(
+        self, event: MessageEvent, trigger: ThreadMessage
+    ) -> DrivenAwakeSignal:
+        """Open a platform task before dispatch so its first turn owns its replies."""
+        signal = DrivenAwakeSignal([event], trigger_message=trigger)
+        if (
+            event.sender.user_id is None
+            or event.chat_type == "thread"
+            or not self.accepts_sub_thread(signal.address)
+            or (event.chat_type == "dm" and self.dm_strategy != "thread")
+            or not any(str(segment) for segment in trigger.segments)
+        ):
+            return signal
+        destination = await self.start_thread(
+            signal.address, trigger.message_text or "", root_message=trigger
+        )
+        return replace(signal, destination=destination)
 
     async def open_dm(
         self, user_id: str, opener: str | None = None

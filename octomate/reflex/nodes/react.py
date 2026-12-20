@@ -25,7 +25,6 @@ from octomate.reflex.state import (
     ReflexState,
 )
 from octomate.schemas.segments import FileSegment, StoredFileData
-from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import SummonDecision
 from octomate.signals import NudgeSignal, Signal
 from octomate.telemetry import reflex_logfire
@@ -88,9 +87,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
         thread = state.thread
         if thread is None:
             raise ValueError("agent run requires a thread to own its conversation")
-        origin = (
-            ThreadKey.model_validate(deps.origin) if deps.origin is not None else None
-        )
+        origin = deps.origin.key if deps.origin is not None else None
         user_prompt = (
             None
             if self.resume_batch_id is not None or self.tool_results is not None
@@ -104,7 +101,7 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
                 raise ValueError("Opening message IDs require a source thread address")
             if source != target_address:
                 source_thread = await deps.admit(
-                    ThreadKey.model_validate(source),
+                    source.key,
                     owner_id=state.user_profile.user_id,
                 )
 
@@ -191,6 +188,11 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             ):
                 yield HabitatPreparationEvent(phase="ready")
                 opening = source_ids[-1] if source_ids else None
+                if (
+                    state.trigger_message is not None
+                    and thread.parent_thread_id == state.trigger_message.thread_id
+                ):
+                    opening = state.trigger_message.id
                 async for event in stream:
                     # A silent turn can return its result without ever signalling ready.
                     if opening is not None and isinstance(
@@ -274,12 +276,10 @@ class React(BaseNode[ReflexState, ReflexDeps, ReflexGraphResult]):
             reader = asyncio.create_task(self.steer(ctx, agent, invocation, signals))
             try:
                 with agent.nerves.signals.accept(topic, signals):
-                    active.invocation_topic = topic
-                    active.ready_or_asleep.set()
+                    active.ready.set_result(topic)
                     yield
             finally:
-                active.invocation_topic = None
-                active.ready_or_asleep.clear()
+                active.ready = asyncio.Future()
                 reader.cancel()
                 with suppress(asyncio.CancelledError):
                     await reader

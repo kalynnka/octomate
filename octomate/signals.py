@@ -58,6 +58,7 @@ class DrivenAwakeSignal(AwakeSignal):
     messages: list[MessageEvent]
     trigger_message: ThreadMessage | None = None  # Persisted incoming message.
     agent_id: str | None = None  # Caller-selected executor; otherwise Route selects it.
+    destination: ChannelAddress | None = None  # Platform thread opened for this task.
     event_kind: Literal["driven_awake_signal"] = "driven_awake_signal"
 
     def __bool__(self) -> bool:

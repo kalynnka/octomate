@@ -46,7 +46,6 @@ from octomate.schemas.commands import (
     CommandResult,
 )
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.thread import ThreadKey
 from octomate.schemas.triage import AgentRouteKey, ResponseTargetMode, SummonDecision
 from octomate.signals import (
     AwakeSignal,
@@ -115,9 +114,8 @@ async def run_reflex(
     if deps.executor is None:
         raise ValueError("Running a reflex requires an executor")
     reflexes = deps.agent(deps.executor).octomate.active_reflexes
-    key = ThreadKey.model_validate(origin)
-    if key not in reflexes:
-        raise RuntimeError(f"No active reflex registered for {key}")
+    if origin.key not in reflexes:
+        raise RuntimeError(f"No active reflex registered for {origin.key}")
     started = signal.woke_at if isinstance(signal, ContinueSignal) else None
     woke_at = started or now_utc()
     if isinstance(signal, CommandSignal):
@@ -138,7 +136,7 @@ async def run_reflex(
                 if deps.source is None:
                     raise ValueError("the native route requires an attached source")
                 state.thread = await deps.admit(
-                    ThreadKey.model_validate(signal.address),
+                    signal.address.key,
                     owner_id=state.user_profile.user_id,
                 )
                 state.conversation_id = signal.conversation_id
@@ -200,9 +198,8 @@ async def run_reflex(
                         )
                     )
             finally:
-                active = reflexes.pop(key)
-                active.outcome = outcome
-                active.ready_or_asleep.set()
+                active = reflexes.pop(origin.key)
+                active.asleep.set_result(outcome)
                 await deps.impulses.send(
                     Impulse(
                         ReflexAsleepEvent(
