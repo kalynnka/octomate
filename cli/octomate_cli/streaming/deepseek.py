@@ -10,7 +10,7 @@ endpoint, the event's dense `seq` standing where a file tail's byte offsets
 stand (`start = seq`, `end = seq + 1`). The server assembles the turns; the
 server never speaks to this machine's dsh.
 
-User attachments travel as binary chunks after the referring entry. For a
+Opted-in provider files travel as binary chunks after the referring entry. For a
 session whose last turn is still open, the gateway's reader
 *synthesizes* `turn/end {reason: interrupted}` closers in memory — and if the
 session's own process later completes the turn, the log's real events land on
@@ -302,6 +302,7 @@ class AttachmentBatch:
     session_id: str
     stack: contextlib.ExitStack
     max_file_size: int | None
+    max_files_per_message: int | None
     archive: ZipFile | None = None
 
     def read(self, ref: AttachmentRef) -> bytes:
@@ -321,9 +322,15 @@ class AttachmentBatch:
             return source.read(ref.bytes + 1)
 
     def resolve(self, data: JsonValue) -> dict[str, bytes]:
+        refs = prompt_media(data)
+        if (
+            self.max_files_per_message is not None
+            and len(refs) > self.max_files_per_message
+        ):
+            return {}
         files: dict[str, bytes] = {}
-        for ref in prompt_media(data):
-            if not isinstance(ref, AttachmentRef) or ref.attachment_id in files:
+        for ref in refs:
+            if not isinstance(ref, AttachmentRef):
                 continue
             key = ref.attachment_id
             try:
@@ -409,6 +416,7 @@ async def stream_session(
     """One connection's life. True when the session is done (the server said
     finalize, or it went idle); False to reconnect and resume."""
     history = await asyncio.to_thread(DshHistoryClient, dsh_url)
+    upload_files = cli_settings().attachments.upload_provider_files
     credential = await asyncio.to_thread(bearer, url, token)
     if credential is None:
         raise LoginRequired("No CLI credential found. Run `octomate login`.")
@@ -454,7 +462,11 @@ async def stream_session(
             sent = False
             with contextlib.ExitStack() as stack:
                 batch = AttachmentBatch(
-                    history, session_id, stack, welcome.max_file_size
+                    history,
+                    session_id,
+                    stack,
+                    max_file_size=welcome.max_file_size,
+                    max_files_per_message=welcome.max_files_per_message,
                 )
                 for entry in shippable(entries):
                     seq = seq_of(entry)
@@ -469,11 +481,7 @@ async def stream_session(
                         )
                     files: dict[str, bytes] = {}
                     event = event_of(entry)
-                    if (
-                        welcome.accepts_attachment_chunks
-                        and event
-                        and event.get("type") == "user/message"
-                    ):
+                    if upload_files and event and event.get("type") == "user/message":
                         files = await asyncio.to_thread(
                             batch.resolve, event.get("data")
                         )

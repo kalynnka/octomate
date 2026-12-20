@@ -108,7 +108,7 @@ class PendingPrompt:
 
 
 def human_prompt(
-    event: SessionEvent, files: dict[str, bytes] | None = None
+    event: SessionEvent, files: dict[str, bytes] | None, *, over_limit: bool
 ) -> PendingPrompt | None:
     """The human's own words in a `user/message`, or None. dsh logs injected
     user-role messages in the same turn — `agent-instructions`, `plugin`
@@ -121,6 +121,13 @@ def human_prompt(
     mentions = MessageAnnotations(raw=text, source="deepseek")
     attachments: list[InlineAttachment[str | bytes]] = []
     for index, ref in enumerate(event.prompt_attachments, 1):
+        if over_limit:
+            mentions.reference(
+                ref.name or f"Attachment {index}",
+                "Unimported attachment",
+                note="Attachment count limit exceeded.",
+            )
+            continue
         if isinstance(ref, InlineMedia):
             data, media_type = ref.data, ref.media_type
         else:
@@ -317,6 +324,7 @@ class DeepseekEventTailer:
         entry: HistoryEntry,
         *,
         files: dict[str, bytes] | None = None,
+        over_limit: bool = False,
     ) -> AsyncGenerator[ReactStreamEvent[str], None]:
         """Fold one history entry; the route validates the sequence framing."""
         event = entry.event
@@ -353,10 +361,14 @@ class DeepseekEventTailer:
                 return
         turn = state.open_turn
         prompts: list[PendingPrompt] = []
+        prompt = (
+            human_prompt(event, files, over_limit=over_limit)
+            if event.type == "user/message"
+            else None
+        )
         match turn:
-            case None if event.type == "user/message":
-                if (prompt := human_prompt(event, files)) is not None:
-                    state.prompts.append(prompt)
+            case None if prompt is not None:
+                state.prompts.append(prompt)
                 return
             case None if event.type == "turn/start":
                 prompts, state.prompts = state.prompts, []
@@ -364,10 +376,9 @@ class DeepseekEventTailer:
                 state.open_turn = turn
             case None:
                 return
-            case _ if event.type == "user/message":
-                if (prompt := human_prompt(event, files)) is not None:
-                    prompts.append(prompt)
-                    turn.prompt_via_gateway |= prompt.via_gateway
+            case _ if prompt is not None:
+                prompts.append(prompt)
+                turn.prompt_via_gateway |= prompt.via_gateway
 
         if turn.native is None:
             if event.type == "turn/end":

@@ -196,23 +196,10 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if count != len(ids):
             raise ValueError("An attachment is unavailable or belongs to another user")
 
-    @property
-    def accepts_html_snapshots(self) -> bool:
-        return (
-            self.attachments.native_collection != "disabled"
-            and self.attachments.html_snapshots
-        )
-
-    @property
-    def accepts_provider_files(self) -> bool:
-        return self.attachments.native_collection == "provider"
-
     async def store_native_html(
         self, snapshots: list[HtmlSnapshot], *, owner_id: uuid.UUID
     ) -> AsyncIterator[tuple[HtmlReference, FileVariant]]:
         """Check one response's snapshots before storing each in display order."""
-        if not self.accepts_html_snapshots:
-            return
         if len(snapshots) > self.attachments.max_files_per_message:
             raise FileLimitExceeded("Too many attachments")
         for snapshot in snapshots.copy():
@@ -228,8 +215,8 @@ class FileManager(Manager, Locks[uuid.UUID]):
     async def store_native_attachments(
         self, attachments: list[InlineAttachment[bytes]], *, owner_id: uuid.UUID | None
     ) -> list[FileVariant]:
-        """Return stored files in prompt order, or an empty list when collection is disabled."""
-        if not attachments or self.attachments.native_collection == "disabled":
+        """Return stored files in prompt order."""
+        if not attachments:
             return []
         if owner_id is None:
             raise ValueError("Native attachments require a registered owner")

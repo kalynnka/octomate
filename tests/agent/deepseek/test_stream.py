@@ -235,8 +235,6 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order(
     app.config.attachments.max_message_size = ByteSize(8)
     app.config.attachments.max_file_size = ByteSize(limit)
     app.config.attachments.max_files_per_message = 4 if provider else 2
-    if provider:
-        app.config.attachments.native_collection = "provider"
     image, document = b"raw picture", b"file content"
     image_id = "sha256:" + hashlib.sha256(image).hexdigest()
     file_id = "sha256:" + hashlib.sha256(document).hexdigest()
@@ -312,8 +310,8 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order(
         with client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as websocket:
             websocket.send_text(hello_json())
             welcome = StreamWelcome.model_validate_json(websocket.receive_text())
-            assert welcome.accepts_attachment_chunks is provider
-            assert welcome.max_file_size == (limit if provider else None)
+            assert welcome.max_file_size == limit
+            assert welcome.max_files_per_message == (4 if provider else 2)
             for event in events:
                 line = StreamLine.model_validate_json(
                     line_json(welcome.conversation_id, event)
@@ -335,50 +333,82 @@ def test_attachment_only_prompt_keeps_files_in_prompt_order(
         client.portal.call(verify, welcome.conversation_id)
 
 
-@pytest.mark.parametrize("mixed", [False, True])
-def test_excess_attachments_are_refused_before_the_first_binary_frame(
-    mixed: bool, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("provider_count", [0, 1, 2])
+def test_excess_attachments_preserve_prompt_and_next_turn(
+    provider_count: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, tentacle = stream_client()
-    tentacle.files.attachments.native_collection = "provider"
     tentacle.files.attachments.max_files_per_message = 1
-    receive = AsyncMock(side_effect=AssertionError("unexpected binary read"))
-    monkeypatch.setattr(tentacle, "receive_attachment", receive)
+    feed = Mock(wraps=tentacle.session_tailer.feed_remote)
+    monkeypatch.setattr(tentacle.session_tailer, "feed_remote", feed)
     first = "sha256:" + hashlib.sha256(b"one").hexdigest()
     second = "sha256:" + hashlib.sha256(b"two").hexdigest()
-    event = ev(
-        0,
-        "user/message",
-        {
-            "content": [
-                {"type": "file", "attachment": {"attachmentId": first, "bytes": 3}},
-                {"type": "image", "mediaType": "image/png", "data": "YWJj"}
-                if mixed
-                else {
-                    "type": "file",
-                    "attachment": {"attachmentId": second, "bytes": 3},
-                },
-            ]
-        },
-    )
-    with client, client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as ws:
-        ws.send_text(hello_json())
-        welcome = StreamWelcome.model_validate_json(ws.receive_text())
-        line = StreamLine.model_validate_json(line_json(welcome.conversation_id, event))
-        line.attachment_sizes = {first: 3} if mixed else {first: 3, second: 3}
-        ws.send_text(line.model_dump_json())
-        with pytest.raises(WebSocketDisconnect) as closed:
-            ws.receive_text()
-        assert closed.value.code == 1008
-        assert closed.value.reason == "Too many attachments"
-        receive.assert_not_awaited()
+    events = turn_events(1, 0, "keep this", "done")
+    events[1]["data"] = {
+        "content": [
+            {"type": "text", "text": "keep this"},
+            {
+                "type": "file",
+                "attachment": {"attachmentId": first, "bytes": 3, "name": "one.txt"},
+            }
+            if provider_count
+            else {
+                "type": "file",
+                "mediaType": "text/plain",
+                "name": "one.txt",
+                "data": "b25l",
+            },
+            {"type": "image", "mediaType": "image/png", "data": "YWJj"}
+            if provider_count < 2
+            else {"type": "file", "attachment": {"attachmentId": second, "bytes": 3}},
+        ]
+    }
+    events.extend(turn_events(2, 4, "next", "ready"))
+
+    async def verify() -> None:
+        thread = await a_loaded_thread(
+            tentacle.octomate.threads, ThreadKey.model_validate(SESSION_ADDRESS)
+        )
+        prompts = [row for row in thread.messages if row.direction == "inbound"]
+        assert [row.message_text for row in prompts] == ["keep this", "next"]
+        [segment] = prompts[0].segments
+        assert isinstance(segment, TextSegment)
+        assert "annotations" in segment.data
+        refs = segment.data["annotations"].references
+        assert [ref.path for ref in refs] == ["one.txt", "Attachment 2"]
+        assert all(ref.note == "Attachment count limit exceeded." for ref in refs)
+
+    with client:
+        assert client.portal is not None
+        with client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as ws:
+            ws.send_text(hello_json())
+            welcome = StreamWelcome.model_validate_json(ws.receive_text())
+            assert welcome.max_files_per_message == 1
+            for event in events:
+                line = StreamLine.model_validate_json(
+                    line_json(welcome.conversation_id, event)
+                )
+                if event["seq"] == 1:
+                    line.attachment_sizes = dict.fromkeys(
+                        [first, second][:provider_count], 3
+                    )
+                ws.send_text(line.model_dump_json())
+                if first in line.attachment_sizes:
+                    ws.send_bytes(b"o")
+                    ws.send_bytes(b"ne")
+                if second in line.attachment_sizes:
+                    ws.send_bytes(b"two")
+            ws.send_text(StreamEof().model_dump_json())
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+            assert closed.value.code == 1000
+        assert feed.call_args_list[1].kwargs["files"] == {}
+        client.portal.call(verify)
 
 
-@pytest.mark.parametrize("chunk", [b"bad", b"too large", b"", None])
-def test_invalid_attachment_keeps_the_resume_position(chunk: bytes | None) -> None:
-    client, tentacle = stream_client()
-    if chunk is not None:
-        tentacle.octomate.config.attachments.native_collection = "provider"
+@pytest.mark.parametrize("chunk", [b"bad", b"too large", b""])
+def test_invalid_attachment_keeps_the_resume_position(chunk: bytes) -> None:
+    client, _ = stream_client()
     with client:
         with client.websocket_connect(DEEPSEEK_STREAM_PATH, headers=AUTH) as websocket:
             websocket.send_text(hello_json())
@@ -392,8 +422,7 @@ def test_invalid_attachment_keeps_the_resume_position(chunk: bytes | None) -> No
                 attachment_sizes={key: 3},
             )
             websocket.send_text(line.model_dump_json())
-            if chunk is not None:
-                websocket.send_bytes(chunk)
+            websocket.send_bytes(chunk)
             with pytest.raises(WebSocketDisconnect) as closed:
                 websocket.receive_text()
             assert closed.value.code == 1008

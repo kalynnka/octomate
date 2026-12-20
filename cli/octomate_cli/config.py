@@ -66,6 +66,21 @@ def project_config_path() -> Path:
     return Path.cwd() / PROJECT_CONFIG
 
 
+class AttachmentSettings(BaseModel):
+    """Extra uploads from this machine. Embedded bytes travel with the prompt."""
+
+    upload_provider_files: bool = Field(
+        default=False,
+        strict=True,
+        description="Fetch and upload files referenced by DeepSeek prompts when the server accepts them.",
+    )
+    upload_html_snapshots: bool = Field(
+        default=False,
+        strict=True,
+        description="Read and upload HTML visualizations referenced by Codex replies when the server accepts them.",
+    )
+
+
 class DeepseekSettings(BaseModel):
     """The native DeepSeek launcher and authenticated gateway."""
 
@@ -102,10 +117,7 @@ class CLISettings(BaseSettings):
         # An exported-but-empty variable means unset, and the files under it still
         # answer — what a shell that cleared one intends.
         env_ignore_empty=True,
-        # Weakest first: within one TOML source the later file wins, so the project's
-        # own beats the machine's. That is how one directory aims at a different
-        # server (a debug instance) without touching the default.
-        toml_file=(USER_CONFIG, PROJECT_CONFIG),
+        toml_file=USER_CONFIG,
     )
 
     url: str | None = Field(
@@ -126,6 +138,10 @@ class CLISettings(BaseSettings):
     mcp_auth: Literal["apikey", "oauth"] = Field(
         default="oauth",
         description="Native MCP installation authentication. OAuth installs invoke the harness's own login flow; API-key installs embed the configured token.",
+    )
+    attachments: AttachmentSettings = Field(
+        default_factory=AttachmentSettings,
+        description="Optional native uploads. Only the user config can grant permission in TOML.",
     )
     deepseek: DeepseekSettings = Field(
         default_factory=DeepseekSettings,
@@ -162,7 +178,7 @@ class CLISettings(BaseSettings):
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         """Which kinds of source there are, and in what order — per key, following
         Claude's own settings pattern: an explicit value wins, then the environment,
-        then the files. Which files is `toml_file`'s to say, above.
+        then the project and user files.
 
         The environment is ahead of the files for the cases with no home to write
         into, a container or a CI step. Everywhere else the files are the durable
@@ -175,7 +191,11 @@ class CLISettings(BaseSettings):
         *deployment's* environment, and reading it here would let a server's file
         decide a person's credential.
         """
-        return (init_settings, env_settings, TomlConfigSettingsSource(settings_cls))
+        user = TomlConfigSettingsSource(settings_cls)
+        project = TomlConfigSettingsSource(settings_cls, toml_file=PROJECT_CONFIG)()
+        project.pop("attachments", None)
+        user.init_kwargs.update(project)
+        return (init_settings, env_settings, user)
 
 
 @cache
@@ -204,7 +224,7 @@ def load_config(path: Path) -> dict[str, object]:
     except OSError:
         return {}
     try:
-        return tomllib.loads(text)
+        return dict(tomllib.loads(text))
     except tomllib.TOMLDecodeError as error:
         raise typer.BadParameter(f"{path}: {error}") from None
 

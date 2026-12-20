@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from ipaddress import IPv4Address
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 
 from octomate_protocol.config import CONFIG_FILES, config_home
 from octomate_protocol.config import OCTOMATE_HOME_ENV as OCTOMATE_HOME_ENV
@@ -84,19 +84,10 @@ def config_files() -> tuple[Path, ...]:
 
 
 class AttachmentConfig(BaseModel):
-    """Controls native collection and file transfer limits for this deployment."""
+    """File transfer limits for this deployment."""
 
     model_config = ConfigDict(extra="forbid")
 
-    native_collection: Literal["disabled", "embedded", "provider"] = Field(
-        default="embedded",
-        description="Store no separate native attachments, only embedded bytes, or also authenticated provider attachments. Raw transcript retention is independent.",
-    )
-    html_snapshots: bool = Field(
-        default=False,
-        strict=True,
-        description="Allow the Codex CLI to read bounded assistant HTML visualizations from the session workspace. Requires attachment collection to be enabled.",
-    )
     max_http_body_size: ByteSize = Field(
         default=ByteSize(210_000_000),
         gt=0,

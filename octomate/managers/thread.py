@@ -1404,29 +1404,19 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             else None
         )
         attachments = attachments or []
-        over_limit = len(attachments) > self.files.attachments.max_files_per_message
-        stored = []
-        if attachments and not over_limit:
-            stored = await self.files.store_native_attachments(
-                attachments, owner_id=sender.user_id
-            )
-        if attachments and not stored:
+        if len(attachments) > self.files.attachments.max_files_per_message:
             annotations = annotations or MessageAnnotations.from_channel(
                 address.channel_tentacle_id, body
             )
-            if over_limit:
-                annotations.reference(
-                    f"{len(attachments)} attachments",
-                    "Unimported attachment",
-                    note="Attachment count limit exceeded.",
-                )
-            else:
-                for file in attachments:
-                    annotations.reference(
-                        file.name,
-                        "Unimported attachment",
-                        note="Server security settings blocked this attachment.",
-                    )
+            annotations.reference(
+                f"{len(attachments)} attachments",
+                "Unimported attachment",
+                note="Attachment count limit exceeded.",
+            )
+            attachments = []
+        stored = await self.files.store_native_attachments(
+            attachments, owner_id=sender.user_id
+        )
 
         segments: list[MessageSegment] = []
         match annotations:

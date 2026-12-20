@@ -45,7 +45,7 @@ async def test_native_frames_keep_raw_lines_and_attach_unique_snapshots(
         ROOT,
         {ROOT: 0},
         cwd=str(tmp_path),
-        accepts_html_snapshots=enabled,
+        upload_html_snapshots=enabled,
     )
     if not enabled:
         source.unlink()
@@ -84,7 +84,7 @@ async def test_capture_needs_the_root_rollout_and_a_workspace(
         ROOT,
         {ROOT: 0},
         cwd=str(tmp_path) if child else "",
-        accepts_html_snapshots=True,
+        upload_html_snapshots=True,
     )
     id_ = uuid7() if child else ROOT
     frame = await tail.frame(id_, 0, len(raw) + 1, raw)
@@ -120,7 +120,7 @@ async def test_prompts_and_tool_output_cannot_trigger_file_reads(
         ROOT,
         {ROOT: 0},
         cwd=str(tmp_path),
-        accepts_html_snapshots=True,
+        upload_html_snapshots=True,
     )
     frame = await tail.frame(ROOT, 0, len(raw.encode()) + 1, raw.encode())
     assert frame.visualizations == []
@@ -158,7 +158,7 @@ async def test_native_capture_uses_the_same_bounded_file_checks(
         ROOT,
         {ROOT: 0},
         cwd=str(workspace),
-        accepts_html_snapshots=True,
+        upload_html_snapshots=True,
     )
     with pytest.raises((ValueError, OSError)):
         await tail.frame(ROOT, 0, len(raw.encode()) + 1, raw.encode())

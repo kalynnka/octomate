@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import hashlib
+import json
 from pathlib import Path
 from typing import Literal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from octomate_cli.config import (
@@ -19,7 +21,14 @@ from octomate_cli.main import app
 from octomate_cli.streaming import deepseek, files
 from octomate_cli.streaming.codex import CodexSessionTail
 from octomate_cli.streaming.files import tail_path
+from octomate_protocol.stream import (
+    StreamFinalize,
+    StreamLine,
+    StreamWelcome,
+)
 from typer.testing import CliRunner
+from uuid_utils.compat import uuid7
+from websockets.asyncio.server import ServerConnection, serve
 
 CLIENT_CONFIG = 'url = "https://normal.example"\ntoken = "test-token"\n'
 DEBUG_CONFIG = 'url = "http://127.0.0.1:8000"\ntoken = "debug-token"\n'
@@ -34,6 +43,95 @@ def client_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     project = project_config_path()
     project.parent.mkdir()
     return project
+
+
+def test_only_user_config_can_enable_extra_uploads(client_config: Path) -> None:
+    client_config.write_text(
+        DEBUG_CONFIG
+        + "[attachments]\nupload_provider_files = true\nupload_html_snapshots = true\n"
+    )
+    settings = CLISettings()
+    assert settings.url == "http://127.0.0.1:8000"
+    assert not settings.attachments.upload_provider_files
+    assert not settings.attachments.upload_html_snapshots
+
+    user_config_path().write_text(
+        CLIENT_CONFIG + "[attachments]\nupload_provider_files = true\n"
+    )
+    settings = CLISettings()
+    assert settings.attachments.upload_provider_files
+    assert not settings.attachments.upload_html_snapshots
+
+
+@pytest.mark.parametrize("agent", ["codex", "deepseek"])
+@pytest.mark.parametrize("opt_in", [True, False])
+async def test_extra_uploads_require_user_opt_in(
+    agent: Literal["codex", "deepseek"],
+    opt_in: bool,
+    client_config: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = client_config.parent
+    transcript = workspace / "session.jsonl"
+    setting = (
+        "upload_provider_files" if agent == "deepseek" else "upload_html_snapshots"
+    )
+    if opt_in:
+        user_config_path().write_text(
+            CLIENT_CONFIG + f"[attachments]\n{setting} = true\n"
+        )
+    root = uuid7()
+    welcome = StreamWelcome(conversation_id=root, offsets={root: 0})
+    received: list[str | bytes] = []
+
+    async def server(websocket: ServerConnection) -> None:
+        await websocket.recv()
+        await websocket.send(welcome.model_dump_json())
+        await websocket.send(StreamFinalize().model_dump_json())
+        async for message in websocket:
+            received.append(message)
+            if isinstance(message, str) and json.loads(message)["type"] == "eof":
+                return
+
+    async with asyncio.timeout(5), serve(server, "127.0.0.1", 0) as host:
+        url = f"ws://127.0.0.1:{next(iter(host.sockets)).getsockname()[1]}"
+        args = (url, "session", transcript, str(workspace), "test-token")
+        if agent == "codex":
+            source = workspace / "counter.html"
+            if opt_in:
+                source.write_text("<p>Counter</p>")
+            marker = "visualize" + json.dumps({"path": str(source)}) + ""
+            payload = {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"text": marker}],
+            }
+            raw = json.dumps({"type": "response_item", "payload": payload})
+            transcript.write_text(raw + "\n")
+            assert await files.stream_session(
+                *args, spool=workspace / "children.paths", tail_type=CodexSessionTail
+            )
+            frame = StreamLine.model_validate_json(received[0])
+            assert frame.line == raw
+            assert bool(frame.visualizations) is opt_in
+        else:
+            key = "sha256:" + hashlib.sha256(b"doc").hexdigest()
+            content = [
+                {"type": "image", "mediaType": "image/png", "data": "YWJj"},
+                {"type": "file", "attachment": {"attachmentId": key, "bytes": 3}},
+            ]
+            event = {"seq": 0, "type": "user/message", "data": {"content": content}}
+            entry = {"event": event}
+            history = Mock(return_value={"cursor": 0, "records": [entry]})
+            read = Mock(return_value=b"doc")
+            monkeypatch.setattr(deepseek.DshHistoryClient, "snapshot", history)
+            monkeypatch.setattr(deepseek.AttachmentBatch, "read", read)
+            assert await deepseek.stream_session(*args, "http://localhost:3080")
+            frame = StreamLine.model_validate_json(received[0])
+            assert json.loads(frame.line) == entry
+            assert read.call_count == int(opt_in)
+            assert frame.attachment_sizes == ({key: 3} if opt_in else {})
+            assert received[1:-1] == ([b"doc"] if opt_in else [])
 
 
 def test_runtime_scope_is_config_location_not_values(

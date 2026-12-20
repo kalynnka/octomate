@@ -61,7 +61,6 @@ async def test_native_attachment_limit_precedes_storage_without_a_tailer(
     ]
     with pytest.raises(FileLimitExceeded, match="Too many attachments"):
         await files.store_native_attachments(items, owner_id=owner.id)
-    files.attachments.html_snapshots = True
     snapshots = [
         HtmlSnapshot(reference=HtmlReference(path=Path(path)), html="<p>Test</p>")
         for path in ("/workspace/a.html", "/workspace/b.html")
@@ -70,32 +69,6 @@ async def test_native_attachment_limit_precedes_storage_without_a_tailer(
         await anext(files.store_native_html(snapshots, owner_id=owner.id))
     async with async_session() as session:
         assert await session.count(File) == 0
-
-
-async def test_disabled_native_collection_still_allows_explicit_uploads(
-    in_memory_engine: AsyncEngine, storage: opendal.AsyncOperator
-) -> None:
-    files = FileManager(storage=storage)
-    files.attachments.native_collection = "disabled"
-    files.attachments.html_snapshots = True
-    assert not files.accepts_html_snapshots
-    assert not files.accepts_provider_files
-    owner = await a_user()
-    item = InlineAttachment(name="notes.txt", media_type="text/plain", data=b"notes")
-    assert await files.store_native_attachments([item], owner_id=owner.id) == []
-    snapshot = HtmlSnapshot(
-        reference=HtmlReference(path=Path("/workspace/demo.html")), html="<p>Test</p>"
-    )
-    assert (
-        await anext(files.store_native_html([snapshot], owner_id=owner.id), None)
-        is None
-    )
-    stored = await files.store_attachment(
-        UploadFile(BytesIO(item.data), filename=item.name), owner_id=owner.id
-    )
-    assert await files.read(stored.id, owner_id=owner.id) == item.data
-    async with async_session() as session:
-        assert await session.count(File) == 1
 
 
 @pytest.mark.parametrize("data", [b"", bytes(range(256)), "你好".encode()])

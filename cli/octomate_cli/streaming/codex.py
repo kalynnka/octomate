@@ -22,7 +22,7 @@ class CodexSessionTail(SessionTail):
     ) -> StreamLine:
         frame = await super().frame(conversation_id, start, end, raw)
         if (
-            not self.accepts_html_snapshots
+            not self.upload_html_snapshots
             or conversation_id != self.conversation_id
             or not self.cwd
         ):

@@ -40,7 +40,7 @@ from octomate_protocol.stream import (
     server_message_adapter,
 )
 from octomate_protocol.visualizations import HtmlReference, HtmlSnapshot
-from pydantic import UUID7, AnyHttpUrl, SecretStr
+from pydantic import UUID7, AnyHttpUrl, ByteSize, SecretStr
 from pydantic_ai.conversation_store import ConversationConflict
 from pydantic_ai.messages import ModelRequest, PartEndEvent, TextPart, UserPromptPart
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -528,12 +528,15 @@ def upload_transcript(
     assert stored.transfer_id == request.transfer_id
 
 
+@pytest.mark.parametrize("limit", ["count", "size"])
 async def test_excess_html_snapshots_leave_the_assistant_message_intact(
-    impulses: ObjectSendStream[Impulse], monkeypatch: pytest.MonkeyPatch
+    impulses: ObjectSendStream[Impulse], monkeypatch: pytest.MonkeyPatch, limit: str
 ) -> None:
     host, tailer = remote_tailer()
-    host.config.attachments.html_snapshots = True
-    host.config.attachments.max_files_per_message = 1
+    if limit == "count":
+        host.config.attachments.max_files_per_message = 1
+    else:
+        host.config.attachments.max_file_size = ByteSize(9)
     store = Mock(side_effect=AssertionError("unexpected snapshot write"))
     monkeypatch.setattr(host.files, "store_native_html", store)
     sender = an_owned_profile("codex", "lu", user=await a_user())
@@ -541,7 +544,7 @@ async def test_excess_html_snapshots_leave_the_assistant_message_intact(
         SESSION_ID, CLIENT_PATH, sender, SESSION_ADDRESS, impulses
     )
     snapshots = [
-        HtmlSnapshot(reference=HtmlReference(path=Path(path)), html="<p>Test</p>")
+        HtmlSnapshot(reference=HtmlReference(path=Path(path)), html="<p>界</p>")
         for path in ("/client/a.html", "/client/b.html")
     ]
     answer = "See " + "".join(
@@ -595,7 +598,6 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
     transcript.write_bytes(data)
     client, tentacle = stream_client(storage=tmp_path / "storage")
     host = tentacle.octomate
-    host.config.attachments.html_snapshots = True
     host.config.attachments.max_files_per_message = 1
     host.config.artifacts.sandbox_origin = AnyHttpUrl("https://sandbox.example")
 
@@ -633,13 +635,12 @@ def test_native_html_crosses_the_client_stream_and_reuses_the_owned_viewer(
         with client.websocket_connect(CODEX_STREAM_PATH, headers=AUTH) as websocket:
             websocket.send_text(hello_json())
             welcome = StreamWelcome.model_validate_json(websocket.receive_text())
-            assert welcome.accepts_html_snapshots
             tail = CodexSessionTail(
                 SESSION_ID,
                 transcript,
                 welcome.conversation_id,
                 welcome.offsets,
-                accepts_html_snapshots=welcome.accepts_html_snapshots,
+                upload_html_snapshots=True,
                 cwd=str(tmp_path),
             )
             outgoing = [

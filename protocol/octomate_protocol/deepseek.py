@@ -72,6 +72,7 @@ def prompt_media(data: JsonValue) -> list[AttachmentRef | InlineMedia]:
     ):
         return []
     refs: list[AttachmentRef | InlineMedia] = []
+    seen: set[str] = set()
     for block in content:
         match block:
             case {"type": "image", "attachment": ref}:
@@ -86,9 +87,14 @@ def prompt_media(data: JsonValue) -> list[AttachmentRef | InlineMedia]:
             case _:
                 continue
         try:
-            refs.append(model.model_validate(ref))
+            media = model.model_validate(ref)
         except ValidationError:
             continue
+        if isinstance(media, AttachmentRef):
+            if media.attachment_id in seen:
+                continue
+            seen.add(media.attachment_id)
+        refs.append(media)
     return refs
 
 

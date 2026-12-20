@@ -645,10 +645,8 @@ class CodexTentacle(AgentTentacle[str, None]):
                 slot.offset = end
             slot.stored_offset = len(slot.prefix)
             offsets[conversation.id] = slot.offset
-            accepts_html = self.files.accepts_html_snapshots
             await websocket.send_text(
                 StreamWelcome(
-                    accepts_html_snapshots=accepts_html,
                     conversation_id=conversation.id,
                     offsets=offsets,
                     transcript=StreamSnapshotCursor(
@@ -692,8 +690,7 @@ class CodexTentacle(AgentTentacle[str, None]):
                 ):
                     raise FileTransferError("Rollout differs from its opening metadata")
                 if key not in expected_offsets or (
-                    message.visualizations
-                    and (key != conversation.id or not accepts_html)
+                    message.visualizations and key != conversation.id
                 ):
                     raise FileTransferError("Invalid transcript conversation")
                 want = expected_offsets[key]

@@ -215,16 +215,32 @@ def test_prompt_media_uses_image_rpc_and_one_export_per_batch(
         {"type": "file", "attachment": file},
     ]
     with ExitStack() as stack:
-        batch = AttachmentBatch(client, SESSION_ID, stack, max_file_size=2)
+        batch = AttachmentBatch(
+            client, SESSION_ID, stack, max_file_size=None, max_files_per_message=1
+        )
+        assert batch.resolve({"content": content}) == {}
+        inline: JsonValue = {"type": "image", "mediaType": "image/png", "data": "YWJj"}
+        assert batch.resolve({"content": [content[0], inline]}) == {}
+        rpc.assert_not_called()
+        export.assert_not_called()
+        batch = AttachmentBatch(
+            client, SESSION_ID, stack, max_file_size=2, max_files_per_message=None
+        )
         assert batch.resolve({"content": content}) == {}
         rpc.assert_not_called()
         export.assert_not_called()
         assert capsys.readouterr().err.count("size limit") == 2
-        batch = AttachmentBatch(client, SESSION_ID, stack, max_file_size=limit)
+        batch = AttachmentBatch(
+            client,
+            SESSION_ID,
+            stack,
+            max_file_size=limit,
+            max_files_per_message=2 if limit is not None else None,
+        )
         assert batch.resolve({"source": {"kind": "plugin"}, "content": content}) == {}
         rpc.assert_not_called()
         export.assert_not_called()
-        files = batch.resolve({"content": content})
+        files = batch.resolve({"content": [*content, content[0]]})
         rpc.assert_called_once_with(
             "session/attachment",
             {"request": {"sessionId": SESSION_ID, "attachment": image}},

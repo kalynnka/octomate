@@ -400,15 +400,12 @@ class DeepseekTentacle(AgentTentacle[str, None]):
         if state.conversation is None:
             raise RuntimeError("Attached DeepSeek session has no conversation")
         conversation_id = state.conversation.id
-        accepts_files = self.files.accepts_provider_files
         await websocket.send_text(
             StreamWelcome(
                 conversation_id=conversation_id,
                 offsets=offsets,
-                accepts_attachment_chunks=accepts_files,
-                max_file_size=self.files.attachments.max_file_size
-                if accepts_files
-                else None,
+                max_file_size=self.files.attachments.max_file_size,
+                max_files_per_message=self.files.attachments.max_files_per_message,
             ).model_dump_json()
         )
 
@@ -457,10 +454,6 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         )
                         return
                 sizes = message.attachment_sizes
-                if sizes and not accepts_files:
-                    raise WebSocketException(
-                        code=1008, reason="provider attachments disabled"
-                    )
                 try:
                     entry = history_entry_adapter.validate_json(message.line)
                 except ValidationError:
@@ -468,22 +461,22 @@ class DeepseekTentacle(AgentTentacle[str, None]):
                         raise
                     logger.debug("skipping unparseable dsh history entry")
                     continue
-                if sizes:
-                    count = len(sizes) + sum(
-                        isinstance(item, InlineMedia)
-                        for item in entry.event.prompt_attachments
-                    )
-                    if count > self.files.attachments.max_files_per_message:
-                        raise WebSocketException(
-                            code=1008, reason="Too many attachments"
-                        )
+                count = len(sizes) + sum(
+                    isinstance(ref, InlineMedia)
+                    for ref in entry.event.prompt_attachments
+                )
+                over_limit = count > self.files.attachments.max_files_per_message
                 files: dict[str, bytes] = {}
                 for key, size in sizes.items():
-                    data = await self.receive_attachment(websocket, key, size)
+                    data = await self.receive_attachment(
+                        websocket, key, size, discard=over_limit
+                    )
                     if data is not None:
                         files[key] = data
                 async with contextlib.aclosing(
-                    self.session_tailer.feed_remote(state, entry, files=files)
+                    self.session_tailer.feed_remote(
+                        state, entry, files=files, over_limit=over_limit
+                    )
                 ) as decoded:
                     async for event in decoded:
                         yield event
@@ -508,10 +501,11 @@ class DeepseekTentacle(AgentTentacle[str, None]):
             await websocket.close()
 
     async def receive_attachment(
-        self, websocket: WebSocket, key: str, size: int
+        self, websocket: WebSocket, key: str, size: int, *, discard: bool
     ) -> bytes | None:
-        """Drain oversized files without buffering them so the next frame stays aligned."""
-        data = bytearray() if size <= self.files.attachments.max_file_size else None
+        """Drain skipped files without buffering them so the next frame stays aligned."""
+        discard = discard or size > self.files.attachments.max_file_size
+        data = None if discard else bytearray()
         digest = hashlib.sha256()
         remaining = size
         while remaining:

@@ -130,20 +130,15 @@ class StreamWelcome(TranscriptOffsets):
 
     type: Literal["welcome"] = "welcome"
     conversation_id: UUID7
-    accepts_html_snapshots: bool = Field(
-        default=False,
-        exclude_if=lambda enabled: not enabled,
-        description="Native Codex may send workspace HTML snapshots for this session.",
-    )
-    accepts_attachment_chunks: bool = Field(
-        default=False,
-        exclude_if=lambda enabled: not enabled,
-        description="The server accepts binary attachment chunks after a transcript line.",
-    )
     max_file_size: PositiveInt | None = Field(
         default=None,
         exclude_if=lambda size: size is None,
-        description="Maximum bytes per provider attachment. If omitted, the client applies no size limit. Collection still requires accepts_attachment_chunks.",
+        description="Maximum bytes per provider attachment. If omitted, the client applies no size limit.",
+    )
+    max_files_per_message: PositiveInt | None = Field(
+        default=None,
+        exclude_if=lambda count: count is None,
+        description="Maximum distinct provider files plus embedded attachments per prompt. If omitted, the client applies no count limit.",
     )
     transcript: StreamSnapshotCursor | None = Field(
         default=None,

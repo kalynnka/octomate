@@ -642,11 +642,16 @@ class CodexTranscriptTailer:
             return
         if line.type == "response_item" and turn.native is not None:
             turn.has_response_items = True
-            if (
-                visualizations
-                and len(visualizations) > self.files.attachments.max_files_per_message
-            ):
-                visualizations = None
+            if visualizations:
+                limits = self.files.attachments
+                if len(visualizations) > limits.max_files_per_message:
+                    visualizations = None
+                else:
+                    visualizations = [
+                        snapshot
+                        for snapshot in visualizations
+                        if len(snapshot.html.encode("utf-8")) <= limits.max_file_size
+                    ]
             if visualizations:
                 if state.sender.user_id is None:
                     raise ValueError(
