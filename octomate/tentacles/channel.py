@@ -10,10 +10,9 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from asyncio import TaskGroup
-from collections.abc import AsyncGenerator, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
-from io import SEEK_END, BytesIO
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -23,11 +22,9 @@ from typing import (
 )
 
 import httpx2
-from anyio import to_thread
 from fastapi import UploadFile
 from opentelemetry import trace
 from pydantic_ai.tools import DeferredToolRequests
-from starlette.datastructures import Headers
 
 from octomate.config.channels import (
     ChannelConfig,
@@ -38,7 +35,6 @@ from octomate.config.channels import (
     SlackChannelConfig,
     TrunklineChannelConfig,
 )
-from octomate.managers.files import thumbnail_media_type
 from octomate.nerve import AgentTopic, Nerves
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
@@ -53,6 +49,7 @@ from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
 from octomate.signals import DrivenAwakeSignal
 from octomate.telemetry import channel_logfire
+from octomate.tentacles.attachments import AttachmentReader
 from octomate.tentacles.base import Tentacle
 from octomate.tentacles.feelers.artifacts import PlainTextArtifactFeeler
 from octomate.tentacles.feelers.base import Feelers
@@ -165,8 +162,8 @@ class ChannelInk[MessageT](ABC):
         """Return a streaming response or a file already buffered by the platform."""
         raise NotImplementedError("This channel does not support file downloads")
 
-    async def download_thumbnail(self, file: FileData) -> bytes | None:
-        """Return the platform's preview when available."""
+    def thumbnail_resource(self, file: FileData) -> FileData | None:
+        """Return the platform preview to fetch through the normal attachment path."""
         return None
 
     async def send_file(
@@ -659,43 +656,6 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         self.user_profiles[user_id] = profile
         return profile
 
-    @asynccontextmanager
-    async def open_attachment(
-        self, resource: FileData, message_id: str
-    ) -> AsyncGenerator[UploadFile | None]:
-        """Yield a measured upload, or None if the attachment exceeds the limit."""
-        limit = self.files.attachments.max_file_size
-        if resource.size > limit:
-            yield None
-            return
-        download = await self.ink.download_file(resource, message_id)
-        if isinstance(download, UploadFile):
-            try:
-                size = await to_thread.run_sync(download.file.seek, 0, SEEK_END)
-                yield download if size <= limit else None
-            finally:
-                await download.close()
-            return
-
-        data = BytesIO()
-        async with download as response:
-            response.raise_for_status()
-            async for chunk in response.aiter_bytes():
-                if data.tell() + len(chunk) > limit:
-                    yield None
-                    return
-                data.write(chunk)
-        with data:
-            data.seek(0)
-            media_type = resource.media_type or response.headers.get(
-                "content-type", "application/octet-stream"
-            )
-            yield UploadFile(
-                data,
-                filename=resource.name,
-                headers=Headers({"content-type": media_type}),
-            )
-
     async def submerge(self, event: MessageEvent) -> None:
         if self.files.too_many_attachments(event.segments):
             replace_attachments_with_limit_notice(event.segments)
@@ -707,21 +667,23 @@ class ChannelTentacle[RawT, MessageT](Tentacle):
         ]
         if not pending:
             return
-        limit = self.files.attachments.max_file_size
         sender = await self.users.ensure_profile(self.id, event.sender)
         event.sender = sender
 
+        attachments = AttachmentReader(
+            ink=self.ink,
+            message_id=str(event.message_id),
+            max_file_size=self.files.attachments.max_file_size,
+        )
+
         async def store_segment(segment: FileSegment, resource: FileData) -> None:
-            async with self.open_attachment(resource, str(event.message_id)) as upload:
+            async with attachments.open(resource) as upload:
                 if upload is None:
                     return
-                preview = None
-                if thumbnail_media_type(upload):
-                    preview = await self.ink.download_thumbnail(resource)
-                if preview is not None and len(preview) > limit:
-                    preview = None
                 stored = await self.files.store_attachment(
-                    upload, owner_id=sender.user_id, preview=preview
+                    upload,
+                    owner_id=sender.user_id,
+                    preview=await attachments.preview(resource, upload),
                 )
             segment.data = StoredFileData(file_id=stored.id)
 

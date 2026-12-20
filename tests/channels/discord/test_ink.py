@@ -22,6 +22,7 @@ from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileData, FileSegment, StoredFileData, TextSegment
 from octomate.schemas.thread import ThreadMessage
 from octomate.schemas.user import UserProfile
+from octomate.tentacles.attachments import AttachmentReader
 from octomate.tentacles.discord import DiscordInk, DiscordTentacle
 from octomate.tentacles.discord.schema import DiscordOutboundMessage
 from tests.channels.discord.fakes import (
@@ -392,10 +393,10 @@ async def test_download_image_file_preserves_mime_and_closes_http(
         200, content=b"image", headers={"content-type": "image/png"}
     )
     file = FileData(file=url, name="diagram.png")
-    async with (
-        download_channel.ink,
-        download_channel.open_attachment(file, "700") as image,
-    ):
+    reader = AttachmentReader(
+        ink=download_channel.ink, message_id="700", max_file_size=5
+    )
+    async with download_channel.ink, reader.open(file) as image:
         assert image is not None
         assert await image.read() == b"image"
         assert image.filename == "diagram.png"
@@ -411,9 +412,12 @@ async def test_failed_download_closes_response_without_reading_body(
 
     url = "https://cdn.discordapp.com/expired"
     cdn[url] = httpx2.Response(403, content=chunks())
+    reader = AttachmentReader(
+        ink=download_channel.ink, message_id="700", max_file_size=5
+    )
     async with download_channel.ink:
         with pytest.raises(httpx2.HTTPStatusError):
-            async with download_channel.open_attachment(FileData(file=url), "700"):
+            async with reader.open(FileData(file=url)):
                 pytest.fail("unexpected upload")
     assert cdn[url].is_closed
     assert not cdn[url].is_stream_consumed

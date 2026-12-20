@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from urllib.parse import urlsplit
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.events import MessageEvent
@@ -64,6 +65,7 @@ class SlackChromo(Chromo[SlackMessageEvent, SlackOutboundMessage]):
                     segments.append(TextSegment(data={"text": text[cursor:]}))
 
             for file_info in raw.get("files", []):
+                url = file_info.get("url_private", "")
                 thumbnail_url = (
                     file_info.get("thumb_360")
                     or file_info.get("thumb_video")
@@ -80,10 +82,13 @@ class SlackChromo(Chromo[SlackMessageEvent, SlackOutboundMessage]):
                 segments.append(
                     FileSegment(
                         data=SlackFileResource(
-                            file=file_info.get("url_private", ""),
-                            name=file_info.get("name", ""),
+                            file=url,
+                            name=file_info.get("name")
+                            or urlsplit(url).path.rsplit("/", 1)[-1]
+                            or "file",
                             size=file_info.get("size", 0),
-                            media_type=file_info.get("mimetype") or None,
+                            media_type=file_info.get("mimetype")
+                            or "application/octet-stream",
                             thumbnail_url=thumbnail_url,
                         )
                     )

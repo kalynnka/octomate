@@ -4,20 +4,17 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import replace
-from io import BytesIO
 from typing import Self
 
 import aiohttp
 import httpx2
-from fastapi import UploadFile
 from pydantic import SecretStr
 from slack_sdk.errors import SlackApiError, SlackClientError
 from slack_sdk.models.messages.chunk import Chunk
 from slack_sdk.web.async_chat_stream import AsyncChatStream
 from slack_sdk.web.async_client import AsyncWebClient
-from starlette.datastructures import Headers
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.files import OutboundAttachment
@@ -237,48 +234,34 @@ class SlackInk(ChannelInk[SlackOutboundMessage]):
             logger.warning("SlackInk: upload_media failed", exc_info=True)
             return None
 
-    async def download_media(
-        self,
-        resource_id: str,
-    ) -> tuple[bytes, str] | None:
-        try:
-            async with httpx2.AsyncClient() as http:
-                resp = await http.get(
-                    resource_id,
-                    headers={
-                        "Authorization": f"Bearer {self.bot_token.get_secret_value()}"
-                    },
-                    follow_redirects=True,
-                )
-                resp.raise_for_status()
-                filename = resource_id.rsplit("/", 1)[-1] or "file"
-                return resp.content, filename
-        except Exception:
-            logger.warning("SlackInk: download_media failed", exc_info=True)
-            return None
+    @asynccontextmanager
+    async def download_media(self, url: str) -> AsyncGenerator[httpx2.Response]:
+        async with (
+            httpx2.AsyncClient() as http,
+            http.stream(
+                "GET",
+                url,
+                headers={
+                    "Authorization": f"Bearer {self.bot_token.get_secret_value()}"
+                },
+                follow_redirects=True,
+            ) as response,
+        ):
+            yield response
 
-    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
-        result = await self.download_media(file.file)
-        if result is None:
-            raise ValueError("Slack could not download the attached file")
-        data, name = result
-        return UploadFile(
-            BytesIO(data),
-            filename=file.name or name,
-            headers=Headers(
-                {"content-type": file.media_type or "application/octet-stream"}
-            ),
-        )
+    async def download_file(
+        self, file: FileData, message_id: str
+    ) -> AbstractAsyncContextManager[httpx2.Response]:
+        return self.download_media(file.file)
 
-    async def download_thumbnail(self, file: FileData) -> bytes | None:
+    def thumbnail_resource(self, file: FileData) -> FileData | None:
         if not isinstance(file, SlackFileResource) or not file.thumbnail_url:
             return None
         if not file.thumbnail_url.startswith(
             ("https://files.slack.com/", "https://files.slack-gov.com/")
         ):
             return None
-        result = await self.download_media(file.thumbnail_url)
-        return result[0] if result else None
+        return FileData(file=file.thumbnail_url)
 
     async def send_file(
         self,

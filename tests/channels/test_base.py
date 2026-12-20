@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import opendal
 import pytest
@@ -1093,9 +1093,9 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
             second_stored.set()
         return stored
 
-    preview = AsyncMock()
+    preview = Mock()
     monkeypatch.setattr(channel.ink, "download_file", download)
-    monkeypatch.setattr(channel.ink, "download_thumbnail", preview)
+    monkeypatch.setattr(channel.ink, "thumbnail_resource", preview)
     monkeypatch.setattr(files, "write", store)
     segments = [FileSegment(data=FileData(file=name)) for name in uploads]
     event = MessageEvent(
@@ -1106,7 +1106,7 @@ async def test_attachments_download_and_store_concurrently_without_reordering(
     )
     async with asyncio.timeout(2):
         await channel.submerge(event)
-    preview.assert_not_awaited()
+    preview.assert_not_called()
     assert event.segments == segments
     for segment, name in zip(segments, uploads, strict=True):
         assert isinstance(segment.data, StoredFileData)
@@ -1155,8 +1155,8 @@ async def test_channel_skips_only_oversized_files_and_dispatches_the_message(
     channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     oversized = UploadFile(BytesIO(b"1234"), size=1, filename="clip.mp4")
     channel.recording_ink.downloads["remote"] = oversized
-    preview = AsyncMock()
-    monkeypatch.setattr(channel.ink, "download_thumbnail", preview)
+    preview = Mock()
+    monkeypatch.setattr(channel.ink, "thumbnail_resource", preview)
     raw: RawMessage = {
         "message_id": "oversized",
         "user_id": "alice",
@@ -1200,7 +1200,7 @@ async def test_channel_skips_only_oversized_files_and_dispatches_the_message(
         assert isinstance(file, FileSegment)
         assert isinstance(file.data, StoredFileData)
         assert await channel.files.read(file.data.file_id, owner_id=user.id) == b"abc"
-    preview.assert_not_awaited()
+    preview.assert_not_called()
     assert oversized.file.closed
 
 
@@ -1215,9 +1215,11 @@ async def test_oversized_channel_preview_keeps_the_original(
     channel.files.storage = opendal.AsyncOperator("fs", root=str(tmp_path))
     upload = UploadFile(BytesIO(b"123"), filename="clip.mp4")
     channel.recording_ink.downloads["remote"] = upload
-    preview = AsyncMock(return_value=b"1234")
+    thumbnail = UploadFile(BytesIO(b"1234"), size=1)
+    channel.recording_ink.downloads["thumbnail"] = thumbnail
+    preview = Mock(return_value=FileData(file="thumbnail", size=1))
     store = AsyncMock(wraps=channel.files.store_attachment)
-    monkeypatch.setattr(channel.ink, "download_thumbnail", preview)
+    monkeypatch.setattr(channel.ink, "thumbnail_resource", preview)
     monkeypatch.setattr(channel.files, "store_attachment", store)
     event = MessageEvent(
         sender=UserProfile(channel_user_id="alice"),
@@ -1226,7 +1228,8 @@ async def test_oversized_channel_preview_keeps_the_original(
 
     await channel.submerge(event)
 
-    preview.assert_awaited_once()
+    preview.assert_called_once()
+    assert thumbnail.file.closed
     store.assert_awaited_once_with(upload, owner_id=user.id, preview=None)
     [file] = event.segments
     assert isinstance(file, FileSegment)
