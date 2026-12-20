@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import replace
 from typing import Self
@@ -22,7 +23,6 @@ from lark_oapi.api.cardkit.v1 import (
 from lark_oapi.api.contact.v3 import GetUserRequest
 from lark_oapi.api.im.v1 import (
     CreateFileRequest,
-    CreateFileRequestBody,
     CreateImageRequest,
     CreateImageRequestBody,
     CreateMessageRequest,
@@ -438,46 +438,63 @@ class LarkInk(ChannelInk[LarkOutboundMessage]):
         *,
         reply_to: str | None = None,
     ) -> IMMessageID | None:
+        if self.http is None:
+            raise RuntimeError("Lark HTTP client is not open")
         if attachment.media_type.startswith("image/"):
-            key = await self.upload_media(await attachment.read())
-            if not key:
-                return None
-            message = LarkOutboundMessage(
-                msg_type="image",
-                content=LarkImageContent(image_key=key).model_dump_json(),
-            )
+            request = CreateImageRequest.builder().build()
+            kind = "image"
+            fields = {"image_type": "message"}
         else:
-            im = self.client.im
-            if im is None:
-                raise RuntimeError("Lark IM API is unavailable")
-            with io.BytesIO(await attachment.read()) as data:
-                request = (
-                    CreateFileRequest.builder()
-                    .request_body(
-                        CreateFileRequestBody.builder()
-                        .file_type("stream")
-                        .file_name(attachment.name)
-                        .file(data)
-                        .build()
-                    )
-                    .build()
-                )
-                response = await im.v1.file.acreate(request)
-            if (
-                not response.success()
-                or not response.data
-                or not response.data.file_key
-            ):
-                logger.warning(
-                    "LarkInk: file upload failed: %s %s", response.code, response.msg
-                )
+            request = CreateFileRequest.builder().build()
+            kind = "file"
+            fields = {"file_type": "stream", "file_name": attachment.name}
+        if request.uri is None:
+            raise ValueError("Lark upload request is missing its URI")
+
+        # HTTPX's files= encoder reads synchronously. Match the SDK's multipart
+        # layout with the original filename in a form field, never a header.
+        boundary = uuid7().hex
+        prefix = "".join(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
+            for name, value in fields.items()
+        )
+        opening = (
+            f"{prefix}--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{kind}"; filename="upload"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode()
+        closing = f"\r\n--{boundary}--\r\n".encode()
+
+        async def multipart() -> AsyncIterator[bytes]:
+            yield opening
+            async for chunk in attachment.chunks:
+                yield chunk
+            yield closing
+
+        option = RequestOption()
+        await asyncio.to_thread(verify, self.config, request, option)
+        headers = _build_header(request, option, self.config)
+        headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+        headers["Content-Length"] = str(len(opening) + attachment.size + len(closing))
+        response = await self.http.post(
+            _build_url(self.config.domain, request.uri, request.paths),
+            headers=headers,
+            content=multipart(),
+            timeout=self.config.timeout,
+        )
+        response.raise_for_status()
+        match kind, response.json():
+            case "image", {"code": 0, "data": {"image_key": str(key)}} if key:
+                content = LarkImageContent(image_key=key)
+            case "file", {"code": 0, "data": {"file_key": str(key)}} if key:
+                content = LarkFileContent(file_key=key)
+            case _, {"code": code, "msg": msg}:
+                logger.warning("LarkInk: %s upload failed: %s %s", kind, code, msg)
                 return None
-            message = LarkOutboundMessage(
-                msg_type="file",
-                content=LarkFileContent(
-                    file_key=response.data.file_key
-                ).model_dump_json(),
-            )
+            case _:
+                logger.warning("LarkInk: %s upload was not confirmed", kind)
+                return None
+        message = LarkOutboundMessage(msg_type=kind, content=content.model_dump_json())
         chat_id = address.chat_id or address.user_id
         thread = address.channel_thread_id
         return await self.send_message(

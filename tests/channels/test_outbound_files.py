@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from io import BytesIO
 from unittest.mock import AsyncMock, Mock
 
 import discord
@@ -16,7 +17,7 @@ from octomate.managers.gateway import GatewayRefusal
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.files import OutboundAttachment
 from octomate.tentacles.discord import DiscordInk
-from octomate.tentacles.lark.ink import LarkInk, pools
+from octomate.tentacles.lark.ink import LarkInk
 from octomate.tentacles.napcat import NapcatInk
 from octomate.tentacles.slack.ink import SlackInk
 from tests.channels.discord.fakes import a_message, a_thread
@@ -101,31 +102,46 @@ async def test_lark_uploads_then_sends_the_returned_key(
     kind = "image" if image else "file"
     key = {f"{kind}_key": "uploaded"}
 
-    def respond(request: httpx2.Request) -> httpx2.Response:
+    source = attachment(image)
+    if not image:
+        source = replace(source, name="结果 1.pdf")
+
+    async def respond(
+        self: httpx2.AsyncHTTPTransport, request: httpx2.Request
+    ) -> httpx2.Response:
         requests.append(request)
         if len(requests) == 1:
+            assert request.headers["authorization"] == "Bearer token"
+            assert "transfer-encoding" not in request.headers
+            assert isinstance(request.stream, httpx2.AsyncByteStream)
+            parts = [part async for part in request.stream]
+            assert parts[1:-1] == [b"\x00", b"\xffabc"]
+            expected = httpx2.Request(
+                "POST",
+                request.url,
+                headers={"content-type": request.headers["content-type"]},
+                data={"image_type": "message"}
+                if image
+                else {"file_type": "stream", "file_name": source.name},
+                files={kind: BytesIO(b"\x00\xffabc")},
+            ).read()
+            assert b"".join(parts) == expected
+            assert int(request.headers["content-length"]) == len(expected)
             return httpx2.Response(
                 200, json={"code": 0 if accepted else 1, "data": key}
             )
         return httpx2.Response(200, json={"code": 0, "data": {"message_id": "om_sent"}})
 
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
     address = (
         ChannelAddress("lark", "dm", "ou_user", "ou_user")
         if image
         else ChannelAddress("lark", "thread", "oc_group", "ou_user", "om_root")
     )
-    async with (
-        LarkInk("app", SecretStr("secret")) as ink,
-        httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http,
-    ):
-        pools[ink.config] = http
-        result = await ink.send_file(address, attachment(image))
+    async with LarkInk("app", SecretStr("secret")) as ink:
+        result = await ink.send_file(address, source)
     upload = requests[0]
     assert upload.url.path == f"/open-apis/im/v1/{kind}s"
-    assert b"\x00\xffabc" in upload.content
-    if not image:
-        assert b"report.pdf" in upload.content
-        assert b"stream" in upload.content
     if not accepted:
         assert result is None
         assert len(requests) == 1
