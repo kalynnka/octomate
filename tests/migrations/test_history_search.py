@@ -49,7 +49,7 @@ async def test_history_index_round_trip_and_backfill(
     monkeypatch.setattr(database_settings, "db_url", url)
     monkeypatch.setattr("logging.config.fileConfig", Mock())
     config = Config(str(deployment.ALEMBIC_INI))
-    await asyncio.to_thread(command.stamp, config, "ed9bae19879a")
+    await asyncio.to_thread(command.stamp, config, "head")
     await asyncio.to_thread(command.downgrade, config, "4bac7372a35a")
     with sqlite3.connect(copy) as db:
         before = db.execute("SELECT * FROM thread_messages").fetchall()

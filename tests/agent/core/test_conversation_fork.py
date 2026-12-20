@@ -34,6 +34,7 @@ from octomate.schemas.thread import (
     MessageBinding,
     Thread,
     ThreadCommand,
+    ThreadCursor,
     ThreadMessage,
 )
 from octomate.schemas.user import UserProfile
@@ -203,9 +204,13 @@ async def test_fork_shares_the_source_history_and_grows_apart(
             "high",
             ["read"],
         )
-        thread = await session.get(Thread, source.thread_id)
-        assert thread is not None
-        thread.source_cursor_message_id = followup.id
+        session.add(
+            ThreadCursor(
+                thread_id=surface_id,
+                position=question.id,
+                target=followup.id,
+            )
+        )
         await session.commit()
 
     original = await manager.get(source.id)
@@ -235,7 +240,12 @@ async def test_fork_shares_the_source_history_and_grows_apart(
         } == (
             {"conversation_runs", "conversation_compactions"}
             if subthread
-            else {"conversation_runs", "conversation_compactions", "thread_ledgers"}
+            else {
+                "conversation_runs",
+                "conversation_compactions",
+                "thread_ledgers",
+                "thread_cursors",
+            }
         )
         source = await manager.get(target.id)
     forked = source
@@ -251,11 +261,16 @@ async def test_fork_shares_the_source_history_and_grows_apart(
     ] == [message.id for message in (await ConversationManager().history(original.id))]
     contexts = await manager.for_thread(forked.thread_id)
     assert [context.id for context in contexts] == [forked.id]
+    async with async_session() as session:
+        original_cursor = await session.get(ThreadCursor, surface_id)
+        cursor = await session.get(ThreadCursor, forked.thread_id)
+    assert original_cursor is not None
+    assert original_cursor.target == followup.id
     landed = await threads.get(forked.thread_id)
     assert landed is not None
     if subthread:
         assert not landed.messages
-        assert landed.source_cursor_message_id is None
+        assert cursor is None
     else:
         assert [message.id for message in landed.messages] == [
             question.id,
@@ -264,7 +279,9 @@ async def test_fork_shares_the_source_history_and_grows_apart(
             receipt.id,
         ]
         assert (await landed.messages[0].sender).name == "Alice"
-        assert landed.source_cursor_message_id == followup.id
+        assert cursor is not None
+        assert cursor.position == question.id
+        assert cursor.target is None
     assert not landed.handoffs
 
     # From here each side's history grows on its own.

@@ -508,6 +508,7 @@ class FakeThreadManager(ThreadManager):
         default_factory=lambda: a_workspace_manager().projects
     )
     threads_by_key: dict[ThreadKey, Thread] = field(default_factory=dict)
+    cursors: dict[UUID7, UUID7] = field(default_factory=dict)
     # Kept apart from `threads_by_key`: a sub-thread shares its chat room's key,
     # and nothing ever looks one up by address.
     sub_threads: list[Thread] = field(default_factory=list)
@@ -709,22 +710,22 @@ class FakeThreadManager(ThreadManager):
         trigger_only: bool = False,
     ) -> list[ThreadMessage]:
         fresh = await self.ensure(thread.key)
+        position = self.cursors.get(fresh.id)
         return [
             message
             for message in fresh.messages
             if message.kind == "message"
             and message.id <= trigger_message_id
             and (not trigger_only or message.id == trigger_message_id)
-            and (
-                trigger_only
-                or fresh.source_cursor_message_id is None
-                or message.id > fresh.source_cursor_message_id
-            )
+            and (trigger_only or position is None or message.id > position)
             and (
                 message.actor_kind != "agent"
                 or message.agent_tentacle_id != active_agent_id
             )
         ]
+
+    async def advance_cursor(self, thread: Thread, message_id: UUID7) -> None:
+        self.cursors[thread.parent_thread_id or thread.id] = message_id
 
     async def chat_messages_before(
         self,

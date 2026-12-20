@@ -128,6 +128,32 @@ class ThreadLedger(Base, TransmuterProxiedMixin):
     )
 
 
+class ThreadCursor(Base, TransmuterProxiedMixin):
+    """The agent's reading position and the owner's target on a chat surface."""
+
+    __tablename__ = "thread_cursors"
+
+    thread_id: Mapped[UUID7] = mapped_column(
+        Uuid,
+        ForeignKey("threads.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    position: Mapped[UUID7 | None] = mapped_column(
+        Uuid,
+        ForeignKey("thread_messages.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="ID of the last message the agent accepted. Reading resumes after it.",
+    )
+    target: Mapped[UUID7 | None] = mapped_column(
+        Uuid,
+        ForeignKey("thread_messages.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="ID of the last message the owner asked the agent to read, inclusive.",
+    )
+
+
 class ThreadAdditionalProject(Base):
     """An additional project in a thread's workspace; the primary stays on Thread."""
 
@@ -273,17 +299,6 @@ class Thread(Base, TransmuterProxiedMixin):
     )
     status: Mapped[ThreadStatus] = mapped_column(
         String, nullable=False, default="active", index=True
-    )
-    source_cursor_message_id: Mapped[UUID7 | None] = mapped_column(
-        Uuid,
-        ForeignKey(
-            "thread_messages.id",
-            name="threads_source_cursor_message_id_fkey",
-            ondelete="SET NULL",
-            use_alter=True,
-        ),
-        nullable=True,
-        index=True,
     )
 
     created_at: Mapped[datetime] = mapped_column(

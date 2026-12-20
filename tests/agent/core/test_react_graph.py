@@ -36,7 +36,7 @@ from octomate.schemas.conversation import ChannelAddress, Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.messages import ModelRequest as OctomateModelRequest
 from octomate.schemas.segments import TextSegment
-from octomate.schemas.thread import MessageBinding, ThreadMessage
+from octomate.schemas.thread import MessageBinding, ThreadCursor, ThreadMessage
 from octomate.tentacles.inkling.agent import Agent
 from octomate.tentacles.inkling.capabilities.ask import AskCapability
 from octomate.tentacles.inkling.deferred import DeferredResolver
@@ -576,9 +576,7 @@ async def test_run_agent_binds_request_sources_and_advances_cursor(
         )
         assert stored_first is not None
         await stored_first.model_messages
-    fresh_thread = await a_thread_manager(
-        files=FileManager(), nerve=Nerve(), users=UserManager()
-    ).ensure(address)
+        cursor = await session.get(ThreadCursor, thread.id)
 
     assert [binding.thread_message_id for binding in bindings] == [
         first.id,
@@ -589,7 +587,8 @@ async def test_run_agent_binds_request_sources_and_advances_cursor(
         next(iter(conversation.runs)).id
     }
     assert stored_first.model_messages[0].id == prompt_request.id
-    assert fresh_thread.source_cursor_message_id == trigger.id
+    assert cursor is not None
+    assert cursor.position == trigger.id
 
 
 async def test_deferred_resume_loop_skips_source_binding(

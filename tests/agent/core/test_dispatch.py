@@ -58,6 +58,7 @@ from octomate.schemas.thread import (
     ChannelActorKind,
     Kick,
     Thread,
+    ThreadCursor,
     ThreadKey,
     ThreadMessage,
 )
@@ -835,8 +836,8 @@ async def test_group_context_excludes_nonhuman_messages_and_model_bindings() -> 
     main = await app.threads.get(main_message.thread_id)
     assert main is not None
     assert not main.conversations
-    assert main.source_cursor_message_id is None
     async with async_session() as session:
+        assert await session.get(ThreadCursor, main.id) is None
         rows = await session.list(
             ThreadMessage,
             expressions=[ThreadMessage["thread_id"] == main.id],
@@ -1109,7 +1110,7 @@ async def _kicked_twice(
     chat_type: ChatType = "dm",
 ) -> FakeAgent:
     """Two kicks on one surface, with the first one's messages settled behind the
-    prompt cursor — which is the state a second kick actually arrives in."""
+    thread cursor — which is the state a second kick actually arrives in."""
     octomate = Octomate()
     entry = FakeAgent(reception_output="handled")
     config = _entry_config(stream=False)
@@ -1129,7 +1130,7 @@ async def _kicked_twice(
     await kicked(octomate, DrivenAwakeSignal([settled], trigger_message=first))
     thread = await octomate.threads.get(first.thread_id, with_messages=False)
     assert thread is not None
-    await octomate.threads.advance_prompt_cursor(thread, first.id)
+    await octomate.threads.advance_cursor(thread, first.id)
 
     asking = _event(
         message_id="m2",
@@ -1440,7 +1441,8 @@ async def test_slack_dm_main_starts_tasks_and_thread_replies_continue_them() -> 
     assert main.kind == "dm"
     assert main.owner_id == owner.id
     assert not main.conversations
-    assert main.source_cursor_message_id is None
+    async with async_session() as session:
+        assert await session.get(ThreadCursor, main.id) is None
     tasks = [
         await app.threads.ensure(ChannelAddress("slack", "thread", "D1", "U1", root))
         for root in (first_id, second_id)

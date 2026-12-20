@@ -84,6 +84,7 @@ from octomate.schemas.thread import (
     Thread,
     ThreadArtifact,
     ThreadCommand,
+    ThreadCursor,
     ThreadKey,
     ThreadLedger,
     ThreadMessage,
@@ -432,7 +433,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
     async def surface(self, thread: Thread) -> Thread:
         """The surface this thread is on: itself, or the chat room it was opened in.
 
-        A sub-thread has none of its own — no address, no chat ledger, no prompt
+        A sub-thread has none of its own — no address, no chat ledger, no thread
         cursor — so this is the one place the split between where a run happens and
         where it is seen gets made. Nesting is one level, so it never walks.
         """
@@ -861,8 +862,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
 
         Existing deliveries and repeated IDs within the batch reuse their row.
         New rows receive IDs in input order and commit together before publication.
-        Events without a platform message ID always create new rows. Concurrent
-        duplicate inserts still fail at the ledger's unique constraint.
+        Events without a platform message ID always create new rows.
 
         Each event's sender is replaced with its registered profile. An explicit
         happened_at overrides event timestamps; otherwise each event keeps its own
@@ -897,53 +897,56 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         )
         ids = [event.message_id for event in events if event.message_id]
         recorded: dict[str, ThreadMessage] = {}
-        if ids:
-            async with async_session() as session:
-                rows = await session.list(
-                    ThreadMessage,
-                    limit=None,
-                    expressions=[
-                        ThreadMessage["thread_id"] == thread.id,
-                        ThreadMessage["platform_message_id"].in_(ids),
-                        ThreadMessage["direction"] == "inbound",
-                    ],
+        # Allocate IDs under the same lock as the commit so the thread cursor
+        # cannot advance past an earlier message that is still being written.
+        async with self.lock(keys[0]):
+            if ids:
+                async with async_session() as session:
+                    rows = await session.list(
+                        ThreadMessage,
+                        limit=None,
+                        expressions=[
+                            ThreadMessage["thread_id"] == thread.id,
+                            ThreadMessage["platform_message_id"].in_(ids),
+                            ThreadMessage["direction"] == "inbound",
+                        ],
+                    )
+                recorded = {
+                    row.platform_message_id: row
+                    for row in rows
+                    if row.platform_message_id is not None
+                }
+            messages: list[ThreadMessage] = []
+            pending: list[ThreadMessage] = []
+            for event in events:
+                existing = recorded.get(event.message_id)
+                if existing is not None:
+                    messages.append(existing)
+                    continue
+                message = ThreadMessage(
+                    thread_id=thread.id,
+                    platform_message_id=event.message_id or None,
+                    reply_id=event.reply_id,
+                    happened_at=happened_at
+                    or (
+                        datetime.fromtimestamp(event.timestamp, UTC)
+                        if event.timestamp > 0
+                        else datetime.now(UTC)
+                    ),
+                    direction="inbound",
+                    actor_kind=actor_kind,
+                    user_id=event.user_id,
+                    agent_tentacle_id=agent_tentacle_id,
+                    sender_id=event.sender.id,
+                    segments=event.segments,
+                    message_text=message_text_from_segments(event.segments),
+                    raw=event.raw,
                 )
-            recorded = {
-                row.platform_message_id: row
-                for row in rows
-                if row.platform_message_id is not None
-            }
-        messages: list[ThreadMessage] = []
-        pending: list[ThreadMessage] = []
-        for event in events:
-            existing = recorded.get(event.message_id)
-            if existing is not None:
-                messages.append(existing)
-                continue
-            message = ThreadMessage(
-                thread_id=thread.id,
-                platform_message_id=event.message_id or None,
-                reply_id=event.reply_id,
-                happened_at=happened_at
-                or (
-                    datetime.fromtimestamp(event.timestamp, UTC)
-                    if event.timestamp > 0
-                    else datetime.now(UTC)
-                ),
-                direction="inbound",
-                actor_kind=actor_kind,
-                user_id=event.user_id,
-                agent_tentacle_id=agent_tentacle_id,
-                sender_id=event.sender.id,
-                segments=event.segments,
-                message_text=message_text_from_segments(event.segments),
-                raw=event.raw,
-            )
-            messages.append(message)
-            pending.append(message)
-            if event.message_id:
-                recorded[event.message_id] = message
-        await self.store_messages(pending, thread)
+                messages.append(message)
+                pending.append(message)
+                if event.message_id:
+                    recorded[event.message_id] = message
+            await self.store_messages(pending, thread)
         return messages
 
     async def record_outbound(
@@ -1039,13 +1042,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
         *,
         trigger_only: bool = False,
     ) -> list[ThreadMessage]:
-        # A sub-thread's key is the chat room's, so this resolves the chat either
-        # way — which is where both the ledger and the cursor are.
-        fresh = await self.ensure(thread.key)
-
+        thread_id = thread.parent_thread_id or thread.id
         async with async_session() as session:
             expressions = [
-                in_ledger(fresh.id),
+                in_ledger(thread_id),
                 ThreadMessage["id"] <= trigger_message_id,
                 ThreadMessage["kind"] == "message",
                 or_(
@@ -1058,8 +1058,10 @@ class ThreadManager(Manager, Locks[ThreadKey]):
                 # Earlier main-chat messages belong to the bounded recap, not
                 # an unbounded backlog of instructions for this new task.
                 expressions.append(ThreadMessage["id"] == trigger_message_id)
-            elif fresh.source_cursor_message_id is not None:
-                expressions.append(ThreadMessage["id"] > fresh.source_cursor_message_id)
+            else:
+                cursor = await session.get(ThreadCursor, thread_id)
+                if cursor is not None and cursor.position is not None:
+                    expressions.append(ThreadMessage["id"] > cursor.position)
             rows = await session.list(
                 ThreadMessage,
                 limit=None,
@@ -1068,19 +1070,15 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             )
         return list(rows)
 
-    async def advance_prompt_cursor(
-        self,
-        thread: Thread,
-        message_id: UUID7,
-    ) -> Thread | None:
-        async with async_session() as session:
-            stored = await session.get(Thread, thread.id)
-            if stored is None:
-                return None
-            stored.source_cursor_message_id = message_id
+    async def advance_cursor(self, thread: Thread, message_id: UUID7) -> None:
+        thread_id = thread.parent_thread_id or thread.id
+        async with self.lock(thread.key), async_session() as session:
+            cursor = await session.get(ThreadCursor, thread_id)
+            if cursor is None:
+                cursor = ThreadCursor(thread_id=thread_id)
+                session.add(cursor)
+            cursor.position = message_id
             await session.commit()
-        thread.source_cursor_message_id = message_id
-        return thread
 
     async def record_fork(
         self,
@@ -1674,7 +1672,7 @@ class ThreadManager(Manager, Locks[ThreadKey]):
             list(source_message_ids), request.id, kind="request_source", run_id=run_id
         )
         thread = await self.ensure(address)
-        await self.advance_prompt_cursor(thread, source_message_ids[-1])
+        await self.advance_cursor(thread, source_message_ids[-1])
 
     async def bind_assistant_replies(
         self,

@@ -26,6 +26,7 @@ from octomate.schemas.thread import (
     ATTRIBUTABLE_KINDS,
     MessageBinding,
     Thread,
+    ThreadCursor,
     ThreadKey,
     ThreadMessage,
     ThreadMessageFTS,
@@ -209,6 +210,51 @@ async def test_a_re_delivered_message_is_recorded_once() -> None:
     loaded = await manager.get(thread.id)
     assert loaded is not None
     assert [message.id for message in loaded.messages] == [first.id]
+
+
+async def test_inbound_commits_follow_message_ids_within_each_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    store = manager.store_messages
+    allocated = asyncio.Event()
+    release = asyncio.Event()
+    committed: list[str | None] = []
+
+    async def pause_first(messages: list[ThreadMessage], thread: Thread) -> None:
+        if messages[0].platform_message_id == "first":
+            allocated.set()
+            await release.wait()
+        await store(messages, thread)
+        committed.extend(message.platform_message_id for message in messages)
+
+    monkeypatch.setattr(manager, "store_messages", pause_first)
+    other = event("other", "alice", "independent")
+    other.channel_thread_id = "another-thread"
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(
+            manager.record_inbounds([event("first", "bob", "B111")])
+        )
+        await allocated.wait()
+        second = tasks.create_task(
+            manager.record_inbounds([event("second", "alice", "A222")])
+        )
+        await manager.record_inbounds([other])
+        assert not second.done()
+        release.set()
+
+    assert committed == ["other", "first", "second"]
+    assert first.result()[0].id < second.result()[0].id
+
+
+async def test_concurrent_inbound_redeliveries_share_one_row() -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    async with asyncio.TaskGroup() as tasks:
+        deliveries = [
+            tasks.create_task(manager.record_inbounds([event("m1", "alice", "hello")]))
+            for _ in range(2)
+        ]
+    assert len({delivery.result()[0].id for delivery in deliveries}) == 1
 
 
 @pytest.mark.parametrize("override_time", [None, datetime(2026, 1, 1, tzinfo=UTC)])
@@ -419,10 +465,7 @@ async def test_pending_prompt_messages_and_cursor_skip_active_agent_output() -> 
     ]
     assert own_output.id not in {message.id for message in pending}
 
-    stored = await manager.advance_prompt_cursor(thread, bot_message.id)
-    hot = await manager.ensure(address())
-    assert stored is not None
-    assert hot.source_cursor_message_id == bot_message.id
+    await manager.advance_cursor(thread, bot_message.id)
 
     pending_after_cursor = await manager.pending_prompt_messages(
         thread,
@@ -444,6 +487,34 @@ async def test_pending_prompt_messages_and_cursor_skip_active_agent_output() -> 
         other_agent_output.id,
         trigger.id,
     }
+
+
+async def test_subthread_advances_the_shared_cursor_without_touching_the_chat() -> None:
+    manager = a_thread_manager(nerve=Nerve(), users=UserManager())
+    events = [event("m1", "bob", "detail"), event("m2", "alice", "question")]
+    for incoming in events:
+        incoming.chat_type = "group"
+        incoming.channel_thread_id = None
+    first, last = await manager.record_inbounds(events)
+    chat = await manager.get(first.thread_id)
+    assert chat is not None
+    task = await manager.open_sub_thread(chat)
+    async with async_session() as session:
+        session.add(ThreadCursor(thread_id=chat.id, target=last.id))
+        await session.commit()
+
+    await manager.advance_cursor(task, first.id)
+    pending = await manager.pending_prompt_messages(task, last.id, "codex")
+    assert [message.id for message in pending] == [last.id]
+    async with async_session() as session:
+        cursor = await session.get(ThreadCursor, chat.id)
+        assert cursor is not None
+        assert cursor.position == first.id
+        assert cursor.target == last.id
+        assert await session.get(ThreadCursor, task.id) is None
+        stored = await session.get(Thread, chat.id)
+        assert stored is not None
+        assert stored.updated_at == chat.updated_at
 
 
 async def test_prompt_sources_bind_in_order_to_the_first_user_request() -> None:
@@ -476,13 +547,15 @@ async def test_prompt_sources_bind_in_order_to_the_first_user_request() -> None:
         bindings = await session.list(
             MessageBinding, order_bys=[MessageBinding["position"]]
         )
+        cursor = await session.get(ThreadCursor, first.thread_id)
+        assert await session.get(ThreadCursor, target.id) is None
     assert [binding.thread_message_id for binding in bindings] == [first.id, trigger.id]
     assert {binding.model_message_id for binding in bindings} == {run.messages[1].id}
     assert {binding.run_id for binding in bindings} == {run.id}
     assert {binding.kind for binding in bindings} == {"request_source"}
+    assert cursor is not None
+    assert cursor.position == trigger.id
     source = await threads.ensure(address())
-    assert source.source_cursor_message_id == trigger.id
-    assert (await threads.ensure(target.key)).source_cursor_message_id is None
     pending = await threads.pending_prompt_messages(source, later.id, "codex")
     assert [row.id for row in pending] == [later.id]
 
@@ -494,7 +567,8 @@ async def test_missing_user_request_leaves_prompt_sources_pending() -> None:
         await threads.bind_prompt_sources(
             address(), [trigger.id], run_id="empty", messages=[]
         )
-    assert (await threads.ensure(address())).source_cursor_message_id is None
+    async with async_session() as session:
+        assert await session.get(ThreadCursor, trigger.thread_id) is None
 
 
 async def test_pending_prompt_messages_ensures_thread() -> None:
