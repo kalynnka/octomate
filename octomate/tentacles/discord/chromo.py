@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-from pathlib import Path
 
 import discord
 
@@ -175,7 +174,6 @@ class DiscordChromo(Chromo[discord.Message, DiscordOutboundMessage]):
     ) -> list[DiscordOutboundMessage]:
         pieces: list[str] = []
         mention_offsets: list[tuple[int, str]] = []
-        attachment_paths: list[Path] = []
         content_length = 0
 
         for segment in segments:
@@ -186,9 +184,8 @@ class DiscordChromo(Chromo[discord.Message, DiscordOutboundMessage]):
                 case TextSegment() | MarkdownSegment():
                     rendered = segment.data["text"]
                     user_id = None
-                case FileSegment(data=FileData() as file):
-                    attachment_paths.append(file.path)
-                    continue
+                case FileSegment():
+                    raise ValueError("File segments require an authorized upload")
                 case _:
                     rendered = str(segment)
                     user_id = None
@@ -206,7 +203,6 @@ class DiscordChromo(Chromo[discord.Message, DiscordOutboundMessage]):
         return self._chunk_content(
             "".join(pieces),
             mention_offsets=tuple(mention_offsets),
-            attachment_paths=tuple(attachment_paths),
         )
 
     def _chunk_content(
@@ -214,18 +210,13 @@ class DiscordChromo(Chromo[discord.Message, DiscordOutboundMessage]):
         content: str,
         *,
         mention_offsets: tuple[tuple[int, str], ...] = (),
-        attachment_paths: tuple[Path, ...] = (),
     ) -> list[DiscordOutboundMessage]:
         if not content:
-            return (
-                [DiscordOutboundMessage(attachment_paths=attachment_paths)]
-                if attachment_paths
-                else []
-            )
+            return []
 
         messages: list[DiscordOutboundMessage] = []
         offset = 0
-        for index, chunk in enumerate(DISCORD_MARKDOWN_CHUNKER.chunk(content)):
+        for chunk in DISCORD_MARKDOWN_CHUNKER.chunk(content):
             end = offset + len(chunk)
             mentioned_user_ids: list[str] = []
             for mention_offset, user_id in mention_offsets:
@@ -234,7 +225,6 @@ class DiscordChromo(Chromo[discord.Message, DiscordOutboundMessage]):
             messages.append(
                 DiscordOutboundMessage(
                     content=chunk,
-                    attachment_paths=attachment_paths if index == 0 else (),
                     mentioned_user_ids=tuple(mentioned_user_ids),
                 )
             )

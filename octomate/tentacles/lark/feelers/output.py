@@ -31,7 +31,6 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
     AtSegment,
     CardSegment,
-    FileData,
     FileSegment,
     MessageSegment,
 )
@@ -56,7 +55,6 @@ from octomate.tentacles.lark.feelers import cards
 from octomate.tentacles.lark.ink import LarkInk
 from octomate.tentacles.lark.schema import (
     LarkCard,
-    LarkImageContent,
     LarkInteractiveCard,
     LarkOutboundMessage,
     LarkRawCard,
@@ -435,26 +433,9 @@ class LarkRunStateCards(TimelineState):
         match segment:
             case AtSegment():
                 await self.answer_delta(f"<at id={segment.data.user_id}></at>")
-            case FileSegment(data=FileData() as file) if file.is_image:
+            case FileSegment():
                 await self.fold_thinking()
-                image_key = await self.ink.upload_media(file.path.read_bytes())
-                if image_key is None:
-                    raise RuntimeError("failed to upload Lark image")
-                await self.ink.send_message(
-                    self.chat_id,
-                    self.chat_type,
-                    [
-                        LarkOutboundMessage(
-                            msg_type="image",
-                            content=LarkImageContent(
-                                image_key=image_key
-                            ).model_dump_json(),
-                        )
-                    ],
-                    reply_to=self.reply_to,
-                    channel_thread_id=self.channel_thread_id,
-                    reply_in_thread=self.reply_in_thread,
-                )
+                await self.answer_file(self.ink, segment)
             case CardSegment():
                 await self.fold_thinking()
                 await self.post(LarkRawCard(segment.data.payload))
@@ -583,7 +564,7 @@ class LarkTimelineFeeler(TimelineFeeler):
             # consume() already fed any non-streamed final output via answer_delta,
             # so the result-fallback arg is None here.
             await state.finish(None)
-            state.message_id = state.answer_message_id
+            state.message_id = state.answer_message_id or state.message_id
 
 
 @dataclass

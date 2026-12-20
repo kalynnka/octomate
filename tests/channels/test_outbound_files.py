@@ -1,10 +1,12 @@
 """Verify what each channel sends after core opens an attachment."""
 
 import asyncio
+import base64
 import json
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import discord
@@ -12,16 +14,36 @@ import httpx2
 import pytest
 from lark_oapi.core.token.manager import TokenManager
 from pydantic import SecretStr
+from pydantic_ai.usage import RunUsage
 
+from octomate.config import ChannelConfig, ChannelStreamConfig, CodexConfig
+from octomate.events import (
+    ResultSegmentEvent,
+    RunEndedEvent,
+    RunResultEvent,
+    RunStartedEvent,
+)
 from octomate.managers.gateway import GatewayRefusal
+from octomate.nerve import ChannelTopic, Impulse
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.events import MessageEvent
 from octomate.schemas.files import OutboundAttachment
+from octomate.schemas.segments import (
+    FileData,
+    FileSegment,
+    MarkdownSegment,
+    MessageSegment,
+    ReplySegment,
+)
 from octomate.tentacles.discord import DiscordInk
 from octomate.tentacles.lark.ink import LarkInk
 from octomate.tentacles.napcat import NapcatInk
 from octomate.tentacles.slack.ink import SlackInk
 from tests.channels.discord.fakes import a_message, a_thread
-from tests.channels.napcat.fakes import FakeNapcatHTTP
+from tests.support.channels import FakeChannelTentacle, stored_segment
+from tests.support.managers import a_habitat_manager, a_workspace_manager
+from tests.support.nerve import drawing
+from tests.support.users import a_user, an_owned_profile
 
 
 def attachment(image: bool = False) -> OutboundAttachment:
@@ -35,6 +57,84 @@ def attachment(image: bool = False) -> OutboundAttachment:
         size=5,
         chunks=chunks(),
     )
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.usefixtures("in_memory_engine")
+async def test_reply_files_use_the_channel_workspace_and_preserve_order(
+    stream: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    channel = FakeChannelTentacle(
+        config=ChannelConfig(
+            type="fake", stream=ChannelStreamConfig(enabled=stream), agents=["codex"]
+        )
+    )
+    host = channel.octomate
+    host.config.tentacles["codex"] = CodexConfig()
+    workspaces = a_workspace_manager(root=tmp_path / "volumes")
+    host.habitats["native"] = a_habitat_manager(workspaces)
+    host.threads.projects = workspaces.projects
+    owner = await a_user(profiles={"im": "alice"})
+    sender = an_owned_profile(user=owner)
+    address = ChannelAddress("im", "thread", "room", "alice", "task")
+    project = await workspaces.projects.create(owner.id, name="demo")
+    await host.threads.ensure(address, owner_id=owner.id, project=project)
+    await host.threads.record_inbounds(
+        [
+            MessageEvent(
+                tentacle_id="im",
+                sender=sender,
+                chat_type="thread",
+                chat_id="room",
+                channel_thread_id="task",
+                user_id="alice",
+                message_id="question",
+            )
+        ]
+    )
+    checkout = (await project.volume).path
+    (checkout / "result.txt").write_bytes(b"workspace")
+    outside = tmp_path / "host.txt"
+    outside.write_bytes(b"private")
+    segments: list[MessageSegment] = [
+        ReplySegment(data={"id": "question"}),
+        MarkdownSegment(data={"text": "before"}),
+        FileSegment(data=FileData(file="result.txt")),
+        await stored_segment(channel, owner.id, tmp_path / "report.pdf", b"stored"),
+        FileSegment(data=FileData(file=str(outside))),
+        await stored_segment(
+            channel, (await a_user("bob")).id, tmp_path / "hidden.pdf", b"private"
+        ),
+        MarkdownSegment(data={"text": "after"}),
+    ]
+    uploads: list[tuple[int, str | None, bytes]] = []
+
+    async def upload(
+        address: ChannelAddress, attachment: OutboundAttachment, *, reply_to: str | None
+    ) -> str:
+        data = b"".join([chunk async for chunk in attachment.chunks])
+        uploads.append((len(channel.sent), reply_to, data))
+        return "uploaded"
+
+    monkeypatch.setattr(channel.ink, "send_file", upload)
+    async with drawing(channel):
+        for event in (
+            RunStartedEvent(address=address, sender=sender, agent_tentacle_id="codex"),
+            *(ResultSegmentEvent(segment=segment) for segment in segments),
+            RunResultEvent(output=segments, usage=RunUsage()),
+            RunEndedEvent(),
+        ):
+            host.nerves.events.deliver(
+                ChannelTopic(channel.id), Impulse(event, address)
+            )
+
+    assert uploads == [(1, "question", b"workspace"), (1, "question", b"stored")]
+    text = "\n\n".join(
+        message["text"] for _, _, messages, *_ in channel.sent for message in messages
+    )
+    assert text == "before\n\n[file unavailable]\n\n[file unavailable]\n\nafter"
+    assert isinstance(segments[2], FileSegment)
+    assert segments[2].data == FileData(file="result.txt")
 
 
 @pytest.mark.parametrize("outcome", ["success", "rejected", "cancelled", "wrong_id"])
@@ -216,27 +316,55 @@ async def test_discord_thread_upload_closes_the_file(
 
 
 @pytest.mark.parametrize("image", [True, False])
+@pytest.mark.parametrize("size", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
 async def test_napcat_sends_binary_content_inline(
-    monkeypatch: pytest.MonkeyPatch, image: bool
+    monkeypatch: pytest.MonkeyPatch, image: bool, size: int
 ) -> None:
-    ink = NapcatInk("http://napcat.test")
-    http = FakeNapcatHTTP()
-    monkeypatch.setattr(ink.httpx, "post", http.post)
+    raw = b"\x00\xff\xfeabcdefg"[:size]
+    name = '报 "base64://" 告.pdf'
+    parts: list[bytes] = []
+
+    async def chunks() -> AsyncIterator[bytes]:
+        assert parts
+        yield raw[:1]
+        yield raw[1:3]
+        if size >= 3:
+            assert parts[-1] == base64.b64encode(raw[:3])
+        yield raw[3:7]
+        yield raw[7:]
+
+    async def receive(
+        self: httpx2.AsyncHTTPTransport, request: httpx2.Request
+    ) -> httpx2.Response:
+        assert request.url.path == ("/send_private_msg" if image else "/send_group_msg")
+        assert request.headers["authorization"] == "Bearer token"
+        assert request.headers["content-type"] == "application/json"
+        assert "transfer-encoding" not in request.headers
+        assert isinstance(request.stream, httpx2.AsyncByteStream)
+        async for part in request.stream:
+            parts.append(part)
+        assert int(request.headers["content-length"]) == sum(map(len, parts))
+        return httpx2.Response(
+            200, json={"status": "ok", "data": {"message_id": "msg-1"}}
+        )
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", receive)
+    ink = NapcatInk("http://napcat.test", SecretStr("token"))
     address = ChannelAddress("napcat", "dm" if image else "group", "42", "1")
+    source = replace(attachment(image), name=name, size=size, chunks=chunks())
     try:
-        assert await ink.send_file(address, attachment(image), reply_to="7") == "msg-1"
+        assert await ink.send_file(address, source, reply_to="7") == "msg-1"
     finally:
         await ink.close()
-    [(endpoint, payload)] = http.posts
-    assert endpoint == ("/send_private_msg" if image else "/send_group_msg")
+    payload = json.loads(b"".join(parts))
     assert payload["user_id" if image else "group_id"] == "42"
     assert payload["message"] == [
         {"type": "reply", "data": {"id": "7"}},
         {
             "type": "image" if image else "file",
             "data": {
-                "file": "base64://AP9hYmM=",
-                **({} if image else {"name": "report.pdf"}),
+                "file": "base64://" + base64.b64encode(raw).decode("ascii"),
+                **({} if image else {"name": name}),
             },
         },
     ]

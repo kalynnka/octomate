@@ -16,6 +16,7 @@ from slack_sdk.web.async_chat_stream import AsyncChatStream
 from octomate.config import SlackChannelConfig, SlackStreamConfig
 from octomate.managers.deferred import DeferredActionManager
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.files import OutboundAttachment
 from octomate.schemas.user import UserProfile
 from octomate.tentacles.channel import ChannelInk
 from octomate.tentacles.feelers.base import Feelers
@@ -79,15 +80,17 @@ class FakeSlackInk(ChannelInk[SlackOutboundMessage]):
     async def upload_media(self, data: bytes) -> str | None:
         return None
 
-    async def upload_image(
+    async def send_file(
         self,
+        address: ChannelAddress,
+        attachment: OutboundAttachment,
         *,
-        channel: str,
-        data: bytes,
-        filename: str,
-        thread_ts: str | None = None,
-    ) -> str | None:
-        self.uploads.append((channel, data, filename, thread_ts))
+        reply_to: str | None = None,
+    ) -> str:
+        data = b"".join([chunk async for chunk in attachment.chunks])
+        self.uploads.append(
+            (address.chat_id, data, attachment.name, address.channel_thread_id)
+        )
         return f"file-{len(self.uploads)}"
 
     async def start_stream(

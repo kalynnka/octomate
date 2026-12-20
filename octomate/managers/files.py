@@ -670,16 +670,21 @@ class FileManager(Manager, Locks[uuid.UUID]):
                     await filesystem.remove(str(allocated))
             raise
 
-    async def reference(self, path: str, *, invocation: Invocation) -> HabitatFileData:
-        """Bind an agent path to its source volume and check access without reading."""
-        target = PurePosixPath(invocation.cwd) / path
-        workspace = invocation.workspace
+    @staticmethod
+    def workspace_reference(
+        path: str, *, workspace: Workspace, habitat: Habitat
+    ) -> HabitatFileData:
+        """Map a path inside the mounted workspace. Only live() authorizes a read."""
+        target = (
+            PurePosixPath(habitat.path(workspace.volume)) / workspace.directory / path
+        )
         roots = {
-            volume.id: invocation.habitat.path(volume)
+            volume.id: habitat.path(volume)
             for volume in (workspace.volume, *workspace.additional_volumes)
         }
-        if workspace.attachments is not None and invocation.attachments is not None:
-            roots[workspace.attachments.id] = invocation.attachments.parent
+        attachments = habitat.mounts["attachments"]
+        if workspace.attachments is not None and attachments is not None:
+            roots[workspace.attachments.id] = attachments
 
         volume_id = next(
             (key for key, root in roots.items() if target.is_relative_to(root)), None
@@ -687,10 +692,17 @@ class FileManager(Manager, Locks[uuid.UUID]):
         if volume_id is None:
             raise PermissionError("File is outside the selected workspace")
 
-        source = HabitatFileData(
-            thread_id=invocation.thread_id,
+        return HabitatFileData(
+            thread_id=workspace.thread_id,
             volume_id=volume_id,
             relative_path=target.relative_to(roots[volume_id]),
+        )
+
+    async def reference(self, path: str, *, invocation: Invocation) -> HabitatFileData:
+        """Bind an agent path to its source volume and check access without reading."""
+        workspace = invocation.workspace
+        source = self.workspace_reference(
+            path, workspace=workspace, habitat=invocation.habitat
         )
         invocation.interruption.check()
         async with self.live(source, workspace=workspace, habitat=invocation.habitat):

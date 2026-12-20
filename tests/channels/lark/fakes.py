@@ -15,6 +15,8 @@ from pydantic import SecretStr
 
 from octomate.config import LarkChannelConfig, LarkStreamConfig
 from octomate.managers.deferred import DeferredActionManager
+from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.files import OutboundAttachment
 from octomate.tentacles.feelers.base import Feelers
 from octomate.tentacles.feelers.output import DefaultSegmentsFeeler
 from octomate.tentacles.lark import LarkChromo, LarkInk, LarkTentacle
@@ -52,9 +54,16 @@ class FakeLarkInk(LarkInk):
     async def delete_message(self, message_id: str) -> None:
         self.deleted.append(message_id)
 
-    async def upload_media(self, data: bytes) -> str | None:
+    async def send_file(
+        self,
+        address: ChannelAddress,
+        attachment: OutboundAttachment,
+        *,
+        reply_to: str | None = None,
+    ) -> str:
+        data = b"".join([chunk async for chunk in attachment.chunks])
         self.uploaded.append(data)
-        return f"img-address-{len(self.uploaded)}"
+        return f"image-{len(self.uploaded)}"
 
     async def _create_message(
         self,

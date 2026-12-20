@@ -28,8 +28,6 @@ from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.segments import (
     AtData,
     AtSegment,
-    FileData,
-    FileSegment,
     MarkdownSegment,
     MessageSegment,
     ReplySegment,
@@ -40,8 +38,9 @@ from octomate.tentacles.inkling.prompts import SYSTEM_PROMPT
 from octomate.tentacles.napcat import NapcatTentacle
 from octomate.tentacles.napcat.ink import NapcatInk
 from octomate.types.json import JsonObject
-from tests.support.channels import drive
+from tests.support.channels import drive, stored_segment
 from tests.support.scenarios import ChannelScript, checklist, play, streamed_text
+from tests.support.users import a_user
 
 
 @pytest.fixture
@@ -80,22 +79,26 @@ async def napcat_output() -> AsyncIterator[
 
 
 @pytest.mark.parametrize("streamed", [True, False])
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_timeline_preserves_native_segments(
     napcat_output: tuple[NapcatTentacle, ChannelAddress, list[JsonObject]],
     tmp_path: Path,
     streamed: bool,
 ) -> None:
     channel, address, posts = napcat_output
-    image = tmp_path / "pic.png"
-    image.write_bytes(b"image-bytes")
-    file = tmp_path / "report.pdf"
-    file.write_bytes(b"file-bytes")
+    owner = await a_user()
+    image = await stored_segment(
+        channel, owner.id, tmp_path / "pic.png", b"image-bytes"
+    )
+    file = await stored_segment(
+        channel, owner.id, tmp_path / "report.pdf", b"file-bytes"
+    )
     segments: list[MessageSegment] = [
         ReplySegment(data={"id": "1001"}),
         AtSegment(data=AtData(user_id="3003", name="Alice")),
         MarkdownSegment(data={"text": "hello **Alice**"}),
-        FileSegment(data=FileData(file=str(image))),
-        FileSegment(data=FileData(file=str(file), name="report.pdf")),
+        image,
+        file,
     ]
     events: ChannelScript = (
         [ResultSegmentEvent(segment=segment) for segment in segments]
@@ -104,7 +107,7 @@ async def test_timeline_preserves_native_segments(
     )
     events.append(AgentRunResultEvent(AgentRunResult(segments)))
 
-    assert await drive(channel, address, play(events)) == "msg-1"
+    assert await drive(channel, address, play(events), owner_id=owner.id) == "msg-1"
 
     assert posts == [
         {
@@ -113,12 +116,24 @@ async def test_timeline_preserves_native_segments(
                 {"type": "reply", "data": {"id": "1001"}},
                 {"type": "at", "data": {"qq": "3003"}},
                 {"type": "text", "data": {"text": "hello Alice"}},
+            ],
+        },
+        {
+            "group_id": "2002",
+            "message": [
+                {"type": "reply", "data": {"id": "1001"}},
                 {
                     "type": "image",
                     "data": {
                         "file": f"base64://{base64.b64encode(b'image-bytes').decode()}"
                     },
                 },
+            ],
+        },
+        {
+            "group_id": "2002",
+            "message": [
+                {"type": "reply", "data": {"id": "1001"}},
                 {
                     "type": "file",
                     "data": {
@@ -127,7 +142,7 @@ async def test_timeline_preserves_native_segments(
                     },
                 },
             ],
-        }
+        },
     ]
 
 

@@ -202,7 +202,7 @@ async def collect(
     async with files.live(
         source, workspace=invocation.workspace, habitat=invocation.habitat
     ) as attachment:
-        return await attachment.read()
+        return b"".join([chunk async for chunk in attachment.chunks])
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -370,7 +370,7 @@ async def test_live_attachment_rejects_length_changes_after_open(
     ) as upload:
         (attachments / live.relative_path).write_bytes(bytes(upload.size + size_delta))
         with pytest.raises(ValueError, match="differs from file metadata"):
-            await upload.read()
+            _ = [chunk async for chunk in upload.chunks]
 
 
 async def test_dematerialize_requires_the_source_owner_and_live_invocation(

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 from collections.abc import AsyncIterator
 from types import SimpleNamespace, TracebackType
@@ -248,7 +247,7 @@ async def test_napcat_ink_sends_group_private_and_reply_messages() -> None:
     ]
 
 
-async def test_napcat_segments_feeler_delivers_native_media(tmp_path) -> None:
+async def test_napcat_segments_feeler_cannot_read_host_files(tmp_path) -> None:
     http = FakeNapcatHTTP()
     ink = object.__new__(NapcatInk)
     ink.httpx = cast(httpx2.AsyncClient, http)
@@ -262,28 +261,9 @@ async def test_napcat_segments_feeler_delivers_native_media(tmp_path) -> None:
         user_id="3003",
     )
 
-    message_id = await feeler.present(
-        address,
-        [
-            TextSegment(data={"text": "look:"}),
-            FileSegment(data=FileData(file=str(image))),
-        ],
-    )
-
-    image_b64 = base64.b64encode(b"image-bytes").decode()
-    assert message_id == "msg-1"
-    assert http.posts == [
-        (
-            "/send_group_msg",
-            {
-                "group_id": "2002",
-                "message": [
-                    {"type": "text", "data": {"text": "look:"}},
-                    {"type": "image", "data": {"file": f"base64://{image_b64}"}},
-                ],
-            },
-        )
-    ]
+    with pytest.raises(ValueError, match="authorized upload"):
+        await feeler.present(address, [FileSegment(data=FileData(file=str(image)))])
+    assert http.posts == []
 
 
 async def test_napcat_segments_feeler_empty_sends_nothing() -> None:
@@ -419,6 +399,7 @@ async def test_napcat_consume_renders_plain_answer_via_default_timeline() -> Non
     ask_questions = PlainTextAskQuestionFeeler(markdown_feeler)
     oauth = PlainTextOAuthFeeler(ink, markdown_feeler)
     host = FakeOctomate()
+    channel.octomate = host
     channel.feelers = Feelers(
         status=PlainTextStatusFeeler(DefaultSegmentsFeeler(ink=ink, chromo=chromo)),
         markdown=markdown_feeler,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,8 +67,6 @@ async def test_group_name_uses_cached_or_fetched_channel(
 class SendCall:
     destination_id: int
     content: str | None
-    files: tuple[discord.File, ...]
-    files_were_open: tuple[bool, ...]
     allowed_mentions: discord.AllowedMentions
     reference: discord.PartialMessage | None
     mention_author: bool
@@ -131,10 +129,9 @@ async def test_send_uses_chat_id_outside_threads(
     assert destinations == [channel.id]
 
 
-async def test_send_targets_thread_replies_once_and_closes_attachments(
+async def test_send_targets_thread_replies_once(
     client: discord.Client,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
     thread = a_thread(500, parent_id=400)
     thread._state = client._connection
@@ -149,7 +146,6 @@ async def test_send_targets_thread_replies_once_and_closes_attachments(
         destination: discord.Thread,
         content: str | None = None,
         *,
-        files: Sequence[discord.File] = (),
         allowed_mentions: discord.AllowedMentions,
         reference: discord.PartialMessage | None = None,
         mention_author: bool = True,
@@ -159,8 +155,6 @@ async def test_send_targets_thread_replies_once_and_closes_attachments(
             SendCall(
                 destination_id=destination.id,
                 content=content,
-                files=tuple(files),
-                files_were_open=tuple(not file.fp.closed for file in files),
                 allowed_mentions=allowed_mentions,
                 reference=reference,
                 mention_author=mention_author,
@@ -171,16 +165,11 @@ async def test_send_targets_thread_replies_once_and_closes_attachments(
 
     monkeypatch.setattr(client, "get_channel", get_channel)
     monkeypatch.setattr(discord.Thread, "send", send)
-    image = tmp_path / "image.png"
-    image.write_bytes(b"image")
-    document = tmp_path / "report.pdf"
-    document.write_bytes(b"document")
     view = discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label="Continue", url="https://example.com"))
     messages = [
         DiscordOutboundMessage(
             content="first <@42>",
-            attachment_paths=(image, document),
             mentioned_user_ids=("42",),
             view=view,
         ),
@@ -203,10 +192,8 @@ async def test_send_targets_thread_replies_once_and_closes_attachments(
     assert calls[0].reference.id == 700
     assert calls[0].reference.channel is thread
     assert calls[1].reference is None
-    assert calls[0].files_were_open == (True, True)
     assert calls[0].view is view
     assert calls[1].view is None
-    assert all(file.fp.closed for file in calls[0].files)
     assert mentioned_user_ids(calls[0].allowed_mentions) == [42]
     assert mentioned_user_ids(calls[1].allowed_mentions) == []
     for call in calls:
@@ -254,28 +241,24 @@ async def test_send_layout_view_without_message_content(
     assert sent_content == [None]
 
 
-async def test_send_propagates_reply_failure_and_still_closes_attachments(
+async def test_send_propagates_reply_failure(
     client: discord.Client,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
     channel = a_text_channel()
     channel._state = client._connection
-    opened_files: list[discord.File] = []
     calls = 0
 
     async def fail_send(
         destination: discord.TextChannel,
         content: str | None = None,
         *,
-        files: Sequence[discord.File] = (),
         allowed_mentions: discord.AllowedMentions,
         reference: discord.PartialMessage | None = None,
         mention_author: bool = True,
     ) -> discord.Message:
         nonlocal calls
         calls += 1
-        opened_files.extend(files)
         assert destination is channel
         assert content == "reply"
         assert allowed_mentions.replied_user is False
@@ -285,21 +268,17 @@ async def test_send_propagates_reply_failure_and_still_closes_attachments(
 
     monkeypatch.setattr(client, "get_channel", lambda channel_id: channel)
     monkeypatch.setattr(discord.TextChannel, "send", fail_send)
-    attachment = tmp_path / "image.png"
-    attachment.write_bytes(b"image")
 
     with pytest.raises(RuntimeError, match="unknown reply"):
         await DiscordInk(client).send_message(
             str(channel.id),
             "group",
-            [DiscordOutboundMessage(content="reply", attachment_paths=(attachment,))],
+            [DiscordOutboundMessage(content="reply")],
             channel_thread_id=str(channel.id),
             reply_to="700",
         )
 
     assert calls == 1
-    assert len(opened_files) == 1
-    assert opened_files[0].fp.closed
 
 
 async def test_channel_resolution_uses_cache_then_fetch_and_propagates_missing(

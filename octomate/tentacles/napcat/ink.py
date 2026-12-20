@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
+from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, aclosing
 
 import httpx2
@@ -51,8 +53,13 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
         endpoint: str,
         payload: JsonObject,
         response_model: type[ActionResponse[DataT]],
+        *,
+        attachment: OutboundAttachment | None = None,
     ) -> DataT:
-        resp = await self.httpx.post(endpoint, json=payload)
+        if attachment is None:
+            resp = await self.httpx.post(endpoint, json=payload)
+        else:
+            resp = await self.post_attachment(endpoint, payload, attachment)
         resp.raise_for_status()
         result = response_model.model_validate_json(resp.content)
         if result.status != "ok" or result.retcode != 0:
@@ -63,6 +70,43 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
         if result.data is None:
             raise ValueError(f"NapCat {endpoint} returned no data")
         return result.data
+
+    async def post_attachment(
+        self, endpoint: str, payload: JsonObject, attachment: OutboundAttachment
+    ) -> httpx2.Response:
+        """Stream the final OneBot segment's base64 value inside the JSON request."""
+        segments = payload["message"]
+        if not isinstance(segments, list):
+            raise ValueError("NapCat attachments require a segment array")
+        image = attachment.media_type.startswith("image/")
+        data: JsonObject = {} if image else {"name": attachment.name}
+        data["file"] = "base64://"
+        segments.append({"type": "image" if image else "file", "data": data})
+        # file is the last field, so a filename or reply containing base64:// is safe.
+        prefix, suffix = (
+            json.dumps(payload, ensure_ascii=False).encode().rsplit(b"base64://", 1)
+        )
+        prefix += b"base64://"
+
+        async def body() -> AsyncIterator[bytes]:
+            yield prefix
+            carry = b""
+            async for chunk in attachment.chunks:
+                block = carry + chunk
+                end = len(block) - len(block) % 3
+                if end:
+                    yield base64.b64encode(memoryview(block)[:end])
+                carry = block[end:]
+            if carry:
+                yield base64.b64encode(carry)
+            yield suffix
+
+        length = len(prefix) + 4 * ((attachment.size + 2) // 3) + len(suffix)
+        return await self.httpx.post(
+            endpoint,
+            content=body(),
+            headers={"Content-Type": "application/json", "Content-Length": str(length)},
+        )
 
     async def inspect(self) -> NapcatUserProfile:
         return await self.call_api(
@@ -135,19 +179,11 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
         *,
         reply_to: str | None = None,
     ) -> IMMessageID | None:
-        encoded = base64.b64encode(await attachment.read()).decode("ascii")
-        image = attachment.media_type.startswith("image/")
-        data: JsonObject = {"file": f"base64://{encoded}"}
-        if not image:
-            data["name"] = attachment.name
-        message = NapcatOutboundMessage(
-            segments=[{"type": "image" if image else "file", "data": data}]
-        )
         chat_id = address.chat_id or address.user_id
         return await self.send_message(
             chat_id,
             address.chat_type,
-            [message],
+            [NapcatOutboundMessage(segments=[], attachment=attachment)],
             channel_thread_id=address.channel_thread_id or chat_id,
             reply_to=reply_to,
         )
@@ -175,7 +211,12 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
                 id_field: chat_id,
                 "message": segments,
             }
-            data = await self.call_api(endpoint, payload, ActionResponse[SentMessage])
+            data = await self.call_api(
+                endpoint,
+                payload,
+                ActionResponse[SentMessage],
+                attachment=message.attachment,
+            )
             if data.message_id is None:
                 raise ValueError(f"NapCat {endpoint} returned no message_id")
             first_msg_id = first_msg_id or data.message_id

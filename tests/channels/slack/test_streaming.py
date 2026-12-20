@@ -40,8 +40,6 @@ from octomate.events import (
 from octomate.schemas.segments import (
     CardData,
     CardSegment,
-    FileData,
-    FileSegment,
     MarkdownSegment,
 )
 from octomate.schemas.todos import TodoEntry
@@ -61,6 +59,7 @@ from tests.channels.slack.fakes import (
 from tests.support.channels import (
     RecordingDeferredActions,
     drive,
+    stored_segment,
 )
 from tests.support.scenarios import (
     action_batch,
@@ -69,6 +68,7 @@ from tests.support.scenarios import (
     mid_run_notice,
     play,
 )
+from tests.support.users import a_user
 
 
 def _json_object(value: JsonValue) -> JsonObject:
@@ -331,28 +331,27 @@ async def test_slack_thinking_appends_coalesce_off_the_drive_loop() -> None:
     assert thinking_chunks[-1].title.startswith("Thought for")
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_slack_consume_renders_image_and_card_segments(
     tmp_path: Path,
 ) -> None:
     ink = FakeSlackInk()
     channel = slack_channel(ink)
-    image_path = tmp_path / "reef.png"
-    image_path.write_bytes(b"png-bytes")
+    owner = await a_user()
+    image = await stored_segment(channel, owner.id, tmp_path / "reef.png", b"png-bytes")
 
     async def events() -> AsyncIterator[
         StreamEvents[ChannelOutput] | AgentRunResultEvent[ChannelOutput]
     ]:
         yield ResultSegmentEvent(segment=MarkdownSegment(data={"text": "see:"}))
-        yield ResultSegmentEvent(
-            segment=FileSegment(data=FileData(file=str(image_path)))
-        )
+        yield ResultSegmentEvent(segment=image)
         yield ResultSegmentEvent(
             segment=CardSegment(
                 data=CardData(payload={"blocks": [{"type": "divider"}]})
             )
         )
 
-    await drive(channel, slack_key(), events())
+    await drive(channel, slack_key(), events(), owner_id=owner.id)
 
     # Markdown streams as answer text; the image uploads shared into the thread;
     # the card posts as a blocks message.

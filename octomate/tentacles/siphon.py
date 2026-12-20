@@ -16,7 +16,8 @@ import asyncio
 import logging
 import math
 from collections.abc import AsyncGenerator
-from contextlib import AbstractAsyncContextManager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from dataclasses import dataclass
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self
 
@@ -25,6 +26,7 @@ from anyio.abc import ObjectReceiveStream
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from pydantic import UUID7
 
+from octomate.config.agents import AgentConfig
 from octomate.events import (
     ActionBatchAnsweredEvent,
     ActionBatchEvent,
@@ -39,16 +41,90 @@ from octomate.events import (
     RunStartedEvent,
     WireEvent,
 )
+from octomate.habitat import HabitatError
+from octomate.managers.gateway import GatewayRefusal, delivery_groups
 from octomate.nerve import ChannelTopic, Impulse
 from octomate.schemas.conversation import ChannelAddress
-from octomate.schemas.segments import MessageSegment
+from octomate.schemas.segments import (
+    FileData,
+    FileSegment,
+    MessageSegment,
+    ReplySegment,
+    StoredFileData,
+    TextSegment,
+)
 from octomate.schemas.thread import ThreadKey
-from octomate.tentacles.feelers.output import IMMessageID
+from octomate.tentacles.feelers.output import IMMessageID, split_reply
 
 if TYPE_CHECKING:
-    from octomate.tentacles.channel import ChannelTentacle
+    from octomate.managers.habitat import HabitatManager
+    from octomate.managers.thread import ThreadManager
+    from octomate.schemas.files import OutboundAttachment
+    from octomate.tentacles.channel import ChannelInk, ChannelTentacle
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReplyFiles:
+    """Open each answer file for its upload, independently of the agent's lifetime."""
+
+    threads: ThreadManager
+    habitats: HabitatManager | None
+    owner_id: UUID7 | None
+
+    @asynccontextmanager
+    async def open(
+        self, address: ChannelAddress, segment: FileSegment
+    ) -> AsyncGenerator[OutboundAttachment]:
+        if self.owner_id is None:
+            raise PermissionError("File delivery requires a registered owner")
+        files = self.threads.files
+        match segment.data:
+            case StoredFileData() as source:
+                async with files.dematerialize(
+                    source, owner_id=self.owner_id
+                ) as attachment:
+                    yield attachment
+            case FileData(file=path) if self.habitats is not None:
+                thread = await self.threads.get(
+                    ThreadKey.model_validate(address),
+                    with_messages=False,
+                    user_id=self.owner_id,
+                )
+                if thread is None or thread.owner_id != self.owner_id:
+                    raise PermissionError("The source thread is unavailable")
+                async with self.habitats.connect(thread, self.owner_id) as (
+                    workspace,
+                    habitat,
+                ):
+                    source = files.workspace_reference(
+                        path, workspace=workspace, habitat=habitat
+                    )
+                    async with files.live(
+                        source, workspace=workspace, habitat=habitat
+                    ) as attachment:
+                        yield attachment
+            case _:
+                raise PermissionError("The file has no authorized source")
+
+    async def send[MessageT](
+        self,
+        ink: ChannelInk[MessageT],
+        address: ChannelAddress,
+        segment: FileSegment,
+        reply_to: str | None,
+    ) -> IMMessageID | None:
+        try:
+            async with self.open(address, segment) as attachment:
+                return await ink.send_file(address, attachment, reply_to=reply_to)
+        except (OSError, ValueError, GatewayRefusal, HabitatError, NotImplementedError):
+            logger.warning(
+                "Channel %s: answer file unavailable",
+                address.channel_tentacle_id,
+                exc_info=True,
+            )
+            return None
 
 
 class Siphon:
@@ -136,8 +212,8 @@ class Siphon:
         if address is None:
             return
         match impulse.event:
-            case RunStartedEvent():
-                await self.run(address, impulses)
+            case RunStartedEvent() as start:
+                await self.run(address, start, impulses)
             case GatewayEvent() as event:
                 line = await feelers.present(address, event)
                 await self.mark(event.thread_message_id, line)
@@ -167,7 +243,10 @@ class Siphon:
                 pass
 
     async def run(
-        self, address: ChannelAddress, impulses: MemoryObjectReceiveStream[Impulse]
+        self,
+        address: ChannelAddress,
+        start: RunStartedEvent,
+        impulses: MemoryObjectReceiveStream[Impulse],
     ) -> None:
         """Draw one agent run from the lane, up to its end: as a timeline when the
         channel streams, else quietly. What a failed rendering left unread is
@@ -181,15 +260,35 @@ class Siphon:
                     return
                 yield impulse.event
 
+        host = self.channel.octomate
+        config = (
+            host.config.tentacles.get(start.agent_tentacle_id)
+            if start.agent_tentacle_id
+            else None
+        )
+        # Room tasks can share an address. Its key identifies only the parent.
+        workspace = address.chat_type == "thread" or (
+            address.chat_type == "dm" and self.channel.dm_strategy == "continuous"
+        )
+        files = ReplyFiles(
+            threads=host.threads,
+            habitats=host.habitats[config.habitat]
+            if workspace and isinstance(config, AgentConfig) and config.enabled
+            else None,
+            owner_id=start.sender.user_id
+            if start.sender and not start.external
+            else None,
+        )
         stream = events()
         try:
             if self.channel.config.stream.enabled:
                 async with self.channel.feelers.timeline.open(address) as timeline:
+                    timeline.files = files
                     timeline.artifacts = self.channel.feelers.artifacts
                     await timeline.drive(stream)
                 rendered = timeline.message_id
             else:
-                rendered = await self.quietly(address, stream)
+                rendered = await self.quietly(address, stream, files)
         except Exception:
             async for _ in stream:
                 pass
@@ -198,7 +297,10 @@ class Siphon:
             await self.mark(ended[0].thread_message_id, rendered)
 
     async def quietly(
-        self, address: ChannelAddress, events: AsyncGenerator[WireEvent]
+        self,
+        address: ChannelAddress,
+        events: AsyncGenerator[WireEvent],
+        files: ReplyFiles,
     ) -> IMMessageID | None:
         """A run on a channel that does not stream: its sends, batches and
         authorizations as they come, then its reply once. Answers the platform id
@@ -238,7 +340,26 @@ class Siphon:
                     pass
         if isinstance(output, str):
             return await feelers.markdown.present(address, output) if output else None
-        return await feelers.segments.present(address, output) if output else None
+        if not output:
+            return None
+        reply_to, _ = split_reply(output)
+        first = None
+        for _, group in delivery_groups(output):
+            if isinstance(group, FileSegment):
+                sent = await files.send(self.channel.ink, address, group, reply_to)
+                if sent:
+                    first = first or sent
+                    continue
+                body: list[MessageSegment] = [
+                    TextSegment(data={"text": "[file unavailable]"})
+                ]
+            else:
+                body = group
+            if reply_to:
+                body.insert(0, ReplySegment(data={"id": reply_to}))
+            sent = await feelers.segments.present(address, body)
+            first = first or sent
+        return first
 
     async def mark(
         self, thread_message_id: UUID7 | None, platform_message_id: str | None

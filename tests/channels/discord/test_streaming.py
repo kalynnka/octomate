@@ -17,9 +17,8 @@ from octomate.events import (
     ResultTextDeltaEvent,
 )
 from octomate.schemas.conversation import ChannelAddress
+from octomate.schemas.files import OutboundAttachment
 from octomate.schemas.segments import (
-    FileData,
-    FileSegment,
     ReplySegment,
 )
 from octomate.schemas.todos import TodoEntry
@@ -27,7 +26,7 @@ from octomate.tentacles.discord.chromo import DiscordChromo
 from octomate.tentacles.discord.feelers.output import DiscordTimelineFeeler
 from octomate.tentacles.discord.ink import DiscordInk
 from octomate.tentacles.discord.schema import DiscordOutboundMessage
-from tests.support.channels import FakeChannelTentacle, drive
+from tests.support.channels import FakeChannelTentacle, drive, stored_segment
 from tests.support.scenarios import (
     checklist,
     mid_run_notice,
@@ -35,6 +34,7 @@ from tests.support.scenarios import (
     streamed_text,
     subagent_run,
 )
+from tests.support.users import a_user
 
 
 @dataclass(frozen=True)
@@ -60,6 +60,23 @@ class RecordingDiscordInk(DiscordInk):
         self.edits: list[DiscordEdit] = []
         self.typing_events: list[tuple[str, str]] = []
         self.fail_edits = fail_edits
+
+    async def send_file(
+        self,
+        address: ChannelAddress,
+        attachment: OutboundAttachment,
+        *,
+        reply_to: str | None = None,
+    ) -> str:
+        assert address == discord_address()
+        assert b"".join([chunk async for chunk in attachment.chunks]) == b"png"
+        return await self.send_message(
+            address.chat_id,
+            address.chat_type,
+            [DiscordOutboundMessage(content=attachment.name)],
+            channel_thread_id=address.channel_thread_id or address.chat_id,
+            reply_to=reply_to,
+        )
 
     async def send_message(
         self,
@@ -294,6 +311,7 @@ async def test_mid_run_notice_rotates_without_rendering_thinking_or_tools() -> N
     assert ink.typing_events == []
 
 
+@pytest.mark.usefixtures("in_memory_engine")
 async def test_todo_and_native_segment_rotate_the_answer_messages(
     tmp_path: Path,
 ) -> None:
@@ -307,20 +325,23 @@ async def test_todo_and_native_segment_rotate_the_answer_messages(
             max_chars=10_000,
         ),
     )
-    image = tmp_path / "diagram.png"
+    owner = await a_user()
+    image = await stored_segment(channel, owner.id, tmp_path / "diagram.png", b"png")
     todo = TodoEntry(ref="T1", status="pending", content="Read the docs")
     events = [
         ResultTextDeltaEvent(delta="status"),
         checklist(todo),
-        ResultSegmentEvent(segment=FileSegment(data=FileData(file=str(image)))),
+        ResultSegmentEvent(segment=image),
         ResultTextDeltaEvent(delta="final"),
     ]
 
-    message_id = await drive(channel, discord_address(), play(events))
+    message_id = await drive(
+        channel, discord_address(), play(events), owner_id=owner.id
+    )
 
     assert message_id == "803"
     assert len(ink.sends) == 3
-    assert ink.sends[1].messages == (DiscordOutboundMessage(attachment_paths=(image,)),)
+    assert ink.sends[1].messages == (DiscordOutboundMessage(content="diagram.png"),)
     assert [(edit.message_id, edit.content) for edit in ink.edits] == [
         ("801", "status"),
         ("803", "final"),

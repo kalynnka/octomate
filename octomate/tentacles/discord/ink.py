@@ -178,39 +178,30 @@ class DiscordInk(ChannelInk[DiscordOutboundMessage]):
         first_message_id: IMMessageID | None = None
 
         for index, message in enumerate(messages):
-            files: list[discord.File] = []
-            try:
-                for path in message.attachment_paths:
-                    files.append(discord.File(path))
-                payload = DiscordSendKwargs(
-                    allowed_mentions=discord.AllowedMentions(
-                        everyone=False,
-                        users=[
-                            discord.Object(id=int(user_id))
-                            for user_id in message.mentioned_user_ids
-                        ],
-                        roles=False,
-                        replied_user=False,
-                    ),
-                    mention_author=False,
+            payload = DiscordSendKwargs(
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False,
+                    users=[
+                        discord.Object(id=int(user_id))
+                        for user_id in message.mentioned_user_ids
+                    ],
+                    roles=False,
+                    replied_user=False,
+                ),
+                mention_author=False,
+            )
+            if index == 0 and reference is not None:
+                payload["reference"] = reference
+            if isinstance(message.view, discord.ui.LayoutView):
+                sent = await destination.send(view=message.view, **payload)
+            elif message.view is not None:
+                sent = await destination.send(
+                    message.content or None,
+                    view=message.view,
+                    **payload,
                 )
-                if files:
-                    payload["files"] = files
-                if index == 0 and reference is not None:
-                    payload["reference"] = reference
-                if isinstance(message.view, discord.ui.LayoutView):
-                    sent = await destination.send(view=message.view, **payload)
-                elif message.view is not None:
-                    sent = await destination.send(
-                        message.content or None,
-                        view=message.view,
-                        **payload,
-                    )
-                else:
-                    sent = await destination.send(message.content or None, **payload)
-            finally:
-                for file in files:
-                    file.close()
+            else:
+                sent = await destination.send(message.content or None, **payload)
             first_message_id = first_message_id or str(sent.id)
         return first_message_id
 

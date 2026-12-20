@@ -14,9 +14,13 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
 from dataclasses import dataclass, field
+from io import BytesIO
+from pathlib import Path
 from typing import Any, ClassVar, NotRequired
 
 import httpx2
+import opendal
+from fastapi import UploadFile
 from pydantic import UUID7
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -48,7 +52,12 @@ from octomate.schemas.deferred import (
     DeferredQuestion,
 )
 from octomate.schemas.events import MessageEvent
-from octomate.schemas.segments import FileData, MessageSegment
+from octomate.schemas.segments import (
+    FileData,
+    FileSegment,
+    MessageSegment,
+    StoredFileData,
+)
 from octomate.schemas.user import UserProfile
 from octomate.signals import Signal
 from octomate.tentacles.channel import (
@@ -72,19 +81,36 @@ from octomate.tentacles.feelers.output import (
     TimelineState,
 )
 from octomate.tentacles.feelers.status import StatusFeeler
+from octomate.tentacles.siphon import ReplyFiles
 from octomate.tentacles.stream import ReactStreamEvent
 
 NativeMessage = dict[str, str]
+
+
+async def stored_segment(
+    channel: ChannelTentacle[Any, Any], owner_id: UUID7, path: Path, content: bytes
+) -> FileSegment:
+    files = channel.octomate.threads.files
+    files.storage = opendal.AsyncOperator("fs", root=str(path.parent))
+    stored = await files.write(
+        UploadFile(BytesIO(content), filename=path.name), owner_id=owner_id
+    )
+    return FileSegment(data=StoredFileData(file_id=stored.id))
 
 
 async def drive(
     channel: ChannelTentacle[Any, Any],
     address: ChannelAddress,
     stream: AsyncIterator[ReactStreamEvent[ChannelOutput]],
+    *,
+    owner_id: UUID7 | None = None,
 ) -> IMMessageID | None:
     """A run as a streaming channel draws it: carried onto the nerve, and driven
     onto the timeline the siphon opens for the run."""
     async with channel.feelers.timeline.open(address) as state:
+        state.files = ReplyFiles(
+            threads=channel.octomate.threads, habitats=None, owner_id=owner_id
+        )
         state.artifacts = channel.feelers.artifacts
         await state.drive(carried(stream))
     return state.message_id
