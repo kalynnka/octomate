@@ -56,7 +56,6 @@ uv run --no-sync pytest tests/integration/native_sandbox --native-sandbox -ra --
 - Ordinary pytest collection skips this suite automatically. Filter to a single harness with `-k claude`, `-k codex`, `-k deepseek`, or `-k inkling`.
 - `DeepSeek` requires `DSH_TEST_EXECUTABLE` pointing to an installed CLI supporting Remote API and `--no-open`.
 - All model responses are scripted locally — no paid model API or chat platform is called. Each shell probe first verifies the canary is readable/writable outside the sandbox so a broken fixture cannot report a false pass.
-- In GitHub Actions, trigger **Actions → Checks → Run workflow** with `integration_tests` enabled to execute per-harness macOS jobs and upload JUnit reports.
 
 ## 4. `Trunkline` UI & Docs checks
 

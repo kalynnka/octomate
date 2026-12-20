@@ -56,7 +56,6 @@ uv run --no-sync pytest tests/integration/native_sandbox --native-sandbox -ra --
 - 普通 pytest 收集会自动跳过该套件；可用 `-k claude`、`-k codex`、`-k deepseek` 或 `-k inkling` 单独运行某一个 Harness。
 - `DeepSeek` 需要设置 `DSH_TEST_EXECUTABLE` 指向支持 Remote API 与 `--no-open` 的 CLI 可执行文件。
 - 所有模型响应均由本地脚本模拟，不调用付费 API 或聊天平台。每项 Shell 探测都会先验证金丝雀文件在沙箱外可读写，防止损坏的测试环境产生“假通过”。
-- 在 GitHub Actions 中可手动触发 **Actions → Checks → Run workflow** 并勾选 `integration_tests`，并行在 macOS 上跑完全部 Harness 并上传 JUnit 报告。
 
 ## 4. `Trunkline` 前端与文档站检查
 

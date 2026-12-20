@@ -34,15 +34,6 @@ on:
       - ".github/checks/**"
       - ".github/workflows/checks.yml"
   workflow_dispatch:
-    inputs:
-      integration_tests:
-        description: Run native sandbox integration tests
-        type: boolean
-        default: false
-      sbx_tests:
-        description: Run real microVM acceptance on an sbx-equipped runner
-        type: boolean
-        default: false
   workflow_call:
     inputs:
       ref:

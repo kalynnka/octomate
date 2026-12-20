@@ -26,7 +26,7 @@ Octomate 文档站基于 **Astro Starlight** 构建，样式直接复用 `Trunkl
 **快速开始**、**使用指南**、**核心概念**与**扩展开发**下的全部页面必须在 `docs/src/content/docs/en/` 与 `docs/src/content/docs/zh/` 保持路径完全一致的双语版本。
 
 - **API 参考（`api/**/*.md`）**仅生成于 `en/api/`（由 `docs/scripts/generate_api.py` 产出），Starlight 会自动在 `/zh/api/...` 下回退展示英文符号页，无需复制 50 多份重复文件；仅 `api/index.mdx` 保留中英两份。
-- **中文页面严禁翻译 Octomate 领域术语与技术名词**：`Tentacle`、`Agent`、`Channel`、`Nerve`、`Signal`、`Impulse`、`Chromo`、`Ink`、`Feeler`、`Siphon`、`Reflex`、`Habitat`、`Volume`、`Profile`、`Workspace`、`Trunkline`、`Gateway`、`Summon`、`Teleport`、`Scheme`、`Commission`、`Whisper`、`Tailer`、`REH`、`SRT`、`SBX`、`Session`、`Thread`、`Conversation`、`Worktree`、`MCP`、`ACP`、`OAuth`、`CLI`、`REST`、`WebSocket`、`SQLite`、`Docker`、`Diff`、`Sandbox` 等一律保留英文原文，外围使用自然、清晰、书面化的中文说明。
+- **中文页面请不要翻译 Octomate 领域术语与技术名词**：`Tentacle`、`Agent`、`Channel`、`Nerve`、`Signal`、`Impulse`、`Chromo`、`Ink`、`Feeler`、`Siphon`、`Reflex`、`Habitat`、`Volume`、`Profile`、`Workspace`、`Trunkline`、`Gateway`、`Summon`、`Teleport`、`Scheme`、`Commission`、`Whisper`、`Tailer`、`REH`、`SRT`、`SBX`、`Session`、`Thread`、`Conversation`、`Worktree`、`MCP`、`ACP`、`OAuth`、`CLI`、`REST`、`WebSocket`、`SQLite`、`Docker`、`Diff`、`Sandbox` 等一律保留英文原文，外围使用自然、清晰、书面化的中文说明。
 - **不要将产品限定在“编码 / coding”**：统一面向通用 AI `Agent` 与 `Workspace` 协作场景表述。
 - **概念词典悬停提示（`docs/src/data/glossary.mjs`）：** 新增核心领域术语时在 `glossary.mjs` 中同步补充中英释义，Sätteri HAST 插件会自动在指南页每个 `##` 节首次出现处注入交互式悬停卡片；并保持 `concepts/architecture/vocabulary.md` 同步。
 - **禁止出现工单号**（如 `OCTO-xxx`、`P-OCTO-xxx`）：直接写清原因本身。
