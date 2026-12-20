@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -56,12 +57,18 @@ class AttachmentReader[MessageT]:
                 data.write(chunk)
         with data:
             data.seek(0)
-            media_type = resource.media_type or response.headers.get(
-                "content-type", "application/octet-stream"
+            name = (
+                resource.name or response.url.path.rsplit("/", 1)[-1] or resource.file
+            )
+            media_type = (
+                resource.media_type
+                or response.headers.get("content-type")
+                or mimetypes.guess_type(name)[0]
+                or "application/octet-stream"
             )
             yield UploadFile(
                 data,
-                filename=resource.name,
+                filename=name,
                 headers=Headers({"content-type": media_type}),
             )
 

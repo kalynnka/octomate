@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import base64
 import logging
-import mimetypes
-from io import BytesIO
+from contextlib import AbstractAsyncContextManager, aclosing
 
 import httpx2
-from fastapi import UploadFile
 from pydantic import JsonValue, SecretStr
-from starlette.datastructures import Headers
 
 from octomate.schemas.conversation import ChannelAddress
 from octomate.schemas.files import OutboundAttachment
@@ -102,14 +99,9 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
         )
         return data.url
 
-    async def download(self, url: str) -> httpx2.Response:
-        request = self.httpx.build_request("GET", url)
-        request.headers.pop("Authorization", None)
-        resp = await self.httpx.send(request)
-        resp.raise_for_status()
-        return resp
-
-    async def download_file(self, file: FileData, message_id: str) -> UploadFile:
+    async def download_file(
+        self, file: FileData, message_id: str
+    ) -> AbstractAsyncContextManager[httpx2.Response]:
         match file:
             case NapcatImageResource():
                 url = file.url or await self.get_image_url(file.file)
@@ -128,20 +120,9 @@ class NapcatInk(ChannelInk[NapcatOutboundMessage]):
                 raise ValueError("NapCat requires a native image or file resource")
         if not url:
             raise ValueError("NapCat could not resolve the attached file")
-        response = await self.download(url)
-        name = file.name or url.rsplit("/", 1)[-1] or file.file
-        return UploadFile(
-            BytesIO(response.content),
-            filename=name,
-            headers=Headers(
-                {
-                    "content-type": file.media_type
-                    or response.headers.get("content-type")
-                    or mimetypes.guess_type(name)[0]
-                    or "application/octet-stream"
-                }
-            ),
-        )
+        request = self.httpx.build_request("GET", url)
+        request.headers.pop("Authorization", None)
+        return aclosing(await self.httpx.send(request, stream=True))
 
     async def open_dm(self, user_id: str, opener: str | None = None) -> str | None:
         """A QQ user's own id is their private chat id, so nothing has to be opened."""
