@@ -10,7 +10,7 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-    && npm install --global @deepseek-ai/dsh@0.3.0-rc.1 \
+    && npm install --global @deepseek-ai/dsh@0.3.0-rc.4 \
     && npm cache clean --force
 
 WORKDIR /app

@@ -13,7 +13,7 @@ from octomate.schemas.commands import CommandError, CommandIntent, CommandResult
 from octomate.schemas.conversation import Conversation
 from octomate.schemas.events import MessageEvent
 from octomate.schemas.segments import FileData, FileSegment, TextSegment
-from octomate.schemas.thread import ThreadCommand, ThreadMessage
+from octomate.schemas.thread import ThreadCommand, ThreadCursor, ThreadMessage
 from octomate.schemas.user import UserProfile
 from tests.support.managers import a_thread_manager
 
@@ -102,9 +102,12 @@ async def test_commands_stay_in_history_without_consuming_pending_chat(
     ] == ["chat-before"]
     assert await threads.chat_messages_after(thread.id, receipt.id) == []
     for agent_id in ("codex", "claude"):
-        pending = await threads.pending_prompt_messages(thread, receipt.id, agent_id)
+        pending = await threads.pending_prompt_messages(
+            thread, agent_id, trigger_message_id=receipt.id
+        )
         assert [message.platform_message_id for message in pending] == ["chat-before"]
-    assert thread.source_cursor_message_id is None
+    async with async_session() as session:
+        assert await session.get(ThreadCursor, thread.id) is None
 
 
 async def test_command_kind_is_frozen_through_the_ledger_base(

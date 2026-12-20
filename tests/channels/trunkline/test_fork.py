@@ -227,7 +227,7 @@ async def test_a_native_session_lands_in_an_owned_thread_its_agent_carries_on(
         f"Current channel address:\n{stored.key}/{case.owner_id}."
     )
     pending = await app.threads.pending_prompt_messages(
-        stored, notice.id, case.tentacle.id
+        stored, case.tentacle.id, trigger_message_id=notice.id
     )
     assert [message.id for message in pending] == [notice.id]
 
@@ -243,7 +243,7 @@ async def test_a_native_session_lands_in_an_owned_thread_its_agent_carries_on(
     assert after is not None
     assert after.handoffs == []
     pending = await app.threads.pending_prompt_messages(
-        after, after.messages[-1].id, case.tentacle.id
+        after, case.tentacle.id, trigger_message_id=after.messages[-1].id
     )
     assert [message.id for message in pending] == [notice.id, after.messages[-1].id]
     assert pending[-1].message_text == "continue the work"

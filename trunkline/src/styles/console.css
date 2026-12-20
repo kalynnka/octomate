@@ -2099,6 +2099,13 @@ select.trk-input option:disabled { color: var(--fg-3); cursor: default; }
 :is(.trk-composer-resize, .trk-outline-resize)::after { content: ''; position: absolute; inset: -4px 0 -5px; }
 :is(.trk-composer-resize, .trk-outline-resize):is(:hover, :active, :focus-visible) { background: var(--color-accent); outline: none; }
 .trk-composer-input::placeholder { color: var(--fg-3); }
+.trk-follow-up { display: inline-flex; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; width: 66px; height: 22px; padding: 0; border: 0; background: var(--color-accent); color: var(--trk-on-fill); font: 700 9px var(--font-mono); letter-spacing: .12em; text-transform: uppercase; cursor: pointer; }
+.trk-follow-up.trk-stop { border: 1px solid var(--line-divider); background: transparent; color: var(--fg-2); }
+.trk-follow-up:disabled { opacity: .55; cursor: default; }
+.trk-follow-up:enabled:hover { filter: brightness(.92); }
+@media (pointer: coarse) {
+  .trk-follow-up { min-height: 36px; }
+}
 .trk-gateway button:focus-visible, .trk-gateway-close:focus-visible { outline: 1px solid var(--color-accent); outline-offset: -1px; }
 .trk-gateway-filter input { outline: none; }
 .trk-gateway-filter:focus-within { border-bottom-color: var(--color-accent) !important; }

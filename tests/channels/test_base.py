@@ -570,8 +570,8 @@ async def test_group_trigger_leaves_earlier_messages_for_the_recap(
     thread = await octomate.threads.ensure(_key(chat_type="group", chat_id="lobby"))
     pending = await octomate.threads.pending_prompt_messages(
         thread,
-        signal.trigger_message.id,
         active_agent_id="inkling",
+        trigger_message_id=signal.trigger_message.id,
         trigger_only=True,
     )
     assert [message.message_text for message in pending] == ["wake now"]

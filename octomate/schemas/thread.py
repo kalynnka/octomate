@@ -134,6 +134,23 @@ class ThreadLedger(BaseTransmuter):
     )
 
 
+@sqlalchemy_materia.bless(thread_models.ThreadCursor)
+class ThreadCursor(BaseTransmuter):
+    """The agent's reading position and the owner's target on a chat surface."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    thread_id: Annotated[UUID7, Identity]
+    position: UUID7 | None = Field(
+        default=None,
+        description="ID of the last message the agent accepted. Reading resumes after it.",
+    )
+    target: UUID7 | None = Field(
+        default=None,
+        description="ID of the last message the owner asked the agent to read, inclusive.",
+    )
+
+
 @sqlalchemy_materia.bless(thread_models.ThreadMessage)
 class ThreadMessage(BaseTransmuter):
     """One line of the thread ledger: who said what, when, and the model messages
@@ -403,7 +420,6 @@ class Thread(BaseTransmuter):
         frozen=True,
         description="Prepare a persistent Git worktree for each selected project; fixed when the thread is created.",
     )
-    source_cursor_message_id: UUID7 | None = None
     status: ThreadStatus = "active"
     # Keep datetime visible to Arcanus for filtering, ordering and cursor bookmarks.
     created_at: Annotated[datetime, AwareDatetime] = Field(

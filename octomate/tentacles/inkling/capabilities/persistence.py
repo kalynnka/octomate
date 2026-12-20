@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Never
 
 import anyio
 from arcanus import Transmuter
@@ -20,7 +21,7 @@ from pydantic_ai_harness.step_persistence import StepPersistence as BaseStepPers
 from octomate.managers.conversation import ConversationStore
 from octomate.managers.steps import message_adapter
 from octomate.managers.thread import ThreadManager
-from octomate.schemas.conversation import ChannelAddress, Conversation
+from octomate.schemas.conversation import Conversation
 from octomate.schemas.messages import ModelRequest
 from octomate.types.permissions import AgentPermissionMode
 
@@ -29,8 +30,6 @@ from octomate.types.permissions import AgentPermissionMode
 class RunStore(ConversationStore):
     thread_manager: ThreadManager | None
     conversation: Conversation
-    conversation_address: ChannelAddress
-    source_thread_address: ChannelAddress | None
     source_thread_message_ids: list[UUID7]
     run_name: str
     cwd: Path | None
@@ -92,34 +91,13 @@ class RunStore(ConversationStore):
         )
         if not self.source_thread_message_ids or not self.binds_prompt_sources:
             return
-        prompt_request = next(
-            (
-                message
-                for message in messages
-                if isinstance(message, ModelRequest) and message.role == "user"
-            ),
-            None,
-        )
-        if prompt_request is None:
-            raise RuntimeError(
-                "prompt-source bindings require a persisted user ModelRequest"
-            )
         if self.thread_manager is None:
             raise RuntimeError("prompt-source bindings require a ThreadManager")
-        await self.thread_manager.bind_messages(
+        await self.thread_manager.bind_prompt_sources(
             self.source_thread_message_ids,
-            prompt_request.id,
-            kind="request_source",
             run_id=run_id,
+            messages=messages,
         )
-        source_thread = await self.thread_manager.ensure(
-            self.source_thread_address or self.conversation_address
-        )
-        await self.thread_manager.advance_prompt_cursor(
-            source_thread,
-            self.source_thread_message_ids[-1],
-        )
-
         self.binds_prompt_sources = False
 
     async def record_rewrite[DepsT](
@@ -183,13 +161,14 @@ class StepPersistence[DepsT](BaseStepPersistence[DepsT]):
         )
         if conversation.revision is not None:
             result._conversation_saved(conversation.revision)
-        return await super().after_run(ctx, result=result)
+        await super().after_run(ctx, result=result)
+        return result
 
     async def on_run_error(
         self, ctx: RunContext[DepsT], *, error: BaseException
-    ) -> AgentRunResult[None]:
+    ) -> Never:
         try:
-            return await super().on_run_error(ctx, error=error)
+            await super().on_run_error(ctx, error=error)
         except BaseException as raised:
             if raised is not error:
                 raise
@@ -220,4 +199,4 @@ class StepPersistence[DepsT](BaseStepPersistence[DepsT]):
                     conversation,
                     model_name=ctx.model.model_name,
                 )
-            raise
+        raise error

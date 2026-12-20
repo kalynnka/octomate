@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { pdfFixture } from './pdfFixture'
-import { test, expect, type Page, type Route } from '@playwright/test'
+import { test, expect, type Page, type Route, type WebSocketRoute } from '@playwright/test'
 import type { ApiFile, ApiThread, ApiThreadMessage, DirectiveBody } from '../../src/lib/api/events'
 
 const timestamp = '2026-12-07T08:00:00Z'
@@ -101,6 +101,44 @@ test('the composer checks the whole selection before starting uploads', async ({
   await expect(draft).toHaveValue('Keep this draft')
   await expect(page.getByLabel('Attachments', { exact: true })).toHaveCount(0)
   expect(state.uploaded).toHaveLength(0)
+  expect(state.errors).toEqual([])
+})
+
+test('steering is the only follow-up action and sends attachments immediately', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('trk-follow-up', 'queue'))
+  let stream: WebSocketRoute
+  await page.routeWebSocket(url => url.searchParams.has('thread_key'), socket => { stream = socket })
+  const state = await scenario(page)
+  await page.route('**/thread-key/messages', async route => {
+    state.sent.push(route.request().postDataJSON())
+    if (state.sent.length === 1) {
+      stream.send(JSON.stringify({ event_kind: 'reflex_awake' }))
+      stream.send(JSON.stringify({ event_kind: 'run_ready' }))
+    }
+    await route.fulfill({ status: 202 })
+  })
+  const draft = page.getByRole('textbox', { name: 'Directive' })
+  await draft.fill('Start working')
+  await draft.press('Enter')
+  const steer = page.getByRole('button', { name: 'Steer', exact: true })
+  await expect(steer).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Default action while running' })).toHaveCount(0)
+  await draft.fill('Review the notes')
+  await page.getByLabel('Upload attachments').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') })
+  await expect(page.getByRole('button', { name: 'Preview notes.txt' })).toBeVisible()
+  await expect(steer).toBeEnabled()
+  await draft.press('Enter')
+  await expect(draft).toHaveValue('')
+  expect(state.sent[1]).toMatchObject({ text: 'Review the notes', attachment_ids: [...state.files.keys()] })
+  expect(state.uploaded).toHaveLength(1)
+  await draft.fill('Focus on the API')
+  await steer.click()
+  await expect(draft).toHaveValue('')
+  expect(state.sent[2].text).toBe('Focus on the API')
+  expect(state.sent[2].attachment_ids).toBeUndefined()
+  stream!.send(JSON.stringify({ event_kind: 'reflex_asleep', outcome: 'completed' }))
+  await expect(page.getByRole('button', { name: 'Send ↵' })).toBeVisible()
+  expect(state.sent).toHaveLength(3)
   expect(state.errors).toEqual([])
 })
 
@@ -669,12 +707,6 @@ test('HTML attachments reuse the sandbox in a workbench tab and a standalone tab
     return { parentBlocked, storageBlocked, networkBlocked, directive: await violation }
   })
   expect(sandbox).toEqual({ parentBlocked: true, storageBlocked: true, networkBlocked: true, directive: 'connect-src' })
-  const blockedFetchErrors = [
-    `Connecting to 'https://outside.invalid/private' violates the following Content Security Policy directive: "connect-src 'none'". The action has been blocked.`,
-    `Fetch API cannot load https://outside.invalid/private. Refused to connect because it violates the document's Content Security Policy.`,
-    'Refused to connect to https://outside.invalid/private because it does not appear in the connect-src directive of the Content Security Policy.',
-  ]
-  for (const error of state.errors.splice(0)) expect(blockedFetchErrors).toContain(error)
   await panel.getByRole('button', { name: 'Source' }).click()
   await expect(panel.locator('pre code')).toHaveText(interactiveHtml)
   await expect(panel.locator('pre .hljs-attr').first()).toBeVisible()
@@ -731,7 +763,12 @@ test('HTML attachments reuse the sandbox in a workbench tab and a standalone tab
   await page.getByRole('button', { name: 'Preview report.html' }).click()
   await expect(inner.getByRole('heading', { name: 'Attachment report' })).toBeVisible()
   await expect(panel.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/files\/.*\/content$/)
-  expect(state.errors).toEqual([])
+  const blockedFetchErrors = [
+    `Connecting to 'https://outside.invalid/private' violates the following Content Security Policy directive: "connect-src 'none'". The action has been blocked.`,
+    `Fetch API cannot load https://outside.invalid/private. Refused to connect because it violates the document's Content Security Policy.`,
+    'Refused to connect to https://outside.invalid/private because it does not appear in the connect-src directive of the Content Security Policy.',
+  ]
+  for (const error of state.errors) expect(blockedFetchErrors).toContain(error)
 })
 
 for (const sandboxOrigin of [null, 'http://127.0.0.1:5174']) {

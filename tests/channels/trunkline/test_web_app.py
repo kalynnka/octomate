@@ -93,6 +93,7 @@ from octomate.types.json import JsonObject
 from octomate.types.permissions import InklingPermissionMode, PermissionMode
 from tests.agent.claude import test_stream as claude
 from tests.agent.codex import test_stream as codex
+from tests.agent.core.test_inbound_run import WaitingAgent
 from tests.agent.deepseek import test_stream as deepseek
 from tests.managers.test_oauth import FakeDeviceFlow
 from tests.support.agents import FakeAgent, build_non_stream_agent, build_scripted_agent
@@ -810,12 +811,61 @@ async def test_late_and_reconnected_sockets_only_receive_new_activity() -> None:
     assert octomate.nerves.events.subscribers == {}
 
 
-async def test_a_directive_on_an_awake_thread_is_refused_and_leaves_no_row(
-    in_memory_engine: AsyncEngine,
+async def test_a_followup_steers_the_running_trunkline_turn() -> None:
+    octomate = Octomate()
+    octomate.dependency_overrides[current_user] = console_user
+    agent = octomate.connect(WaitingAgent())
+    channel = octomate.connect(
+        TrunklineTentacle(
+            "trunkline", octomate, config=TrunklineChannelConfig(agents=[agent.id])
+        )
+    )
+    await channel.probe()
+    key = ThreadKey.model_validate(_console_address())
+    url = "/api/trunkline/threads/thread-1/messages"
+    async with (
+        listening(octomate),
+        octomate.nerves.events.subscribe(ThreadTopic(key)) as live,
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=octomate),
+            base_url="http://testserver",
+            headers={"X-Octomate-Request": "1"},
+        ) as client,
+        asyncio.timeout(5),
+    ):
+        opening = await client.post(url, json={"text": "Start"})
+        assert opening.status_code == 202, opening.text
+        await agent.entered.wait()
+        followup = await client.post(url, json={"text": "Adjust", "message_id": "m2"})
+        assert followup.status_code == 202, followup.text
+        invocation, prompt = await agent.received.get()
+        assert invocation is agent.turns[0].invocation
+        assert isinstance(prompt, str)
+        assert prompt.endswith("#msg:m2:\nAdjust")
+        thread = await a_loaded_thread(octomate.threads, key)
+        assert [
+            row.message_text for row in thread.messages if row.direction == "inbound"
+        ] == ["Start", "Adjust"]
+        agent.release.set()
+        await settled(live)
+    assert len(agent.turns) == 1
+
+
+@pytest.mark.parametrize(
+    ("settings", "interrupt_requested"),
+    [
+        ({"model": f"inkling:{RECEPTION_MODEL}"}, False),
+        ({"projects": [str(uuid7())]}, False),
+        ({"worktree": False}, False),
+        ({"permission_mode": "default"}, False),
+        ({"effort": "high"}, False),
+        ({}, True),
+    ],
+)
+async def test_an_awake_thread_refuses_run_settings_or_input_during_interruption(
+    settings: JsonObject,
+    interrupt_requested: bool,
 ) -> None:
-    """A thread holds one reflex at a time. The directive is refused before
-    anything is written, so no later turn answers a message the console was told
-    did not go through."""
     octomate = Octomate()
     agent, _ = build_scripted_agent(["unused"])
     await _register(octomate, agent)
@@ -829,8 +879,11 @@ async def test_a_directive_on_an_awake_thread_is_refused_and_leaves_no_row(
         ) as client,
     ):
         async with awake_on(octomate, _console_address()):
+            key = ThreadKey.model_validate(_console_address())
+            octomate.active_reflexes[key].interrupt_requested = interrupt_requested
             refused = await client.post(
-                "/api/trunkline/threads/thread-1/messages", json={"text": "hi there"}
+                "/api/trunkline/threads/thread-1/messages",
+                json={"text": "hi there", **settings},
             )
 
     assert refused.status_code == 409

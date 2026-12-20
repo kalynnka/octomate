@@ -213,7 +213,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
@@ -243,7 +242,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             user_prompt,
             conversation_address=conversation_address,
             invocation=invocation,
-            source_thread_address=source_thread_address,
             source_thread_message_ids=source_thread_message_ids,
             run_name=run_name,
             output_type=output_type,
@@ -279,7 +277,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
@@ -329,7 +326,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                 user_prompt,
                 conversation_address,
                 invocation,
-                source_thread_address,
                 source_thread_message_ids,
                 run_name,
                 deferred_suspender if interactive else None,
@@ -343,7 +339,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         user_prompt: str | Sequence[UserContent] | None,
         address: ChannelAddress,
         invocation: Invocation,
-        source_address: ChannelAddress | None,
         source_message_ids: Sequence[UUID7] | None,
         run_name: str | None,
         suspender: DeferredSuspender | None,
@@ -521,7 +516,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                         request,
                         address,
                         sender,
-                        source_address,
                         source_message_ids,
                         run_name,
                         updates,
@@ -795,7 +789,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         request: schema.PromptRequest,
         address: ChannelAddress,
         sender: UserProfile,
-        source_address: ChannelAddress | None,
         source_message_ids: Sequence[UUID7] | None,
         run_name: str | None,
         updates: asyncio.Queue[
@@ -906,7 +899,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
                     run_id,
                     address,
                     sender,
-                    source_address,
                     source_message_ids,
                     run_name,
                     updates,
@@ -933,7 +925,6 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
         run_id: str,
         address: ChannelAddress,
         sender: UserProfile,
-        source_address: ChannelAddress | None,
         source_message_ids: Sequence[UUID7] | None,
         run_name: str | None,
         updates: asyncio.Queue[
@@ -970,17 +961,11 @@ class AcpAgentTentacle(AgentTentacle[str, None]):
             parent_tool_call_id=invocation.parent_tool_call_id,
         )
         assert run is not None
-        if source_message_ids:
-            await self.threads.bind_messages(
-                list(source_message_ids),
-                run.messages[0].id,
-                kind="request_source",
-                run_id=run.id,
-            )
-            source_thread = await self.threads.ensure(source_address or address)
-            await self.threads.advance_prompt_cursor(
-                source_thread, source_message_ids[-1]
-            )
+        await self.threads.bind_prompt_sources(
+            source_message_ids,
+            run_id=run.id,
+            messages=run.messages,
+        )
         if failed and history.answer:
             reply = await self.threads.record_outbound(
                 address,

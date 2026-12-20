@@ -11,7 +11,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from arcanus.materia.sqlalchemy import selectinload
-from openai_codex import AsyncThread, AsyncTurnHandle, SkillInput, TextInput, TurnResult
+from openai_codex import (
+    AsyncThread,
+    AsyncTurnHandle,
+    ImageInput,
+    SkillInput,
+    TextInput,
+    TurnResult,
+)
 from openai_codex._run import _collect_async_turn_result
 from openai_codex.api import ApprovalMode, Sandbox
 from openai_codex.errors import CodexError, InvalidRequestError
@@ -26,16 +33,14 @@ from openai_codex.generated.v2_all import (
     ReasoningEffort,
     ReviewTarget,
     SkillsListEntry,
+    ThreadItem,
     ThreadTokenUsage,
     ThreadTokenUsageUpdatedNotification,
-    Turn,
     TurnCompletedNotification,
-    TurnItemsView,
-    TurnStartedNotification,
     TurnStatus,
 )
 from openai_codex.models import Notification
-from pydantic_ai import AgentRunResultEvent
+from pydantic_ai import AgentRunResultEvent, BinaryContent
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -80,6 +85,7 @@ from tests.agent.codex.test_tentacle import (
     failed_script,
     reset_fake_codex,
     text_script,
+    turn_started,
 )
 from tests.support.channels import FakeChannelTentacle
 from tests.support.invocations import invocation_for
@@ -193,21 +199,6 @@ async def request_for(agent: CodexTentacle, context: CommandContext) -> AsyncMoc
     request = client._client.request
     assert isinstance(request, AsyncMock)
     return request
-
-
-def turn_started(turn: FakeTurn) -> Notification:
-    return Notification(
-        method="turn/started",
-        payload=TurnStartedNotification(
-            thread_id="thread-new",
-            turn=Turn(
-                id=turn.id,
-                items=[],
-                items_view=TurnItemsView.full,
-                status=TurnStatus.in_progress,
-            ),
-        ),
-    )
 
 
 @pytest.mark.parametrize("command", [False, True])
@@ -448,6 +439,7 @@ async def test_detached_skill_stream_drains_before_releasing_the_command_guard(
     observed, detach, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def gated_stream(turn: FakeTurn) -> AsyncIterator[Notification]:
+        yield turn_started(turn)
         yield FakeCodex.script[0]
         await finish.wait()
         for event in FakeCodex.script[1:]:
@@ -484,7 +476,7 @@ async def test_detached_skill_stream_drains_before_releasing_the_command_guard(
         await asyncio.sleep(0)
         assert not task.done()
         assert conversation.id in agent.octomate.gateway.sessions
-        assert conversation.id in agent.live_turns
+        assert len(agent.live_turns) == 1
     finally:
         finish.set()
         if cancel:
@@ -516,6 +508,7 @@ async def test_permission_update_applies_to_next_turn_on_the_same_thread(
     finish = asyncio.Event()
 
     async def stream(turn: FakeTurn) -> AsyncIterator[Notification]:
+        yield turn_started(turn)
         for notification in FakeCodex.script:
             if isinstance(notification.payload, TurnCompletedNotification):
                 await finish.wait()
@@ -536,7 +529,7 @@ async def test_permission_update_applies_to_next_turn_on_the_same_thread(
     ):
         try:
             await anext(events)
-            assert conversation.id in agent.live_turns
+            assert invocation.id in agent.live_turns
             await agent.set_permission_mode(conversation, "full_access")
             request = await request_for(agent, context)
             assert isinstance(request, AsyncMock)
@@ -1616,6 +1609,93 @@ async def test_review_rejects_invalid_targets_before_starting_a_run(
     assert not FakeCodex.thread_calls
 
 
+async def test_steer_targets_only_the_running_invocation(
+    execution: tuple[CodexTentacle, CommandContext, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, context, _ = execution
+    conversation = context.conversation
+    assert conversation is not None
+    image = BinaryContent(data=b"image", media_type="image/png")
+    finish = asyncio.Event()
+
+    async def stream(turn: FakeTurn) -> AsyncIterator[Notification]:
+        yield turn_started(turn)
+        await finish.wait()
+        for index, text in enumerate(("initial", "adjust", "look")):
+            content = [{"type": "text", "text": text}]
+            if text == "look":
+                content.append({"type": "image", "url": image.data_uri})
+            yield Notification(
+                method="item/completed",
+                payload=ItemCompletedNotification(
+                    completed_at_ms=index,
+                    item=ThreadItem.model_validate(
+                        {
+                            "type": "userMessage",
+                            "id": f"user-{index}",
+                            "content": content,
+                        }
+                    ),
+                    thread_id="thread-new",
+                    turn_id=turn.id,
+                ),
+            )
+        for event in FakeCodex.script:
+            yield event
+
+    monkeypatch.setattr(FakeTurn, "stream", stream)
+    async with (
+        invocation_for(
+            agent,
+            conversation_address=context.address,
+            conversation=conversation,
+            thread_id=conversation.thread_id,
+            owner_id=context.user_id,
+        ) as invocation,
+        agent.run_stream_events(
+            "initial", conversation_address=context.address, invocation=invocation
+        ) as events,
+    ):
+        try:
+            assert isinstance(await anext(events), RunReadyEvent)
+            other = replace(invocation, id=uuid7())
+            assert await agent.steer(other, "wrong run") is False
+            assert await agent.steer(invocation, "adjust") is True
+            assert await agent.steer(invocation, ["look", image]) is True
+        finally:
+            finish.set()
+        async for _ in events:
+            pass
+        assert await agent.steer(invocation, "too late") is False
+
+    [turn] = FakeCodex.turns
+    assert [call.args[0] for call in turn.steer.await_args_list] == [
+        "adjust",
+        [TextInput("look"), ImageInput(image.data_uri)],
+    ]
+    [run] = (await agent.conversations.get(conversation.id)).runs
+    assert run.native_turn_id == turn.id
+    messages = await agent.conversations.history(conversation.id)
+    assert [message.message_text for message in messages] == [
+        "initial",
+        "adjust",
+        "look",
+        "reviewed",
+    ]
+    assert [
+        (message.metadata or {})["native_item_ids"] for message in messages[:3]
+    ] == [["user-0"], ["user-1"], ["user-2"]]
+    [part] = messages[2].parts
+    assert isinstance(part, UserPromptPart)
+    assert not isinstance(part.content, str)
+    text, stored_image = part.content
+    assert text == "look"
+    assert isinstance(stored_image, BinaryContent)
+    assert stored_image.media_type == image.media_type
+    assert stored_image.data == image.data
+
+
 @pytest.mark.parametrize("target", ["thread", "invocation"])
 async def test_signal_interrupts_the_native_turn(
     execution: tuple[CodexTentacle, CommandContext, AsyncMock],
@@ -1794,6 +1874,7 @@ async def test_stop_at_completion_consumes_the_terminal_notification(
         naming_task: asyncio.Task[str] | None,
     ) -> None:
         if boundary == "completed":
+            assert invocation.id not in agent.live_turns
             await invocation.interruption.request()
         await sync_session_name(conversation, thread, naming_task)
 

@@ -109,8 +109,17 @@ test('selecting the current or another thread closes the settings page and menu'
   }
 })
 
+test('selecting Composer dismisses the settings overlay without closing the page', () => {
+  const actions = useConsole.getState().actions
+  actions.toggleSettings()
+  assert.equal(useConsole.getState().mgmtOpen, true)
+  actions.setSettingsSection('composer')
+  assert.equal(useConsole.getState().mgmtSec, 'composer')
+  assert.equal(useConsole.getState().mgmtOpen, false)
+})
+
 test('settings deep links survive remounts and viewport changes', async () => {
-  for (const section of ['dashboard', 'habitats', 'appearance']) {
+  for (const section of ['dashboard', 'habitats', 'appearance', 'composer']) {
     window.location.pathname = `/settings/${section}`
     const first = followAddress()
     first()

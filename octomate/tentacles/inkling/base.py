@@ -633,7 +633,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: None = None,
@@ -663,7 +662,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT],
@@ -692,7 +690,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
@@ -719,7 +716,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
             user_prompt=user_prompt,
             conversation_address=conversation_address,
             invocation=invocation,
-            source_thread_address=source_thread_address,
             source_thread_message_ids=source_thread_message_ids,
             run_name=run_name,
             output_type=output_type,
@@ -792,7 +788,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: None = None,
@@ -821,7 +816,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT],
@@ -849,7 +843,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         *,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
@@ -875,7 +868,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                 user_prompt=user_prompt,
                 conversation_address=conversation_address,
                 invocation=invocation,
-                source_thread_address=source_thread_address,
                 source_thread_message_ids=source_thread_message_ids,
                 run_name=run_name,
                 output_type=output_type,
@@ -905,7 +897,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         user_prompt: str | Sequence[UserContent] | None,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: None = None,
@@ -934,7 +925,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         user_prompt: str | Sequence[UserContent] | None,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None,
@@ -962,7 +952,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         user_prompt: str | Sequence[UserContent] | None,
         conversation_address: ChannelAddress,
         invocation: Invocation,
-        source_thread_address: ChannelAddress | None = None,
         source_thread_message_ids: Sequence[UUID7] | None = None,
         run_name: str | None = None,
         output_type: OutputSpec[RunOutputDataT] | None = None,
@@ -1098,7 +1087,6 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
         state = ReactState(
             conversation_address=conversation_address,
             conversation=conversation,
-            source_thread_address=source_thread_address,
             source_thread_message_ids=list(source_thread_message_ids or []),
         )
         start_node = (
@@ -1151,7 +1139,9 @@ class InklingTentacle(AgentTentacle[InklingOutput, None]):
                                 replace(invocation, habitat=habitat)
                             ),
                         ]
+                    first = await anext(events)
                     yield RunReadyEvent()
+                    yield first
                     async for event in events:
                         yield event
                 if naming_task is not None:

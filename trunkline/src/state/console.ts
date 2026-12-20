@@ -48,7 +48,7 @@ import { chatRows, type ChatMessage, type LocalNotice } from '@/features/chat/le
 import { moveLedgerEdge } from '@/features/chat/trace'
 import { withArtifact } from '@/features/artifacts/ledger'
 
-export type SettingsSection = '' | 'projects' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance'
+export type SettingsSection = '' | 'projects' | 'agents' | 'mcp' | 'skills' | 'profile' | 'keys' | 'dashboard' | 'habitats' | 'appearance' | 'composer'
 export type ThemeMode = 'light' | 'dark' | 'auto'
 export type InterfaceSize = 'small' | 'standard' | 'large'
 export type RailKey = 'sb' | 'mgmt' | 'trace' | 'pv'
@@ -460,7 +460,11 @@ export interface ConsoleActions {
   toggleComment(id: string): void
   applyRev(ids: string[]): void
   setComposer(text: string): void
-  sendDirective(text: string, attachmentIds?: string[], reviews?: CommentNote[], accepted?: () => void): void
+  sendDirective(text: string, attachmentIds?: string[], options?: {
+    reviews?: CommentNote[]
+    delivery?: 'steer'
+    accepted?: () => void
+  }): void
   interruptRun(): Promise<void>
   sendReview(text: string): void
   startNewThread(project?: SelectedProject): void
@@ -1173,7 +1177,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       selId = thId
       streamStart(thId, controller)
     }
-    const dotsUid = push({ kind: 'dots', label: 'relay · dispatching' } as LedgerItem)
+    const dotsUid = add({ kind: 'dots', label: 'relay · dispatching' } as LedgerItem)
     const clearDots = () => edit((live) => live.filter((it) => it.uid !== dotsUid))
     let received = 0
     let terminal = false
@@ -1309,10 +1313,11 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       if (event.event_kind === 'run_started') {
         setRunReady(selId, false)
         const { channel_tentacle_id, channel_thread_id } = event.address
+        const detail = here() ? get().detail : queryClient.getQueryData<ThreadDetail>(detailKey(selId))
         if (summoning) {
           summoning = false
           following = openSummon()
-        } else if (channel_tentacle_id !== 'trunkline' || channel_thread_id !== get().detail?.sendKey) {
+        } else if (channel_tentacle_id !== 'trunkline' || channel_thread_id !== detail?.sendKey) {
           following = follow(event.address)
         }
         return
@@ -1371,24 +1376,33 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     }
   }
 
-  const sendLiveDirective = (sendKey: string, selId: string, text: string, attachmentIds: string[], reviews?: CommentNote[], accepted?: () => void) => {
+  const sendLiveDirective = async (sendKey: string, text: string, attachmentIds: string[], reviews?: CommentNote[], accepted?: () => void) => {
     // No route on the wire: an owned thread's route is fixed (a mid-thread
     // model switch busts the KV cache); the pick only rides a thread's first
     // directive, in sendNewThread.
-    const { quote } = get()
+    const { selThreadId: selId, running, quote } = get()
     const messageId = deliveryId()
+    const item: LedgerItem = { kind: 'user', uid: nextUid(), t: nowClock(), who: operator(), text, reviews, attachmentIds, messageId, reply: quote ?? undefined }
     set({ running: true, composer: '', quote: null })
-    const uid = push({ kind: 'user', t: nowClock(), who: operator(), text, reviews, attachmentIds, messageId, reply: quote ?? undefined } as LedgerItem)
+    push(item)
     scrollChatBottom()
     let posted = false
-    void runLive(selId, { key: sendKey }, async () => {
+    const post = async () => {
       await sendDirective(sendKey, { text, reviews, attachment_ids: attachmentIds.length ? attachmentIds : undefined, message_id: messageId, ...(quote && { reply: { id: quote.id, content: quote.text } }) })
       posted = true
       accepted?.()
-    }).then(() => {
-      if (posted || !accepted || get().selThreadId !== selId || get().selConversationId) return
-      set(s => ({ live: s.live.filter(item => item.uid !== uid), quote: s.quote ?? quote }))
-    })
+    }
+    if (running) {
+      try {
+        await post()
+      } catch (error) {
+        actions.reportThreadError(selId, error instanceof Error ? error.message : String(error))
+      }
+    } else await runLive(selId, { key: sendKey }, post)
+    if (posted || (!accepted && !running)) return
+    if (get().selThreadId === selId && !get().selConversationId) {
+      set(s => ({ live: s.live.filter(row => row.uid !== item.uid), quote: s.quote ?? quote }))
+    } else if (parked.has(selId)) parked.set(selId, parked.get(selId)!.filter(row => row.uid !== item.uid))
   }
 
   /** Resolve a deferred batch and fold the resumed run into the ledger. An
@@ -1732,7 +1746,8 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       })
     },
     setSettingsSection(sec: SettingsSection) {
-      set((s) => ({ mgmtSec: s.mgmtSec === sec ? '' : sec }))
+      const overlay = window.matchMedia('(max-width: 599px), (max-height: 519px) and (max-width: 999px)').matches
+      set((s) => ({ mgmtSec: s.mgmtSec === sec ? '' : sec, mgmtOpen: s.mgmtOpen && !overlay }))
       replayView()
     },
     openSettings(sec: Exclude<SettingsSection, ''>) {
@@ -2138,9 +2153,10 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
     },
 
-    sendDirective(text: string, attachmentIds: string[] = [], reviews?: CommentNote[], accepted?: () => void) {
+    sendDirective(text, attachmentIds = [], { reviews, delivery, accepted } = {}) {
       const s = get()
-      if (s.running) return
+      if (s.selConversationId || s.interruptingThreads.includes(s.selThreadId)) return
+      if (s.running && (delivery !== 'steer' || !s.readyThreads.includes(s.selThreadId))) return
       if (s.ntOn) {
         actions.sendNewThread(text, attachmentIds)
         return
@@ -2150,7 +2166,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
         const live = text.trim()
         if (!live && !attachmentIds.length && !reviews?.length) return
         if (s.detail.sendKey) {
-          sendLiveDirective(s.detail.sendKey, s.selThreadId, live, attachmentIds, reviews, accepted)
+          void sendLiveDirective(s.detail.sendKey, live, attachmentIds, reviews, accepted)
         } else {
           push({
             kind: 'notice',

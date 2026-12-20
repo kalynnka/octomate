@@ -112,6 +112,12 @@ async def run_reflex(
 
     Report failures at the origin, record the kick, and publish sleep last.
     """
+    if deps.executor is None:
+        raise ValueError("Running a reflex requires an executor")
+    reflexes = deps.agent(deps.executor).octomate.active_reflexes
+    key = ThreadKey.model_validate(origin)
+    if key not in reflexes:
+        raise RuntimeError(f"No active reflex registered for {key}")
     started = signal.woke_at if isinstance(signal, ContinueSignal) else None
     woke_at = started or now_utc()
     if isinstance(signal, CommandSignal):
@@ -143,9 +149,8 @@ async def run_reflex(
                 )
             case _:
                 entry = Awake(signal)
-                state.thread = await entry.admit(
-                    deps, owner_id=state.user_profile.user_id
-                )
+                if state.thread is None:
+                    state.thread = await entry.admit(deps, state)
                 result = await driven_reflex_graph.run(
                     inputs=entry, state=state, deps=deps
                 )
@@ -195,10 +200,9 @@ async def run_reflex(
                         )
                     )
             finally:
-                if deps.executor is not None:
-                    deps.agent(deps.executor).octomate.active_reflexes.pop(
-                        ThreadKey.model_validate(origin), None
-                    )
+                active = reflexes.pop(key)
+                active.outcome = outcome
+                active.ready_or_asleep.set()
                 await deps.impulses.send(
                     Impulse(
                         ReflexAsleepEvent(

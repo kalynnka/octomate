@@ -154,7 +154,7 @@ async def _run(
         host.nerves.events.publish(origin) as impulses,
     ):
         if isinstance(entry, Awake):
-            state.thread = await entry.admit(deps, owner_id=state.user_profile.user_id)
+            state.thread = await entry.admit(deps, state)
         return await build_reflex_graph(type(entry)).run(
             inputs=entry, state=state, deps=replace(deps, impulses=impulses)
         )
@@ -986,6 +986,30 @@ async def test_an_agent_with_gateway_off_mounts_none_on_any_channel() -> None:
     )
 
     assert agent.turns[0].session is None
+
+
+@pytest.mark.parametrize(
+    ("source", "error"),
+    [(None, "source thread address"), (_key("missing"), "thread is unavailable")],
+)
+async def test_react_requires_the_source_thread_for_opening_messages(
+    source: ChannelAddress | None, error: str
+) -> None:
+    address = _key()
+    agent = FakeAgent(id="other")
+    state = _state(address)
+    state.target = state.source_target
+    state.decision = _summon()
+    state.source_thread_address = source
+    state.source_thread_message_ids = [uuid7()]
+    deps = _deps(
+        conversations=FakeConversationManager(),
+        channels={"im": _channel()},
+        agent=agent,
+    )
+    with pytest.raises(ValueError, match=error):
+        await _run(React(), state=state, deps=deps)
+    assert not agent.turns
 
 
 async def test_react_passes_the_decision_effort_to_the_run() -> None:
@@ -3036,12 +3060,10 @@ async def test_pending_user_attachments_reach_the_selected_agent(
     await Awake(signal).run(ctx)
     assert state.user_messages == []
     assert state.user_prompt is None
-    assert state.attachment_ids == []
     await deps.load_pending_prompt(state, agent.id, include_recap=False)
     assert len(state.user_messages) == 2
     assert state.trigger_message is not None
     assert state.user_messages[-1].id == state.trigger_message.id
-    assert state.attachment_ids == ids
     prepared = AsyncMock(return_value="prepared attachments")
     monkeypatch.setattr(deps.thread_manager, "prepare_prompt", prepared)
     await _run(Route(), state=state, deps=deps, ensure_thread=False)
@@ -3052,6 +3074,5 @@ async def test_pending_user_attachments_reach_the_selected_agent(
     assert invocation.owner_id == owner.id
     assert agent.turns[0].prompt == "prepared attachments"
     state.user_messages = state.user_messages[:1]
-    assert state.attachment_ids == ids[:1]
     assert str(ids[0]) in str(state.user_prompt)
     assert str(ids[-1]) not in str(state.user_prompt)
